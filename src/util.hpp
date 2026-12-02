@@ -1,0 +1,361 @@
+// util.hpp - consola, rutas, procesos y pequeñas utilidades (Windows, macOS y Linux).
+#pragma once
+
+#include <algorithm>
+#include <atomic>
+#include <cerrno>
+#include <chrono>
+#include <cstdarg>
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <ctime>
+#include <filesystem>
+#include <fstream>
+#include <iostream>
+#include <sstream>
+#include <string>
+#include <vector>
+
+#if defined(_WIN32)
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#include <io.h>
+#include <shellapi.h>
+#else
+#include <csignal>
+#include <spawn.h>
+#include <sys/wait.h>
+#include <unistd.h>
+extern char ** environ;
+#endif
+
+namespace cece {
+
+namespace fs = std::filesystem;
+
+// ------------------------------------------------------------------ colores
+inline bool g_color = true;
+inline const char * col(const char * c) { return g_color ? c : ""; }
+#define RESET   cece::col("\x1b[0m")
+#define NEGRITA cece::col("\x1b[1m")
+#define TENUE   cece::col("\x1b[2m")
+#define ROJO    cece::col("\x1b[31m")
+#define VERDE   cece::col("\x1b[32m")
+#define AMARILLO cece::col("\x1b[33m")
+#define AZUL    cece::col("\x1b[34m")
+#define MAGENTA cece::col("\x1b[35m")
+#define CIAN    cece::col("\x1b[36m")
+
+inline std::string fmt(const char * f, ...) {
+    va_list ap;
+    va_start(ap, f);
+    char buf[4096];
+    std::vsnprintf(buf, sizeof buf, f, ap);
+    va_end(ap);
+    return buf;
+}
+
+inline std::string gb(uint64_t bytes) {
+    const double g = (double) bytes / 1e9;
+    if (g < 1) return fmt("%.0f MB", (double) bytes / 1e6);
+    return g >= 100 ? fmt("%.0f GB", g) : fmt("%.1f GB", g);
+}
+
+// Mientras el plan mide combinaciones, los errores esperados de llama.cpp no se enseñan.
+inline std::atomic<bool> g_silenciar_llama{false};
+
+inline std::string minus(std::string s) {
+    for (char & c : s) c = (char) std::tolower((unsigned char) c);
+    return s;
+}
+
+inline std::string recortar(const std::string & s) {
+    size_t a = 0, b = s.size();
+    while (a < b && (unsigned char) s[a] <= ' ') ++a;
+    while (b > a && (unsigned char) s[b - 1] <= ' ') --b;
+    return s.substr(a, b - a);
+}
+
+inline std::vector<std::string> partir(const std::string & s, char sep) {
+    std::vector<std::string> r;
+    std::string cur;
+    for (char c : s) {
+        if (c == sep) { r.push_back(cur); cur.clear(); }
+        else cur += c;
+    }
+    r.push_back(cur);
+    return r;
+}
+
+inline bool empieza(const std::string & s, const std::string & p) { return s.rfind(p, 0) == 0; }
+inline bool termina(const std::string & s, const std::string & p) {
+    return s.size() >= p.size() && s.compare(s.size() - p.size(), p.size(), p) == 0;
+}
+inline bool contiene(const std::string & s, const std::string & p) { return s.find(p) != std::string::npos; }
+
+// Rutas UTF-8 <-> filesystem (en Windows std::string no es UTF-8 por defecto).
+inline fs::path ruta(const std::string & utf8) { return fs::u8path(utf8); }
+inline std::string ruta_txt(const fs::path & p) {
+    const auto u = p.u8string();
+    return std::string(u.begin(), u.end());
+}
+
+inline bool leer_archivo(const fs::path & p, std::string & out) {
+    std::ifstream f(p, std::ios::binary);
+    if (!f) return false;
+    std::stringstream ss;
+    ss << f.rdbuf();
+    out = ss.str();
+    return true;
+}
+
+// Escribe en un .tmp y lo renombra: un corte de luz no deja el archivo a medias.
+inline bool escribir_archivo(const fs::path & p, const std::string & datos) {
+    std::error_code ec;
+    fs::create_directories(p.parent_path(), ec);
+    const fs::path tmp = p.string() + ".tmp";
+    {
+        std::ofstream f(tmp, std::ios::binary | std::ios::trunc);
+        if (!f) return false;
+        f << datos;
+        if (!f) return false;
+    }
+    fs::rename(tmp, p, ec);
+    if (ec) {
+        fs::remove(p, ec);
+        fs::rename(tmp, p, ec);
+    }
+    return !ec;
+}
+
+inline std::string ahora(const char * formato = "%Y-%m-%d %H:%M:%S") {
+    const std::time_t t = std::time(nullptr);
+    std::tm tm{};
+#if defined(_WIN32)
+    localtime_s(&tm, &t);
+#else
+    localtime_r(&t, &tm);
+#endif
+    char b[64];
+    std::strftime(b, sizeof b, formato, &tm);
+    return b;
+}
+
+// "¿Qué tal, Cece?" -> "que-tal-cece"
+inline std::string slug(const std::string & texto, size_t max = 40) {
+    static const std::pair<const char *, char> acentos[] = {
+        {"á", 'a'}, {"é", 'e'}, {"í", 'i'}, {"ó", 'o'}, {"ú", 'u'}, {"ü", 'u'}, {"ñ", 'n'},
+        {"Á", 'a'}, {"É", 'e'}, {"Í", 'i'}, {"Ó", 'o'}, {"Ú", 'u'}, {"Ñ", 'n'}, {"ç", 'c'},
+    };
+    std::string r;
+    for (size_t i = 0; i < texto.size() && r.size() < max;) {
+        bool hecho = false;
+        for (const auto & a : acentos) {
+            const size_t n = std::strlen(a.first);
+            if (texto.compare(i, n, a.first) == 0) {
+                r += a.second;
+                i += n;
+                hecho = true;
+                break;
+            }
+        }
+        if (hecho) continue;
+        const unsigned char c = (unsigned char) texto[i++];
+        if (std::isalnum(c) && c < 128) r += (char) std::tolower(c);
+        else if (!r.empty() && r.back() != '-') r += '-';
+    }
+    while (!r.empty() && r.back() == '-') r.pop_back();
+    return r.empty() ? "chat" : r;
+}
+
+// ------------------------------------------------------------------ consola
+inline void preparar_consola(bool sin_color) {
+#if defined(_WIN32)
+    SetConsoleOutputCP(CP_UTF8);
+    SetConsoleCP(CP_UTF8);
+    HANDLE out = GetStdHandle(STD_OUTPUT_HANDLE);
+    DWORD modo = 0;
+    if (out != INVALID_HANDLE_VALUE && GetConsoleMode(out, &modo)) SetConsoleMode(out, modo | 0x0004);
+    const bool tty = _isatty(_fileno(stdout)) != 0;
+#else
+    const bool tty = isatty(fileno(stdout)) != 0;
+#endif
+    g_color = tty && !sin_color && std::getenv("NO_COLOR") == nullptr;
+}
+
+#if defined(_WIN32)
+inline std::string utf8_de(const std::wstring & w) {
+    if (w.empty()) return {};
+    const int n = WideCharToMultiByte(CP_UTF8, 0, w.data(), (int) w.size(), nullptr, 0, nullptr, nullptr);
+    std::string s((size_t) n, '\0');
+    WideCharToMultiByte(CP_UTF8, 0, w.data(), (int) w.size(), s.data(), n, nullptr, nullptr);
+    return s;
+}
+inline std::wstring wide_de(const std::string & s) {
+    if (s.empty()) return {};
+    const int n = MultiByteToWideChar(CP_UTF8, 0, s.data(), (int) s.size(), nullptr, 0);
+    std::wstring w((size_t) n, L'\0');
+    MultiByteToWideChar(CP_UTF8, 0, s.data(), (int) s.size(), w.data(), n);
+    return w;
+}
+#endif
+
+// Argumentos en UTF-8 (en Windows argv llega en la página de códigos local).
+inline std::vector<std::string> argumentos(int argc, char ** argv) {
+    std::vector<std::string> r;
+#if defined(_WIN32)
+    int n = 0;
+    LPWSTR * w = CommandLineToArgvW(GetCommandLineW(), &n);
+    if (w != nullptr) {
+        for (int i = 0; i < n; ++i) r.push_back(utf8_de(w[i]));
+        LocalFree(w);
+        return r;
+    }
+#endif
+    for (int i = 0; i < argc; ++i) r.push_back(argv[i]);
+    return r;
+}
+
+// Una línea del teclado en UTF-8.  false = fin de la entrada (Ctrl+D / Ctrl+Z).
+inline bool leer_linea(std::string & out) {
+#if defined(_WIN32)
+    HANDLE in = GetStdHandle(STD_INPUT_HANDLE);
+    DWORD modo = 0;
+    if (in != INVALID_HANDLE_VALUE && GetConsoleMode(in, &modo)) {
+        std::wstring w;
+        wchar_t buf[512];
+        for (;;) {
+            DWORD leidos = 0;
+            if (!ReadConsoleW(in, buf, 512, &leidos, nullptr) || leidos == 0) {
+                if (w.empty()) return false;
+                break;
+            }
+            w.append(buf, leidos);
+            if (!w.empty() && w.back() == L'\n') break;
+        }
+        while (!w.empty() && (w.back() == L'\n' || w.back() == L'\r')) w.pop_back();
+        if (w.size() == 1 && w[0] == 26) return false;  // Ctrl+Z
+        out = utf8_de(w);
+        return true;
+    }
+#endif
+    if (!std::getline(std::cin, out)) return false;
+    if (!out.empty() && out.back() == '\r') out.pop_back();
+    return true;
+}
+
+// ------------------------------------------------------------------ Ctrl+C
+inline std::atomic<bool> g_generando{false};
+inline std::atomic<bool> g_parar{false};
+
+#if defined(_WIN32)
+inline BOOL WINAPI manejador_ctrl(DWORD tipo) {
+    if (tipo == CTRL_C_EVENT && g_generando.load()) {
+        g_parar = true;
+        return TRUE;
+    }
+    return FALSE;
+}
+inline void instalar_ctrl_c() { SetConsoleCtrlHandler(manejador_ctrl, TRUE); }
+#else
+inline void manejador_sigint(int) {
+    if (g_generando.load()) {
+        g_parar = true;
+        return;
+    }
+    std::signal(SIGINT, SIG_DFL);
+    std::raise(SIGINT);
+}
+inline void instalar_ctrl_c() {
+    struct sigaction sa{};
+    sa.sa_handler = manejador_sigint;
+    sigemptyset(&sa.sa_mask);
+    sigaction(SIGINT, &sa, nullptr);
+}
+#endif
+
+// ------------------------------------------------------------------ procesos (sin shell: nada se interpreta)
+#if defined(_WIN32)
+// Reglas de comillas de CommandLineToArgvW.
+inline std::wstring citar(const std::wstring & a) {
+    if (!a.empty() && a.find_first_of(L" \t\n\v\"") == std::wstring::npos) return a;
+    std::wstring r = L"\"";
+    for (size_t i = 0;; ++i) {
+        size_t barras = 0;
+        while (i < a.size() && a[i] == L'\\') { ++i; ++barras; }
+        if (i == a.size()) { r.append(barras * 2, L'\\'); break; }
+        if (a[i] == L'"') { r.append(barras * 2 + 1, L'\\'); r += L'"'; }
+        else { r.append(barras, L'\\'); r += a[i]; }
+    }
+    return r + L"\"";
+}
+#endif
+
+inline int ejecutar(const std::vector<std::string> & args) {
+    if (args.empty()) return -1;
+#if defined(_WIN32)
+    std::wstring linea;
+    for (const auto & a : args) {
+        if (!linea.empty()) linea += L' ';
+        linea += citar(wide_de(a));
+    }
+    STARTUPINFOW si{};
+    si.cb = sizeof si;
+    PROCESS_INFORMATION pi{};
+    if (!CreateProcessW(nullptr, linea.data(), nullptr, nullptr, TRUE, 0, nullptr, nullptr, &si, &pi)) return -1;
+    WaitForSingleObject(pi.hProcess, INFINITE);
+    DWORD codigo = 1;
+    GetExitCodeProcess(pi.hProcess, &codigo);
+    CloseHandle(pi.hThread);
+    CloseHandle(pi.hProcess);
+    return (int) codigo;
+#else
+    std::vector<char *> av;
+    for (const auto & a : args) av.push_back(const_cast<char *>(a.c_str()));
+    av.push_back(nullptr);
+    pid_t pid = 0;
+    if (posix_spawnp(&pid, av[0], nullptr, nullptr, av.data(), environ) != 0) return -1;
+    int st = 0;
+    while (waitpid(pid, &st, 0) < 0) {
+        if (errno != EINTR) return -1;
+    }
+    return WIFEXITED(st) ? WEXITSTATUS(st) : -1;
+#endif
+}
+
+// ------------------------------------------------------------------ carpeta de datos
+// CECE_HOME manda; si no: %LOCALAPPDATA%\cece-local-ai, ~/Library/Application Support/cece-local-ai o
+// $XDG_DATA_HOME|~/.local/share/cece-local-ai.
+inline fs::path carpeta_datos() {
+    if (const char * h = std::getenv("CECE_HOME"); h && *h) return ruta(h);
+#if defined(_WIN32)
+    wchar_t buf[MAX_PATH];
+    const DWORD n = GetEnvironmentVariableW(L"LOCALAPPDATA", buf, MAX_PATH);
+    if (n > 0 && n < MAX_PATH) return fs::path(buf) / "cece-local-ai";
+    return fs::path("cece-local-ai");
+#elif defined(__APPLE__)
+    const char * home = std::getenv("HOME");
+    return fs::path(home ? home : ".") / "Library" / "Application Support" / "cece-local-ai";
+#else
+    if (const char * x = std::getenv("XDG_DATA_HOME"); x && *x) return fs::path(x) / "cece-local-ai";
+    const char * home = std::getenv("HOME");
+    return fs::path(home ? home : ".") / ".local" / "share" / "cece-local-ai";
+#endif
+}
+
+inline uint64_t disco_libre(const fs::path & p) {
+    std::error_code ec;
+    fs::path q = p;
+    while (!q.empty() && !fs::exists(q, ec) && q.has_parent_path() && q.parent_path() != q) q = q.parent_path();
+    const auto si = fs::space(q, ec);
+    return ec ? 0 : (uint64_t) si.available;
+}
+
+}  // namespace cece

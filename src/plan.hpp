@@ -1,0 +1,303 @@
+// plan.hpp - el jefe de cocina (la idea de Strata sobre las piezas de llama.cpp):
+//
+//   🍳 cocinero   (GPU)  el tronco denso, el KV y una caché de los expertos más usados (moe_cache)
+//   🧑‍🍳 ayudante   (RAM)  los expertos y las capas que no caben en la GPU
+//   🏃 pasaplatos (CPU)  calcula en la RAM parte de los fallos de la caché (moe_cache_cpu_share)
+//   🥫 despensa   (SSD)  el modelo mapeado (mmap) y las tablas n-grama/Engram leídas por filas (lazy)
+//
+// Las cifras de memoria no se adivinan: se miden con llama.cpp sin reservar nada (common_fit_measure).
+#pragma once
+
+#include "gguf_info.hpp"
+#include "hardware.hpp"
+#include "util.hpp"
+
+#include "common.h"
+#include "fit.h"
+
+namespace cece {
+
+struct Opciones {
+    uint32_t contexto = 8192;
+    bool kv_q8 = true;        // KV en 8 bits: la mitad de memoria, casi sin pérdida
+    bool forzar_cpu = false;
+    double margen_vram_gb = 0.6;  // lo que se deja libre para el escritorio y el resto de apps
+};
+
+struct Plan {
+    llama_model_params mp{};
+    llama_context_params cp{};
+    std::vector<llama_model_tensor_buft_override> overrides;  // terminada en {nullptr, nullptr}
+    std::vector<float> reparto;
+    std::vector<ggml_backend_dev_t> dispositivos;  // las GPUs elegidas, terminada en nullptr
+    std::string modo;
+    bool expertos_en_ram = false, mapeado = false, ok = false;
+    uint64_t gpu_pesos = 0, gpu_kv = 0, gpu_calculo = 0, gpu_cache = 0, gpu_libre = 0;
+    uint64_t ram_pesos = 0, ram_kv = 0, desde_ssd = 0;
+    double tok_s = 0;
+    std::vector<std::string> avisos;
+};
+
+// Los punteros de mp apuntan a los vectores del plan: hay que volver a fijarlos si el plan se copia.
+inline void fijar(Plan & p) {
+    p.mp.tensor_buft_overrides = p.overrides.size() > 1 ? p.overrides.data() : nullptr;
+    p.mp.tensor_split = p.reparto.empty() ? nullptr : p.reparto.data();
+    p.mp.devices = p.dispositivos.empty() ? nullptr : p.dispositivos.data();
+}
+
+// ¿Qué parte de los expertos que faltan en la VRAM calcula la CPU en vez de subirlos a la GPU?  Lo decide quién mueve
+// los datos más deprisa: la RAM (medida) o la conexión RAM→GPU (medida).  Con los expertos fijados en memoria la GPU
+// los sube a toda velocidad y no hace falta.
+inline float reparto_cpu(const Equipo & e, bool mapeado) {
+    const double ram = e.ram_gbs > 0 ? e.ram_gbs : 40.0;
+    const double enlace = e.enlace_min() > 0 ? e.enlace_min() : 12.0;
+    if (!mapeado && enlace * 2 >= ram) return 0.0f;
+    const double share = ram / (ram + enlace);
+    return share < 0.2 ? 0.0f : (float) std::min(0.85, share);
+}
+
+inline double aciertos_cache(double f) { return 1.0 - std::pow(1.0 - std::clamp(f, 0.0, 1.0), 7.0); }
+
+struct Medida {
+    bool ok = false;
+    std::string error;
+    uint64_t gpu_usado = 0, gpu_libre = 0, gpu_pesos = 0, gpu_kv = 0, gpu_calculo = 0, host_pesos = 0, host_kv = 0;
+    bool cabe = false;
+};
+
+inline Medida medir_una(const InfoModelo & m, const llama_model_params & mp, const llama_context_params & cp, uint64_t margen) {
+    Medida r;
+    g_silenciar_llama = true;
+    try {
+        const auto filas = common_fit_measure({ruta_txt(m.archivos.at(0))}, &mp, &cp, nullptr, nullptr, GGML_LOG_LEVEL_ERROR);
+        r.cabe = true;
+        for (const auto & f : filas) {
+            if (f.kind == common_memory_breakdown_row::DEVICE) {
+                const uint64_t usado = f.model + f.context + f.compute;
+                r.gpu_usado += usado;
+                r.gpu_libre += (uint64_t) std::max<int64_t>(0, f.free);
+                r.gpu_pesos += f.model;
+                r.gpu_kv += f.context;
+                r.gpu_calculo += f.compute;
+                if ((int64_t) (usado + margen) > f.free) r.cabe = false;
+            } else if (f.kind == common_memory_breakdown_row::HOST) {
+                r.host_pesos += f.model;
+                r.host_kv += f.context + f.compute;
+            }
+        }
+        r.ok = true;
+    } catch (const std::exception & e) {
+        r.error = e.what();
+    }
+    g_silenciar_llama = false;
+    return r;
+}
+
+// Si el KV en 8 bits no encaja con el modelo (cabezas que no son múltiplo de 32...), se vuelve a 16 bits.
+inline Medida medir(const InfoModelo & m, const llama_model_params & mp, llama_context_params & cp, uint64_t margen) {
+    Medida r = medir_una(m, mp, cp, margen);
+    if (!r.ok && cp.type_k != GGML_TYPE_F16) {
+        cp.type_k = cp.type_v = GGML_TYPE_F16;
+        r = medir_una(m, mp, cp, margen);
+    }
+    return r;
+}
+
+inline void cerrar_overrides(Plan & p) {
+    if (p.overrides.empty() || p.overrides.back().pattern != nullptr) p.overrides.push_back({nullptr, nullptr});
+    p.mp.tensor_buft_overrides = p.overrides.size() > 1 ? p.overrides.data() : nullptr;
+}
+
+inline Plan planificar(const InfoModelo & m, const Equipo & e, const Opciones & o) {
+    Plan p;
+    p.mp = llama_model_default_params();
+    p.cp = llama_context_default_params();
+    p.cp.n_ctx = m.contexto_entrenado > 0 ? (uint32_t) std::min<uint64_t>(o.contexto, m.contexto_entrenado) : o.contexto;
+    p.cp.n_batch = 1024;
+    p.cp.n_ubatch = 512;
+    p.cp.n_threads = std::max(1, e.nucleos);
+    p.cp.n_threads_batch = std::max(1, e.nucleos);
+    if (o.kv_q8) {
+        p.cp.type_k = GGML_TYPE_Q8_0;
+        p.cp.type_v = GGML_TYPE_Q8_0;
+    }
+    const uint64_t margen = (uint64_t) (o.margen_vram_gb * 1e9);
+    // Solo las gráficas elegidas (una por tarjeta física: así una RTX no se usa por CUDA y por Vulkan a la vez).
+    if (!o.forzar_cpu)
+        for (const auto & g : e.gpus) p.dispositivos.push_back(g.dev);
+    p.dispositivos.push_back(nullptr);
+    p.mp.devices = p.dispositivos.data();
+
+    // 🥫 Despensa: si el modelo no cabe holgado en la RAM, se mapea y el sistema lo trae del SSD según se usa.
+    const bool cabe_ram = (double) m.bytes_total < (double) e.ram_libre * 0.8;
+    if (!cabe_ram || m.bytes_tablas > 0) {
+        p.mp.load_mode = LLAMA_LOAD_MODE_MMAP;
+        p.mp.lazy_mode = LLAMA_LAZY_MODE_ON;  // tablas n-grama/Engram: solo las filas que hagan falta
+        p.mapeado = true;
+    }
+
+    if (e.gpus.empty() || o.forzar_cpu) {
+        p.mp.n_gpu_layers = 0;
+        p.modo = "solo CPU";
+        const Medida md = medir(m, p.mp, p.cp, 0);
+        p.ok = md.ok;
+        if (!md.ok) p.avisos.push_back("no se pudo medir: " + md.error);
+        p.ram_pesos = md.host_pesos;
+        p.ram_kv = md.host_kv;
+    } else {
+        bool hecho = false;
+        // MoE al estilo Strata: todos los expertos en la RAM y la VRAM sobrante como caché de los más usados.
+        // (En un Mac la VRAM es la misma RAM: una caché de expertos duplicaría memoria, así que allí no se usa.)
+        if (m.es_moe() && !e.memoria_unificada) {
+            p.overrides.push_back(llm_ffn_exps_cpu_override());
+            cerrar_overrides(p);
+            p.mp.n_gpu_layers = -1;
+            const Medida md = medir(m, p.mp, p.cp, margen);
+            if (md.ok && md.cabe) {
+                hecho = true;
+                p.expertos_en_ram = true;
+                p.modo = "Strata: tronco en GPU, expertos en RAM, caché de expertos en VRAM";
+                const uint64_t sobra = md.gpu_libre > md.gpu_usado + margen ? md.gpu_libre - md.gpu_usado - margen : 0;
+                if (sobra >= (256ull << 20)) {
+                    p.cp.moe_cache_size = (size_t) std::min<uint64_t>(sobra, m.bytes_expertos);
+                    p.cp.moe_cache_cpu_share = reparto_cpu(e, p.mapeado);
+                }
+                p.gpu_pesos = md.gpu_pesos;
+                p.gpu_kv = md.gpu_kv;
+                p.gpu_calculo = md.gpu_calculo;
+                p.gpu_cache = p.cp.moe_cache_size;
+                p.gpu_libre = md.gpu_libre;
+                p.ram_pesos = md.host_pesos;
+                p.ram_kv = md.host_kv;
+                p.ok = true;
+            } else {
+                p.overrides.clear();
+                p.mp.tensor_buft_overrides = nullptr;
+            }
+        }
+        // Denso, o el tronco del MoE no cabe: llama.cpp ajusta capas y expertos a la VRAM (--fit).
+        if (!hecho) {
+            p.overrides.assign(llama_max_tensor_buft_overrides(), {nullptr, nullptr});
+            p.reparto.assign(llama_max_devices(), 0.0f);
+            std::vector<size_t> margenes(llama_max_devices(), (size_t) margen);
+            p.mp.n_gpu_layers = -1;
+            p.mp.tensor_buft_overrides = nullptr;
+            g_silenciar_llama = true;
+            auto st = common_fit_params({ruta_txt(m.archivos.at(0))}, &p.mp, &p.cp, p.reparto.data(),
+                                        p.overrides.data(), margenes.data(), 2048, nullptr, GGML_LOG_LEVEL_ERROR);
+            if (st == COMMON_PARAMS_FIT_STATUS_ERROR && p.cp.type_k != GGML_TYPE_F16) {  // KV en 8 bits no admitido
+                p.cp.type_k = p.cp.type_v = GGML_TYPE_F16;
+                p.mp.n_gpu_layers = -1;
+                p.mp.tensor_buft_overrides = nullptr;
+                std::fill(p.overrides.begin(), p.overrides.end(), llama_model_tensor_buft_override{nullptr, nullptr});
+                st = common_fit_params({ruta_txt(m.archivos.at(0))}, &p.mp, &p.cp, p.reparto.data(),
+                                       p.overrides.data(), margenes.data(), 2048, nullptr, GGML_LOG_LEVEL_ERROR);
+            }
+            g_silenciar_llama = false;
+            if (st == COMMON_PARAMS_FIT_STATUS_ERROR) {
+                p.avisos.push_back("llama.cpp no pudo leer el modelo para repartirlo");
+                p.mp.n_gpu_layers = 0;
+            } else if (st == COMMON_PARAMS_FIT_STATUS_FAILURE) {
+                p.avisos.push_back("ni siquiera una capa cabe en la GPU: se usará la CPU");
+                p.mp.n_gpu_layers = 0;
+            }
+            // Recorta la lista a lo que fit rellenó (termina en pattern == nullptr).
+            size_t n = 0;
+            while (n < p.overrides.size() && p.overrides[n].pattern != nullptr) ++n;
+            p.overrides.resize(n);
+            cerrar_overrides(p);
+            p.mp.tensor_split = p.reparto.data();
+            const Medida md = medir(m, p.mp, p.cp, margen);
+            p.ok = md.ok;
+            if (!md.ok) p.avisos.push_back("no se pudo medir: " + md.error);
+            p.gpu_pesos = md.gpu_pesos;
+            p.gpu_kv = md.gpu_kv;
+            p.gpu_calculo = md.gpu_calculo;
+            p.gpu_libre = md.gpu_libre;
+            p.ram_pesos = md.host_pesos;
+            p.ram_kv = md.host_kv;
+            p.expertos_en_ram = m.es_moe() && n > 0;
+            if (p.mp.n_gpu_layers == 0) p.modo = "solo CPU";
+            else if (n == 0 && md.host_pesos < (uint64_t) 2e9) p.modo = "todo en la GPU";
+            else p.modo = m.es_moe() ? "expertos repartidos entre GPU y RAM" : "capas repartidas entre GPU y RAM";
+            if (m.es_moe() && p.expertos_en_ram && !e.memoria_unificada) {
+                const uint64_t sobra = md.gpu_libre > md.gpu_usado + margen ? md.gpu_libre - md.gpu_usado - margen : 0;
+                if (sobra >= (256ull << 20)) {
+                    p.cp.moe_cache_size = (size_t) sobra;
+                    p.cp.moe_cache_cpu_share = reparto_cpu(e, p.mapeado);
+                    p.gpu_cache = sobra;
+                }
+            }
+        }
+    }
+
+    // Lo que no cabe en la RAM libre (dejando 2 GB al sistema) vendrá del SSD.
+    const uint64_t ram_util = e.ram_libre > (uint64_t) 2e9 ? e.ram_libre - (uint64_t) 2e9 : 0;
+    const uint64_t host = p.ram_pesos + p.ram_kv;
+    p.desde_ssd = host > ram_util ? host - ram_util : 0;
+    if (e.memoria_unificada) p.desde_ssd = m.bytes_total > ram_util ? m.bytes_total - ram_util : 0;
+
+    // ⏱️ Estimación muy aproximada (lectura de pesos por token).
+    double bw_gpu = 0;
+    for (const auto & g : e.gpus) bw_gpu = std::max(bw_gpu, g.ancho_banda * 1e9);
+    if (o.forzar_cpu) bw_gpu = 0;
+    const double bw_ram = (e.ram_gbs > 0 ? e.ram_gbs : 40.0) * 1e9, bw_ssd = 2.5e9;
+    const double bw_enlace = (e.enlace_min() > 0 ? e.enlace_min() : 12.0) * 1e9;
+    double t = 0;
+    const double total_pesos = std::max<double>(1, (double) (m.bytes_total - m.bytes_tablas));
+    const double frac_ssd = host > 0 ? (double) p.desde_ssd / (double) host : 0;
+    if (m.es_moe() && p.expertos_en_ram) {
+        const double activos_exp = (double) m.bytes_expertos * m.expertos_usados / std::max(1, m.expertos);
+        const double h = aciertos_cache((double) p.gpu_cache / std::max<double>(1, (double) m.bytes_expertos));
+        const double denso_gpu = std::min<double>((double) p.gpu_pesos, (double) m.bytes_densos());
+        t += bw_gpu > 0 ? (denso_gpu + activos_exp * h) / bw_gpu : 0;
+        const double fallos = activos_exp * (1 - h) + std::max(0.0, (double) m.bytes_densos() - denso_gpu);
+        // Los fallos los calcula la CPU (a la velocidad de la RAM) o se suben por la conexión a la GPU.
+        const double share = p.cp.moe_cache_cpu_share;
+        const double bw_fallo = bw_gpu > 0 ? 1.0 / (share / bw_ram + (1 - share) / bw_enlace) : bw_ram;
+        t += fallos * (1 - frac_ssd) / bw_fallo + fallos * frac_ssd / bw_ssd;
+    } else {
+        const double activos = (double) m.bytes_activos();
+        const double f_gpu = std::clamp((double) p.gpu_pesos / total_pesos, 0.0, 1.0);
+        if (bw_gpu > 0) t += activos * f_gpu / bw_gpu;
+        t += activos * (1 - f_gpu) * (1 - frac_ssd) / bw_ram + activos * (1 - f_gpu) * frac_ssd / bw_ssd;
+    }
+    p.tok_s = t > 0 ? 0.6 / t : 0;
+
+    if (p.desde_ssd > 0)
+        p.avisos.push_back(fmt("%s del modelo no caben en la RAM y se leerán del SSD en cada token: irá lento.",
+                               gb(p.desde_ssd).c_str()));
+    return p;
+}
+
+inline void imprimir_plan(const InfoModelo & m, const Equipo & e, const Plan & p) {
+    std::printf("\n%s👨‍🍳 Plan de cocina%s · %s\n", NEGRITA, RESET, p.modo.c_str());
+    if (!e.gpus.empty() && p.mp.n_gpu_layers != 0) {
+        std::string gpus;
+        for (const auto & g : e.gpus) gpus += (gpus.empty() ? "" : " + ") + g.descripcion + " (" + g.backend + ")";
+        std::printf("%s🍳 Cocinero  (GPU)%s %s: pesos %s · KV %s · cálculo %s%s\n", NEGRITA, RESET, gpus.c_str(),
+                    gb(p.gpu_pesos).c_str(), gb(p.gpu_kv).c_str(), gb(p.gpu_calculo).c_str(),
+                    p.gpu_cache ? fmt(" · %scaché de expertos %s%s", CIAN, gb(p.gpu_cache).c_str(), RESET).c_str() : "");
+    } else {
+        std::printf("%s🍳 Cocinero  (GPU)%s %s\n", NEGRITA, RESET,
+                    e.gpus.empty() ? "no hay GPU que pueda usar: cocina la CPU" : "no cabe ni una capa: cocina la CPU");
+    }
+    std::printf("%s🧑‍🍳 Ayudante (RAM)%s %s%s en RAM%s (libres ahora %s%s)\n", NEGRITA, RESET,
+                p.expertos_en_ram ? "expertos, pesos y búferes: " : "pesos y búferes: ", gb(p.ram_pesos + p.ram_kv).c_str(),
+                p.mapeado ? " (mapeado)" : "", gb(e.ram_libre).c_str(),
+                e.ram_gbs > 0 ? fmt(", lee a %.0f GB/s", e.ram_gbs).c_str() : "");
+    std::printf("%s🏃 Pasaplatos (CPU)%s %s · %d hilos%s\n", NEGRITA, RESET, e.cpu.c_str(), p.cp.n_threads,
+                p.cp.moe_cache_cpu_share > 0
+                    ? fmt(" · calcula el %.0f%% de los expertos que faltan (conexión con la GPU: %.0f GB/s)",
+                          p.cp.moe_cache_cpu_share * 100, e.enlace_min()).c_str()
+                    : "");
+    std::printf("%s🥫 Despensa (SSD)%s %s%s\n", NEGRITA, RESET,
+                p.desde_ssd ? fmt("%s%s se leen del SSD según se usan%s", AMARILLO, gb(p.desde_ssd).c_str(), RESET).c_str()
+                            : "todo cabe en memoria; el SSD solo se usa al cargar",
+                m.bytes_tablas ? fmt(" · tabla n-grama/Engram de %s leída por filas", gb(m.bytes_tablas).c_str()).c_str() : "");
+    std::printf("%s⏱️  Estimación:%s ≈ %.1f tok/s (aproximada) · contexto %u tokens%s\n", NEGRITA, RESET, p.tok_s,
+                p.cp.n_ctx, p.cp.type_k == GGML_TYPE_Q8_0 ? " (KV en 8 bits)" : "");
+    for (const auto & a : p.avisos) std::printf("   %s⚠ %s%s\n", AMARILLO, a.c_str(), RESET);
+}
+
+}  // namespace cece

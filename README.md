@@ -1,0 +1,176 @@
+# 👨‍🍳 cece-local-ai-run
+
+Motor de IA local para la terminal de **Windows, macOS y Linux**. Ejecuta los modelos con **llama.cpp** y reparte la
+memoria **al estilo de Strata**, para que los modelos grandes quepan con poca RAM y VRAM. Además:
+
+- guarda todos los chats;
+- instala modelos de Hugging Face;
+- si pides un modelo que no está en el catálogo, lo busca, lo añade al catálogo, lee su GGUF y deduce qué necesita.
+
+| Rol | Pieza | Qué hace en el motor |
+| --- | --- | --- |
+| 🍳 **Cocinero** | GPU | El tronco del modelo, el KV y una **caché de los expertos más usados** |
+| 🧑‍🍳 **Ayudante** | RAM | Los expertos (MoE) o las capas que no caben en la GPU |
+| 🏃 **Pasaplatos** | CPU | Calcula en la RAM parte de los fallos de la caché, a la vez que la GPU |
+| 🥫 **Despensa** | SSD | El modelo mapeado en memoria y las tablas n-grama/Engram, que se leen por filas |
+
+## Funciona con cualquier equipo
+
+Un solo programa sirve para cualquier procesador y cualquier gráfica. Cada backend de GPU y cada variante de CPU es una
+biblioteca aparte, y al arrancar se cargan las que tu equipo puede usar.
+
+| Gráfica | Backend que usa | Alternativa |
+| --- | --- | --- |
+| NVIDIA GeForce RTX 50, 40, 30 y 20 (y GTX 16) | CUDA (para las RTX 50 hace falta CUDA 12.8 o más nuevo) | Vulkan |
+| AMD Radeon RX 9000, 7000, 6000 y 5000, AI PRO R9700 | Vulkan, o ROCm si está compilado | ROCm/HIP |
+| AMD integradas: Radeon 8060S/8050S (Strix Halo), 890M, 780M… | Vulkan, con memoria unificada | ROCm/HIP |
+| Intel Arc B (B580, B570, Pro B50/B60), Arc A, Arc 140V, Iris Xe | Vulkan, o SYCL si está compilado | SYCL (oneAPI) |
+| Apple M1 a M4 | Metal | — |
+| Sin gráfica | CPU: elige sola la variante (SSE4.2, AVX2, AVX-512, Zen 4, ARM…) | — |
+
+- **Una tarjeta que ven dos backends** (una RTX por CUDA y por Vulkan) se usa una sola vez, con el mejor de los dos.
+- **Varias gráficas, aunque sean de marcas distintas,** se reparten el modelo. Si hay una dedicada, la integrada no se
+  usa, salvo que la pidas con `--gpu`.
+- **La RAM puede ser de cualquier tamaño.** El motor mide su velocidad y la de la conexión RAM→GPU (la primera vez, y
+  se guarda en `equipo.json`), y con eso decide cuánto calcula la CPU y cuánto se sube a la gráfica. Si el modelo no
+  cabe, se lee desde el SSD.
+- `cece-local-ai-run equipo` enseña qué ve y qué usa. Para elegir a mano: `--backend vulkan` (o `cuda`, `rocm`,
+  `sycl`, `metal`, `cpu`), `--gpu 0,1` o `--cpu`. Para volver a medir: `equipo --medir`.
+
+## Instalar
+
+| Sistema | Orden | Necesita |
+| --- | --- | --- |
+| **Windows** | `instalar.bat` (o `.\instalar.ps1`) | Visual Studio 2022 Build Tools (C++), CMake y Git. Para NVIDIA, el **CUDA Toolkit**; para AMD e Intel, el **Vulkan SDK** (el script se ofrece a instalarlo con winget) |
+| **Linux** | `./instalar.sh` | `build-essential`, `cmake`, `git` y `curl`. Si faltan los paquetes de Vulkan, el script se ofrece a instalarlos |
+| **macOS** | `./instalar.sh` | Xcode Command Line Tools y CMake (`brew install cmake`). Usa Metal |
+
+El script ve qué gráficas y herramientas hay y compila los backends que correspondan. La primera vez descarga y compila
+llama.cpp, y tarda bastante. Otras opciones:
+
+- `.\instalar.ps1 -Backends cuda,vulkan` o `./instalar.sh cuda,vulkan` para elegir los backends;
+- `hip` (ROCm para Radeon) y `sycl` (oneAPI para Intel Arc), que son **experimentales**;
+- `-Nativo` / `--nativo` para compilar solo para tu equipo (más rápido de compilar, pero no sirve en otros).
+
+En Windows la carpeta instalada lleva también las bibliotecas de CUDA, así que la puedes copiar a otro PC.
+
+## Uso
+
+```text
+cece-local-ai-run instalar qwen3.8-27b          descarga la cuantización que cabe en tu equipo
+cece-local-ai-run chat                           conversa (con el modelo por defecto)
+cece-local-ai-run chat --continuar 1             sigue el último chat
+cece-local-ai-run chats                          lista los chats guardados
+cece-local-ai-run modelos                        el catálogo (✓ = instalado)
+cece-local-ai-run instalar "otro modelo"         no está en el catálogo → lo busca y lo añade solo
+cece-local-ai-run instalar hf:unsloth/Qwen3.8-27B-GGUF:IQ3_XXS   un repo y una cuantización concretos
+cece-local-ai-run instalar D:\modelos\mio.gguf   un archivo tuyo
+cece-local-ai-run analizar qwen3.8-flash-next    qué necesita y cómo lo repartiría
+cece-local-ai-run actualizar                     pone al día repos y cuantizaciones del catálogo
+cece-local-ai-run equipo                         la GPU, la RAM y la CPU que ve el motor
+```
+
+Dentro del chat: `/nuevo`, `/chats`, `/abrir N`, `/borrar N`, `/sistema TEXTO`, `/pensar on|off`, `/temp 0.7`, `/plan`,
+`/salir`. Termina una línea con `\` para escribir varias líneas. **Ctrl+C** corta una respuesta sin salir.
+
+## Modelos del catálogo
+
+| id | Modelo | En tu PC (RTX 5060 8 GB + 16 GB) |
+| --- | --- | --- |
+| `qwen3.6-35b-a3b` | MoE 35B, 3B activos | El más rápido de la lista |
+| `qwen3.8-27b` | Denso 27B | Cabe a ~3 bits, repartido entre GPU y RAM: va, pero despacio |
+| `qwen3.8-flash-next` | MoE 125B (6B activos) + tabla de 51B | Los expertos en RAM y SSD: funciona, aunque lento |
+| `deepseek-v4.1-flash` | MoE 552B + Engram 196B | El GGUF más pequeño ronda 250 GB: casi todo sale del SSD, muy lento |
+| `kimi-k3.1-pro`, `kimi-k3` | MoE de clase 3T | Más de 300 GB: técnicamente arranca desde el SSD, en la práctica no es usable |
+
+`instalar` elige **la cuantización más grande que cabe en VRAM + RAM**. Si no cabe ninguna, elige la más pequeña y te
+avisa de que se leerá del SSD. Con `--cuant` eliges tú.
+
+### Cualquier modelo: el catálogo se actualiza solo
+
+Si escribes un nombre que no está en el catálogo, `instalar`:
+
+1. busca repos GGUF en Hugging Face, primando los que contienen el nombre y los de cuantizadores conocidos (unsloth,
+   bartowski…);
+2. lo añade al catálogo (`catalogo.json`) con alternativas por si falla;
+3. agrupa los archivos por cuantización (también los partidos en `-00001-of-0000N`) y descarga la que cabe;
+4. **lee el GGUF**: arquitectura, parámetros, expertos, contexto, si trae plantilla de chat y tablas que pueden quedarse
+   en el SSD. Comprueba si llama.cpp sabe ejecutarlo y te enseña cómo lo repartiría.
+
+Si un repo deja de existir, el motor prueba las alternativas y la búsqueda, y guarda la fuente que funciona.
+`CECE_CATALOGO_URL` puede apuntar a un catálogo tuyo en JSON (por ejemplo, en GitHub), y `actualizar` lo mezcla.
+
+## Cómo reparte la memoria (la parte Strata)
+
+Las cifras no se adivinan: el motor **mide** cada plan con llama.cpp sin reservar memoria.
+
+- **MoE:** el tronco va a la GPU y todos los expertos a la RAM. La VRAM que sobra se convierte en una caché de expertos
+  (`moe_cache`) que se va llenando con los más usados, igual que el nivel de VRAM de Strata. Los expertos que no están
+  en la caché se reparten entre la CPU y la GPU según quién los mueva más rápido: la RAM o la conexión RAM→GPU, las
+  dos medidas en tu equipo.
+- **Gráficas integradas y Macs:** como la VRAM es la misma RAM, no se duplica nada en una caché; el modelo va entero a
+  la gráfica si cabe.
+- **Si el tronco no cabe** (o el modelo es denso), usa el ajuste automático de llama.cpp, que reparte capas y expertos.
+- **Modelos más grandes que la RAM:** se mapean desde el SSD y el sistema trae lo que se usa. Las tablas n-grama y
+  Engram (Qwen3.8-Flash-Next, DeepSeek V4.1) se leen por filas (`lazy`).
+- **Memoria de la conversación (KV) en 8 bits.** Si el modelo no lo admite, vuelve solo a 16 bits.
+- **Contexto de 8K por defecto** (`--contexto`). Cuando se llena, olvida los mensajes más antiguos y te lo dice.
+- **Plantilla de chat del propio modelo** (Jinja de llama.cpp). El razonamiento (`<think>`) se muestra en gris y se
+  guarda aparte.
+
+## Dónde se guarda todo
+
+`%LOCALAPPDATA%\cece-local-ai` (Windows), `~/Library/Application Support/cece-local-ai` (Mac) o
+`~/.local/share/cece-local-ai` (Linux). Lo puedes cambiar con `CECE_HOME`, y los modelos con `CECE_MODELOS`.
+
+```
+chats/AAAAMMDD-HHMMSS-titulo.json   un archivo por conversación (mensajes, razonamiento, tok/s, fecha)
+catalogo.json                       el catálogo, con lo que va descubriendo
+modelos/<id>/<cuant>/…              los GGUF descargados
+config.json                         el modelo por defecto
+```
+
+Para modelos privados o con licencia aceptada en Hugging Face: `HF_TOKEN=…`.
+
+## Archivos
+
+```
+src/cece-local-ai-run.cpp   órdenes, instalación y chat
+src/motor.hpp               carga, plantilla de chat, KV reutilizado entre turnos, razonamiento, Ctrl+C
+src/plan.hpp                el reparto cocinero/ayudante/pasaplatos/despensa
+src/gguf_info.hpp           lee el GGUF y entiende qué necesita
+src/catalogo.hpp            catálogo, búsqueda en Hugging Face, elección de cuantización y descargas (curl)
+src/chats.hpp               guardar, listar, abrir y borrar chats
+src/hardware.hpp            gráficas de todas las marcas (fichas, deduplicado, mejor backend), CPU, RAM y medidas
+src/util.hpp                consola, procesos y rutas para los tres sistemas
+```
+
+## Probado y no probado
+
+**Probado en Linux**, con la CPU y con Vulkan (sobre un dispositivo de software), usando modelos GGUF diminutos de
+prueba: uno denso y uno MoE, este último también partido en 3 archivos. Funcionan:
+
+- la versión universal: carga los backends como bibliotecas aparte y funciona copiada a otra carpeta o desde un enlace;
+- la detección de gráficas, probada con 23 casos simulados: RTX vista por CUDA y por Vulkan, Radeon por ROCm y por
+  Vulkan, Arc Pro B50 por SYCL y por Vulkan, dos tarjetas iguales, Strix Halo con y sin dedicada, y fichas de RTX 20 a
+  50, RX 5000 a 9000, Arc A/B y Apple;
+- las medidas de la RAM y de la conexión RAM→GPU, y `--backend`, `--gpu` y `--cpu`;
+- instalar un archivo propio, y buscar un modelo que no está, añadirlo al catálogo y descargarlo por partes;
+- analizar el GGUF, el plan Strata y el reparto automático;
+- chatear, guardar y continuar chats;
+- `instalar.sh` de principio a fin.
+
+Hugging Face está bloqueado desde mi entorno, así que la búsqueda y la descarga se probaron contra un servidor que imita
+su API.
+
+**Sin probar:**
+
+- gráficas reales con CUDA, ROCm, SYCL o Metal;
+- Windows (el código compila con MinGW, pero no lo he ejecutado) y macOS;
+- los caminos `hip` y `sycl` de los scripts;
+- descargas reales y modelos grandes de verdad.
+
+Las velocidades que enseña el plan son estimaciones aproximadas.
+
+Si `qwen3.8-flash-next` no carga con los archivos de ISTA-DASLab, usa los de Unsloth:
+`instalar hf:unsloth/Qwen3.8-Flash-Next-GGUF`.

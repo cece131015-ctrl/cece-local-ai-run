@@ -1,0 +1,691 @@
+// cece-local-ai-run - motor de IA local de Cece.
+//
+// Inferencia con llama.cpp y reparto de memoria al estilo Strata para correr modelos enormes con poca RAM y VRAM:
+//   🍳 GPU = cocinero · 🧑‍🍳 RAM = ayudante · 🏃 CPU = pasaplatos · 🥫 SSD = despensa
+// Guarda los chats, instala modelos de Hugging Face y, si un modelo no está en el catálogo, lo busca, lo añade,
+// lee su GGUF y deduce qué necesita.  Windows, macOS y Linux, en la terminal.
+#include "catalogo.hpp"
+#include "chats.hpp"
+#include "gguf_info.hpp"
+#include "hardware.hpp"
+#include "motor.hpp"
+#include "plan.hpp"
+#include "util.hpp"
+
+#include "llama.h"
+
+#include <map>
+
+using namespace cece;
+
+#ifndef CECE_LLAMA_TAG
+#define CECE_LLAMA_TAG "?"
+#endif
+
+static const char * kVersion = "1.1.0";
+static bool g_verbose = false;
+
+// ------------------------------------------------------------------ argumentos
+struct Args {
+    std::string orden;
+    std::vector<std::string> sueltos;
+    std::map<std::string, std::string> v;
+    bool tiene(const std::string & k) const { return v.count(k) != 0; }
+    std::string str(const std::string & k, const std::string & d = "") const {
+        auto it = v.find(k);
+        return it == v.end() ? d : it->second;
+    }
+    double num(const std::string & k, double d) const {
+        auto it = v.find(k);
+        return it == v.end() ? d : std::atof(it->second.c_str());
+    }
+};
+
+static Args leer_args(const std::vector<std::string> & a) {
+    static const char * banderas[] = {"--si", "--verbose", "--sin-color", "--sin-pensar", "--cpu", "--kv-f16", "--elegir",
+                                      "--ayuda", "-h", "--help", "--version", "--medir"};
+    Args r;
+    for (size_t i = 1; i < a.size(); ++i) {
+        const std::string & x = a[i];
+        if (empieza(x, "--") || x == "-h") {
+            const size_t eq = x.find('=');
+            if (eq != std::string::npos) { r.v[x.substr(0, eq)] = x.substr(eq + 1); continue; }
+            bool bandera = false;
+            for (const char * b : banderas) bandera |= x == b;
+            if (bandera || i + 1 >= a.size()) r.v[x] = "1";
+            else r.v[x] = a[++i];
+        } else if (r.orden.empty()) {
+            r.orden = minus(x);
+        } else {
+            r.sueltos.push_back(x);
+        }
+    }
+    return r;
+}
+
+static void ayuda() {
+    std::printf(
+        "%s👨‍🍳 cece-local-ai-run %s%s · llama.cpp %s · reparto de memoria al estilo Strata\n\n"
+        "  %schat%s [modelo] [--continuar N|ultimo] [--contexto 8192] [--sistema \"...\"] [--sin-pensar]\n"
+        "        Conversa en la terminal. Los chats se guardan solos.\n"
+        "  %smodelos%s                      el catálogo (✓ = instalado)\n"
+        "  %sinstalar%s <modelo>             del catálogo, hf:usuario/repo[:CUANT], una URL o un .gguf tuyo\n"
+        "        Si el modelo no está en el catálogo, lo busca en Hugging Face y lo añade solo.\n"
+        "        Opciones: --cuant Q4_K_M · --elegir (eliges el repo) · --si (sin preguntar)\n"
+        "  %sanalizar%s <modelo|archivo.gguf> lee el GGUF, dice qué necesita y cómo lo repartiría\n"
+        "  %sbuscar%s <texto>                busca GGUF en Hugging Face\n"
+        "  %schats%s [borrar N]              tus conversaciones guardadas\n"
+        "  %sequipo%s                        GPU, RAM y CPU que ve el motor\n"
+        "  %sactualizar%s                    pone al día el catálogo (repos y cuantizaciones)\n"
+        "  %susar%s <modelo>                 modelo por defecto · %sdesinstalar%s <modelo>\n\n"
+        "  Gráficas: --backend cuda|rocm|sycl|vulkan|metal · --gpu 0,1 · --cpu (sin GPU) · equipo --medir\n"
+        "  Motor: --kv-f16 · --temp 0.7 · --max 4096 · --margen-vram 0.6 · --verbose\n"
+        "  Datos en %s (cámbialo con CECE_HOME)\n",
+        NEGRITA, kVersion, RESET, CECE_LLAMA_TAG, CIAN, RESET, CIAN, RESET, CIAN, RESET, CIAN, RESET, CIAN, RESET, CIAN,
+        RESET, CIAN, RESET, CIAN, RESET, CIAN, RESET, CIAN, RESET, ruta_txt(carpeta_datos()).c_str());
+}
+
+static bool preguntar(const std::string & q, const Args & a) {
+    if (a.tiene("--si")) return true;
+    std::printf("%s [S/n] ", q.c_str());
+    std::fflush(stdout);
+    std::string r;
+    if (!leer_linea(r)) return false;
+    r = minus(recortar(r));
+    return r.empty() || r == "s" || r == "si" || r == "sí" || r == "y" || r == "yes";
+}
+
+// ------------------------------------------------------------------ configuración
+static json cargar_config() {
+    std::string t;
+    if (leer_archivo(carpeta_datos() / "config.json", t)) {
+        try { return json::parse(t); } catch (...) {}
+    }
+    return json::object();
+}
+static void guardar_config(const json & c) { escribir_archivo(carpeta_datos() / "config.json", c.dump(2)); }
+
+static Opciones opciones_motor(const Args & a) {
+    Opciones o;
+    o.contexto = (uint32_t) std::max(512.0, a.num("--contexto", 8192));
+    o.kv_q8 = !a.tiene("--kv-f16");
+    o.forzar_cpu = a.tiene("--cpu");
+    o.margen_vram_gb = a.num("--margen-vram", 0.6);
+    return o;
+}
+
+// ------------------------------------------------------------------ "lo lee y entiende qué necesita"
+static void explicar_modelo(const InfoModelo & m, const Equipo & e) {
+    std::printf("\n%s📖 Entendido:%s %s%s%s (arquitectura %s%s%s)\n", NEGRITA, RESET, NEGRITA,
+                m.nombre.empty() ? ruta_txt(m.archivos[0].filename()).c_str() : m.nombre.c_str(), RESET, CIAN, m.arch.c_str(), RESET);
+    std::printf("   %s · %.1fB parámetros", gb(m.bytes_total).c_str(), m.params_total / 1e9);
+    if (m.es_moe())
+        std::printf(" · MoE: %d expertos, %d por token → ≈ %.1fB activos", m.expertos, m.expertos_usados, m.params_activos() / 1e9);
+    else
+        std::printf(" · denso (usa todos los pesos en cada token)");
+    std::printf("\n   cuantización principal %s · %d capas · contexto de entrenamiento %llu · %zu archivo(s)%s\n",
+                m.tipo_principal.c_str(), m.capas, (unsigned long long) m.contexto_entrenado, m.archivos.size(),
+                m.tiene_plantilla ? " · trae plantilla de chat" : "");
+    if (m.bytes_tablas) std::printf("   tabla n-grama/Engram de %s: se puede quedar en el SSD\n", gb(m.bytes_tablas).c_str());
+    const uint64_t rapida = (e.memoria_unificada ? 0 : e.vram_libre()) + e.ram_libre;
+    std::printf("   Necesita leer ≈ %s por token. Tu memoria rápida libre: %s → %s\n", gb(m.bytes_activos()).c_str(),
+                gb(rapida).c_str(),
+                m.bytes_total - m.bytes_tablas <= rapida ? "cabe entero en memoria"
+                                                         : "no cabe entero: lo que falte vendrá del SSD");
+}
+
+// ------------------------------------------------------------------ instalar
+struct Instalado {
+    bool ok = false;
+    std::string id;
+    fs::path archivo;
+};
+
+static std::vector<Cuant> archivos_de_repo(const std::string & repo, std::string & err) {
+    std::vector<ArchivoRepo> arch;
+    if (!hf_archivos(repo, arch, err)) return {};
+    return agrupar_cuant(arch);
+}
+
+static Instalado instalar(const std::string & spec_in, const Args & a, const Equipo & e) {
+    Instalado res;
+    json cat = cargar_catalogo();
+    std::string spec = recortar(spec_in), cuant = a.str("--cuant");
+    std::error_code ec;
+
+    // 1. Un .gguf que ya tienes.
+    if (termina(minus(spec), ".gguf") && fs::exists(ruta(spec), ec)) {
+        const fs::path p = fs::absolute(ruta(spec), ec);
+        const InfoModelo m = leer_gguf(p);
+        if (!m.ok) { std::printf("%s✗ %s%s\n", ROJO, m.error.c_str(), RESET); return res; }
+        json ent = {{"id", slug(p.stem().string(), 48)}, {"nombre", m.nombre.empty() ? p.stem().string() : m.nombre},
+                    {"tipo", m.es_moe() ? "MoE" : "denso"}, {"repo", ""}, {"buscar", ""}, {"nota", "archivo local"}};
+        if (json * x = buscar_entrada(cat, ent["id"])) ent = *x;
+        ent["instalado"] = {{"cuant", m.tipo_principal}, {"archivo", ruta_txt(p)}, {"bytes", m.bytes_total}, {"fecha", ahora()}};
+        bool sustituido = false;
+        for (auto & x : cat["modelos"]) if (x["id"] == ent["id"]) { x = ent; sustituido = true; }
+        if (!sustituido) cat["modelos"].push_back(ent);
+        guardar_catalogo(cat);
+        json cfg = cargar_config();
+        if (!cfg.contains("modelo")) { cfg["modelo"] = ent["id"]; guardar_config(cfg); }
+        explicar_modelo(m, e);
+        res = {true, ent["id"].get<std::string>(), p};
+        return res;
+    }
+
+    // 2. Una URL directa a un .gguf.
+    if (empieza(spec, "http://") || empieza(spec, "https://")) {
+        const std::string nombre = spec.substr(spec.rfind('/') + 1, spec.find('?') == std::string::npos ? std::string::npos : spec.find('?') - spec.rfind('/') - 1);
+        const fs::path destino = carpeta_modelos() / slug(nombre, 48) / ruta(nombre);
+        std::string err;
+        std::printf("⬇️  %s\n", nombre.c_str());
+        if (!descargar_url(spec, destino, err)) { std::printf("%s✗ %s%s\n", ROJO, err.c_str(), RESET); return res; }
+        Args b = a;
+        return instalar(ruta_txt(destino), b, e);
+    }
+
+    // 3. hf:usuario/repo[:CUANT], usuario/repo[:CUANT] o un nombre del catálogo[:CUANT].
+    if (empieza(minus(spec), "hf:")) spec = spec.substr(3);
+    if (const size_t dp = spec.rfind(':'); dp != std::string::npos && dp > 0) {
+        if (cuant.empty()) cuant = spec.substr(dp + 1);
+        spec = spec.substr(0, dp);
+    }
+    json * ent = buscar_entrada(cat, spec);
+    std::string err;
+    if (ent == nullptr && contiene(spec, "/")) {
+        cat["modelos"].push_back({{"id", slug(spec.substr(spec.find('/') + 1), 48)}, {"nombre", spec.substr(spec.find('/') + 1)},
+                                  {"tipo", "?"}, {"repo", spec}, {"alternativas", json::array()}, {"buscar", spec.substr(spec.find('/') + 1)},
+                                  {"nota", "añadido a mano"}, {"autodescubierto", true}, {"descubierto", ahora()}});
+        ent = &cat["modelos"].back();
+    }
+    if (ent == nullptr) {
+        // 🔎 No está en el catálogo: se busca en Hugging Face y el catálogo se actualiza solo.
+        std::printf("🔎 %s no está en el catálogo: lo busco en Hugging Face…\n", spec.c_str());
+        const auto encontrados = hf_buscar(spec, err);
+        if (encontrados.empty()) {
+            std::printf("%s✗ No encontré GGUF para «%s»%s%s\n", ROJO, spec.c_str(), err.empty() ? "" : (": " + err).c_str(), RESET);
+            return res;
+        }
+        size_t elegido = 0;
+        if (a.tiene("--elegir")) {
+            for (size_t i = 0; i < encontrados.size() && i < 8; ++i)
+                std::printf("  %s%zu%s %s %s(%lld descargas)%s\n", CIAN, i + 1, RESET, encontrados[i].id.c_str(), TENUE,
+                            encontrados[i].descargas, RESET);
+            std::printf("¿Cuál? [1] ");
+            std::string r;
+            if (leer_linea(r) && !recortar(r).empty()) elegido = (size_t) std::max(1, std::atoi(r.c_str())) - 1;
+            elegido = std::min(elegido, encontrados.size() - 1);
+        }
+        json alt = json::array();
+        for (size_t i = 0; i < encontrados.size() && alt.size() < 3; ++i)
+            if (i != elegido) alt.push_back(encontrados[i].id);
+        cat["modelos"].push_back({{"id", slug(spec, 48)}, {"nombre", spec}, {"tipo", "?"}, {"repo", encontrados[elegido].id},
+                                  {"alternativas", alt}, {"buscar", spec}, {"nota", "añadido automáticamente desde Hugging Face"},
+                                  {"autodescubierto", true}, {"descubierto", ahora()}});
+        ent = &cat["modelos"].back();
+        guardar_catalogo(cat);
+        std::printf("📒 Catálogo actualizado: %s%s%s → %s\n", NEGRITA, spec.c_str(), RESET, encontrados[elegido].id.c_str());
+    }
+
+    // ¿Ya está instalado (y no se pide otra cuantización)?
+    if (ent->contains("instalado") && cuant.empty() && fs::exists(ruta((*ent)["instalado"].value("archivo", "")), ec)) {
+        std::printf("%s✓ %s ya está instalado%s (%s). Chatea con: %scece-local-ai-run chat %s%s\n", VERDE,
+                    ent->value("nombre", spec).c_str(), RESET, (*ent)["instalado"].value("cuant", "").c_str(), CIAN,
+                    ent->value("id", "").c_str(), RESET);
+        res = {true, ent->value("id", ""), ruta((*ent)["instalado"].value("archivo", ""))};
+        return res;
+    }
+
+    // Archivos del repo (si falla: alternativas y después búsqueda).
+    std::vector<std::string> repos;
+    if (!ent->value("repo", "").empty()) repos.push_back((*ent)["repo"]);
+    for (const auto & x : ent->value("alternativas", json::array())) repos.push_back(x);
+    std::string repo;
+    std::vector<Cuant> cuants;
+    for (const auto & r : repos) {
+        cuants = archivos_de_repo(r, err);
+        if (!cuants.empty()) { repo = r; break; }
+        std::printf("%s   %s no responde o no tiene GGUF; pruebo otra fuente…%s\n", TENUE, r.c_str(), RESET);
+    }
+    if (cuants.empty()) {
+        const std::string q = ent->value("buscar", "").empty() ? ent->value("nombre", spec) : ent->value("buscar", "");
+        for (const auto & f : hf_buscar(q, err)) {
+            cuants = archivos_de_repo(f.id, err);
+            if (!cuants.empty()) { repo = f.id; break; }
+        }
+    }
+    if (cuants.empty()) {
+        std::printf("%s✗ No encontré archivos GGUF para %s%s%s\n", ROJO, ent->value("nombre", spec).c_str(),
+                    err.empty() ? "" : (" (" + err + ")").c_str(), RESET);
+        return res;
+    }
+    if (repo != ent->value("repo", "")) (*ent)["repo"] = repo;  // la fuente que funciona queda guardada
+    (*ent)["cuantizaciones"] = json::array();
+    for (const auto & c : cuants) (*ent)["cuantizaciones"].push_back({{"nombre", c.nombre}, {"gb", std::round(c.bytes / 1e8) / 10}});
+    (*ent)["comprobado"] = ahora();
+    guardar_catalogo(cat);
+
+    const std::string id = (*ent)["id"];
+    const fs::path dir = carpeta_modelos() / id;
+    bool desde_ssd = false;
+    std::string motivo;
+    const Cuant * c = elegir_cuant(cuants, e, disco_libre(dir), cuant, desde_ssd, motivo);
+    if (c == nullptr) {
+        std::printf("%s✗ %s%s\n   Disponibles:", ROJO, motivo.c_str(), RESET);
+        for (const auto & x : cuants) std::printf(" %s (%s)", x.nombre.c_str(), gb(x.bytes).c_str());
+        std::printf("\n");
+        return res;
+    }
+    std::printf("📦 %s%s%s · %s · %s%s%s (%s)\n", NEGRITA, ent->value("nombre", id).c_str(), RESET, repo.c_str(), CIAN,
+                c->nombre.c_str(), RESET, gb(c->bytes).c_str());
+    std::printf("   %s%s%s\n", desde_ssd ? AMARILLO : TENUE, motivo.c_str(), RESET);
+    auto base_de = [](const std::string & f) { return f.substr(f.rfind('/') == std::string::npos ? 0 : f.rfind('/') + 1); };
+    const fs::path primero = dir / c->nombre / ruta(base_de(c->archivos[0]));
+    if (!fs::exists(primero, ec) && !preguntar(fmt("¿Descargar %s en %s?", gb(c->bytes).c_str(), ruta_txt(dir).c_str()), a))
+        return res;
+    for (size_t i = 0; i < c->archivos.size(); ++i) {
+        const std::string & f = c->archivos[i];
+        const std::string base = base_de(f);
+        if (c->archivos.size() > 1) std::printf("⬇️  parte %zu de %zu: %s\n", i + 1, c->archivos.size(), base.c_str());
+        else std::printf("⬇️  %s\n", base.c_str());
+        if (!descargar(repo, f, dir / c->nombre / ruta(base), err)) {
+            std::printf("%s✗ %s%s\n", ROJO, err.c_str(), RESET);
+            return res;
+        }
+    }
+
+    // 📖 Lo lee y entiende qué necesita.
+    const InfoModelo m = leer_gguf(primero);
+    if (!m.ok) { std::printf("%s✗ %s%s\n", ROJO, m.error.c_str(), RESET); return res; }
+    explicar_modelo(m, e);
+    std::string e_arch;
+    const bool soportada = arquitectura_soportada(m, e_arch);
+    if (!soportada) std::printf("   %s⚠ %s%s\n", AMARILLO, e_arch.c_str(), RESET);
+
+    cat = cargar_catalogo();
+    if (json * x = buscar_entrada(cat, id)) {
+        (*x)["instalado"] = {{"cuant", c->nombre}, {"archivo", ruta_txt(primero)}, {"bytes", m.bytes_total}, {"fecha", ahora()}};
+        (*x)["analisis"] = {{"arquitectura", m.arch}, {"params_b", std::round(m.params_total / 1e8) / 10}, {"moe", m.es_moe()},
+                            {"expertos", m.expertos}, {"expertos_por_token", m.expertos_usados},
+                            {"activos_b", std::round(m.params_activos() / 1e8) / 10}, {"contexto", m.contexto_entrenado},
+                            {"tabla_ssd_gb", std::round(m.bytes_tablas / 1e8) / 10}, {"soportado", soportada}};
+        if (x->value("tipo", "?") == "?")
+            (*x)["tipo"] = m.es_moe() ? fmt("MoE %.0fB (%.1fB activos)", m.params_total / 1e9, m.params_activos() / 1e9)
+                                      : fmt("denso %.0fB", m.params_total / 1e9);
+        guardar_catalogo(cat);
+    }
+    json cfg = cargar_config();
+    if (!cfg.contains("modelo")) { cfg["modelo"] = id; guardar_config(cfg); }
+    if (soportada && !g_parar.load()) {
+        Plan p = planificar(m, e, opciones_motor(a));
+        imprimir_plan(m, e, p);
+    }
+    std::printf("\n%s✓ Instalado.%s Chatea con: %scece-local-ai-run chat %s%s\n", VERDE, RESET, CIAN, id.c_str(), RESET);
+    res = {true, id, primero};
+    return res;
+}
+
+// Ruta del modelo a partir de un nombre del catálogo o de un archivo.
+static bool resolver_modelo(const std::string & nombre_in, fs::path & archivo, std::string & id, bool & existe_en_catalogo) {
+    std::error_code ec;
+    existe_en_catalogo = false;
+    std::string nombre = nombre_in;
+    if (nombre.empty()) nombre = cargar_config().value("modelo", "");
+    if (nombre.empty()) {  // sin modelo por defecto: el primero instalado
+        const json cat = cargar_catalogo();  // (variable con nombre: el temporal no viviría lo bastante)
+        for (const auto & x : cat["modelos"])
+            if (x.contains("instalado")) { nombre = x.value("id", ""); break; }
+    }
+    if (nombre.empty()) return false;
+    if (fs::exists(ruta(nombre), ec) && !fs::is_directory(ruta(nombre), ec)) {
+        archivo = ruta(nombre);
+        id = slug(archivo.stem().string(), 48);
+        return true;
+    }
+    json cat = cargar_catalogo();
+    const json * ent = buscar_entrada(cat, nombre);
+    if (ent == nullptr) return false;
+    existe_en_catalogo = true;
+    id = (*ent)["id"];
+    if (!ent->contains("instalado")) return false;
+    archivo = ruta((*ent)["instalado"].value("archivo", ""));
+    return fs::exists(archivo, ec);
+}
+
+// ------------------------------------------------------------------ chat
+static void mostrar_historial(const Chat & c, size_t ultimos = 6) {
+    const size_t desde = c.mensajes.size() > ultimos ? c.mensajes.size() - ultimos : 0;
+    if (desde > 0) std::printf("%s   … %zu mensajes anteriores%s\n", TENUE, desde, RESET);
+    for (size_t i = desde; i < c.mensajes.size(); ++i) {
+        const auto & m = c.mensajes[i];
+        if (m.rol == "user") std::printf("%stú ›%s %s\n", VERDE, RESET, m.texto.c_str());
+        else std::printf("%sIA ›%s %s\n", MAGENTA, RESET, m.texto.c_str());
+    }
+}
+
+static void ayuda_chat() {
+    std::printf("%s  /nuevo · /chats · /abrir N · /borrar N · /sistema TEXTO · /pensar on|off · /temp X · /plan · /salir\n"
+                "  Termina una línea con \\ para escribir varias líneas. Ctrl+C para cortar una respuesta.%s\n",
+                TENUE, RESET);
+}
+
+static int cmd_chat(const Args & a, const Equipo & e) {
+    fs::path archivo;
+    std::string id;
+    bool en_catalogo = false;
+    const std::string pedido = a.sueltos.empty() ? "" : a.sueltos[0];
+    Chat chat;
+    if (a.tiene("--continuar")) {
+        std::string cid;
+        if (!resolver_chat(a.str("--continuar"), cid) ||
+            !cargar_chat(cid, chat)) {
+            std::printf("%s✗ No encuentro ese chat. Mira la lista con: cece-local-ai-run chats%s\n", ROJO, RESET);
+            return 1;
+        }
+    }
+    const std::string nombre = !pedido.empty() ? pedido : chat.modelo;
+    if (!resolver_modelo(nombre, archivo, id, en_catalogo)) {
+        if (nombre.empty()) {
+            std::printf("No hay ningún modelo instalado. Prueba: %scece-local-ai-run instalar qwen3.8-27b%s\n", CIAN, RESET);
+            return 1;
+        }
+        std::printf("«%s» no está instalado todavía.\n", nombre.c_str());
+        const Instalado ins = instalar(nombre, a, e);
+        if (!ins.ok) return 1;
+        archivo = ins.archivo;
+        id = ins.id;
+    }
+    const InfoModelo m = leer_gguf(archivo);
+    if (!m.ok) { std::printf("%s✗ %s%s\n", ROJO, m.error.c_str(), RESET); return 1; }
+    std::string e_arch;
+    if (!arquitectura_soportada(m, e_arch)) { std::printf("%s✗ %s%s\n", ROJO, e_arch.c_str(), RESET); return 1; }
+
+    Plan plan = planificar(m, e, opciones_motor(a));
+    imprimir_plan(m, e, plan);
+    Motor motor;
+    std::string err;
+    instalar_ctrl_c();
+    if (!motor.cargar(m, plan, err)) { std::printf("%s✗ %s%s\n", ROJO, err.c_str(), RESET); return 1; }
+    if (a.tiene("--temp")) { motor.muestreo.temp = (float) a.num("--temp", 0.7); motor.rehacer_muestreo(); }
+
+    chat.modelo = id;
+    if (a.tiene("--sistema")) chat.sistema = a.str("--sistema");
+    bool pensar = !a.tiene("--sin-pensar");
+    const int max_tokens = (int) a.num("--max", 0);
+    std::printf("\n%s💬 %s%s · contexto %u · %s/ayuda%s para los comandos\n", NEGRITA, m.nombre.empty() ? id.c_str() : m.nombre.c_str(),
+                RESET, motor.contexto(), CIAN, RESET);
+    if (!chat.mensajes.empty()) mostrar_historial(chat);
+
+    for (;;) {
+        std::printf("\n%stú ›%s ", VERDE, RESET);
+        std::fflush(stdout);
+        std::string linea, texto;
+        bool fin = false;
+        for (;;) {
+            if (!leer_linea(linea)) { fin = true; break; }
+            if (termina(linea, "\\")) { texto += linea.substr(0, linea.size() - 1) + "\n"; std::printf("%s  … %s", TENUE, RESET); std::fflush(stdout); continue; }
+            texto += linea;
+            break;
+        }
+        if (fin) break;
+        texto = recortar(texto);
+        if (texto.empty()) continue;
+
+        if (texto[0] == '/') {
+            const std::string cmd = minus(texto.substr(0, texto.find(' ')));
+            const std::string arg = texto.find(' ') == std::string::npos ? "" : recortar(texto.substr(texto.find(' ') + 1));
+            if (cmd == "/salir" || cmd == "/exit" || cmd == "/q") break;
+            else if (cmd == "/ayuda" || cmd == "/help") ayuda_chat();
+            else if (cmd == "/nuevo") { guardar_chat(chat); chat = Chat{}; chat.modelo = id; std::printf("%s✓ Chat nuevo.%s\n", VERDE, RESET); }
+            else if (cmd == "/chats") imprimir_chats(listar_chats());
+            else if (cmd == "/abrir") {
+                std::string cid;
+                Chat otro;
+                if (resolver_chat(arg, cid) && cargar_chat(cid, otro)) {
+                    guardar_chat(chat);
+                    chat = otro;
+                    chat.modelo = id;
+                    std::printf("%s✓ Abierto: %s%s\n", VERDE, chat.titulo.c_str(), RESET);
+                    mostrar_historial(chat);
+                } else std::printf("%s✗ No encuentro ese chat (/chats para ver la lista)%s\n", ROJO, RESET);
+            } else if (cmd == "/borrar") {
+                std::string cid;
+                if (resolver_chat(arg, cid) && borrar_chat(cid)) {
+                    std::printf("%s✓ Borrado.%s\n", VERDE, RESET);
+                    if (cid == chat.id) { chat = Chat{}; chat.modelo = id; }
+                } else std::printf("%s✗ No encuentro ese chat%s\n", ROJO, RESET);
+            } else if (cmd == "/sistema") { chat.sistema = arg; std::printf("%s✓ Instrucciones de sistema puestas.%s\n", VERDE, RESET); }
+            else if (cmd == "/pensar") { pensar = minus(arg) != "off" && minus(arg) != "no"; std::printf("%s✓ Razonamiento %s.%s\n", VERDE, pensar ? "activado" : "desactivado", RESET); }
+            else if (cmd == "/temp") { motor.muestreo.temp = (float) std::atof(arg.c_str()); motor.rehacer_muestreo(); std::printf("%s✓ temperatura %.2f%s\n", VERDE, motor.muestreo.temp, RESET); }
+            else if (cmd == "/plan") imprimir_plan(m, e, plan);
+            else std::printf("%sComando desconocido.%s\n", AMARILLO, RESET), ayuda_chat();
+            continue;
+        }
+
+        Mensaje u;
+        u.rol = "user";
+        u.texto = texto;
+        u.hora = ahora();
+        chat.mensajes.push_back(u);
+        std::printf("%sIA ›%s ", MAGENTA, RESET);
+        std::fflush(stdout);
+        const Respuesta r = motor.responder(chat.mensajes, chat.sistema, pensar, max_tokens);
+        std::printf("\n");
+        if (!r.error.empty() && r.texto.empty() && r.razonamiento.empty()) {
+            std::printf("%s✗ %s%s\n", ROJO, r.error.c_str(), RESET);
+            chat.mensajes.pop_back();
+            continue;
+        }
+        Mensaje ia;
+        ia.rol = "assistant";
+        ia.texto = r.texto;
+        ia.razonamiento = r.razonamiento;
+        ia.hora = ahora();
+        ia.tok_s = r.tok_s;
+        chat.mensajes.push_back(ia);
+        const bool guardado = guardar_chat(chat);
+        std::printf("%s   %.1f tok/s · %d tokens%s%s%s%s%s\n", TENUE, r.tok_s, r.tokens, r.parada ? " · cortada" : "",
+                    r.olvidados ? fmt(" · se olvidaron %d mensajes antiguos", r.olvidados).c_str() : "",
+                    !r.error.empty() ? (" · " + r.error).c_str() : "", guardado ? " · guardado" : " · ⚠ no se pudo guardar", RESET);
+    }
+    guardar_chat(chat);
+    if (!chat.mensajes.empty()) std::printf("\n%s💾 Chat guardado: %s%s\n", TENUE, chat.titulo.c_str(), RESET);
+    return 0;
+}
+
+// ------------------------------------------------------------------ otras órdenes
+static int cmd_modelos() {
+    const json cat = cargar_catalogo();
+    const std::string def = cargar_config().value("modelo", "");
+    std::printf("\n%s📚 Catálogo%s %s(%s)%s\n", NEGRITA, RESET, TENUE, ruta_txt(ruta_catalogo()).c_str(), RESET);
+    for (const auto & m : cat["modelos"]) {
+        const bool inst = m.contains("instalado");
+        std::printf(" %s %s%-22s%s %-30s %s\n", inst ? "✓" : " ", inst ? VERDE : CIAN, m.value("id", "").c_str(), RESET,
+                    m.value("nombre", "").c_str(), m.value("tipo", "").c_str());
+        if (inst)
+            std::printf("   %s%s · %s%s%s\n", TENUE, m["instalado"].value("cuant", "").c_str(),
+                        gb(m["instalado"].value("bytes", 0ULL)).c_str(), m.value("id", "") == def ? " · por defecto" : "", RESET);
+        else if (!m.value("nota", "").empty())
+            std::printf("   %s%s%s\n", TENUE, m.value("nota", "").c_str(), RESET);
+    }
+    std::printf("\n   Cualquier otro: %scece-local-ai-run instalar <nombre>%s (lo busca y lo añade solo)\n", CIAN, RESET);
+    return 0;
+}
+
+static int cmd_buscar(const Args & a) {
+    if (a.sueltos.empty()) { std::printf("Uso: cece-local-ai-run buscar <texto>\n"); return 1; }
+    std::string q;
+    for (const auto & s : a.sueltos) q += (q.empty() ? "" : " ") + s;
+    std::string err;
+    const auto r = hf_buscar(q, err, 40);
+    if (r.empty()) { std::printf("%s✗ Nada para «%s»%s%s\n", ROJO, q.c_str(), err.empty() ? "" : (": " + err).c_str(), RESET); return 1; }
+    for (size_t i = 0; i < r.size() && i < 12; ++i)
+        std::printf("  %s%2zu%s %s %s· %lld descargas%s\n", CIAN, i + 1, RESET, r[i].id.c_str(), TENUE, r[i].descargas, RESET);
+    std::printf("\n  Instala uno con: %scece-local-ai-run instalar hf:%s%s\n", CIAN, r[0].id.c_str(), RESET);
+    return 0;
+}
+
+static int cmd_analizar(const Args & a, const Equipo & e) {
+    fs::path archivo;
+    std::string id;
+    bool en_cat = false;
+    const std::string n = a.sueltos.empty() ? "" : a.sueltos[0];
+    if (!resolver_modelo(n, archivo, id, en_cat)) {
+        std::printf("%s✗ %s%s\n", ROJO, n.empty() ? "Indica un modelo o un archivo .gguf" : ("«" + n + "» no está instalado (instálalo o pasa la ruta del .gguf)").c_str(), RESET);
+        return 1;
+    }
+    const InfoModelo m = leer_gguf(archivo);
+    if (!m.ok) { std::printf("%s✗ %s%s\n", ROJO, m.error.c_str(), RESET); return 1; }
+    explicar_modelo(m, e);
+    std::string err;
+    if (!arquitectura_soportada(m, err)) { std::printf("   %s⚠ %s%s\n", AMARILLO, err.c_str(), RESET); return 1; }
+    Plan p = planificar(m, e, opciones_motor(a));
+    imprimir_plan(m, e, p);
+    return 0;
+}
+
+static int cmd_equipo(const Equipo & e) {
+    std::printf("\n%s🖥️  Equipo%s\n", NEGRITA, RESET);
+    if (e.vistas.empty()) std::printf("  🍳 GPU: ninguna visible\n");
+    for (size_t i = 0; i < e.vistas.size(); ++i) {
+        const Gpu & g = e.vistas[i];
+        const bool usada = std::any_of(e.gpus.begin(), e.gpus.end(), [&](const Gpu & x) { return x.dev == g.dev; });
+        std::string otros;
+        for (const auto & b : g.otros_backends) otros += (otros.empty() ? "" : ", ") + b;
+        std::printf("  🍳 GPU %zu: %s%s%s · %s\n", i, NEGRITA, g.descripcion.c_str(), RESET, g.familia.c_str());
+        std::printf("     %s · %s%s · %s%s",
+                    g.integrada ? "comparte la RAM" : (gb(g.libre) + " libres de " + gb(g.total)).c_str(),
+                    g.backend.c_str(), otros.empty() ? "" : (" (también la ve " + otros + ")").c_str(),
+                    fmt("memoria ≈ %.0f GB/s", g.ancho_banda).c_str(), g.enlace > 0 ? fmt(" · conexión RAM→GPU %.1f GB/s", g.enlace).c_str() : "");
+        std::printf(" · %s%s%s\n", usada ? VERDE : TENUE, usada ? "se usa" : "no se usa", RESET);
+        if (g.fabricante == Fabricante::NVIDIA && minus(g.backend) == "vulkan")
+            std::printf("     %s💡 Va por Vulkan; compilado con CUDA iría más rápido (instalar: cuda).%s\n", TENUE, RESET);
+    }
+    std::printf("  🧑‍🍳 RAM: %s libres de %s%s%s\n", gb(e.ram_libre).c_str(), gb(e.ram_total).c_str(),
+                e.ram_gbs > 0 ? fmt(" · lee a %.0f GB/s", e.ram_gbs).c_str() : "", e.memoria_unificada ? " · memoria unificada" : "");
+    std::printf("  🏃 CPU: %s · %d núcleos / %d hilos\n", e.cpu.c_str(), e.nucleos, e.hilos);
+    std::printf("  🥫 SSD: %s libres en %s\n", gb(disco_libre(carpeta_modelos())).c_str(), ruta_txt(carpeta_modelos()).c_str());
+    std::string bk;
+    for (const auto & b : e.backends) bk += (bk.empty() ? "" : ", ") + b;
+    std::printf("  ⚙️  Backends cargados: %s · llama.cpp %s\n", bk.c_str(), CECE_LLAMA_TAG);
+    const bool hay_gpu_bk = std::any_of(e.backends.begin(), e.backends.end(), [](const std::string & b) { return b != "CPU" && b != "BLAS" && b != "RPC"; });
+    if (!hay_gpu_bk)
+        std::printf("  %s⚠ Este programa se compiló sin backends de GPU. Vuelve a instalar con Vulkan (sirve para NVIDIA, AMD e Intel) o CUDA.%s\n", AMARILLO, RESET);
+    if (g_verbose) std::printf("  %s%s%s\n", TENUE, llama_print_system_info(), RESET);
+    std::printf("\n  Elegir: %s--backend vulkan%s (o cuda, rocm, sycl, metal) · %s--gpu 0,1%s · %s--cpu%s · volver a medir: %sequipo --medir%s\n",
+                CIAN, RESET, CIAN, RESET, CIAN, RESET, CIAN, RESET);
+    return 0;
+}
+
+static int cmd_actualizar() {
+    json cat = cargar_catalogo();
+    std::string err;
+    // Catálogo remoto opcional (por ejemplo uno tuyo en GitHub): CECE_CATALOGO_URL.
+    if (const char * url = std::getenv("CECE_CATALOGO_URL"); url && *url) {
+        json remoto;
+        if (hf_json(url, remoto, err) && remoto.is_object() && remoto.contains("modelos")) {
+            int nuevos = 0;
+            for (const auto & r : remoto["modelos"])
+                if (r.contains("id") && buscar_entrada(cat, r["id"]) == nullptr) { cat["modelos"].push_back(r); ++nuevos; }
+            std::printf("🌐 Catálogo remoto: %d modelos nuevos\n", nuevos);
+        } else std::printf("%s⚠ Catálogo remoto: %s%s\n", AMARILLO, err.c_str(), RESET);
+    }
+    for (auto & m : cat["modelos"]) {
+        std::string repo = m.value("repo", "");
+        std::vector<Cuant> cs;
+        if (!repo.empty()) cs = archivos_de_repo(repo, err);
+        if (cs.empty() && !m.value("buscar", "").empty())
+            for (const auto & f : hf_buscar(m["buscar"], err)) {
+                cs = archivos_de_repo(f.id, err);
+                if (!cs.empty()) { repo = f.id; break; }
+            }
+        if (cs.empty()) {
+            std::printf("  %s·%s %-22s %ssin GGUF todavía%s\n", AMARILLO, RESET, m.value("id", "").c_str(), TENUE, RESET);
+            continue;
+        }
+        const bool cambio = repo != m.value("repo", "");
+        m["repo"] = repo;
+        m["cuantizaciones"] = json::array();
+        for (const auto & c : cs) m["cuantizaciones"].push_back({{"nombre", c.nombre}, {"gb", std::round(c.bytes / 1e8) / 10}});
+        m["comprobado"] = ahora();
+        std::printf("  %s✓%s %-22s %s%s · %zu cuantizaciones (%s – %s)%s%s\n", VERDE, RESET, m.value("id", "").c_str(), TENUE,
+                    repo.c_str(), cs.size(), gb(cs.front().bytes).c_str(), gb(cs.back().bytes).c_str(), RESET,
+                    cambio ? " · fuente nueva" : "");
+    }
+    cat["actualizado"] = ahora();
+    guardar_catalogo(cat);
+    std::printf("%s✓ Catálogo al día.%s\n", VERDE, RESET);
+    return 0;
+}
+
+static int cmd_desinstalar(const Args & a) {
+    if (a.sueltos.empty()) { std::printf("Uso: cece-local-ai-run desinstalar <modelo>\n"); return 1; }
+    json cat = cargar_catalogo();
+    json * m = buscar_entrada(cat, a.sueltos[0]);
+    if (m == nullptr || !m->contains("instalado")) { std::printf("%s✗ No está instalado.%s\n", ROJO, RESET); return 1; }
+    const fs::path dir = carpeta_modelos() / m->value("id", "");
+    std::error_code ec;
+    const bool es_nuestro = fs::exists(dir, ec) && contiene(ruta_txt(ruta((*m)["instalado"].value("archivo", ""))), ruta_txt(dir));
+    if (!preguntar(fmt("¿Borrar %s%s?", m->value("nombre", "").c_str(), es_nuestro ? (" (" + ruta_txt(dir) + ")").c_str() : " del catálogo (tu archivo no se toca)"), a)) return 0;
+    if (es_nuestro) fs::remove_all(dir, ec);
+    m->erase("instalado");
+    guardar_catalogo(cat);
+    std::printf("%s✓ Desinstalado.%s\n", VERDE, RESET);
+    return 0;
+}
+
+int main(int argc, char ** argv) {
+    const Args a = leer_args(argumentos(argc, argv));
+    preparar_consola(a.tiene("--sin-color"));
+    g_verbose = a.tiene("--verbose") || std::getenv("CECE_VERBOSE") != nullptr;
+    llama_log_set([](ggml_log_level nivel, const char * texto, void *) {
+        if (g_verbose || (nivel == GGML_LOG_LEVEL_ERROR && !g_silenciar_llama.load())) std::fputs(texto, stderr);
+    }, nullptr);
+    if (a.tiene("--version")) { std::printf("cece-local-ai-run %s (llama.cpp %s)\n", kVersion, CECE_LLAMA_TAG); return 0; }
+    if (a.orden.empty() || a.orden == "ayuda" || a.tiene("--ayuda") || a.tiene("-h") || a.tiene("--help")) {
+        ayuda();
+        return 0;
+    }
+
+    ggml_backend_load_all();
+    llama_backend_init();
+    PreferenciasGpu pref;
+    std::string bks = a.str("--backend", std::getenv("CECE_BACKEND") ? std::getenv("CECE_BACKEND") : "");
+    for (auto & b : partir(bks, ',')) if (!recortar(b).empty()) pref.backends.push_back(recortar(b));
+    for (auto & x : partir(a.str("--gpu"), ',')) if (!recortar(x).empty()) pref.solo.push_back(std::atoi(x.c_str()));
+    pref.sin_gpu = a.tiene("--cpu") || minus(bks) == "cpu";
+    Equipo e = detectar_equipo(pref);
+    // Medir la RAM y la conexión con la gráfica (una vez; se guarda en equipo.json).
+    if (a.orden == "chat" || a.orden == "analizar" || a.orden == "instalar" || a.orden == "install" || a.orden == "equipo")
+        medir_equipo(e, a.tiene("--medir"), true);
+    int rc = 0;
+    if (a.orden == "chat") rc = cmd_chat(a, e);
+    else if (a.orden == "modelos") rc = cmd_modelos();
+    else if (a.orden == "instalar" || a.orden == "install") {
+        if (a.sueltos.empty()) { std::printf("Uso: cece-local-ai-run instalar <modelo|hf:repo[:CUANT]|archivo.gguf|URL>\n"); rc = 1; }
+        else rc = instalar(a.sueltos[0], a, e).ok ? 0 : 1;
+    } else if (a.orden == "analizar") rc = cmd_analizar(a, e);
+    else if (a.orden == "buscar") rc = cmd_buscar(a);
+    else if (a.orden == "chats") {
+        if (!a.sueltos.empty() && minus(a.sueltos[0]) == "borrar" && a.sueltos.size() > 1) {
+            std::string cid;
+            rc = resolver_chat(a.sueltos[1], cid) && borrar_chat(cid) ? 0 : 1;
+            std::printf(rc == 0 ? "✓ Borrado.\n" : "✗ No encuentro ese chat.\n");
+        } else {
+            std::printf("\n%s💬 Chats guardados%s %s(%s)%s\n", NEGRITA, RESET, TENUE, ruta_txt(carpeta_chats()).c_str(), RESET);
+            imprimir_chats(listar_chats());
+            std::printf("\n   Sigue uno con: %scece-local-ai-run chat --continuar N%s\n", CIAN, RESET);
+        }
+    } else if (a.orden == "equipo") rc = cmd_equipo(e);
+    else if (a.orden == "actualizar" || a.orden == "update") rc = cmd_actualizar();
+    else if (a.orden == "usar") {
+        fs::path f;
+        std::string id;
+        bool en_cat = false;
+        if (a.sueltos.empty() || !resolver_modelo(a.sueltos[0], f, id, en_cat)) { std::printf("%s✗ Ese modelo no está instalado.%s\n", ROJO, RESET); rc = 1; }
+        else { json c = cargar_config(); c["modelo"] = id; guardar_config(c); std::printf("%s✓ Modelo por defecto: %s%s\n", VERDE, id.c_str(), RESET); }
+    } else if (a.orden == "desinstalar") rc = cmd_desinstalar(a);
+    else { ayuda(); rc = 1; }
+    llama_backend_free();
+    return rc;
+}

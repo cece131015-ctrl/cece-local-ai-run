@@ -1,0 +1,88 @@
+# cece-local-ai-run: motor de IA local (llama.cpp + reparto de memoria al estilo Strata).
+#
+#   cmake -S . -B build -DCMAKE_BUILD_TYPE=Release [-DGGML_CUDA=ON] [-DGGML_VULKAN=ON] [-DGGML_HIP=ON] [-DGGML_SYCL=ON]
+#   cmake --build build --config Release -j
+#
+# Modo universal (por defecto en Windows y Linux): un solo programa que funciona en cualquier CPU y con cualquier
+# gráfica.  Cada backend (CUDA, Vulkan, ROCm/HIP, SYCL...) y cada variante de CPU (SSE4.2, AVX2, AVX-512, Zen 4, ARM...)
+# es una biblioteca aparte que se carga al arrancar si el equipo la puede usar.  Todo queda en build/bin/.
+cmake_minimum_required(VERSION 3.18)
+project(cece_local_ai_run VERSION 1.1.0 LANGUAGES C CXX)
+
+set(CMAKE_CXX_STANDARD 17)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
+  set(CMAKE_BUILD_TYPE Release)
+endif()
+
+set(CECE_LLAMA_TAG "b12931" CACHE STRING "versión (etiqueta) de llama.cpp que se descarga")
+set(CECE_LLAMA_DIR "" CACHE PATH "carpeta con llama.cpp ya descargado (opcional)")
+if(APPLE)
+  set(_universal_def OFF)  # en un Mac solo hay Metal y la CPU de Apple: mejor un programa nativo
+else()
+  set(_universal_def ON)
+endif()
+option(CECE_UNIVERSAL "backends cargables y todas las variantes de CPU (cualquier equipo)" ${_universal_def})
+option(CECE_CPU_VARIANTES "en modo universal, compilar todas las variantes de CPU" ON)
+
+# Todo el programa (exe, bibliotecas y backends) en build/bin, para copiarlo junto.
+set(CMAKE_RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/bin)
+set(CMAKE_LIBRARY_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/bin)
+
+# Solo las bibliotecas de llama.cpp.  Las descargas las hace `curl`, así que no hace falta OpenSSL.
+set(LLAMA_BUILD_COMMON   ON  CACHE BOOL "" FORCE)
+set(LLAMA_BUILD_TESTS    OFF CACHE BOOL "" FORCE)
+set(LLAMA_BUILD_TOOLS    OFF CACHE BOOL "" FORCE)
+set(LLAMA_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
+set(LLAMA_BUILD_SERVER   OFF CACHE BOOL "" FORCE)
+set(LLAMA_BUILD_APP      OFF CACHE BOOL "" FORCE)
+set(LLAMA_BUILD_UI       OFF CACHE BOOL "" FORCE)
+set(LLAMA_OPENSSL        OFF CACHE BOOL "" FORCE)
+set(LLAMA_ALL_WARNINGS   OFF CACHE BOOL "" FORCE)
+
+if(CECE_UNIVERSAL)
+  set(BUILD_SHARED_LIBS ON  CACHE BOOL "" FORCE)
+  set(GGML_BACKEND_DL   ON  CACHE BOOL "" FORCE)
+  set(GGML_NATIVE       OFF CACHE BOOL "" FORCE)  # nada de -march=native: tiene que ir en otros equipos
+  if(CECE_CPU_VARIANTES)
+    set(GGML_CPU_ALL_VARIANTS ON CACHE BOOL "" FORCE)
+  endif()
+  # Las bibliotecas se buscan junto al programa ($ORIGIN / @loader_path), esté donde esté instalado.
+  set(CMAKE_BUILD_WITH_INSTALL_RPATH ON)
+  if(APPLE)
+    set(CMAKE_INSTALL_RPATH "@loader_path")
+  else()
+    set(CMAKE_INSTALL_RPATH "$ORIGIN")
+  endif()
+  # ROCm/HIP: RDNA 1 a 4 y las integradas recientes (RX 5000-9000, 780M/890M, Radeon 8060S de Strix Halo).
+  if(GGML_HIP AND NOT GPU_TARGETS AND NOT AMDGPU_TARGETS)
+    set(GPU_TARGETS "gfx1010;gfx1030;gfx1031;gfx1032;gfx1100;gfx1101;gfx1102;gfx1103;gfx1150;gfx1151;gfx1200;gfx1201"
+        CACHE STRING "" FORCE)
+  endif()
+else()
+  set(BUILD_SHARED_LIBS OFF CACHE BOOL "" FORCE)
+endif()
+
+if(CECE_LLAMA_DIR)
+  add_subdirectory(${CECE_LLAMA_DIR} llama.cpp)
+else()
+  include(FetchContent)
+  FetchContent_Declare(llama_cpp
+    GIT_REPOSITORY https://github.com/ggml-org/llama.cpp.git
+    GIT_TAG        ${CECE_LLAMA_TAG}
+    GIT_SHALLOW    TRUE)
+  FetchContent_MakeAvailable(llama_cpp)
+endif()
+
+add_executable(cece-local-ai-run src/cece-local-ai-run.cpp)
+target_link_libraries(cece-local-ai-run PRIVATE llama llama-common)
+target_compile_definitions(cece-local-ai-run PRIVATE CECE_LLAMA_TAG="${CECE_LLAMA_TAG}")
+if(CECE_UNIVERSAL)
+  target_compile_definitions(cece-local-ai-run PRIVATE CECE_UNIVERSAL=1)
+endif()
+
+if(MSVC)
+  target_compile_options(cece-local-ai-run PRIVATE /utf-8 /bigobj /EHsc)
+endif()
+
+install(DIRECTORY ${CMAKE_BINARY_DIR}/bin/ DESTINATION bin USE_SOURCE_PERMISSIONS)
