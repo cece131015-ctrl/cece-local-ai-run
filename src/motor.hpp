@@ -37,6 +37,8 @@ struct Respuesta {
     int propuestos = 0, aceptados = 0; // tokens del borrador especulativo
     double tok_s = 0, lectura_tok_s = 0, segundos = 0;
     bool parada = false;
+    bool razon_recortada = false;      // el razonamiento llegó a su presupuesto y se cerró
+    int tokens_razon = 0;
     uint64_t huella = 1469598103934665603ull;  // FNV-1a de los tokens generados (para comparar salidas)
 };
 
@@ -94,6 +96,8 @@ class Separador {
             return;
         }
     }
+    bool pensando() const { return pensando_; }
+
     template <typename F> void terminar(F && emitir) {
         if (!pend_.empty()) emitir(pend_, pensando_);
         pend_.clear();
@@ -183,6 +187,28 @@ struct Control {
     }
 };
 
+// 💭 Cuánto piensa el modelo antes de responder.  Un modelo de razonamiento puede pensar miles de tokens: con poca
+// GPU eso son minutos.  El presupuesto cierra el razonamiento (con una frase para que el modelo responda ya) y el
+// nivel también se pasa a la plantilla (reasoning_effort) para los modelos que lo entienden.
+struct NivelPensar {
+    std::string nombre = "medio";  // no, bajo, medio, alto o un número de tokens
+    static bool es_numero(const std::string & n) {
+        return !n.empty() && n.size() < 8 && std::all_of(n.begin(), n.end(), [](char c) { return c >= '0' && c <= '9'; });
+    }
+    bool activo() const { return nombre != "no"; }
+    int presupuesto() const {
+        if (es_numero(nombre)) return std::atoi(nombre.c_str());
+        return nombre == "bajo" ? 1024 : nombre == "medio" ? 4096 : -1;
+    }
+    const char * esfuerzo() const {
+        if (es_numero(nombre)) return presupuesto() <= 1024 ? "low" : presupuesto() <= 4096 ? "medium" : "high";
+        return nombre == "bajo" ? "low" : nombre == "medio" ? "medium" : nombre == "alto" ? "high" : nullptr;
+    }
+    static bool valido(const std::string & n) {
+        return n == "no" || n == "bajo" || n == "medio" || n == "alto" || es_numero(n);
+    }
+};
+
 class Motor {
   public:
     Muestreo muestreo;
@@ -258,26 +284,36 @@ class Motor {
         llama_memory_clear(llama_get_memory(ctx_), true);
         if (ctx_dft_) llama_memory_clear(llama_get_memory(ctx_dft_), true);
         leer_muestreo_recomendado();
+        {   // huella del estado guardable: archivo(s), tamaño, fecha y parámetros que cambian el formato del KV
+            std::error_code ec;
+            std::string h = CECE_LLAMA_TAG;
+            auto anadir = [&](const fs::path & f) {
+                if (f.empty()) return;
+                h += "|" + ruta_txt(fs::absolute(f, ec)) + ":" + std::to_string(fs::file_size(f, ec)) + ":" +
+                     std::to_string((long long) fs::last_write_time(f, ec).time_since_epoch().count());
+            };
+            for (const auto & f : m.archivos) anadir(f);
+            anadir(p.mtp_archivo);
+            h += fmt("|%u|%d|%d|%u|%d|%d", llama_n_ctx(ctx_), (int) p.cp.type_k, (int) p.cp.type_v, p.cp.n_rs_seq,
+                     ctx_dft_ != nullptr, (int) p.cp.flash_attn_type);
+            uint64_t x = 1469598103934665603ull;
+            for (unsigned char c : h) x = (x ^ c) * 1099511628211ull;
+            huella_ = fmt("%016llx", (unsigned long long) x);
+        }
         return true;
     }
 
     // Responde al historial (el último mensaje es del usuario) e imprime en directo.
-    Respuesta responder(std::vector<Mensaje> historial, const std::string & sistema, bool pensar, int max_tokens) {
+    // `olvidar`: cuántos mensajes del principio se dejaron fuera la vez anterior (se guarda entre turnos del mismo chat).
+    Respuesta responder(std::vector<Mensaje> historial, const std::string & sistema, const NivelPensar & nivel,
+                        int max_tokens, int & olvidar) {
         Respuesta r;
         common_chat_params params;
         std::vector<llama_token> prompt;
         size_t fin_usuario = 0;
         const uint32_t n_ctx = contexto();
         const uint32_t reserva = (uint32_t) std::min<int>(max_tokens > 0 ? max_tokens : 2048, (int) n_ctx / 4);
-        for (;;) {
-            if (!renderizar(historial, sistema, pensar, params, r.error)) return r;
-            prompt = tokenizar(params.prompt, fin_usuario);
-            if (prompt.size() + reserva <= n_ctx) break;
-            // El contexto no da para todo: se olvidan los mensajes más antiguos (nunca el último).
-            if (historial.size() <= 1) {
-                r.error = fmt("el mensaje no cabe en el contexto (%zu tokens de %u); usa --contexto mayor", prompt.size(), n_ctx);
-                return r;
-            }
+        auto quitar_primero = [&]() {
             historial.erase(historial.begin());
             ++r.olvidados;
             // Muchas plantillas exigen que la conversación empiece por el usuario.
@@ -285,8 +321,31 @@ class Motor {
                 historial.erase(historial.begin());
                 ++r.olvidados;
             }
+        };
+        // Lo que ya se olvidó sigue olvidado: así el principio del prompt no cambia y se reutiliza lo leído.
+        while (r.olvidados < olvidar && historial.size() > 1) quitar_primero();
+        bool recortando = false;
+        for (;;) {
+            if (!renderizar(historial, sistema, nivel, params, r.error)) return r;
+            prompt = tokenizar(params.prompt, fin_usuario);
+            // Cuando hay que olvidar, se olvida de sobra (hasta dejar el 60% del contexto): así se relee el chat una
+            // vez cada muchos turnos y no en todos.
+            const size_t meta = recortando ? (size_t) n_ctx * 6 / 10 : (size_t) n_ctx;
+            if (prompt.size() + reserva <= meta) break;
+            if (historial.size() <= 1) {
+                if (prompt.size() + reserva <= n_ctx) break;
+                r.error = fmt("el mensaje no cabe en el contexto (%zu tokens de %u); usa --contexto mayor", prompt.size(), n_ctx);
+                return r;
+            }
+            recortando = true;
+            quitar_primero();
         }
+        olvidar = r.olvidados;
         if (prompt.empty()) { r.error = "el mensaje está vacío"; return r; }
+        if (std::getenv("CECE_DEPURAR"))
+            std::fprintf(stderr, "[plantilla] razona=%d inicio='%s' fines=%zu gen='%s'\n", (int) params.supports_thinking,
+                         params.thinking_start_tag.c_str(), params.thinking_end_tags.size(), params.generation_prompt.c_str());
+        preparar_muestreo(params, nivel);
 
         g_parar = false;
         g_generando = true;
@@ -325,8 +384,11 @@ class Motor {
             }
             std::fflush(stdout);
         };
-        generar(max_tokens > 0 ? max_tokens : (int) n_ctx, params.additional_stops, r,
-                [&](const std::string & trozo) { sep.meter(trozo, emitir); });
+        generar(max_tokens > 0 ? max_tokens : (int) n_ctx, params.additional_stops, r, [&](const std::string & trozo) {
+            if (sep.pensando()) ++r.tokens_razon;
+            sep.meter(trozo, emitir);
+        });
+        r.razon_recortada = nivel.presupuesto() >= 0 && r.tokens_razon >= nivel.presupuesto();
         sep.terminar(emitir);
         if (en_razon_mostrado) std::printf("%s", RESET);
         g_generando = false;
@@ -359,7 +421,73 @@ class Motor {
         return r;
     }
 
-    void rehacer_muestreo() {
+    void rehacer_muestreo() { construir_muestreo(nullptr, -1); }
+
+    // ⚡ Guarda el contexto (KV y estado) en disco: al continuar el chat no hay que volver a leer la conversación.
+    bool guardar_estado(const fs::path & archivo) {
+        if (!ctx_ || en_cache_.empty()) return false;
+        // Memoria recurrente: el turno siguiente siempre se separa de lo guardado después del último mensaje del
+        // usuario (la plantilla reescribe la respuesta), y esa memoria no se puede recortar.  Se guarda el estado del
+        // checkpoint, que es justo lo que se podrá reutilizar.
+        if (recurrente_ && !ckpt_.empty() && (size_t) ckpt_.n_tokens < en_cache_.size()) recortar_memoria((size_t) ckpt_.n_tokens);
+        if (en_cache_.empty()) return false;
+        std::error_code ec;
+        fs::create_directories(archivo.parent_path(), ec);
+        const fs::path tmp = archivo.string() + ".tmp";
+        if (llama_state_seq_save_file(ctx_, ruta_txt(tmp).c_str(), 0, en_cache_.data(), en_cache_.size()) == 0) {
+            fs::remove(tmp, ec);
+            return false;
+        }
+        fs::rename(tmp, archivo, ec);
+        if (ec) return false;
+        const fs::path dft = archivo.string() + ".mtp";
+        if (ctx_dft_ && llama_state_seq_save_file(ctx_dft_, ruta_txt(dft).c_str(), 0, en_cache_.data(), en_cache_.size()) == 0)
+            fs::remove(dft, ec);
+        return true;
+    }
+
+    // Devuelve cuántos tokens se recuperaron (0 si no había nada válido).
+    size_t cargar_estado(const fs::path & archivo) {
+        std::error_code ec;
+        if (!ctx_ || !fs::exists(archivo, ec)) return 0;
+        std::vector<llama_token> t(llama_n_ctx(ctx_));
+        size_t n = 0;
+        llama_memory_clear(llama_get_memory(ctx_), true);
+        if (ctx_dft_) llama_memory_clear(llama_get_memory(ctx_dft_), true);
+        en_cache_.clear();
+        ckpt_.clear();
+        g_silenciar_llama = true;
+        const size_t leidos = llama_state_seq_load_file(ctx_, ruta_txt(archivo).c_str(), 0, t.data(), t.size(), &n);
+        g_silenciar_llama = false;
+        if (leidos == 0 || n == 0 || n > t.size()) {
+            llama_memory_clear(llama_get_memory(ctx_), true);
+            return 0;
+        }
+        t.resize(n);
+        if (ctx_dft_) {
+            // La cabeza MTP también tiene su KV; sin él adivinaría a ciegas, así que si no está se vacía la de los dos.
+            std::vector<llama_token> t2(n);
+            size_t n2 = 0;
+            const fs::path dft = archivo.string() + ".mtp";
+            g_silenciar_llama = true;
+            const bool ok = fs::exists(dft, ec) &&
+                            llama_state_seq_load_file(ctx_dft_, ruta_txt(dft).c_str(), 0, t2.data(), t2.size(), &n2) > 0 && n2 == n;
+            g_silenciar_llama = false;
+            if (!ok) {
+                llama_memory_clear(llama_get_memory(ctx_), true);
+                llama_memory_clear(llama_get_memory(ctx_dft_), true);
+                return 0;
+            }
+        }
+        en_cache_ = std::move(t);
+        return en_cache_.size();
+    }
+
+    // Lo que identifica un estado guardado: si cambia el modelo o cómo se creó el contexto, no se reutiliza.
+    const std::string & huella_estado() const { return huella_; }
+
+  private:
+    void construir_muestreo(const common_chat_params * cp, int presupuesto) {
         common_params_sampling s;
         s.temp = muestreo.temp;
         s.top_k = muestreo.top_k;
@@ -370,11 +498,37 @@ class Motor {
         s.seed = muestreo.semilla;
         s.ignore_eos = muestreo.ignorar_fin;
         s.no_perf = true;
+        if (cp && presupuesto >= 0 && cp->supports_thinking && !cp->thinking_start_tag.empty() && !cp->thinking_end_tags.empty()) {
+            auto tok = [&](const std::string & t) { return common_tokenize(vocab_, t, false, true); };
+            s.reasoning_budget_tokens = presupuesto;
+            s.reasoning_budget_start = tok(cp->thinking_start_tag);
+            for (const auto & f : cp->thinking_end_tags)
+                if (!f.empty()) s.reasoning_budget_end.push_back(tok(f));
+            if (!s.reasoning_budget_end.empty()) {
+                s.reasoning_budget_forced = tok("\n\nI have thought about this enough; time to answer.\n");
+                const auto & fin = s.reasoning_budget_end.front();
+                s.reasoning_budget_forced.insert(s.reasoning_budget_forced.end(), fin.begin(), fin.end());
+            }
+            s.generation_prompt = cp->generation_prompt;  // por si la plantilla ya abrió el razonamiento
+        }
+        common_sampler * nuevo = common_sampler_init(model_, s);
+        if (nuevo == nullptr && s.reasoning_budget_tokens >= 0) {  // sin presupuesto antes que sin muestreo
+            s.reasoning_budget_tokens = -1;
+            s.reasoning_budget_start.clear();
+            s.reasoning_budget_end.clear();
+            s.reasoning_budget_forced.clear();
+            nuevo = common_sampler_init(model_, s);
+        }
+        if (nuevo == nullptr) return;
         if (smpl_) common_sampler_free(smpl_);
-        smpl_ = common_sampler_init(model_, s);
+        smpl_ = nuevo;
     }
 
-  private:
+    // Muestreo de cada respuesta: el presupuesto de razonamiento depende de las etiquetas de la plantilla.
+    void preparar_muestreo(const common_chat_params & cp, const NivelPensar & nivel) {
+        construir_muestreo(&cp, nivel.activo() ? nivel.presupuesto() : -1);
+    }
+
     llama_model * model_ = nullptr, * model_dft_ = nullptr;
     llama_context * ctx_ = nullptr, * ctx_dft_ = nullptr;
     const llama_vocab * vocab_ = nullptr;
@@ -384,6 +538,7 @@ class Motor {
     std::unique_ptr<common_batch> lote_;
     Hilos hilos_;
     std::string aviso_esp_;
+    std::string huella_;
     Control control_;
     bool adaptar_ = false;  // "auto": la especulativa solo se usa mientras mida más rápida
     common_params_speculative sp_;  // para rehacerla sin la cabeza MTP
@@ -461,6 +616,7 @@ class Motor {
         sp_.draft.ctx_tgt = ctx_;
         sp_.draft.ctx_dft = ctx_dft_;
         sp_.draft.n_max = p.borrador;
+        sp_.draft.p_min = p.p_min;  // la cabeza deja de adivinar cuando duda: borradores largos solo si está segura
         sp_.ngram_mod.n_max = p.ngram_max;
         sp_.ngram_mod.n_min = p.ngram_min;
         iniciar_especulativa();
@@ -496,7 +652,7 @@ class Motor {
         if (spec_) common_speculative_begin(spec_, 0, en_cache_);
     }
 
-    bool renderizar(const std::vector<Mensaje> & historial, const std::string & sistema, bool pensar,
+    bool renderizar(const std::vector<Mensaje> & historial, const std::string & sistema, const NivelPensar & nivel,
                     common_chat_params & out, std::string & err) {
         common_chat_templates_inputs in;
         if (!sistema.empty()) {
@@ -513,7 +669,8 @@ class Motor {
             in.messages.push_back(x);
         }
         in.add_generation_prompt = true;
-        in.enable_thinking = pensar;
+        in.enable_thinking = nivel.activo();
+        if (nivel.esfuerzo()) in.chat_template_kwargs["reasoning_effort"] = std::string("\"") + nivel.esfuerzo() + "\"";
         in.reasoning_format = COMMON_REASONING_FORMAT_AUTO;
         try {
             in.use_jinja = true;

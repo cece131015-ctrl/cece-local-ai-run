@@ -22,7 +22,7 @@ using namespace cece;
 #define CECE_LLAMA_TAG "?"
 #endif
 
-static const char * kVersion = "1.2.0";
+static const char * kVersion = "1.3.0";
 static bool g_verbose = false;
 
 // ------------------------------------------------------------------ argumentos
@@ -67,7 +67,7 @@ static Args leer_args(const std::vector<std::string> & a) {
 static void ayuda() {
     std::printf(
         "%s👨‍🍳 cece-local-ai-run %s%s · llama.cpp %s · reparto de memoria al estilo Strata\n\n"
-        "  %schat%s [modelo] [--continuar N|ultimo] [--contexto 8192] [--sistema \"...\"] [--sin-pensar]\n"
+        "  %schat%s [modelo] [--continuar N|ultimo] [--contexto 8192] [--sistema \"...\"] [--pensar no|bajo|medio|alto]\n"
         "        Conversa en la terminal. Los chats se guardan solos.\n"
         "  %smodelos%s                      el catálogo (✓ = instalado)\n"
         "  %sinstalar%s <modelo>             del catálogo, hf:usuario/repo[:CUANT], una URL o un .gguf tuyo\n"
@@ -81,8 +81,9 @@ static void ayuda() {
         "  %sactualizar%s                    pone al día el catálogo (repos y cuantizaciones)\n"
         "  %susar%s <modelo>                 modelo por defecto · %sdesinstalar%s <modelo>\n\n"
         "  Gráficas: --backend cuda|rocm|sycl|vulkan|metal · --gpu 0,1 · --cpu (sin GPU) · equipo --medir\n"
-        "  Motor: --kv auto|q8|f16 · --temp 0.7 · --max 4096 · --margen-vram 0.6 · --hilos N · --carga auto|mmap|ram · --verbose\n"
-        "  Velocidad: --especulativa auto|mtp|ngram|no (o --sin-especulativa) · --borrador 3\n"
+        "  Motor: --kv auto|q8|f16 · --temp 0.7 · --max 4096 · --margen-vram 0.6 · --hilos N · --verbose\n"
+        "  Velocidad: --especulativa auto|mtp|ngram|no (o --sin-especulativa) · --borrador N · --lote N (prompt)\n"
+        "             --carga auto|mmap|ram|dio · --pensar medio (bajo = 1024 tokens, medio = 4096, alto = sin límite)\n"
         "  Datos en %s (cámbialo con CECE_HOME)\n",
         NEGRITA, kVersion, RESET, CECE_LLAMA_TAG, CIAN, RESET, CIAN, RESET, CIAN, RESET, CIAN, RESET, CIAN, RESET, CIAN,
         RESET, CIAN, RESET, CIAN, RESET, CIAN, RESET, CIAN, RESET, CIAN, RESET, ruta_txt(carpeta_datos()).c_str());
@@ -115,9 +116,10 @@ static Opciones opciones_motor(const Args & a) {
     o.forzar_cpu = a.tiene("--cpu");
     o.margen_vram_gb = a.num("--margen-vram", 0.6);
     o.especulativo = a.tiene("--sin-especulativa") ? "no" : a.str("--especulativa", "auto");
-    o.borrador = (int) a.num("--borrador", 3);
     o.carga = a.str("--carga", "auto");
     o.hilos = (int) a.num("--hilos", 0);
+    o.lote = (int) a.num("--lote", 0);
+    o.borrador = (int) a.num("--borrador", 0);
     return o;
 }
 
@@ -404,9 +406,45 @@ static void mostrar_historial(const Chat & c, size_t ultimos = 6) {
 }
 
 static void ayuda_chat() {
-    std::printf("%s  /nuevo · /chats · /abrir N · /borrar N · /sistema TEXTO · /pensar on|off · /temp X · /plan · /salir\n"
-                "  Termina una línea con \\ para escribir varias líneas. Ctrl+C para cortar una respuesta.%s\n",
+    std::printf("%s  /nuevo · /chats · /abrir N · /borrar N · /sistema TEXTO · /pensar no|bajo|medio|alto · /temp X · /plan · /salir\n"
+                "  Termina una línea con \\ para escribir varias líneas. Ctrl+C corta una respuesta; sin respuesta en\n"
+                "  marcha, sale guardando el chat y su contexto.%s\n",
                 TENUE, RESET);
+}
+
+// ⚡ Contexto de cada chat guardado en disco (KV y estado del modelo): al continuarlo no hay que releer la conversación.
+// Solo se guardan los de los últimos 4 chats, porque cada uno puede ocupar cientos de MB.
+static fs::path carpeta_contextos() { return carpeta_datos() / "contexto"; }
+static fs::path ruta_contexto(const std::string & chat_id, const std::string & huella) {
+    return carpeta_contextos() / ruta(chat_id + "-" + huella + ".kv");
+}
+static void podar_contextos(size_t quedan = 4) {
+    std::error_code ec;
+    std::vector<std::pair<fs::file_time_type, fs::path>> v;
+    for (const auto & x : fs::directory_iterator(carpeta_contextos(), ec))
+        if (x.is_regular_file(ec) && termina(ruta_txt(x.path().filename()), ".kv")) v.push_back({x.last_write_time(ec), x.path()});
+    std::sort(v.begin(), v.end(), [](const auto & a, const auto & b) { return a.first > b.first; });
+    for (size_t i = quedan; i < v.size(); ++i) {
+        fs::remove(v[i].second, ec);
+        fs::remove(v[i].second.string() + ".mtp", ec);
+    }
+}
+static void borrar_contextos(const std::string & chat_id) {
+    if (chat_id.empty()) return;
+    std::error_code ec;
+    std::vector<fs::path> fuera;
+    for (const auto & x : fs::directory_iterator(carpeta_contextos(), ec))
+        if (empieza(ruta_txt(x.path().filename()), chat_id + "-")) fuera.push_back(x.path());
+    for (const auto & f : fuera) fs::remove(f, ec);
+}
+static void guardar_contexto(Motor & motor, const Chat & chat) {
+    if (chat.id.empty() || chat.mensajes.empty()) return;
+    if (motor.guardar_estado(ruta_contexto(chat.id, motor.huella_estado()))) podar_contextos();
+}
+static void recuperar_contexto(Motor & motor, const Chat & chat) {
+    if (chat.id.empty()) return;
+    const size_t n = motor.cargar_estado(ruta_contexto(chat.id, motor.huella_estado()));
+    if (n > 0) std::printf("%s⚡ Contexto recuperado: %zu tokens que no hay que volver a leer.%s\n", TENUE, n, RESET);
 }
 
 static int cmd_chat(const Args & a, const Equipo & e) {
@@ -457,12 +495,21 @@ static int cmd_chat(const Args & a, const Equipo & e) {
 
     chat.modelo = id;
     if (a.tiene("--sistema")) chat.sistema = a.str("--sistema");
-    bool pensar = !a.tiene("--sin-pensar");
+    NivelPensar nivel;
+    if (a.tiene("--sin-pensar")) nivel.nombre = "no";
+    else if (a.tiene("--pensar")) {
+        const std::string n = minus(a.str("--pensar"));
+        if (NivelPensar::valido(n)) nivel.nombre = n;
+        else std::printf("%s⚠ --pensar acepta no, bajo, medio, alto o un número de tokens; uso «medio»%s\n", AMARILLO, RESET);
+    }
     const int max_tokens = (int) a.num("--max", 0);
     std::printf("\n%s💬 %s%s · contexto %u · %s/ayuda%s para los comandos\n", NEGRITA,
                 m.nombre.empty() ? ruta_txt(archivo.filename()).c_str() : m.nombre.c_str(),
                 RESET, motor.contexto(), CIAN, RESET);
-    if (!chat.mensajes.empty()) mostrar_historial(chat);
+    if (!chat.mensajes.empty()) {
+        mostrar_historial(chat);
+        recuperar_contexto(motor, chat);
+    }
 
     for (;;) {
         std::printf("\n%stú ›%s ", VERDE, RESET);
@@ -470,7 +517,10 @@ static int cmd_chat(const Args & a, const Equipo & e) {
         std::string linea, texto;
         bool fin = false;
         for (;;) {
-            if (!leer_linea(linea)) { fin = true; break; }
+            g_esperando = true;
+            const bool hay = leer_linea(linea);
+            g_esperando = false;
+            if (!hay) { fin = true; break; }
             if (termina(linea, "\\")) { texto += linea.substr(0, linea.size() - 1) + "\n"; std::printf("%s  … %s", TENUE, RESET); std::fflush(stdout); continue; }
             texto += linea;
             break;
@@ -484,26 +534,45 @@ static int cmd_chat(const Args & a, const Equipo & e) {
             const std::string arg = texto.find(' ') == std::string::npos ? "" : recortar(texto.substr(texto.find(' ') + 1));
             if (cmd == "/salir" || cmd == "/exit" || cmd == "/q") break;
             else if (cmd == "/ayuda" || cmd == "/help") ayuda_chat();
-            else if (cmd == "/nuevo") { guardar_chat(chat); chat = Chat{}; chat.modelo = id; std::printf("%s✓ Chat nuevo.%s\n", VERDE, RESET); }
+            else if (cmd == "/nuevo") {
+                guardar_chat(chat);
+                guardar_contexto(motor, chat);
+                chat = Chat{};
+                chat.modelo = id;
+                std::printf("%s✓ Chat nuevo.%s\n", VERDE, RESET);
+            }
             else if (cmd == "/chats") imprimir_chats(listar_chats());
             else if (cmd == "/abrir") {
                 std::string cid;
                 Chat otro;
                 if (resolver_chat(arg, cid) && cargar_chat(cid, otro)) {
                     guardar_chat(chat);
+                    guardar_contexto(motor, chat);
                     chat = otro;
                     chat.modelo = id;
                     std::printf("%s✓ Abierto: %s%s\n", VERDE, chat.titulo.c_str(), RESET);
                     mostrar_historial(chat);
+                    recuperar_contexto(motor, chat);
                 } else std::printf("%s✗ No encuentro ese chat (/chats para ver la lista)%s\n", ROJO, RESET);
             } else if (cmd == "/borrar") {
                 std::string cid;
                 if (resolver_chat(arg, cid) && borrar_chat(cid)) {
+                    borrar_contextos(cid);
                     std::printf("%s✓ Borrado.%s\n", VERDE, RESET);
                     if (cid == chat.id) { chat = Chat{}; chat.modelo = id; }
                 } else std::printf("%s✗ No encuentro ese chat%s\n", ROJO, RESET);
             } else if (cmd == "/sistema") { chat.sistema = arg; std::printf("%s✓ Instrucciones de sistema puestas.%s\n", VERDE, RESET); }
-            else if (cmd == "/pensar") { pensar = minus(arg) != "off" && minus(arg) != "no"; std::printf("%s✓ Razonamiento %s.%s\n", VERDE, pensar ? "activado" : "desactivado", RESET); }
+            else if (cmd == "/pensar") {
+                std::string n = minus(arg);
+                if (n == "off") n = "no";
+                if (n == "on" || n == "si" || n == "sí") n = "medio";
+                if (NivelPensar::valido(n)) {
+                    nivel.nombre = n;
+                    const int pres = nivel.presupuesto();
+                    std::printf("%s✓ Razonamiento: %s%s.%s\n", VERDE, n.c_str(),
+                                n == "no" ? " (responde directamente)" : pres < 0 ? " (sin límite)" : fmt(" (hasta %d tokens)", pres).c_str(), RESET);
+                } else std::printf("%sUsa /pensar no, bajo, medio, alto o un número de tokens (ahora: %s).%s\n", AMARILLO, nivel.nombre.c_str(), RESET);
+            }
             else if (cmd == "/temp") { motor.muestreo.temp = (float) std::atof(arg.c_str()); motor.rehacer_muestreo(); std::printf("%s✓ temperatura %.2f%s\n", VERDE, motor.muestreo.temp, RESET); }
             else if (cmd == "/plan") imprimir_plan(m, e, plan);
             else std::printf("%sComando desconocido.%s\n", AMARILLO, RESET), ayuda_chat();
@@ -517,7 +586,8 @@ static int cmd_chat(const Args & a, const Equipo & e) {
         chat.mensajes.push_back(u);
         std::printf("%sIA ›%s ", MAGENTA, RESET);
         std::fflush(stdout);
-        const Respuesta r = motor.responder(chat.mensajes, chat.sistema, pensar, max_tokens);
+        const int olvidados_antes = chat.olvidados;
+        const Respuesta r = motor.responder(chat.mensajes, chat.sistema, nivel, max_tokens, chat.olvidados);
         std::printf("\n");
         if (!r.error.empty() && r.texto.empty() && r.razonamiento.empty()) {
             std::printf("%s✗ %s%s\n", ROJO, r.error.c_str(), RESET);
@@ -534,13 +604,17 @@ static int cmd_chat(const Args & a, const Equipo & e) {
         const bool guardado = guardar_chat(chat);
         std::string extra;
         if (r.propuestos > 0) extra += fmt(" · ⚡ %d/%d adivinados", r.aceptados, r.propuestos);
+        if (r.razon_recortada) extra += fmt(" · 💭 razonamiento cerrado a los %d tokens (/pensar alto: sin límite)", nivel.presupuesto());
         if (g_verbose) extra += fmt(" · prompt: %d leídos a %.0f tok/s, %d reutilizados", r.leidos, r.lectura_tok_s, r.reutilizados);
         std::printf("%s   %.1f tok/s · %d tokens%s%s%s%s%s%s\n", TENUE, r.tok_s, r.tokens, extra.c_str(), r.parada ? " · cortada" : "",
-                    r.olvidados ? fmt(" · se olvidaron %d mensajes antiguos", r.olvidados).c_str() : "",
+                    r.olvidados > olvidados_antes ? fmt(" · se olvidaron %d mensajes antiguos (no caben en el contexto)", r.olvidados).c_str() : "",
                     !r.error.empty() ? (" · " + r.error).c_str() : "", guardado ? " · guardado" : " · ⚠ no se pudo guardar", RESET);
     }
     guardar_chat(chat);
-    if (!chat.mensajes.empty()) std::printf("\n%s💾 Chat guardado: %s%s\n", TENUE, chat.titulo.c_str(), RESET);
+    if (!chat.mensajes.empty()) {
+        std::printf("\n%s💾 Chat guardado: %s%s\n", TENUE, chat.titulo.c_str(), RESET);
+        guardar_contexto(motor, chat);
+    }
     return 0;
 }
 
@@ -770,6 +844,7 @@ int main(int argc, char ** argv) {
         if (!a.sueltos.empty() && minus(a.sueltos[0]) == "borrar" && a.sueltos.size() > 1) {
             std::string cid;
             rc = resolver_chat(a.sueltos[1], cid) && borrar_chat(cid) ? 0 : 1;
+            if (rc == 0) borrar_contextos(cid);
             std::printf(rc == 0 ? "✓ Borrado.\n" : "✗ No encuentro ese chat.\n");
         } else {
             std::printf("\n%s💬 Chats guardados%s %s(%s)%s\n", NEGRITA, RESET, TENUE, ruta_txt(carpeta_chats()).c_str(), RESET);

@@ -71,8 +71,38 @@ cece-local-ai-run equipo                         la GPU, la RAM y la CPU que ve 
 cece-local-ai-run bench qwen3.8-flash-next       mide los tok/s de verdad en tu equipo
 ```
 
-Dentro del chat: `/nuevo`, `/chats`, `/abrir N`, `/borrar N`, `/sistema TEXTO`, `/pensar on|off`, `/temp 0.7`, `/plan`,
-`/salir`. Termina una línea con `\` para escribir varias líneas. **Ctrl+C** corta una respuesta sin salir.
+Dentro del chat: `/nuevo`, `/chats`, `/abrir N`, `/borrar N`, `/sistema TEXTO`, `/pensar no|bajo|medio|alto|N`,
+`/temp 0.7`, `/plan`, `/salir`. Termina una línea con `\` para escribir varias líneas. **Ctrl+C** corta una respuesta;
+si no hay respuesta en marcha, sale guardando el chat y su contexto.
+
+## Leer, pensar y escribir más rápido (1.3)
+
+**Leer**
+- **Continuar un chat sin releerlo.** Al salir (`/salir`, Ctrl+C, `/nuevo`, `/abrir`) se guarda el contexto del modelo
+  (KV y estado) en `contexto/`. Con `chat --continuar` o `/abrir` se recupera y solo se lee lo nuevo. Un chat de 1.950
+  tokens tardó **2,6 s** en continuar en vez de **12,7 s** (CPU de 2 núcleos). Se guardan los de los 4 últimos chats y
+  no sirven si cambia el modelo o el contexto.
+- **Contexto lleno sin releerlo todo en cada turno.** Antes, con el contexto lleno, cada mensaje cambiaba el principio
+  del chat y había que leerlo entero otra vez. Ahora, cuando toca olvidar, olvida hasta dejar el 60 % libre y sigue
+  dejando fuera lo mismo: se relee una vez cada varios turnos. En la prueba, de leer todo el chat en cada turno pasó a
+  leer 100 tokens una vez cada 4 turnos.
+- **Lotes de 2.048 tokens para leer el prompt** cuando los expertos están en la RAM y hay GPU (si el cálculo extra no
+  quita más del 30 % de la caché de expertos). La caché de expertos solo actúa con lotes de hasta 32 tokens; con más,
+  llama.cpp sube los expertos a la GPU en cada pasada, y con lotes 4 veces más grandes lo hace 4 veces menos.
+  `--lote N` para elegirlo tú.
+- **Carga con E/S directa** de los modelos que ocupan más de media RAM: no pasan por la caché de disco del sistema
+  (que los duplicaría en la RAM). `--carga dio` para forzarlo.
+
+**Pensar**
+- **Niveles de razonamiento:** `--pensar no|bajo|medio|alto` o un número de tokens (`/pensar` en el chat). Por defecto,
+  **medio**: hasta 4.096 tokens de razonamiento; al llegar, el motor cierra el `<think>` con una frase y el modelo
+  responde. `bajo` = 1.024, `alto` = sin límite. El nivel también se pasa a la plantilla (`reasoning_effort`) para los
+  modelos que lo entienden.
+
+**Escribir**
+- **La cabeza MTP adivina más cuando está segura:** borradores de hasta 6 tokens (3 en modelos con memoria recurrente),
+  y deja de adivinar cuando su confianza baja del 60 % (75 % con los expertos en la RAM, donde comprobar tokens de más
+  cuesta más).
 
 ## Velocidad (1.2)
 
@@ -206,6 +236,8 @@ arquitecturas qwen3moe, qwen35moe (híbrida, con cabeza MTP dentro y aparte), de
 - chatear, guardar y continuar chats (también los abiertos con la ruta de un `.gguf`);
 - la decodificación especulativa (MTP dentro y aparte, n-gramas, el control automático) y los checkpoints de los
   modelos híbridos, también por el camino de la GPU (Vulkan por software);
+- guardar y recuperar el contexto (también con modelos híbridos y con cabeza MTP), Ctrl+C para salir guardando, el
+  contexto lleno sin releer, el presupuesto de razonamiento y los tres modos de carga;
 - todo lo anterior compilado con AddressSanitizer y UBSan, sin errores;
 - `instalar.sh` de principio a fin.
 
@@ -219,7 +251,9 @@ su API.
 - los caminos `hip` y `sycl` de los scripts;
 - descargas reales y modelos grandes de verdad;
 - la velocidad real de la cabeza MTP: los modelos de prueba tienen cabezas aleatorias, que no aciertan nunca (sirven
-  para probar que funciona y que el motor la apaga cuando no compensa).
+  para probar que funciona y que el motor la apaga cuando no compensa);
+- la mejora de los lotes de 2.048 tokens en una GPU de verdad. En la GPU por software (que no tiene que subir nada por
+  PCIe) fue más lenta; si en tu equipo lee peor el prompt, usa `--lote 512`.
 
 Las velocidades que enseña el plan son estimaciones aproximadas.
 

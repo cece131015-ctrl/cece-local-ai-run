@@ -16,6 +16,7 @@ struct Mensaje {
 struct Chat {
     std::string id, titulo, modelo, creado, actualizado, sistema;
     std::vector<Mensaje> mensajes;
+    int olvidados = 0;  // mensajes del principio que ya no caben en el contexto (se siguen dejando fuera)
 };
 
 inline fs::path carpeta_chats() { return carpeta_datos() / "chats"; }
@@ -42,6 +43,7 @@ inline nlohmann::ordered_json chat_a_json(const Chat & c) {
     j["creado"] = c.creado;
     j["actualizado"] = c.actualizado;
     j["sistema"] = c.sistema;
+    if (c.olvidados > 0) j["olvidados"] = c.olvidados;
     j["mensajes"] = nlohmann::ordered_json::array();
     for (const auto & m : c.mensajes) {
         nlohmann::ordered_json x;
@@ -83,6 +85,7 @@ inline bool cargar_chat(const std::string & id, Chat & c) {
         c.creado = j.value("creado", "");
         c.actualizado = j.value("actualizado", "");
         c.sistema = j.value("sistema", "");
+        c.olvidados = std::max(0, j.value("olvidados", 0));
         for (const auto & x : j.value("mensajes", nlohmann::ordered_json::array())) {
             Mensaje m;
             m.rol = x.value("rol", "user");

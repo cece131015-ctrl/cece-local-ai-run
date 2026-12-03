@@ -251,9 +251,15 @@ inline bool leer_linea(std::string & out) {
     return true;
 }
 
+#ifndef CECE_LLAMA_TAG
+#define CECE_LLAMA_TAG "?"
+#endif
+
 // ------------------------------------------------------------------ Ctrl+C
+// Generando: corta la respuesta.  Esperando a que escribas: sale del chat guardándolo (y su contexto).  Si no, sale.
 inline std::atomic<bool> g_generando{false};
 inline std::atomic<bool> g_parar{false};
+inline std::atomic<bool> g_esperando{false};
 
 #if defined(_WIN32)
 inline BOOL WINAPI manejador_ctrl(DWORD tipo) {
@@ -261,6 +267,7 @@ inline BOOL WINAPI manejador_ctrl(DWORD tipo) {
         g_parar = true;
         return TRUE;
     }
+    if (tipo == CTRL_C_EVENT && g_esperando.load()) return TRUE;  // ReadConsoleW vuelve sin texto: fin del chat
     return FALSE;
 }
 inline void instalar_ctrl_c() { SetConsoleCtrlHandler(manejador_ctrl, TRUE); }
@@ -270,6 +277,7 @@ inline void manejador_sigint(int) {
         g_parar = true;
         return;
     }
+    if (g_esperando.load()) return;  // sin SA_RESTART, la lectura falla con EINTR: fin del chat (guardando)
     std::signal(SIGINT, SIG_DFL);
     std::raise(SIGINT);
 }

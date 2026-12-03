@@ -29,9 +29,11 @@ struct Opciones {
     double margen_vram_gb = 0.6;  // lo que se deja libre para el escritorio y el resto de apps
     // Decodificación especulativa: "auto" (cabeza MTP del modelo si la trae + n-gramas), "mtp", "ngram" o "no".
     std::string especulativo = "auto";
-    int borrador = 3;             // tokens que adivina la cabeza MTP en cada paso
-    std::string carga = "auto";   // "auto", "mmap" (el sistema trae el modelo del disco) o "ram" (se lee entero)
+    int borrador = 0;             // tokens que puede adivinar la cabeza MTP por paso (0 = automático)
+    std::string carga = "auto";   // "auto", "mmap" (el sistema trae el modelo del disco), "ram" (se lee entero) o
+                                  // "dio" (se lee entero sin pasar por la caché de disco del sistema)
     int hilos = 0;                // 0 = automático
+    int lote = 0;                 // tokens del prompt por pasada (n_ubatch); 0 = automático
 };
 
 struct Plan {
@@ -48,6 +50,7 @@ struct Plan {
     bool mtp = false;              // se usará una cabeza MTP (dentro del modelo o aparte)
     bool adaptar = true;           // "auto": se mide si compensa y se apaga sola si no
     int borrador = 3, ngram_min = 48, ngram_max = 64;
+    float p_min = 0.6f;            // la cabeza MTP deja de adivinar cuando duda (probabilidad menor que esta)
     uint64_t gpu_pesos = 0, gpu_kv = 0, gpu_calculo = 0, gpu_cache = 0, gpu_libre = 0;
     uint64_t ram_pesos = 0, ram_kv = 0, desde_ssd = 0;
     double tok_s = 0;
@@ -129,8 +132,8 @@ inline Plan planificar(const InfoModelo & m, const Equipo & e, const Opciones & 
     p.mp = llama_model_default_params();
     p.cp = llama_context_default_params();
     p.cp.n_ctx = m.contexto_entrenado > 0 ? (uint32_t) std::min<uint64_t>(o.contexto, m.contexto_entrenado) : o.contexto;
-    p.cp.n_batch = 1024;
-    p.cp.n_ubatch = 512;
+    p.cp.n_ubatch = o.lote > 0 ? (uint32_t) std::clamp(o.lote, 32, 8192) : 512;
+    p.cp.n_batch = std::max<uint32_t>(1024, p.cp.n_ubatch);
     // Hilos: para generar, solo los núcleos rápidos (en Intel híbridos los núcleos E frenan a todos, porque cada
     // paso espera al hilo más lento); para leer el prompt, todos los núcleos físicos.
     const int rapidos = common_cpu_get_num_math();
@@ -160,7 +163,9 @@ inline Plan planificar(const InfoModelo & m, const Equipo & e, const Opciones & 
             p.mtp_archivo = m.mtp_aparte;
             p.mtp = true;
         }
-        p.borrador = std::clamp(o.borrador, 1, 8);
+        // Borrador largo solo cuando la cabeza está segura (p_min): así se adapta solo al texto.  En los modelos con
+        // memoria recurrente cada token de borrador cuesta un estado guardado en la GPU, así que allí se queda en 3.
+        p.borrador = o.borrador > 0 ? std::clamp(o.borrador, 1, 8) : (m.recurrente ? 3 : 6);
         p.adaptar = esp == "auto";
         if (p.mtp) {
             p.tipos_esp.push_back(COMMON_SPECULATIVE_TYPE_DRAFT_MTP);
@@ -201,6 +206,8 @@ inline Plan planificar(const InfoModelo & m, const Equipo & e, const Opciones & 
         p.mapeado = true;
     } else if (carga == "ram") {
         p.mp.load_mode = LLAMA_LOAD_MODE_NONE;
+    } else if (carga == "dio") {
+        p.mp.load_mode = LLAMA_LOAD_MODE_DIRECT_IO;
     }
 
     if (e.gpus.empty() || o.forzar_cpu) {
@@ -229,14 +236,38 @@ inline Plan planificar(const InfoModelo & m, const Equipo & e, const Opciones & 
             p.overrides.push_back(llm_ffn_exps_cpu_override());
             cerrar_overrides(p);
             p.mp.n_gpu_layers = -1;
-            const Medida md = medir(m, p.mp, p.cp, margen);
+            Medida md = medir(m, p.mp, p.cp, margen);
             if (md.ok && md.cabe) {
                 hecho = true;
                 p.expertos_en_ram = true;
                 // Expertos en la RAM que la GPU sube cuando le faltan: leídos a RAM normal (no mapeados) van a memoria
-                // fijada ("pinned") y suben al doble de velocidad; llama.cpp lo recomienda con este reparto.
-                if (!p.mapeado && carga == "auto") p.mp.load_mode = LLAMA_LOAD_MODE_NONE;
+                // fijada ("pinned") y suben al doble de velocidad; llama.cpp lo recomienda con este reparto.  Si el
+                // modelo ocupa más de media RAM se lee con E/S directa: no pasa por la caché de disco del sistema (que
+                // si no lo duplicaría en la RAM) y va a la velocidad del SSD.
+                if (!p.mapeado && carga == "auto")
+                    p.mp.load_mode = (double) a_cargar > (double) e.ram_total * 0.5 ? LLAMA_LOAD_MODE_DIRECT_IO : LLAMA_LOAD_MODE_NONE;
                 p.modo = "Strata: tronco en GPU, expertos en RAM, caché de expertos en VRAM";
+                // 📖 Leer el prompt: la caché de expertos solo trabaja con lotes de hasta 32 tokens; con más, llama.cpp
+                // sube a la GPU los expertos de cada capa en cada pasada.  Con lotes de 2048 tokens en vez de 512 eso
+                // pasa 4 veces menos (llama.cpp recomienda -ub 2048 para MoE con expertos en la RAM).  Se usa si el
+                // cálculo extra no se come más del 30% de la VRAM que queda para la caché.
+                if (o.lote <= 0) {
+                    const uint64_t sobra0 = md.gpu_libre > md.gpu_usado + margen ? md.gpu_libre - md.gpu_usado - margen : 0;
+                    for (uint32_t ub : {2048u, 1024u}) {
+                        llama_context_params cp2 = p.cp;
+                        cp2.n_ubatch = ub;
+                        cp2.n_batch = std::max<uint32_t>(cp2.n_batch, ub);
+                        const Medida m2 = medir(m, p.mp, cp2, margen);
+                        if (!m2.ok || !m2.cabe) continue;
+                        const uint64_t extra = m2.gpu_usado > md.gpu_usado ? m2.gpu_usado - md.gpu_usado : 0;
+                        if (extra * 10 <= sobra0 * 3) {
+                            p.cp = cp2;
+                            md = m2;
+                            break;
+                        }
+                    }
+                }
+                p.p_min = 0.75f;  // aquí cada token de más en el lote despierta otros expertos: solo borradores seguros
                 const uint64_t sobra = md.gpu_libre > md.gpu_usado + margen ? md.gpu_libre - md.gpu_usado - margen : 0;
                 if (sobra >= (256ull << 20)) {
                     p.cp.moe_cache_size = (size_t) std::min<uint64_t>(sobra, m.bytes_expertos);
@@ -383,8 +414,9 @@ inline void imprimir_plan(const InfoModelo & m, const Equipo & e, const Plan & p
                 p.desde_ssd ? fmt("%s%s se leen del SSD según se usan%s", AMARILLO, gb(p.desde_ssd).c_str(), RESET).c_str()
                             : "todo cabe en memoria; el SSD solo se usa al cargar",
                 m.bytes_tablas ? fmt(" · tabla n-grama/Engram de %s leída por filas", gb(m.bytes_tablas).c_str()).c_str() : "");
-    std::printf("%s⏱️  Estimación:%s ≈ %.1f tok/s (aproximada) · contexto %u tokens%s\n", NEGRITA, RESET, p.tok_s,
-                p.cp.n_ctx, p.cp.type_k == GGML_TYPE_Q8_0 ? " (KV en 8 bits)" : "");
+    std::printf("%s⏱️  Estimación:%s ≈ %.1f tok/s (aproximada) · contexto %u tokens%s%s\n", NEGRITA, RESET, p.tok_s,
+                p.cp.n_ctx, p.cp.type_k == GGML_TYPE_Q8_0 ? " (KV en 8 bits)" : "",
+                p.cp.n_ubatch > 512 ? fmt(" · lee el prompt de %u en %u", p.cp.n_ubatch, p.cp.n_ubatch).c_str() : "");
     if (!p.tipos_esp.empty()) {
         std::string q;
         for (auto t : p.tipos_esp) {
