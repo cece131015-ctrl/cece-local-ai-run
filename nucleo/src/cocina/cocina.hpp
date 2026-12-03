@@ -31,11 +31,12 @@ struct EstadisticasCocina {
     // pasaplatos
     uint64_t traidos = 0, bytes_traidos = 0, desalojados = 0;
     double ms_esperando = 0, ms_leyendo = 0;
-    // gráfica
-    uint64_t gpu_pedidos = 0, gpu_ya = 0, gpu_subidos = 0, bytes_a_gpu = 0;
+    // gráfica (reparto en tres de Strata: en la VRAM → GPU, si no → CPU, y solo unos pocos se suben por token)
+    uint64_t gpu_pedidos = 0, gpu_ya = 0, gpu_subidos = 0, bytes_a_gpu = 0, gpu_a_cpu = 0;
     double ms_subiendo = 0;
     // adivino
-    uint64_t adivinados = 0, adivinados_bien = 0, elegidos = 0, elegidos_adivinados = 0;
+    uint64_t adivinados = 0, adivinados_bien = 0, elegidos = 0, elegidos_adivinados = 0, adivinados_lejos = 0;
+    uint64_t devuelto_al_sistema = 0;  // bytes de caché de archivos devueltos (page_cache_drop de Strata)
 
     double acierto_ram() const { return pedidos ? 100.0 * en_ram / pedidos : 0; }
     double precision_adivino() const { return adivinados ? 100.0 * adivinados_bien / adivinados : 0; }
@@ -51,7 +52,12 @@ class Cocina : public FuenteExpertos {
 
     VistaExperto pedir(int capa, int e) override;
     void soltar(int capa, int e) override;
-    void anticipar(int capa, const std::vector<int> & expertos) override;
+    void anticipar(int capa, const std::vector<int> & expertos, int lejania = 1) override;
+    void nuevo_paso() override;
+    // Perfil de expertos (idea #477 de Strata): el "calor" de cada experto se guarda al salir y, al volver a
+    // cargar el modelo, los más usados se traen a la RAM antes de que se pidan.
+    bool guardar_perfil(const fs::path & ruta);
+    int cargar_perfil(const fs::path & ruta);  // devuelve cuántos expertos pidió por adelantado (-1: no había)
     void elegidos(int capa, const std::vector<int> & expertos) override;
     bool listo(int capa, int e) override;
     bool en_gpu(int capa, int e, VistaExperto & v) override;
@@ -94,7 +100,7 @@ class Cocina : public FuenteExpertos {
     std::unordered_map<uint64_t, int> donde_;  // clave(capa, e) -> hueco
     std::mutex mu_;
     std::condition_variable cv_listo_, cv_trabajo_;
-    std::deque<uint64_t> urgentes_, anticipados_;
+    std::deque<uint64_t> urgentes_, anticipados_, lejanos_;
     std::vector<std::thread> pasaplatos_;
     bool salir_ = false;
     uint64_t reloj_ = 0;
@@ -108,6 +114,13 @@ class Cocina : public FuenteExpertos {
     std::vector<HuecoGpu> gpu_;
     std::unordered_map<uint64_t, int> donde_gpu_;
     uint64_t reloj_gpu_ = 0, ronda_gpu_ = 0;
+    int subidas_paso_ = 0, presupuesto_subidas_ = 1 << 30;
+    int cargando_ = 0;  // huecos que están trayendo los pasaplatos
+    // Platos aparte: si no queda ningún hueco libre (todo fijado o trayéndose), el experto se lee en uno temporal.
+    std::unordered_map<uint64_t, std::vector<uint8_t>> aparte_;
+    // calor: cuántas veces se eligió cada experto (se va enfriando: se divide entre 2 cada 128 pasos)
+    std::vector<std::vector<float>> calor_;
+    uint64_t pasos_ = 0;
     // adivino: lo último que se adivinó para cada capa
     std::vector<std::vector<int>> adivinado_;
 
@@ -116,7 +129,7 @@ class Cocina : public FuenteExpertos {
     void traer(int h);                      // lee del SSD (sin mu_)
     void bucle_pasaplatos();
     VistaExperto vista(int capa, int e, const uint8_t * datos) const;
-    void encolar(int capa, int e, bool urgente);  // con mu_ tomado
+    void encolar(int capa, int e, int prioridad);  // 0 urgente, 1 capa siguiente, 2 la de después (con mu_ tomado)
 };
 
 uint64_t ram_libre_bytes();

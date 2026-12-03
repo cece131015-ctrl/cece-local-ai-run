@@ -1,6 +1,7 @@
 // nucleo/src/charla/charla.cpp
 #include "charla.hpp"
 
+#include "jinja/caps.h"
 #include "jinja/lexer.h"
 #include "jinja/parser.h"
 #include "jinja/runtime.h"
@@ -96,6 +97,7 @@ std::string fecha_hoy() {
 struct Charla::Plantilla {
     std::string fuente;
     cece_jinja::program prog;
+    bool sistema = true;  // ¿acepta el rol "system"?  (si no, se junta con el primer mensaje, como llama.cpp)
 };
 
 Charla::Charla(const fs::path & ruta, const OpcionesCharla & o) {
@@ -106,40 +108,75 @@ Charla::Charla(const fs::path & ruta, const OpcionesCharla & o) {
     for (bool r : m_->hp().recurrente) recurrente_ |= r;
     bool hay_expertos = false;
     for (int i = 0; i < m_->hp().n_capas; ++i) hay_expertos |= m_->capa(i).moe;
-    if (hay_expertos && o.cocina != 0) {
-        cocina_ = std::make_unique<Cocina>(*m_, (uint64_t) (o.ram_expertos_gb * 1073741824.0));
-        m_->usar_fuente(cocina_.get());
-        m_->usar_adivino(o.adivino, o.adivino_extra);
-    }
-    // 👨‍🍳 Gráfica: primero los pesos densos (se usan en cada token); lo que sobra, huecos para expertos.
+    hay_expertos_ = hay_expertos;
+    // 👨‍🍳 Gráficas: primero los pesos densos (se usan en cada token, repartidos entre todas); lo que sobra en la
+    // primera, huecos para expertos.
     if (o.gpu != -2) {
         std::string err;
-        int idx = o.gpu;
-        if (idx < 0) {  // la mejor de verdad (las de software solo si se piden)
-            const char * sw = std::getenv("CECE_GPU_SOFTWARE");
-            const bool vale_sw = sw && *sw && *sw != '0';
-            int punt = -1;
-            for (const InfoGpu & g : listar_gpus_vulkan(&err)) {
+        const std::vector<InfoGpu> todas = listar_gpus_vulkan(&err);
+        const char * sw = std::getenv("CECE_GPU_SOFTWARE");
+        const bool vale_sw = sw && *sw && *sw != '0';
+        std::vector<int> elegidas = o.gpus;
+        if (elegidas.empty() && o.gpu >= 0) elegidas.push_back(o.gpu);
+        if (elegidas.empty()) {
+            int hay_dedicada = 0;
+            for (const InfoGpu & g : todas) hay_dedicada += g.discreta;
+            for (const InfoGpu & g : todas) {
                 if (g.software && !vale_sw) continue;
-                const int p = g.discreta ? 3 : g.integrada ? 2 : 1;
-                if (p > punt) { punt = p; idx = g.indice; }
+                if (o.gpu == -3 || g.discreta || (!hay_dedicada && !g.software)) elegidas.push_back(g.indice);
             }
+            if (elegidas.empty() && vale_sw)
+                for (const InfoGpu & g : todas) if (g.software) { elegidas.push_back(g.indice); break; }
+            // Sin dedicadas: solo la mejor integrada (dos integradas no suman nada).
+            if (!hay_dedicada && o.gpu != -3 && elegidas.size() > 1) elegidas.resize(1);
         }
-        if (idx >= 0) cocinero_ = Cocinero::crear(idx, (uint64_t) (o.vram_gb * 1073741824.0), err);
-        if (cocinero_) {
+        const uint64_t limite = (uint64_t) (o.vram_gb * 1073741824.0);
+        for (int idx : elegidas) {
+            std::string e2;
+            auto c = Cocinero::crear(idx, limite, e2);
+            if (c) cocineros_.push_back(std::move(c));
+            else if (err.empty()) err = e2;
+        }
+        if (cocineros_.empty() && (!o.gpus.empty() || o.gpu >= 0)) aviso_gpu_ = err;
+        // La que más VRAM tiene, primero (guarda los expertos).
+        std::stable_sort(cocineros_.begin(), cocineros_.end(), [](auto & a, auto & b) { return a->limite() > b->limite(); });
+        if (!cocineros_.empty()) cocinero_principal_ = cocineros_.front().get();
+    }
+    // 🧑‍🍳 La cocina de expertos hace falta si hay gráfica (los huecos de la VRAM se llenan desde la RAM) o si los
+    // expertos no caben holgados en la RAM.  Si caben, leerlos directamente del archivo es más rápido.
+    if (hay_expertos && o.cocina != 0) {
+        uint64_t bytes_exp = 0;
+        for (const InfoTensor & t : m_->gguf().tensores())
+            if (t.nombre.find("_exps.") != std::string::npos) bytes_exp += t.bytes;
+        const bool hace_falta = o.cocina == 1 || o.ram_expertos_gb > 0 || cocinero_principal_ ||
+                                (double) bytes_exp > 0.5 * (double) ram_libre_bytes();
+        if (hace_falta) {
+            cocina_ = std::make_unique<Cocina>(*m_, (uint64_t) (o.ram_expertos_gb * 1073741824.0));
+            m_->usar_fuente(cocina_.get());
+            m_->usar_adivino(o.adivino, o.adivino_extra);
+        }
+    }
+    if (o.gpu != -2) {
+        std::string err;
+        if (cocinero_principal_) {
+            std::vector<Cocinero *> cs;
+            for (auto & c : cocineros_) cs.push_back(c.get());
             uint64_t reserva = 0;
             if (cocina_) {
                 int max_k = 0;
                 for (int i = 0; i < m_->hp().n_capas; ++i) max_k = std::max(max_k, m_->capa(i).n_usados);
                 reserva = std::min<uint64_t>(cocina_->bytes_expertos_modelo(),
-                                             std::max<uint64_t>(cocinero_->limite() / 4, (uint64_t) (4 * max_k) * cocina_->bytes_por_experto()));
+                                             std::max<uint64_t>(cocinero_principal_->limite() / 4, (uint64_t) (4 * max_k) * cocina_->bytes_por_experto()));
             }
-            vram_densos_ = m_->usar_gpu(cocinero_.get(), reserva);
-            if (cocina_) cocina_->usar_gpu(cocinero_.get(), cocinero_->libre());
-        } else if (o.gpu >= 0 || !err.empty()) {
-            aviso_gpu_ = err.empty() ? "no se pudo usar la gráfica" : err;
+            vram_densos_ = m_->usar_gpus(cs, reserva);
+            if (cocina_) cocina_->usar_gpu(cocinero_principal_, cocinero_principal_->libre());
+        } else if (!o.gpus.empty() || o.gpu >= 0 || !aviso_gpu_.empty()) {
+            if (aviso_gpu_.empty()) aviso_gpu_ = "no se pudo usar la gráfica";
         }
     }
+    // Perfil de expertos de otras veces: los más usados empiezan a subir a la RAM ya.
+    perfil_ = o.perfil;
+    if (cocina_ && !perfil_.empty()) cocina_->cargar_perfil(perfil_);
     rng_.seed(std::random_device{}());
     if (tok_->bos() >= 0) bos_txt_ = tok_->pieza(tok_->bos(), true);
     const int64_t eos = m_->gguf().entero("tokenizer.ggml.eos_token_id", -1);
@@ -156,21 +193,29 @@ Charla::Charla(const fs::path & ruta, const OpcionesCharla & o) {
     }
     cece_jinja::lexer lx;
     plantilla_->prog = cece_jinja::parse_from_tokens(lx.tokenize(plantilla_->fuente));
+    try {
+        plantilla_->sistema = cece_jinja::caps_get(plantilla_->prog).supports_system_role;
+    } catch (...) {
+    }
 }
 
 Charla::~Charla() {
+    if (cocina_ && !perfil_.empty()) cocina_->guardar_perfil(perfil_);
     m_->usar_fuente(nullptr);  // la cocina se destruye antes que el modelo
     cocina_.reset();
-    m_->usar_gpu(nullptr);
-    cocinero_.reset();
+    m_->usar_gpus({});
+    cocineros_.clear();
 }
 
 std::string Charla::descripcion() const {
     std::string s = std::string("motor propio · ") + nombre_arq(m_->hp().arq) + " · CPU " + simd_activo() + " · " +
                     std::to_string(m_->hilos().n()) + " hilos";
-    if (cocinero_) {
-        char b[256];
-        std::snprintf(b, sizeof b, " · GPU %s (Vulkan): %.2f GB de pesos densos", cocinero_->gpu().nombre.c_str(), vram_densos_ / 1073741824.0);
+    if (cocinero_principal_) {
+        char b[512];
+        std::string nombres;
+        for (auto & c : cocineros_) nombres += (nombres.empty() ? "" : " + ") + c->gpu().nombre;
+        std::snprintf(b, sizeof b, " · %s %s (Vulkan): %.2f GB de pesos densos", cocineros_.size() > 1 ? "GPUs" : "GPU",
+                      nombres.c_str(), vram_densos_ / 1073741824.0);
         s += b;
         if (cocina_ && cocina_->huecos_gpu() > 0)
             s += ", " + std::to_string(cocina_->huecos_gpu()) + " expertos en VRAM";
@@ -187,11 +232,13 @@ std::string Charla::renderizar(const std::vector<MensajeCharla> & historial, con
     cece_comun_json msgs = cece_comun_json::array();
     std::string sis = sistema;
     if (!pensar.instruccion.empty()) sis = sis.empty() ? pensar.instruccion : sis + "\n\n" + pensar.instruccion;
-    if (!sis.empty()) msgs.push_back({{"role", "system"}, {"content", sis}});
+    if (!sis.empty() && plantilla_->sistema) msgs.push_back({{"role", "system"}, {"content", sis}});
+    bool juntar = !sis.empty() && !plantilla_->sistema;
     for (const auto & m : historial) {
         cece_comun_json j = cece_comun_json::object();
         j["role"] = m.rol;
-        j["content"] = m.texto;
+        j["content"] = juntar ? sis + "\n" + m.texto : m.texto;
+        juntar = false;
         if (m.rol == "assistant" && !m.razonamiento.empty()) j["reasoning_content"] = m.razonamiento;
         msgs.push_back(j);
     }

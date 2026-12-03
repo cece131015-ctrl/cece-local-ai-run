@@ -12,7 +12,11 @@ han copiado (y renombrado, para que puedan convivir con la ggml que trae llama.c
 | Fórmulas de los modelos (RoPE/YaRN, MoE, Gated DeltaNet, MLA) | llama.cpp (`src/models/*`, `src/llama-graph.cpp`) | MIT, © The ggml authors |
 | `terceros/vulkan/*`, `terceros/vk_video/*` | Khronos Vulkan-Headers | Apache-2.0, © The Khronos Group Inc. |
 | `terceros/nlohmann/*` | nlohmann/json | MIT, © Niels Lohmann |
-| Estructura de la cocina (expertos sueltos del SSD, caché en VRAM, el procesador calculando fallos, mirar el enrutador de la capa siguiente) | Strata (diseño) | — |
+| `src/cocina/strata/router_lookahead_v2.hpp` (adivino de L+1 y L+2) y `src/cocina/strata/page_cache_drop.hpp` (devolver la caché de archivos), copiados tal cual | [Strata](https://github.com/Niko1221/Strata) (`engine/include/strata/core/`) | MIT, © 2026 Niko1221, Harin Mani Karri y los colaboradores de Strata |
+| Estructura y reglas de la cocina (expertos sueltos del SSD, caché en VRAM, la CPU calculando los fallos a la vez, presupuesto de subidas con poca VRAM, perfil de expertos #477) | Strata (diseño, `expert_cache.hpp`, `low_vram_rules.hpp`) | MIT |
+
+Strata se distribuye con la licencia MIT ("Copyright (c) 2026 Niko1221 and the Strata contributors"), con el mismo
+texto que la de abajo.
 
 Texto de la licencia MIT de llama.cpp/ggml:
 

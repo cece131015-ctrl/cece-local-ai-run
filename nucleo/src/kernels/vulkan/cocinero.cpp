@@ -183,6 +183,7 @@ std::vector<InfoGpu> listar_gpus_vulkan(std::string * error) {
 
 // ---------------------------------------------------------------- cocinero
 struct BuferGpu {
+    Cocinero * dueno = nullptr;  // la gráfica donde está (puede haber varias)
     VkBuffer b = VK_NULL_HANDLE;
     VkDeviceMemory m = VK_NULL_HANDLE;
     uint64_t bytes = 0;
@@ -431,6 +432,7 @@ BuferGpu * Cocinero::reservar(uint64_t bytes) {
         return nullptr;
     }
     usada_ += bytes;
+    b->dueno = this;
     return b;
 }
 
@@ -576,7 +578,8 @@ namespace {
 Cocinero * g_cocinero = nullptr;
 bool matmul_en_gpu(const Peso & w, const float * x, int64_t ld_x, float * y, int64_t ld_y, int n_tok, int64_t matriz,
                    int64_t r0, int64_t filas) {
-    if (!g_cocinero || !w.gpu) return false;
+    if (!w.gpu || !w.gpu->dueno) return false;
+    Cocinero * c = w.gpu->dueno;  // cada peso se calcula en la gráfica donde está
     Peso v = w;
     v.gpu_base = w.gpu_base + (uint64_t) matriz * w.nb2;
     Cocinero::Tarea t {&v, x, ld_x, y, ld_y, n_tok, r0, filas};
@@ -588,11 +591,11 @@ bool matmul_en_gpu(const Peso & w, const float * x, int64_t ld_x, float * y, int
             p.x = x + (int64_t) i * ld_x;
             p.y = y + (int64_t) i * ld_y;
             p.n_tok = std::min(paso, n_tok - i);
-            g_cocinero->matvec({p});
+            c->matvec({p});
         }
         return true;
     }
-    g_cocinero->matvec({t});
+    c->matvec({t});
     return true;
 }
 }  // namespace
@@ -600,6 +603,11 @@ bool matmul_en_gpu(const Peso & w, const float * x, int64_t ld_x, float * y, int
 void usar_cocinero(Cocinero * c) {
     g_cocinero = c;
     g_matmul_gpu = c ? matmul_en_gpu : nullptr;
+}
+
+void usar_cocineros(const std::vector<Cocinero *> & cs) {
+    g_cocinero = cs.empty() ? nullptr : cs.front();
+    g_matmul_gpu = cs.empty() ? nullptr : matmul_en_gpu;
 }
 
 Cocinero * cocinero_activo() { return g_cocinero; }

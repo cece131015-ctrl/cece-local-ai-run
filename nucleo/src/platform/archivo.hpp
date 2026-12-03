@@ -108,6 +108,11 @@ class Archivo {
     }
 
     uint64_t tam() const { return tam_; }
+#if !defined(_WIN32)
+    int fd() const { return fd_; }
+#else
+    int fd() const { return -1; }
+#endif
     const fs::path & ruta() const { return ruta_; }
     const uint8_t * base() const { return base_; }
 

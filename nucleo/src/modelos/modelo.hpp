@@ -5,6 +5,9 @@
 //   qwen3moe                - Qwen3 MoE (30B-A3B, 235B-A22B, Qwen3-Coder...)
 //   qwen35, qwen35moe       - Qwen3.5 / 3.6 / 3.8 (atención con puerta + Gated DeltaNet, MoE con experto compartido)
 //   deepseek2               - DeepSeek V2/V3/V3.1/R1 y Kimi K2.x (MLA + MoE con sesgo de selección y grupos)
+//   llama                   - Llama 1/2/3.x, Mistral, Mixtral (MoE), y la mayoría de sus derivados
+//   mistral3                - Mistral Small/Large 3, Ministral 3 (llama + temperatura de atención y YaRN)
+//   qwen3next               - Qwen3-Next (DeltaNet con cabezas intercaladas, beta/alfa juntas)
 //
 // Los expertos no se leen directamente: se piden a una FuenteExpertos (la cocina), que decide si vienen del SSD,
 // de la RAM o de la gráfica.
@@ -19,7 +22,7 @@
 
 namespace cece::nucleo {
 
-enum class Arq { Qwen2, Qwen3, Qwen3Moe, Qwen35, Qwen35Moe, DeepSeek2 };
+enum class Arq { Qwen2, Qwen3, Qwen3Moe, Qwen35, Qwen35Moe, DeepSeek2, Llama, Mistral3, Qwen3Next };
 const char * nombre_arq(Arq a);
 bool arq_soportada(const std::string & arch, Arq * a = nullptr);
 
@@ -37,7 +40,10 @@ class FuenteExpertos {
     virtual VistaExperto pedir(int capa, int e) = 0;
     virtual void soltar(int capa, int e) { (void) capa; (void) e; }
     // Aviso del adivino: probablemente se usarán estos expertos de esta capa (puede ignorarse).
-    virtual void anticipar(int capa, const std::vector<int> & expertos) { (void) capa; (void) expertos; }
+    // `lejania`: 1 = la capa siguiente, 2 = la de después (menos prioridad).
+    virtual void anticipar(int capa, const std::vector<int> & expertos, int lejania = 1) { (void) capa; (void) expertos; (void) lejania; }
+    // Empieza un paso nuevo (un token o un lote): para los presupuestos por token.
+    virtual void nuevo_paso() {}
     // Lo que de verdad eligió el enrutador (para medir los aciertos del adivino y pedir ya los que falten).
     virtual void elegidos(int capa, const std::vector<int> & expertos) { (void) capa; (void) expertos; }
     // ¿Se puede usar ya sin esperar?
@@ -58,6 +64,9 @@ struct Hparams {
     int ctx_original = 0;
     int secciones[4] = {0, 0, 0, 0};
     float escala_atencion = 0.0f;  // 0 = 1/sqrt(hd)
+    float temp_atencion = 0.0f;    // Mistral3/Llama4: Q *= log(floor(pos / suelo) + 1) * temp + 1
+    int temp_suelo = 0;
+    std::vector<float> rope_factores;  // rope_freqs (Llama 3.1+)
     // MoE
     int n_expertos = 0, n_ff_exp = 0, n_ff_compartido = 0, n_compartidos = 0, n_grupos = 0, n_grupos_usados = 0;
     int capas_densas_inicio = 0;
@@ -69,6 +78,7 @@ struct Hparams {
     // Gated DeltaNet (Qwen3.5)
     std::vector<bool> recurrente;
     int ssm_conv = 0, ssm_interno = 0, ssm_estado = 0, ssm_grupos = 0, ssm_dt_rango = 0;
+    bool gdn_intercalado = false;  // Qwen3-Next: la cabeza v h usa la q/k h / (nv/nk) (no h % nk)
 };
 
 struct Capa {
@@ -81,10 +91,11 @@ struct Capa {
     Peso wq_a, wq_b, wkv_a, wk_b, wv_b, wkv_b;
     std::vector<float> q_a_norm, kv_a_norm;
     // Gated DeltaNet
-    Peso ssm_z, ssm_beta, ssm_alpha, ssm_out;
+    Peso ssm_z, ssm_beta, ssm_alpha, ssm_out, ssm_in, ssm_ba;  // ssm_in/ssm_ba: formato de Qwen3-Next
     std::vector<float> ssm_dt_b, ssm_a, ssm_norm, conv1d;
     // FFN densa
     Peso ffn_gate, ffn_up, ffn_down;
+    std::vector<float> ffn_gate_b, ffn_up_b, ffn_down_b;
     // MoE
     Peso router;
     std::vector<float> router_b, sesgo_seleccion;
@@ -123,9 +134,14 @@ class Modelo {
     // `extra`: cuántos expertos de más adivina por token (más aciertos a cambio de más lecturas).
     void usar_adivino(bool si, int extra = 0) { adivino_ = si; adivino_extra_ = extra; }
     bool adivino() const { return adivino_; }
+    // En el mismo hilo (para pruebas y para comparar); por defecto va en su propio hilo.
+    void adivino_sincrono(bool si) { adivino_sincrono_ = si; }
 
     // Sube a la gráfica los pesos densos que quepan (deja `reserva` bytes para los expertos).  Devuelve los bytes subidos.
     uint64_t usar_gpu(Cocinero * c, uint64_t reserva = 0);
+    // Varias gráficas: las capas se reparten según la VRAM de cada una; la primera guarda además `reserva` bytes
+    // para los expertos.
+    uint64_t usar_gpus(const std::vector<Cocinero *> & cs, uint64_t reserva = 0);
     Cocinero * gpu() const { return gpu_; }
 
     Estado nuevo_estado(int n_ctx) const;
@@ -143,7 +159,7 @@ class Modelo {
     Hilos hilos_;
     std::unique_ptr<FuenteExpertos> directa_;
     FuenteExpertos * fuente_ = nullptr;
-    bool adivino_ = false;
+    bool adivino_ = false, adivino_sincrono_ = false;
     Cocinero * gpu_ = nullptr;
     int adivino_extra_ = 0;
 
@@ -156,9 +172,22 @@ class Modelo {
     void atencion_normal(int il, Estado & st, const float * h, int n, float * sal);
     void atencion_mla(int il, Estado & st, const float * h, int n, float * sal);
     void deltanet(int il, Estado & st, const float * h, int n, float * sal);
-    void ffn_densa(const Peso & g, const Peso & u, const Peso & d, const float * h, int n, float * sal);
-    void moe(int il, const float * h, int n, float * sal);
-    void enrutar(int il, const float * h, int n, std::vector<int> & sel, std::vector<float> & pesos, int k = -1);
+    void ffn_densa(const Peso & g, const Peso & u, const Peso & d, const float * h, int n, float * sal,
+                   const std::vector<float> * bg = nullptr, const std::vector<float> * bu = nullptr,
+                   const std::vector<float> * bd = nullptr);
+    void moe(int il, const float * h, int n, float * sal, const float * residuo);
+    void adivinar(int il, const float * residuo, const float * compartido, int n, Hilos & h);
+    // 🔮 El adivino trabaja en su propio hilo (como el de Strata): recibe el último trabajo por un buzón que
+    // nunca bloquea y siempre se queda con el más nuevo (LatestLookaheadMailbox).
+    struct TrabajoAdivino {
+        int il = -1, n = 0;
+        std::vector<float> residuo, compartido;
+    };
+    struct HiloAdivino;
+    std::unique_ptr<HiloAdivino> hilo_adivino_;
+    void encargar_adivino(int il, const float * residuo, const float * compartido, int n);
+    void enrutar(int il, const float * h, int n, std::vector<int> & sel, std::vector<float> & pesos, int k = -1,
+                 Hilos * hilos = nullptr);
 };
 
 }  // namespace cece::nucleo

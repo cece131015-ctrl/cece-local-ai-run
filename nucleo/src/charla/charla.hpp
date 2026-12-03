@@ -27,8 +27,11 @@ struct OpcionesCharla {
     double ram_expertos_gb = 0;  // 0 = la mitad de la RAM libre
     bool adivino = true;
     int adivino_extra = 2;       // expertos de más que adivina por token
-    // Gráfica (Vulkan): -1 = la mejor que haya (no las de software), -2 = ninguna, n = la número n.
+    // Gráficas (Vulkan): -1 = automático (todas las dedicadas; si no hay, la integrada), -2 = ninguna,
+    // -3 = todas (también las integradas), n = solo la número n.  `gpus`: una lista concreta (tiene prioridad).
     int gpu = -1;
+    std::vector<int> gpus;
+    fs::path perfil;             // perfil de expertos (calor) para guardar al salir y cargar al empezar
     double vram_gb = 0;          // 0 = automático (~85% de la VRAM)
 };
 
@@ -73,7 +76,9 @@ class Charla {
     Modelo & modelo() { return *m_; }
     const Tokenizador & tokenizador() const { return *tok_; }
     Cocina * cocina() { return cocina_.get(); }
-    Cocinero * cocinero() { return cocinero_.get(); }
+    bool tiene_expertos() const { return hay_expertos_; }
+    Cocinero * cocinero() { return cocinero_principal_; }
+    const std::vector<std::unique_ptr<Cocinero>> & cocineros() const { return cocineros_; }
     const std::string & aviso_gpu() const { return aviso_gpu_; }
     std::string descripcion() const;
     const std::vector<int32_t> & generados() const { return generados_; }  // los tokens de la última respuesta
@@ -84,9 +89,12 @@ class Charla {
   private:
     std::unique_ptr<Modelo> m_;
     std::unique_ptr<Tokenizador> tok_;
-    std::unique_ptr<Cocinero> cocinero_;
+    std::vector<std::unique_ptr<Cocinero>> cocineros_;
+    Cocinero * cocinero_principal_ = nullptr;
+    fs::path perfil_;
     std::unique_ptr<Cocina> cocina_;
     uint64_t vram_densos_ = 0;
+    bool hay_expertos_ = false;
     std::string aviso_gpu_;
     Estado st_;
     int n_ctx_ = 0;

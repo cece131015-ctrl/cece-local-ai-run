@@ -18,8 +18,11 @@ inline bool motor_cece_sabe(const InfoModelo & m) {
 struct OpcionesCece {
     double ram_expertos_gb = 0;  // 0 = la mitad de la RAM libre
     bool adivino = true;
-    int gpu = -1;                // -1 la mejor, -2 ninguna, n = esa
+    int adivino_extra = 2;
+    int gpu = -1;                // -1 automático (todas las dedicadas), -2 ninguna, -3 todas
+    std::vector<int> gpus;       // una lista concreta (--gpu 0,1)
     double vram_gb = 0;          // 0 = automático
+    bool perfil = true;          // recordar los expertos más usados de cada modelo
 };
 
 class MotorCece {
@@ -38,8 +41,12 @@ class MotorCece {
             o.hilos = p.cp.n_threads > 0 ? p.cp.n_threads : 0;
             o.ram_expertos_gb = oc.ram_expertos_gb;
             o.adivino = oc.adivino;
+            o.adivino_extra = oc.adivino_extra;
             o.gpu = oc.gpu;
+            o.gpus = oc.gpus;
             o.vram_gb = oc.vram_gb;
+            // Perfil de expertos de este modelo (Strata #477): qué expertos usa más, para tenerlos listos la próxima vez.
+            if (oc.perfil) o.perfil = carpeta_datos() / "perfiles" / (m.archivos.at(0).stem().string() + ".perfil");
             ch_ = std::make_unique<nucleo::Charla>(m.archivos.at(0), o);
             if (!ch_->aviso_gpu().empty()) aviso_ = "gráfica: " + ch_->aviso_gpu() + " (sigo en la CPU)";
             rehacer_muestreo();
@@ -119,10 +126,13 @@ class MotorCece {
         return r;
     }
 
+    bool tiene_expertos() const { return ch_ && ch_->tiene_expertos(); }
+    bool usa_cocina() const { return ch_ && ch_->cocina(); }
+
     std::string estadisticas() const {
         if (!ch_) return "";
         std::string r = ch_->cocina() ? ch_->cocina()->estadisticas().resumen() : "";
-        if (nucleo::Cocinero * c = ch_->cocinero())
+        for (const auto & c : ch_->cocineros())
             r += fmt("%sgráfica %s: %llu envíos, %.0f ms calculando, %.1f MB subidos", r.empty() ? "" : " · ", c->gpu().nombre.c_str(),
                      (unsigned long long) c->est.envios, c->est.ms_esperando, c->est.bytes_subidos / 1048576.0);
         return r;

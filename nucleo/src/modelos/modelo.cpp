@@ -5,6 +5,7 @@
 #include "modelo.hpp"
 
 #include "../kernels/vulkan/cocinero.hpp"
+#include "../cocina/strata/router_lookahead_v2.hpp"
 
 #include <algorithm>
 #include <chrono>
@@ -13,6 +14,8 @@
 #include <map>
 #include <numeric>
 #include <stdexcept>
+#include <condition_variable>
+#include <thread>
 
 namespace cece::nucleo {
 
@@ -49,6 +52,15 @@ class FuenteDirecta : public FuenteExpertos {
 
 }  // namespace
 
+struct Modelo::HiloAdivino {
+    strata::core::LatestLookaheadMailbox<TrabajoAdivino> buzon;
+    std::mutex mu;
+    std::condition_variable cv;
+    bool salir = false;
+    Hilos uno{1};  // el adivino no usa los hilos del cálculo
+    std::thread t;
+};
+
 const char * nombre_arq(Arq a) {
     switch (a) {
         case Arq::Qwen2: return "qwen2";
@@ -57,6 +69,9 @@ const char * nombre_arq(Arq a) {
         case Arq::Qwen35: return "qwen35";
         case Arq::Qwen35Moe: return "qwen35moe";
         case Arq::DeepSeek2: return "deepseek2";
+        case Arq::Llama: return "llama";
+        case Arq::Mistral3: return "mistral3";
+        case Arq::Qwen3Next: return "qwen3next";
     }
     return "?";
 }
@@ -65,6 +80,7 @@ bool arq_soportada(const std::string & arch, Arq * a) {
     static const std::pair<const char *, Arq> t[] = {
         {"qwen2", Arq::Qwen2}, {"qwen3", Arq::Qwen3}, {"qwen3moe", Arq::Qwen3Moe},
         {"qwen35", Arq::Qwen35}, {"qwen35moe", Arq::Qwen35Moe}, {"deepseek2", Arq::DeepSeek2},
+        {"llama", Arq::Llama}, {"mistral3", Arq::Mistral3}, {"qwen3next", Arq::Qwen3Next},
     };
     for (auto & [n, x] : t) {
         if (arch == n) {
@@ -82,7 +98,16 @@ Modelo::Modelo(const fs::path & ruta, int hilos) : g_(std::make_unique<Gguf>(rut
     fuente_ = directa_.get();
 }
 
-Modelo::~Modelo() = default;
+Modelo::~Modelo() {
+    if (hilo_adivino_) {
+        {
+            std::lock_guard<std::mutex> l(hilo_adivino_->mu);
+            hilo_adivino_->salir = true;
+        }
+        hilo_adivino_->cv.notify_all();
+        hilo_adivino_->t.join();
+    }
+}
 
 void Modelo::leer_hparams() {
     const std::string a = g_->arquitectura();
@@ -128,6 +153,11 @@ void Modelo::leer_hparams() {
     const float rope_attn = (float) g_->real(k("rope.scaling.attn_factor"), 1.0);
     if (h.arq == Arq::DeepSeek2 && g_->clave(k("rope.scaling.yarn_log_multiplier")))
         h.yarn_log_mul = (float) g_->real(k("rope.scaling.yarn_log_multiplier"), 0.0) / 0.1f;
+    if (h.arq == Arq::Mistral3) {
+        h.yarn_log_mul = (float) g_->real(k("rope.scaling.yarn_log_multiplier"), 0.0);
+        h.temp_atencion = (float) g_->real(k("attention.temperature_scale"), 0.0);
+        h.temp_suelo = h.ctx_original;
+    }
     {
         // llama_model::get_yarn_attn_factor (+ la excepción de deepseek2) y el ajuste de llama-context.
         auto mscale = [](float s, float m) { return s <= 1.0f ? 1.0f : 0.1f * m * std::log(s) + 1.0f; };
@@ -144,8 +174,10 @@ void Modelo::leer_hparams() {
     if (h.arq == Arq::Qwen35 || h.arq == Arq::Qwen35Moe) {
         auto s = g_->enteros(k("rope.dimension_sections"), 4);
         for (int i = 0; i < 4; ++i) h.secciones[i] = (int) s[i];
-        h.escala_atencion = (float) g_->real(k("attention.scale"), 0.0);
     }
+    if (h.arq == Arq::Qwen35 || h.arq == Arq::Qwen35Moe || h.arq == Arq::Qwen3Next || h.arq == Arq::Llama || h.arq == Arq::Mistral3)
+        h.escala_atencion = (float) g_->real(k("attention.scale"), 0.0);
+    h.gdn_intercalado = h.arq == Arq::Qwen3Next;
 
     // MoE
     h.n_expertos = (int) g_->entero(k("expert_count"), 0);
@@ -175,7 +207,7 @@ void Modelo::leer_hparams() {
 
     // Gated DeltaNet
     h.recurrente.assign(L, false);
-    if (h.arq == Arq::Qwen35 || h.arq == Arq::Qwen35Moe) {
+    if (h.arq == Arq::Qwen35 || h.arq == Arq::Qwen35Moe || h.arq == Arq::Qwen3Next) {
         h.ssm_conv = (int) g_->entero(k("ssm.conv_kernel"));
         h.ssm_interno = (int) g_->entero(k("ssm.inner_size"));
         h.ssm_estado = (int) g_->entero(k("ssm.state_size"));
@@ -222,6 +254,9 @@ void Modelo::leer_pesos() {
     if (salida_.vacio()) salida_ = tok_embd_;
     sesgo_salida_ = vector("output.bias", false);
     if (h.n_vocab == 0) hp_.n_vocab = (int) salida_.ne[1];
+    hp_.rope_factores = vector("rope_freqs.weight", false);
+    if (g_->tensor("blk.0.ffn_norm_ada_down.weight"))
+        throw std::runtime_error("este modelo (Voxtral en tiempo real) aún no lo sabe ejecutar el motor propio");
     capas_.resize((size_t) h.n_capas);
     for (int il = 0; il < h.n_capas; ++il) {
         Capa & c = capas_[il];
@@ -231,10 +266,12 @@ void Modelo::leer_pesos() {
         if (c.ffn_norm.empty()) c.ffn_norm = vector(n("post_attention_norm.weight"));
         c.recurrente = h.recurrente[il];
         if (c.recurrente) {
-            c.wqkv = peso(n("attn_qkv.weight"));
-            c.ssm_z = peso(n("attn_gate.weight"));
-            c.ssm_beta = peso(n("ssm_beta.weight"));
-            c.ssm_alpha = peso(n("ssm_alpha.weight"));
+            c.wqkv = peso(n("attn_qkv.weight"), false);
+            c.ssm_z = peso(n("attn_gate.weight"), false);
+            if (c.wqkv.vacio() || c.ssm_z.vacio()) c.ssm_in = peso(n("ssm_in.weight"));  // Qwen3-Next antiguo: qkvz juntos
+            c.ssm_beta = peso(n("ssm_beta.weight"), false);
+            c.ssm_alpha = peso(n("ssm_alpha.weight"), false);
+            if (c.ssm_beta.vacio() || c.ssm_alpha.vacio()) c.ssm_ba = peso(n("ssm_ba.weight"));  // Qwen3-Next: beta y alfa juntas
             c.ssm_out = peso(n("ssm_out.weight"));
             c.ssm_dt_b = vector(n("ssm_dt.bias"));
             c.ssm_a = vector(n("ssm_a"));
@@ -293,28 +330,68 @@ void Modelo::leer_pesos() {
             c.ffn_gate = peso(n("ffn_gate.weight"));
             c.ffn_up = peso(n("ffn_up.weight"));
             c.ffn_down = peso(n("ffn_down.weight"));
+            c.ffn_gate_b = vector(n("ffn_gate.bias"), false);
+            c.ffn_up_b = vector(n("ffn_up.bias"), false);
+            c.ffn_down_b = vector(n("ffn_down.bias"), false);
         }
     }
 }
 
 uint64_t Modelo::usar_gpu(Cocinero * c, uint64_t reserva) {
-    gpu_ = c;
-    usar_cocinero(c);
-    if (!c) return 0;
+    return usar_gpus(c ? std::vector<Cocinero *>{c} : std::vector<Cocinero *>{}, reserva);
+}
+
+uint64_t Modelo::usar_gpus(const std::vector<Cocinero *> & cs, uint64_t reserva) {
+    gpu_ = cs.empty() ? nullptr : cs.front();
+    usar_cocineros(cs);
+    if (cs.empty()) return 0;
     uint64_t subidos = 0;
-    auto sube = [&](Peso & w) {
-        if (w.vacio() || w.gpu) return;
-        const uint64_t b = (uint64_t) w.nb2 * (uint64_t) w.ne[2];
-        if (c->libre() < b + reserva) return;
-        if (c->subir_peso(w)) subidos += b;
+    auto lista = [](Capa & cp) {
+        return std::vector<Peso *>{&cp.wq, &cp.wk, &cp.wv, &cp.wqkv, &cp.wo, &cp.wq_a, &cp.wq_b, &cp.wkv_a, &cp.wkv_b,
+                                   &cp.ssm_z, &cp.ssm_beta, &cp.ssm_alpha, &cp.ssm_out, &cp.ssm_in, &cp.ssm_ba, &cp.ffn_gate,
+                                   &cp.ffn_up, &cp.ffn_down, &cp.gate_sh, &cp.up_sh, &cp.down_sh};
     };
-    // Primero lo que se usa en cada token y en cada capa; la salida (vocabulario) al final.
-    for (Capa & cp : capas_)
-        for (Peso * w : {&cp.wq, &cp.wk, &cp.wv, &cp.wqkv, &cp.wo, &cp.wq_a, &cp.wq_b, &cp.wkv_a, &cp.wkv_b, &cp.ssm_z,
-                         &cp.ssm_beta, &cp.ssm_alpha, &cp.ssm_out, &cp.ffn_gate, &cp.ffn_up, &cp.ffn_down, &cp.gate_sh,
-                         &cp.up_sh, &cp.down_sh})
-            sube(*w);
-    sube(salida_);
+    auto bytes = [](const Peso & w) { return w.vacio() ? 0 : (uint64_t) w.nb2 * (uint64_t) w.ne[2]; };
+    // Cada gráfica se lleva una parte de las capas según lo que le cabe (la primera, menos lo de los expertos).
+    std::vector<double> cabe(cs.size());
+    double total_cabe = 0;
+    for (size_t i = 0; i < cs.size(); ++i) {
+        cabe[i] = (double) (cs[i]->libre() > (i == 0 ? reserva : 0) ? cs[i]->libre() - (i == 0 ? reserva : 0) : 0);
+        total_cabe += cabe[i];
+    }
+    uint64_t total = 0;
+    for (Capa & cp : capas_) for (Peso * w : lista(cp)) total += bytes(*w);
+    size_t g = 0;
+    double acumulado = 0, limite_g = total_cabe > 0 ? cabe[0] / total_cabe * (double) total : 0;
+    for (Capa & cp : capas_) {
+        uint64_t b_capa = 0;
+        for (Peso * w : lista(cp)) b_capa += bytes(*w);
+        while (g + 1 < cs.size() && acumulado + (double) b_capa / 2 > limite_g) {
+            ++g;
+            limite_g += total_cabe > 0 ? cabe[g] / total_cabe * (double) total : 0;
+        }
+        acumulado += (double) b_capa;
+        for (Peso * w : lista(cp)) {
+            if (w->vacio() || w->gpu) continue;
+            const uint64_t b = bytes(*w);
+            // Su gráfica; si no cabe, cualquier otra que tenga sitio; si no, se queda en la CPU.
+            for (size_t k = 0; k < cs.size(); ++k) {
+                Cocinero * c = cs[(g + k) % cs.size()];
+                const uint64_t guarda = c == cs.front() ? reserva : 0;
+                if (c->libre() < b + guarda) continue;
+                if (c->subir_peso(*w)) {
+                    subidos += b;
+                    break;
+                }
+            }
+        }
+    }
+    // La salida (vocabulario) al final, en la que tenga más sitio.
+    Cocinero * mejor = nullptr;
+    for (Cocinero * c : cs)
+        if (!mejor || c->libre() > mejor->libre()) mejor = c;
+    if (mejor && !salida_.vacio() && mejor->libre() >= bytes(salida_) + (mejor == cs.front() ? reserva : 0) && mejor->subir_peso(salida_))
+        subidos += bytes(salida_);
     return subidos;
 }
 
@@ -357,8 +434,11 @@ Rope Modelo::rope_capa(int) const {
     r.beta_rapido = h.yarn_rapido;
     r.beta_lento = h.yarn_lento;
     r.ctx_original = h.ctx_original;
+    r.factores = h.rope_factores.empty() ? nullptr : h.rope_factores.data();
     switch (h.arq) {
-        case Arq::DeepSeek2: r.neox = false; break;
+        case Arq::DeepSeek2:
+        case Arq::Llama:
+        case Arq::Mistral3: r.neox = false; break;
         case Arq::Qwen35:
         case Arq::Qwen35Moe:
             r.neox = false;
@@ -375,6 +455,7 @@ void Modelo::evaluar(Estado & st, const int32_t * tokens, int n, std::vector<flo
     const Hparams & h = hp_;
     if (st.n_pos + n > st.n_ctx) throw std::runtime_error("no cabe en el contexto");
     const int64_t E = h.n_embd;
+    fuente_->nuevo_paso();
     std::vector<float> x((size_t) (n * E)), hn((size_t) (n * E)), sal((size_t) (n * E));
     for (int t = 0; t < n; ++t) {
         if (tokens[t] < 0 || tokens[t] >= tok_embd_.ne[1]) throw std::runtime_error("token fuera del vocabulario");
@@ -395,8 +476,8 @@ void Modelo::evaluar(Estado & st, const int32_t * tokens, int n, std::vector<flo
         hilos_.para(n, [&](int64_t a, int64_t b, int) {
             for (int64_t t = a; t < b; ++t) rms_norm(x.data() + t * E, c.ffn_norm.data(), hn.data() + t * E, E, h.eps);
         });
-        if (c.moe) moe(il, hn.data(), n, sal.data());
-        else ffn_densa(c.ffn_gate, c.ffn_up, c.ffn_down, hn.data(), n, sal.data());
+        if (c.moe) moe(il, hn.data(), n, sal.data(), x.data());
+        else ffn_densa(c.ffn_gate, c.ffn_up, c.ffn_down, hn.data(), n, sal.data(), &c.ffn_gate_b, &c.ffn_up_b, &c.ffn_down_b);
         for (int64_t i = 0; i < n * E; ++i) x[i] += sal[i];
         rendimiento.ms_ffn += ms_desde(t0);
     }
@@ -419,7 +500,7 @@ void Modelo::atencion_normal(int il, Estado & st, const float * hn, int n, float
     const Hparams & h = hp_;
     const Capa & c = capas_[il];
     const int nh = h.n_cabezas[il], nkv = h.n_cabezas_kv[il], hd = h.hd_k, hdv = h.hd_v;
-    const bool con_puerta = h.arq == Arq::Qwen35 || h.arq == Arq::Qwen35Moe;
+    const bool con_puerta = h.arq == Arq::Qwen35 || h.arq == Arq::Qwen35Moe || h.arq == Arq::Qwen3Next;
     const int dq = nh * hd * (con_puerta ? 2 : 1), dk = nkv * hd, dv = nkv * hdv;
     const int64_t E = h.n_embd;
     std::vector<float> q((size_t) n * dq), k((size_t) n * dk), v((size_t) n * dv);
@@ -462,6 +543,10 @@ void Modelo::atencion_normal(int il, Estado & st, const float * hn, int n, float
                     std::memcpy(qh, tmp.data(), (size_t) hd * 4);
                 }
                 rope.aplicar(qh, pos);
+                if (h.temp_atencion != 0.0f && h.temp_suelo > 0) {  // temperatura de atención (Mistral3)
+                    const float f = std::log(std::floor((float) pos / (float) h.temp_suelo) + 1.0f) * h.temp_atencion + 1.0f;
+                    for (int i = 0; i < hd; ++i) qh[i] *= f;
+                }
             }
             for (int hh = 0; hh < nkv; ++hh) {
                 float * kh = k.data() + (size_t) t * dk + (size_t) hh * hd;
@@ -604,10 +689,39 @@ void Modelo::deltanet(int il, Estado & st, const float * hn, int n, float * sal)
     const int64_t E = h.n_embd;
     if (hk != hv) throw std::runtime_error("DeltaNet con tamaños de cabeza distintos (no soportado)");
     std::vector<float> qkv((size_t) n * canales), z((size_t) n * h.ssm_interno), beta((size_t) n * nv), alfa((size_t) n * nv);
-    matmul(hilos_, c.wqkv, hn, E, qkv.data(), canales, n);
-    matmul(hilos_, c.ssm_z, hn, E, z.data(), h.ssm_interno, n);
-    matmul(hilos_, c.ssm_beta, hn, E, beta.data(), nv, n);
-    matmul(hilos_, c.ssm_alpha, hn, E, alfa.data(), nv, n);
+    const int r = nv / nk;  // cabezas v por cada cabeza q/k
+    if (c.ssm_in.vacio()) {
+        matmul(hilos_, c.wqkv, hn, E, qkv.data(), canales, n);
+        matmul(hilos_, c.ssm_z, hn, E, z.data(), h.ssm_interno, n);
+    } else {
+        // Qwen3-Next (formato antiguo): por cada cabeza k van juntos [q | k | v (r cabezas) | z (r cabezas)].
+        const int por = 2 * hk + 2 * hv * r;
+        std::vector<float> qkvz((size_t) n * nk * por);
+        matmul(hilos_, c.ssm_in, hn, E, qkvz.data(), (int64_t) nk * por, n);
+        for (int t = 0; t < n; ++t)
+            for (int g = 0; g < nk; ++g) {
+                const float * f = qkvz.data() + ((size_t) t * nk + g) * por;
+                float * d = qkv.data() + (size_t) t * canales;
+                std::memcpy(d + (size_t) g * hk, f, (size_t) hk * 4);
+                std::memcpy(d + (size_t) (nk + g) * hk, f + hk, (size_t) hk * 4);
+                std::memcpy(d + (size_t) 2 * nk * hk + (size_t) g * r * hv, f + 2 * hk, (size_t) r * hv * 4);
+                std::memcpy(z.data() + (size_t) t * h.ssm_interno + (size_t) g * r * hv, f + 2 * hk + r * hv, (size_t) r * hv * 4);
+            }
+    }
+    if (c.ssm_ba.vacio()) {
+        matmul(hilos_, c.ssm_beta, hn, E, beta.data(), nv, n);
+        matmul(hilos_, c.ssm_alpha, hn, E, alfa.data(), nv, n);
+    } else {
+        // Qwen3-Next: por cada cabeza k, [beta (r) | alfa (r)].
+        std::vector<float> ba((size_t) n * 2 * nv);
+        matmul(hilos_, c.ssm_ba, hn, E, ba.data(), 2 * nv, n);
+        for (int t = 0; t < n; ++t)
+            for (int g = 0; g < nk; ++g)
+                for (int j = 0; j < r; ++j) {
+                    beta[(size_t) t * nv + g * r + j] = ba[(size_t) t * 2 * nv + g * 2 * r + j];
+                    alfa[(size_t) t * nv + g * r + j] = ba[(size_t) t * 2 * nv + g * 2 * r + r + j];
+                }
+    }
     for (int t = 0; t < n; ++t)
         for (int j = 0; j < nv; ++j) {
             float & b = beta[(size_t) t * nv + j];
@@ -648,7 +762,7 @@ void Modelo::deltanet(int il, Estado & st, const float * hn, int n, float * sal)
         std::vector<float> delta((size_t) hv);
         for (int64_t hh = a; hh < b; ++hh) {
             float * M = st.ssm[il].data() + (size_t) hh * hv * hv;
-            const int kh = (int) (hh % nk);
+            const int kh = h.gdn_intercalado ? (int) (hh / (nv / nk)) : (int) (hh % nk);
             for (int t = 0; t < n; ++t) {
                 const float * f = conv.data() + (size_t) t * canales;
                 const float * qd = f + (size_t) kh * hk;
@@ -680,23 +794,34 @@ void Modelo::deltanet(int il, Estado & st, const float * hn, int n, float * sal)
     matmul(hilos_, c.ssm_out, out.data(), h.ssm_interno, sal, E, n);
 }
 
-void Modelo::ffn_densa(const Peso & g, const Peso & u, const Peso & d, const float * hn, int n, float * sal) {
+void Modelo::ffn_densa(const Peso & g, const Peso & u, const Peso & d, const float * hn, int n, float * sal,
+                       const std::vector<float> * bg, const std::vector<float> * bu, const std::vector<float> * bd) {
     const int64_t E = hp_.n_embd, F = g.ne[1];
     std::vector<float> a((size_t) n * F), b((size_t) n * F);
     matmul(hilos_, g, hn, E, a.data(), F, n);
     matmul(hilos_, u, hn, E, b.data(), F, n);
+    auto sesgo = [n](float * v, const std::vector<float> * s, int64_t d2) {
+        if (s && !s->empty())
+            for (int t = 0; t < n; ++t)
+                for (int64_t i = 0; i < d2; ++i) v[t * d2 + i] += (*s)[i];
+    };
+    sesgo(a.data(), bg, F);
+    sesgo(b.data(), bu, F);
     for (size_t i = 0; i < a.size(); ++i) a[i] = silu(a[i]) * b[i];
     matmul(hilos_, d, a.data(), F, sal, E, n);
+    sesgo(sal, bd, E);
 }
 
 // Enrutado de expertos (build_moe_ffn de llama.cpp).
-void Modelo::enrutar(int il, const float * hn, int n, std::vector<int> & sel, std::vector<float> & pesos, int k_pedido) {
+void Modelo::enrutar(int il, const float * hn, int n, std::vector<int> & sel, std::vector<float> & pesos, int k_pedido,
+                     Hilos * hilos) {
+    Hilos & hh_ = hilos ? *hilos : hilos_;
     const Hparams & h = hp_;
     const Capa & c = capas_[il];
     const int ne = (int) c.router.ne[1];
     const int k = k_pedido > 0 ? std::min(k_pedido, ne) : c.n_usados;
     std::vector<float> lg((size_t) n * ne);
-    matmul(hilos_, c.router, hn, h.n_embd, lg.data(), ne, n, 0, 0, -1);
+    matmul(hh_, c.router, hn, h.n_embd, lg.data(), ne, n, 0, 0, -1);
     sel.assign((size_t) n * k, 0);
     pesos.assign((size_t) n * k, 0.0f);
     std::vector<float> prob((size_t) ne), selp((size_t) ne);
@@ -750,7 +875,74 @@ void Modelo::enrutar(int il, const float * hn, int n, std::vector<int> & sel, st
     }
 }
 
-void Modelo::moe(int il, const float * hn, int n, float * sal) {
+// 🔮 Adivino (RouterLookahead v2 de Strata): con el residuo tras la atención (+ el experto compartido), normalizado
+// con la ganancia de la capa objetivo, se prueba el enrutador de las capas L+1 y L+2.  Lo de L+2 solo si confía.
+void Modelo::encargar_adivino(int il, const float * residuo, const float * compartido, int n) {
+    if (!hilo_adivino_) {
+        hilo_adivino_ = std::make_unique<HiloAdivino>();
+        HiloAdivino * ha = hilo_adivino_.get();
+        ha->t = std::thread([this, ha] {
+            for (;;) {
+                TrabajoAdivino tr;
+                {
+                    std::unique_lock<std::mutex> l(ha->mu);
+                    ha->cv.wait(l, [&] { return ha->salir || !ha->buzon.empty(); });
+                    if (ha->salir) return;
+                }
+                if (ha->buzon.take(tr))
+                    adivinar(tr.il, tr.residuo.data(), tr.compartido.empty() ? nullptr : tr.compartido.data(), tr.n, ha->uno);
+            }
+        });
+    }
+    const int64_t E = hp_.n_embd;
+    TrabajoAdivino tr;
+    tr.il = il;
+    tr.n = n;
+    tr.residuo.assign(residuo, residuo + (size_t) n * E);
+    if (compartido) tr.compartido.assign(compartido, compartido + (size_t) n * E);
+    hilo_adivino_->buzon.submit(std::move(tr));
+    {
+        std::lock_guard<std::mutex> l(hilo_adivino_->mu);
+    }
+    hilo_adivino_->cv.notify_one();
+}
+
+void Modelo::adivinar(int il, const float * residuo, const float * compartido, int n, Hilos & hh) {
+    const Hparams & h = hp_;
+    const int64_t E = h.n_embd;
+    std::vector<float> xp((size_t) n * E), xn((size_t) n * E);
+    for (int t = 0; t < n; ++t)
+        strata::core::build_lookahead_residual_input(residuo + (size_t) t * E, compartido ? compartido + (size_t) t * E : nullptr,
+                                                     xp.data() + (size_t) t * E, E, 1.0f);
+    int objetivo = il;
+    for (int lejos = 1; lejos <= 2; ++lejos) {
+        do ++objetivo; while (objetivo < h.n_capas && !capas_[objetivo].moe);
+        if (objetivo >= h.n_capas) break;
+        const Capa & co = capas_[objetivo];
+        for (int t = 0; t < n; ++t) rms_norm(xp.data() + (size_t) t * E, co.ffn_norm.data(), xn.data() + (size_t) t * E, E, h.eps);
+        const int k = co.n_usados + adivino_extra_;
+        std::vector<int> pred;
+        const bool sencillo = co.router.tipo == Tipo::F32 && co.sesgo_seleccion.empty() && h.n_grupos <= 1 &&
+                              (h.puerta == Puerta::Softmax || h.puerta == Puerta::Sigmoide);
+        if (sencillo) {
+            for (int t = 0; t < n; ++t) {
+                const strata::core::LookaheadPrediction pr = strata::core::predict_router_topk_f32(
+                    objetivo, lejos, xn.data() + (size_t) t * E, (const float *) co.router.datos,
+                    co.router_b.empty() ? nullptr : co.router_b.data(), E, co.router.ne[1], k, h.puerta == Puerta::Sigmoide);
+                for (size_t i = 0; i < pr.experts.size(); ++i)
+                    if (lejos == 1 || i < (size_t) co.n_usados || pr.confidences[i] * k >= 1.0f) pred.push_back((int) pr.experts[i]);
+            }
+        } else {
+            std::vector<float> w2;
+            enrutar(objetivo, xn.data(), n, pred, w2, lejos == 1 ? k : co.n_usados, &hh);
+        }
+        std::sort(pred.begin(), pred.end());
+        pred.erase(std::unique(pred.begin(), pred.end()), pred.end());
+        fuente_->anticipar(objetivo, pred, lejos);
+    }
+}
+
+void Modelo::moe(int il, const float * hn, int n, float * sal, const float * residuo) {
     const Hparams & h = hp_;
     const Capa & c = capas_[il];
     const int64_t E = h.n_embd;
@@ -767,24 +959,30 @@ void Modelo::moe(int il, const float * hn, int n, float * sal) {
     for (int e = 0; e < (int) por_exp.size(); ++e) if (!por_exp[e].empty()) usados.push_back(e);
     fuente_->elegidos(il, usados);  // los que falten se piden ya (urgentes)
 
-    // Adivino: con este mismo estado, ¿qué elegiría el enrutador de la siguiente capa MoE?  Se avisa a la cocina
-    // para que los pasaplatos los suban a la RAM mientras aquí se calcula esta capa y la atención de la siguiente.
-    if (adivino_ && n <= 4) {  // con lotes grandes (el prompt) se usan casi todos: no hace falta adivinar
-        int sig = il + 1;
-        while (sig < h.n_capas && !capas_[sig].moe) ++sig;
-        if (sig < h.n_capas) {
-            std::vector<int> s2;
-            std::vector<float> w2;
-            enrutar(sig, hn, n, s2, w2, capas_[sig].n_usados + adivino_extra_);
-            std::sort(s2.begin(), s2.end());
-            s2.erase(std::unique(s2.begin(), s2.end()), s2.end());
-            fuente_->anticipar(sig, s2);
+    // Experto(s) compartido(s): primero, porque el adivino los usa (como Strata).
+    std::vector<float> compartido;
+    if (!c.gate_sh.vacio()) {
+        compartido.resize((size_t) n * E);
+        ffn_densa(c.gate_sh, c.up_sh, c.down_sh, hn, n, compartido.data());
+        if (!c.puerta_sh.vacio()) {
+            std::vector<float> g((size_t) n);
+            matmul(hilos_, c.puerta_sh, hn, E, g.data(), 1, n);
+            for (int t = 0; t < n; ++t) {
+                const float f = sigmoide(g[t]);
+                for (int64_t j = 0; j < E; ++j) compartido[(size_t) t * E + j] *= f;
+            }
         }
+    }
+    // Con lotes grandes (el prompt) se usan casi todos los expertos: no hace falta adivinar.
+    if (adivino_ && n <= 4) {
+        if (adivino_sincrono_) adivinar(il, residuo, compartido.empty() ? nullptr : compartido.data(), n, hilos_);
+        else encargar_adivino(il, residuo, compartido.empty() ? nullptr : compartido.data(), n);
     }
 
     std::fill(sal, sal + n * E, 0.0f);
-    // Se calcula por "tandas": todos los expertos que ya están listos a la vez (un solo reparto entre hilos para
-    // gate/up y otro para down).  Si alguno aún viene del SSD, se calcula en la tanda siguiente.
+    std::vector<float> sal_gpu;
+    // Se calcula por "tandas": todos los expertos que ya están listos a la vez.  Si alguno aún viene del SSD, va en
+    // la tanda siguiente.
     std::vector<int> pendientes = usados;
     std::map<int, Entrada> entradas;  // la entrada cuantizada una vez por formato de peso
     while (!pendientes.empty()) {
@@ -804,139 +1002,134 @@ void Modelo::moe(int il, const float * hn, int n, float * sal) {
         const std::vector<int> pedidos = tanda;
         std::vector<VistaExperto> ve(tanda.size());
         for (size_t j = 0; j < tanda.size(); ++j) ve[j] = fuente_->pedir(il, tanda[j]);
-        // 👨‍🍳 Los expertos que están (o caben) en la gráfica se calculan allí: gate/up de todos en un envío y down
-        // de todos en otro.  El resto sigue en la CPU.
+
+        // 👨‍🍳 Reparto en tres (Strata): los expertos que ya están en la gráfica (o que la cocina decide subir) los
+        // calcula la GPU en otro hilo; los demás, la CPU a la vez.
+        std::vector<int> g_ids;
+        std::vector<VistaExperto> g_ve;
         if (gpu_) {
             std::vector<int> t_cpu;
             std::vector<VistaExperto> v_cpu;
-            std::vector<std::vector<float>> xin, gu, act, ys;
-            std::vector<int> g_j;
-            std::vector<Cocinero::Tarea> tareas;
             for (size_t j = 0; j < tanda.size(); ++j) {
-                if (!fuente_->en_gpu(il, tanda[j], ve[j])) {
+                if (fuente_->en_gpu(il, tanda[j], ve[j])) {
+                    g_ids.push_back(tanda[j]);
+                    g_ve.push_back(ve[j]);
+                } else {
                     t_cpu.push_back(tanda[j]);
                     v_cpu.push_back(ve[j]);
-                    continue;
-                }
-                g_j.push_back((int) j);
-            }
-            xin.resize(g_j.size());
-            gu.resize(g_j.size());
-            act.resize(g_j.size());
-            ys.resize(g_j.size());
-            std::vector<int64_t> Fg(g_j.size());
-            for (size_t q = 0; q < g_j.size(); ++q) {
-                const VistaExperto & v = ve[g_j[q]];
-                const auto & lista = por_exp[tanda[g_j[q]]];
-                const int m = (int) lista.size();
-                xin[q].resize((size_t) m * E);
-                for (int i = 0; i < m; ++i) std::memcpy(xin[q].data() + (size_t) i * E, hn + (size_t) lista[i].first * E, (size_t) E * 4);
-                Fg[q] = !v.gate_up.vacio() ? v.gate_up.ne[1] / 2 : v.gate.ne[1];
-                gu[q].resize((size_t) m * 2 * Fg[q]);
-                if (!v.gate_up.vacio()) {
-                    tareas.push_back({&v.gate_up, xin[q].data(), E, gu[q].data(), 2 * Fg[q], m});
-                } else {
-                    tareas.push_back({&v.gate, xin[q].data(), E, gu[q].data(), 2 * Fg[q], m});
-                    tareas.push_back({&v.up, xin[q].data(), E, gu[q].data() + Fg[q], 2 * Fg[q], m});
-                }
-            }
-            if (!tareas.empty()) {
-                gpu_->matvec(tareas);
-                tareas.clear();
-                for (size_t q = 0; q < g_j.size(); ++q) {
-                    const int m = (int) por_exp[tanda[g_j[q]]].size();
-                    act[q].resize((size_t) m * Fg[q]);
-                    for (int i = 0; i < m; ++i)
-                        for (int64_t f = 0; f < Fg[q]; ++f)
-                            act[q][(size_t) i * Fg[q] + f] = silu(gu[q][(size_t) i * 2 * Fg[q] + f]) * gu[q][(size_t) i * 2 * Fg[q] + Fg[q] + f];
-                    ys[q].resize((size_t) m * E);
-                    tareas.push_back({&ve[g_j[q]].down, act[q].data(), Fg[q], ys[q].data(), E, m});
-                }
-                gpu_->matvec(tareas);
-                for (size_t q = 0; q < g_j.size(); ++q) {
-                    const auto & lista = por_exp[tanda[g_j[q]]];
-                    for (size_t i = 0; i < lista.size(); ++i) {
-                        float * d = sal + (size_t) lista[i].first * E;
-                        const float * yy = ys[q].data() + i * E;
-                        for (int64_t k2 = 0; k2 < E; ++k2) d[k2] += lista[i].second * yy[k2];
-                    }
                 }
             }
             tanda = t_cpu;
             ve = v_cpu;
         }
+        std::thread hilo_gpu;
+        if (!g_ids.empty()) {
+            if (sal_gpu.empty()) sal_gpu.assign((size_t) n * E, 0.0f);
+            hilo_gpu = std::thread([&, g_ids, g_ve]() {
+                const size_t ng = g_ids.size();
+                std::vector<std::vector<float>> xin(ng), gu(ng), act(ng), ys(ng);
+                std::vector<int64_t> Fg(ng);
+                std::vector<Cocinero::Tarea> tareas;
+                for (size_t q = 0; q < ng; ++q) {
+                    const VistaExperto & v = g_ve[q];
+                    const auto & lista = por_exp[g_ids[q]];
+                    const int m = (int) lista.size();
+                    xin[q].resize((size_t) m * E);
+                    for (int i = 0; i < m; ++i) std::memcpy(xin[q].data() + (size_t) i * E, hn + (size_t) lista[i].first * E, (size_t) E * 4);
+                    Fg[q] = !v.gate_up.vacio() ? v.gate_up.ne[1] / 2 : v.gate.ne[1];
+                    gu[q].resize((size_t) m * 2 * Fg[q]);
+                    if (!v.gate_up.vacio()) {
+                        tareas.push_back({&v.gate_up, xin[q].data(), E, gu[q].data(), 2 * Fg[q], m});
+                    } else {
+                        tareas.push_back({&v.gate, xin[q].data(), E, gu[q].data(), 2 * Fg[q], m});
+                        tareas.push_back({&v.up, xin[q].data(), E, gu[q].data() + Fg[q], 2 * Fg[q], m});
+                    }
+                }
+                gpu_->matvec(tareas);
+                tareas.clear();
+                for (size_t q = 0; q < ng; ++q) {
+                    const int m = (int) por_exp[g_ids[q]].size();
+                    act[q].resize((size_t) m * Fg[q]);
+                    for (int i = 0; i < m; ++i)
+                        for (int64_t f = 0; f < Fg[q]; ++f)
+                            act[q][(size_t) i * Fg[q] + f] = silu(gu[q][(size_t) i * 2 * Fg[q] + f]) * gu[q][(size_t) i * 2 * Fg[q] + Fg[q] + f];
+                    ys[q].resize((size_t) m * E);
+                    tareas.push_back({&g_ve[q].down, act[q].data(), Fg[q], ys[q].data(), E, m});
+                }
+                gpu_->matvec(tareas);
+                for (size_t q = 0; q < ng; ++q) {
+                    const auto & lista = por_exp[g_ids[q]];
+                    for (size_t i = 0; i < lista.size(); ++i) {
+                        float * d = sal_gpu.data() + (size_t) lista[i].first * E;
+                        const float * yy = ys[q].data() + i * E;
+                        for (int64_t k2 = 0; k2 < E; ++k2) d[k2] += lista[i].second * yy[k2];
+                    }
+                }
+            });
+        }
         const int nt = (int) tanda.size();
-        // Filas de gate+up de cada experto (prefijos para repartir todas las filas entre los hilos).
-        std::vector<int64_t> F((size_t) nt), ini((size_t) nt + 1, 0), off_act((size_t) nt + 1, 0);
-        for (int j = 0; j < nt; ++j) {
-            F[j] = !ve[j].gate_up.vacio() ? ve[j].gate_up.ne[1] / 2 : ve[j].gate.ne[1];
-            ini[j + 1] = ini[j] + 2 * F[j];
-            off_act[j + 1] = off_act[j] + F[j] * (int64_t) por_exp[tanda[j]].size();
-        }
-        for (int j = 0; j < nt; ++j) {
-            const Tipo tp = !ve[j].gate_up.vacio() ? ve[j].gate_up.tipo : ve[j].gate.tipo;
-            if (!entradas[(int) tp].lista()) entradas[(int) tp].preparar(hilos_, tp, hn, E, n, E);
-            if (ve[j].gate_up.vacio() && ve[j].up.tipo != tp && !entradas[(int) ve[j].up.tipo].lista())
-                entradas[(int) ve[j].up.tipo].preparar(hilos_, ve[j].up.tipo, hn, E, n, E);
-        }
-        std::vector<float> gu((size_t) off_act[nt] * 2);  // por experto: [token][gate F | up F]
-        hilos_.para(ini[nt], [&](int64_t a, int64_t b, int) {
-            int j = (int) (std::upper_bound(ini.begin(), ini.end(), a) - ini.begin()) - 1;
-            for (int64_t r = a; r < b; ++r) {
-                while (r >= ini[j + 1]) ++j;
-                const int64_t fl = r - ini[j];
-                const VistaExperto & v = ve[j];
-                const Peso * w;
-                const uint8_t * fila;
-                if (!v.gate_up.vacio()) { w = &v.gate_up; fila = v.gate_up.fila(fl); }
-                else if (fl < F[j]) { w = &v.gate; fila = v.gate.fila(fl); }
-                else { w = &v.up; fila = v.up.fila(fl - F[j]); }
-                const Entrada & en = entradas.at((int) w->tipo);
-                const auto & lista = por_exp[tanda[j]];
-                float * base = gu.data() + (size_t) off_act[j] * 2;
-                for (size_t i = 0; i < lista.size(); ++i) base[i * 2 * F[j] + fl] = en.dot(*w, fila, lista[i].first);
-            }
-        }, 8);
-        // Activación SiLU(gate)·up, compacta: por experto [token][F]
-        std::vector<float> act((size_t) off_act[nt]);
-        for (int j = 0; j < nt; ++j) {
-            const size_t m = por_exp[tanda[j]].size();
-            for (size_t i = 0; i < m; ++i) {
-                const float * g = gu.data() + (size_t) off_act[j] * 2 + i * 2 * F[j];
-                float * d = act.data() + (size_t) off_act[j] + i * F[j];
-                for (int64_t f = 0; f < F[j]; ++f) d[f] = silu(g[f]) * g[F[j] + f];
-            }
-        }
-        // down: cada hilo se queda con unas filas de la salida y suma la aportación de todos los expertos.
-        std::vector<Entrada> en_down((size_t) nt);
-        for (int j = 0; j < nt; ++j)
-            en_down[j].preparar(hilos_, ve[j].down.tipo, act.data() + off_act[j], F[j], (int) por_exp[tanda[j]].size(), F[j]);
-        hilos_.para(E, [&](int64_t a, int64_t b, int) {
+        if (nt > 0) {
+            // Filas de gate+up de cada experto (prefijos para repartir todas las filas entre los hilos).
+            std::vector<int64_t> F((size_t) nt), ini((size_t) nt + 1, 0), off_act((size_t) nt + 1, 0);
             for (int j = 0; j < nt; ++j) {
-                const auto & lista = por_exp[tanda[j]];
-                for (int64_t d = a; d < b; ++d) {
-                    const uint8_t * fila = ve[j].down.fila(d);
-                    for (size_t i = 0; i < lista.size(); ++i)
-                        sal[(size_t) lista[i].first * E + d] += lista[i].second * en_down[j].dot(ve[j].down, fila, (int) i);
+                F[j] = !ve[j].gate_up.vacio() ? ve[j].gate_up.ne[1] / 2 : ve[j].gate.ne[1];
+                ini[j + 1] = ini[j] + 2 * F[j];
+                off_act[j + 1] = off_act[j] + F[j] * (int64_t) por_exp[tanda[j]].size();
+            }
+            for (int j = 0; j < nt; ++j) {
+                const Tipo tp = !ve[j].gate_up.vacio() ? ve[j].gate_up.tipo : ve[j].gate.tipo;
+                if (!entradas[(int) tp].lista()) entradas[(int) tp].preparar(hilos_, tp, hn, E, n, E);
+                if (ve[j].gate_up.vacio() && ve[j].up.tipo != tp && !entradas[(int) ve[j].up.tipo].lista())
+                    entradas[(int) ve[j].up.tipo].preparar(hilos_, ve[j].up.tipo, hn, E, n, E);
+            }
+            std::vector<float> gu((size_t) off_act[nt] * 2);  // por experto: [token][gate F | up F]
+            hilos_.para(ini[nt], [&](int64_t a2, int64_t b2, int) {
+                int j = (int) (std::upper_bound(ini.begin(), ini.end(), a2) - ini.begin()) - 1;
+                for (int64_t r = a2; r < b2; ++r) {
+                    while (r >= ini[j + 1]) ++j;
+                    const int64_t fl = r - ini[j];
+                    const VistaExperto & v = ve[j];
+                    const Peso * wp;
+                    const uint8_t * fila;
+                    if (!v.gate_up.vacio()) { wp = &v.gate_up; fila = v.gate_up.fila(fl); }
+                    else if (fl < F[j]) { wp = &v.gate; fila = v.gate.fila(fl); }
+                    else { wp = &v.up; fila = v.up.fila(fl - F[j]); }
+                    const Entrada & en = entradas.at((int) wp->tipo);
+                    const auto & lista = por_exp[tanda[j]];
+                    float * base = gu.data() + (size_t) off_act[j] * 2;
+                    for (size_t i = 0; i < lista.size(); ++i) base[i * 2 * F[j] + fl] = en.dot(*wp, fila, lista[i].first);
+                }
+            }, 8);
+            // Activación SiLU(gate)·up, compacta: por experto [token][F]
+            std::vector<float> act((size_t) off_act[nt]);
+            for (int j = 0; j < nt; ++j) {
+                const size_t m = por_exp[tanda[j]].size();
+                for (size_t i = 0; i < m; ++i) {
+                    const float * g = gu.data() + (size_t) off_act[j] * 2 + i * 2 * F[j];
+                    float * d = act.data() + (size_t) off_act[j] + i * F[j];
+                    for (int64_t f = 0; f < F[j]; ++f) d[f] = silu(g[f]) * g[F[j] + f];
                 }
             }
-        }, 16);
+            // down: cada hilo se queda con unas filas de la salida y suma la aportación de todos los expertos.
+            std::vector<Entrada> en_down((size_t) nt);
+            for (int j = 0; j < nt; ++j)
+                en_down[j].preparar(hilos_, ve[j].down.tipo, act.data() + off_act[j], F[j], (int) por_exp[tanda[j]].size(), F[j]);
+            hilos_.para(E, [&](int64_t a2, int64_t b2, int) {
+                for (int j = 0; j < nt; ++j) {
+                    const auto & lista = por_exp[tanda[j]];
+                    for (int64_t d = a2; d < b2; ++d) {
+                        const uint8_t * fila = ve[j].down.fila(d);
+                        for (size_t i = 0; i < lista.size(); ++i)
+                            sal[(size_t) lista[i].first * E + d] += lista[i].second * en_down[j].dot(ve[j].down, fila, (int) i);
+                    }
+                }
+            }, 16);
+        }
+        if (hilo_gpu.joinable()) hilo_gpu.join();
         for (int e2 : pedidos) fuente_->soltar(il, e2);
     }
-    // Experto(s) compartido(s)
-    if (!c.gate_sh.vacio()) {
-        std::vector<float> s((size_t) n * E);
-        ffn_densa(c.gate_sh, c.up_sh, c.down_sh, hn, n, s.data());
-        if (!c.puerta_sh.vacio()) {
-            std::vector<float> g((size_t) n);
-            matmul(hilos_, c.puerta_sh, hn, E, g.data(), 1, n);
-            for (int t = 0; t < n; ++t) {
-                const float f = sigmoide(g[t]);
-                for (int64_t j = 0; j < E; ++j) s[(size_t) t * E + j] *= f;
-            }
-        }
-        for (size_t i = 0; i < s.size(); ++i) sal[i] += s[i];
-    }
+    if (!sal_gpu.empty()) for (size_t i = 0; i < sal_gpu.size(); ++i) sal[i] += sal_gpu[i];
+    if (!compartido.empty()) for (size_t i = 0; i < compartido.size(); ++i) sal[i] += compartido[i];
 }
 
 }  // namespace cece::nucleo

@@ -1,4 +1,5 @@
-// nucleo/src/tokenizador/tokenizador.hpp - tokenizador BPE propio (byte-level, como GPT-2/Qwen/DeepSeek/Kimi).
+// nucleo/src/tokenizador/tokenizador.hpp - tokenizador propio: BPE byte-level (GPT-2/Qwen/DeepSeek/Kimi/Llama 3)
+// y SentencePiece (Llama 1/2, Mistral 7B, Mixtral...: espacios como "▁", uniones por puntuación, bytes <0xXX>).
 //
 // El troceado previo (expresiones regulares Unicode) usa unicode.cpp copiado de llama.cpp (MIT).  El resto
 // (tokens especiales, uniones BPE, bytes sueltos, texto de vuelta) es propio y sigue el comportamiento de
@@ -45,6 +46,11 @@ class Tokenizador {
     std::set<int32_t> fin_;
     int32_t bos_ = -1;
     bool pone_bos_ = false, ignorar_uniones_ = false;
+    // SentencePiece
+    bool spm_ = false, espacio_delante_ = true, solo_primero_ = false;
+    std::vector<float> puntos_;
+    int32_t bytes_[256];
+    void spm(const std::string & texto, std::vector<int32_t> & sal) const;
     std::string pre_, plantilla_;
 
     void bpe(const std::string & trozo, std::vector<int32_t> & sal) const;

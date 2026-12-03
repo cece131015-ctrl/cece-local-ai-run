@@ -24,7 +24,7 @@ using namespace cece;
 #define CECE_LLAMA_TAG "?"
 #endif
 
-static const char * kVersion = "2.0.0";
+static const char * kVersion = "2.1.0";
 static bool g_verbose = false;
 
 // ------------------------------------------------------------------ argumentos
@@ -46,7 +46,7 @@ struct Args {
 static Args leer_args(const std::vector<std::string> & a) {
     static const char * banderas[] = {"--si", "--verbose", "--sin-color", "--sin-pensar", "--cpu", "--kv-f16", "--elegir",
                                       "--ayuda", "-h", "--help", "--version", "--medir", "--sin-especulativa",
-                                      "--repetitivo", "--sin-mtp", "--sin-adivino", "--sin-revisar"};
+                                      "--repetitivo", "--sin-mtp", "--sin-adivino", "--sin-revisar", "--sin-perfil"};
     Args r;
     for (size_t i = 1; i < a.size(); ++i) {
         const std::string & x = a[i];
@@ -85,7 +85,8 @@ static void ayuda() {
         "  %susar%s <modelo>                 modelo por defecto · %sdesinstalar%s <modelo>\n\n"
         "  Gráficas: --backend cuda|rocm|sycl|vulkan|metal · --gpu 0,1 · --cpu (sin GPU) · equipo --medir\n"
         "  Motor: --motor auto|cece|llama (auto: el propio si sabe ese modelo) · --temp 0.7 · --max 4096 · --hilos N\n"
-        "  Motor propio: --ram-expertos GB (cocina en RAM) · --vram GB · --sin-adivino · --sin-revisar (gráficas)\n"
+        "  Motor propio: --ram-expertos GB (cocina en RAM) · --vram GB · --gpu N|0,1|todas · --sin-adivino\n"
+        "                --adivino-extra N · --sin-perfil (no recordar los expertos más usados) · --sin-revisar (gráficas)\n"
         "  llama.cpp: --kv auto|q8|f16 · --margen-vram 0.6 · --verbose\n"
         "  Velocidad: --especulativa auto|mtp|ngram|no (o --sin-especulativa) · --borrador N · --lote N (prompt)\n"
         "             --carga auto|mmap|ram|dio · --pensar medio (bajo = 1024 tokens, medio = 4096, alto = sin límite,\n"
@@ -119,9 +120,17 @@ static OpcionesCece opciones_cece(const Args & a) {
     OpcionesCece o;
     o.ram_expertos_gb = a.num("--ram-expertos", 0);
     o.adivino = !a.tiene("--sin-adivino");
+    o.adivino_extra = (int) a.num("--adivino-extra", 2);
     if (a.tiene("--cpu")) o.gpu = -2;
-    else if (a.tiene("--gpu") && a.str("--gpu").find(',') == std::string::npos) o.gpu = (int) a.num("--gpu", -1);
+    else if (a.tiene("--gpu")) {
+        const std::string g = minus(a.str("--gpu"));
+        if (g == "todas" || g == "all") o.gpu = -3;
+        else
+            for (const std::string & x : partir(g, ','))
+                if (!recortar(x).empty()) o.gpus.push_back(std::atoi(recortar(x).c_str()));
+    }
     o.vram_gb = a.num("--vram", 0);
+    o.perfil = !a.tiene("--sin-perfil");
     return o;
 }
 
@@ -522,14 +531,14 @@ static int cmd_chat(const Args & a, const Equipo & e) {
         MotorCece motor;
         std::string err;
         std::printf("\n%s🧠 Motor propio de cece (nucleo):%s cargando…\n", NEGRITA, RESET);
-        if (!motor.cargar(m, plan, err, opciones_cece(a))) {
-            std::printf("%s✗ %s%s\n", ROJO, err.c_str(), RESET);
-            return 1;
+        if (motor.cargar(m, plan, err, opciones_cece(a))) {
+            std::printf("   %s%s%s\n", TENUE, motor.descripcion().c_str(), RESET);
+            if (!motor.aviso_especulativa().empty()) std::printf("   %s⚠ %s%s\n", AMARILLO, motor.aviso_especulativa().c_str(), RESET);
+            if (a.tiene("--temp")) { motor.muestreo.temp = (float) a.num("--temp", 0.7); motor.rehacer_muestreo(); }
+            return conversar(motor, a, m, e, plan, chat, id);
         }
-        std::printf("   %s%s%s\n", TENUE, motor.descripcion().c_str(), RESET);
-        if (!motor.aviso_especulativa().empty()) std::printf("   %s⚠ %s%s\n", AMARILLO, motor.aviso_especulativa().c_str(), RESET);
-        if (a.tiene("--temp")) { motor.muestreo.temp = (float) a.num("--temp", 0.7); motor.rehacer_muestreo(); }
-        return conversar(motor, a, m, e, plan, chat, id);
+        // Cualquier modelo: si el motor propio no puede con este, sigue llama.cpp.
+        std::printf("%s⚠ %s → sigo con llama.cpp%s\n", AMARILLO, err.c_str(), RESET);
     }
     imprimir_plan(m, e, plan);
     Motor motor;
@@ -636,7 +645,9 @@ static int conversar(M & motor, const Args & a, const InfoModelo & m, const Equi
             else if (cmd == "/cocina") {
                 if constexpr (std::is_same_v<M, MotorCece>) {
                     const std::string st = motor.estadisticas();
-                    std::printf("%s%s%s\n", TENUE, st.empty() ? "Este modelo no tiene expertos (no usa la cocina)." : st.c_str(), RESET);
+                    const char * nada = !motor.tiene_expertos() ? "Este modelo no tiene expertos (no usa la cocina)."
+                                        : "Los expertos caben en la RAM: se leen directamente, sin cocina (actívala con --ram-expertos GB).";
+                    std::printf("%s%s%s\n", TENUE, st.empty() || !motor.usa_cocina() ? (st.empty() ? nada : (std::string(nada) + " · " + st).c_str()) : st.c_str(), RESET);
                 } else std::printf("%sLa cocina de expertos es del motor propio (--motor cece).%s\n", AMARILLO, RESET);
             }
             else std::printf("%sComando desconocido.%s\n", AMARILLO, RESET), ayuda_chat();
@@ -759,11 +770,14 @@ static int cmd_bench(const Args & a, const Equipo & e) {
     instalar_ctrl_c();
     if (usar_motor_cece(a, m)) {
         MotorCece motor;
-        if (!motor.cargar(m, plan, err, opciones_cece(a))) { std::printf("%s✗ %s%s\n", ROJO, err.c_str(), RESET); return 1; }
-        std::printf("\n%s🧠 Motor propio:%s %s\n", NEGRITA, RESET, motor.descripcion().c_str());
-        const int r = medir_con(motor, a, n_prompt, n_gen, reps);
-        if (!motor.estadisticas().empty()) std::printf("   %s%s%s\n", TENUE, motor.estadisticas().c_str(), RESET);
-        return r;
+        if (motor.cargar(m, plan, err, opciones_cece(a))) {
+            std::printf("\n%s🧠 Motor propio:%s %s\n", NEGRITA, RESET, motor.descripcion().c_str());
+            const int r = medir_con(motor, a, n_prompt, n_gen, reps);
+            if (!motor.estadisticas().empty()) std::printf("   %s%s%s\n", TENUE, motor.estadisticas().c_str(), RESET);
+            return r;
+        }
+        std::printf("%s⚠ %s → sigo con llama.cpp%s\n", AMARILLO, err.c_str(), RESET);
+        err.clear();
     }
     imprimir_plan(m, e, plan);
     Motor motor;

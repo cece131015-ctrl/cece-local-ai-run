@@ -18,6 +18,8 @@ struct InfoGpu {
     std::string nombre, fabricante, driver, info_driver;
     uint32_t id_fabricante = 0, id_dispositivo = 0, version_driver = 0, version_api = 0;
     bool discreta = false, integrada = false, software = false;
+    // Para elegir: dedicada > integrada > otra > software
+    int prioridad() const { return discreta ? 3 : integrada ? 2 : software ? 0 : 1; }
     uint64_t vram = 0;  // memoria local del dispositivo (bytes)
     uint64_t max_bufer = 0;  // lo más grande que puede leer un shader de una vez
 };
@@ -73,6 +75,8 @@ class Cocinero {
 
 // Conecta el cocinero a los kernels de CPU: matmul() usa la GPU para los pesos que estén allí.
 void usar_cocinero(Cocinero * c);
+// Varias gráficas a la vez: cada peso se calcula en la suya.
+void usar_cocineros(const std::vector<Cocinero *> & cs);
 Cocinero * cocinero_activo();
 
 }  // namespace cece::nucleo

@@ -77,15 +77,19 @@ Dentro del chat: `/nuevo`, `/chats`, `/abrir N`, `/borrar N`, `/sistema TEXTO`, 
 `/temp 0.7`, `/plan`, `/salir`. Termina una línea con `\` para escribir varias líneas. **Ctrl+C** corta una respuesta;
 si no hay respuesta en marcha, sale guardando el chat y su contexto.
 
-## 🧠 Motor propio (2.0)
+## 🧠 Motor propio (2.0, ampliado en 2.1)
 
-`--motor auto` (lo normal) usa el motor propio si sabe ejecutar el modelo y llama.cpp si no. `--motor cece` o
-`--motor llama` lo fuerzan.
+`--motor auto` (lo normal) usa el motor propio si sabe ejecutar el modelo y llama.cpp si no; y si el propio no puede
+cargarlo (un tokenizador o una variante que aún no sabe), pasa solo a llama.cpp: **cualquier GGUF funciona**.
+`--motor cece` o `--motor llama` lo fuerzan.
 
 **Modelos que sabe ejecutar:** Qwen2 / 2.5 / 3 (normales), Qwen3 MoE, Qwen3.5 / 3.6 / 3.8 (híbridos: atención con
-puerta + Gated DeltaNet, MoE con experto compartido), DeepSeek V2 / V3 / V3.1 / R1 y Kimi K2.x (MLA + MoE con sesgo de
-selección y grupos de expertos). Formatos de peso: F32, F16, BF16, Q4_0, Q4_1, Q5_0, Q5_1, Q8_0, Q2_K…Q6_K, IQ1…IQ4,
-TQ1/TQ2 y MXFP4 (en la CPU); en la gráfica F32, F16, BF16, Q4_0, Q8_0, Q4_K, Q5_K y Q6_K, y el resto va a la CPU.
+puerta + Gated DeltaNet, MoE con experto compartido), **Qwen3-Next**, DeepSeek V2 / V3 / V3.1 / R1 y Kimi K2.x (MLA +
+MoE con sesgo de selección y grupos de expertos), **Llama 1/2/3.x, Mistral y Mixtral** (y casi todos sus derivados, que
+usan la arquitectura `llama`) y **Mistral 3** (Mistral Small/Large 3, Ministral 3, con temperatura de atención).
+Formatos de peso: F32, F16, BF16, Q4_0, Q4_1, Q5_0, Q5_1, Q8_0, Q2_K…Q6_K, IQ1…IQ4, TQ1/TQ2 y MXFP4 en la CPU; en la
+gráfica **F32, F16, BF16, Q4_0, Q4_1, Q5_0, Q5_1, Q8_0, Q2_K, Q3_K, Q4_K, Q5_K, Q6_K, IQ4_NL, IQ4_XS y MXFP4** (los
+IQ1/IQ2/IQ3 van a la CPU).
 
 **Cómo trabaja la cocina** (la estructura de Strata, con tu idea de adivinar):
 
@@ -95,10 +99,31 @@ TQ1/TQ2 y MXFP4 (en la CPU); en la gráfica F32, F16, BF16, Q4_0, Q8_0, Q4_K, Q5
 | 🧑‍🍳 Ayudante | RAM | Caché de expertos con un tamaño fijo (`--ram-expertos GB`); saca el que lleva más tiempo sin usarse |
 | 🏃 Pasaplatos | CPU | Hilos que traen del SSD a la RAM: primero los que hacen falta ya, luego los adivinados. El procesador copia los de la RAM a la gráfica |
 | 👨‍🍳 Cocinero | GPU | Pesos densos en la VRAM y huecos para expertos; calcula con Vulkan (NVIDIA, AMD, Intel) |
-| 🔮 Adivino | — | Antes de acabar una capa prueba el enrutador de la **capa siguiente** con el mismo estado y pide esos expertos (y `--extra` de margen) por adelantado |
+| 🔮 Adivino | — | **RouterLookahead v2 de Strata**: con el residuo tras la atención más el experto compartido, normalizado con la ganancia de la capa objetivo, prueba el enrutador de las capas **L+1 y L+2** y pide esos expertos por adelantado (L+2 solo los que tienen confianza) |
 
-`/cocina` en el chat enseña cuántos expertos ya estaban en la RAM y en la VRAM, cuánto se leyó del SSD y cuánto acierta
-el adivino. Con los modelos de prueba acierta el 60-70 % de lo que adivina y adivina el 70-95 % de lo elegido.
+Código copiado de Strata (MIT, en `nucleo/src/cocina/strata/`) y sus ideas:
+
+- **RouterLookahead v2** (`router_lookahead_v2.hpp`): el adivino de arriba, en **su propio hilo** con el buzón de
+  Strata (`LatestLookaheadMailbox`: nunca bloquea y siempre trabaja con lo más nuevo). En el MoE de 1 GB adivina el
+  76 % de los expertos elegidos sin margen (antes 71 %) y el 86 % con `--adivino-extra 4` (antes 84,5 %).
+- **Devolver la caché de archivos** (`page_cache_drop.hpp`): si los expertos no caben en la RAM, cada experto leído se
+  devuelve de la caché del sistema (ya está en la del ayudante), para no tenerlo dos veces.
+- **Reparto en tres**: los expertos que están en la VRAM los calcula la GPU; los demás, la CPU **a la vez** (en otro
+  hilo). Solo se suben a la VRAM unos pocos por token, y solo si están más "calientes" que el que sale (con poca VRAM,
+  2-8 por token, como las reglas de poca VRAM de Strata). `CECE_SUBIDAS_POR_TOKEN` lo cambia.
+- **Perfil de expertos** (idea #477 de Strata): cuenta cuánto se usa cada experto, lo guarda al salir y, la próxima
+  vez que abres el modelo, los más usados empiezan a subir a la RAM desde el principio. `--sin-perfil` lo apaga.
+
+La cocina solo se pone en marcha cuando hace falta: si hay gráfica (los huecos de la VRAM se llenan desde la RAM) o
+si los expertos no caben holgados en la RAM. Si caben, se leen directamente del archivo, que es más rápido.
+`--ram-expertos GB` la activa siempre.
+
+`/cocina` en el chat enseña cuántos expertos ya estaban en la RAM y en la VRAM, cuántos calculó la CPU a la vez, cuánto
+se leyó del SSD y cuánto acierta el adivino.
+
+**Varias gráficas.** Por defecto usa todas las dedicadas a la vez (si no hay ninguna, la integrada): las capas se
+reparten según la VRAM libre de cada una, y los expertos van a la que más tiene. `--gpu 0,1` elige cuáles,
+`--gpu todas` incluye también las integradas y `--cpu` no usa ninguna.
 
 **Gráficas y controladores.** Al arrancar mira qué gráficas tiene el equipo y si Vulkan las ve con un controlador
 reciente. Si falta algo te dice qué controlador se recomienda para IA y **pregunta antes** de instalarlo (por defecto
@@ -108,15 +133,22 @@ App y AMD Adrenalin no están en winget); en Linux, `ubuntu-drivers` para NVIDIA
 
 **Comprobado contra llama.cpp** con el mismo GGUF:
 
-- logits de las 6 arquitecturas con modelos aleatorios de llama.cpp: diferencia máxima ~1e-7, por lotes y token a
-  token, en la CPU y en la gráfica;
+- logits de las 10 arquitecturas (qwen2, qwen3, qwen3moe, qwen35, qwen35moe, qwen3next, deepseek2, llama, llama
+  MoE/Mixtral y mistral3) con modelos aleatorios de llama.cpp: diferencia máxima ~1e-7, por lotes y token a token, en
+  la CPU y en la gráfica;
+- los 16 formatos de la gráfica, tensor por tensor contra la CPU: ~1e-6;
+- el reparto en tres con poca VRAM (2 huecos para 4 expertos): los mismos tokens que solo con la CPU;
 - Q4_0, Q4_K_M, Q5_K_M, Q6_K, Q8_0 e IQ4_XS: ~1e-7 (usa los mismos kernels de ggml, copiados);
-- tokenizador: idéntico en los 142 casos de prueba de llama.cpp (Qwen2, Qwen3.5, Llama-BPE);
-- plantilla de chat (el Jinja del propio modelo) y 32 tokens generados: idénticos;
-- velocidad en un MoE de 1 GB con 2 núcleos: genera a 34 tok/s (llama.cpp: 31-37); lee el prompt a 122-150 tok/s
-  (llama.cpp: 196-224, porque reempaqueta los pesos para multiplicar por bloques; mejora pendiente).
+- tokenizador BPE y **SentencePiece** (Llama 1/2, Mistral 7B, Mixtral): idéntico en los 188 casos de prueba de
+  llama.cpp (Qwen2, Qwen3.5, Llama-BPE y Llama-SPM), también al volver a texto;
+- plantilla de chat (el Jinja del propio modelo; si no admite el rol "system", se junta con el primer mensaje como
+  hace llama.cpp) y 32 tokens generados: idénticos, también con un Mixtral de prueba con vocabulario SentencePiece y
+  plantilla `[INST]`;
+- velocidad en un MoE de 1 GB con 2 núcleos: genera a 35,6 tok/s (llama.cpp: 30,6-37); lee el prompt a 122-150 tok/s
+  (llama.cpp: 196-224, porque reempaqueta los pesos para multiplicar por bloques; mejora pendiente). Con la cocina
+  forzada a 300 MB para 768 MB de expertos, 28,8 tok/s.
 
-**Aún no:** DeepSeek V3.2 / V4 / V4.1, Kimi Linear / K3 / K3.1, Qwen3-Next y Qwen4-exp (van por llama.cpp), guardar
+**Aún no:** DeepSeek V3.2 / V4 / V4.1, Kimi Linear / K3 / K3.1, Qwen4-exp, Gemma y Phi (van por llama.cpp), guardar
 el contexto entre sesiones con el motor propio, decodificación especulativa con el motor propio, y la lectura del prompt
 por bloques en la gráfica.
 
@@ -284,6 +316,7 @@ nucleo/                     🧠 el motor propio (biblioteca cece-nucleo)
   src/kernels/vulkan/       👨‍🍳 el cocinero: shaders (matvec.comp → spirv.h), Vulkan cargado al arrancar
   src/modelos/modelo.*      Qwen2/3, Qwen3 MoE, Qwen3.5 (DeltaNet), DeepSeek/Kimi (MLA)
   src/cocina/cocina.*       🥫🧑‍🍳🏃🔮 despensa, ayudante, pasaplatos y adivino; huecos de expertos en la VRAM
+  src/cocina/strata/        código copiado de Strata: RouterLookahead v2 y page_cache_drop
   src/tokenizador/          BPE propio + Unicode de llama.cpp
   src/charla/               conversación: plantilla Jinja del modelo, memoria entre turnos, muestreo, <think>
   herramientas/             pruebas: nucleo-prueba, tok-prueba, charla-prueba, gpu-prueba, gguf-ver
