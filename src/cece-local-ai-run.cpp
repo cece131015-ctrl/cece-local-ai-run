@@ -9,6 +9,8 @@
 #include "gguf_info.hpp"
 #include "hardware.hpp"
 #include "motor.hpp"
+#include "motor_cece.hpp"
+#include "controladores.hpp"
 #include "plan.hpp"
 #include "util.hpp"
 
@@ -22,7 +24,7 @@ using namespace cece;
 #define CECE_LLAMA_TAG "?"
 #endif
 
-static const char * kVersion = "1.4.0";
+static const char * kVersion = "2.0.0";
 static bool g_verbose = false;
 
 // ------------------------------------------------------------------ argumentos
@@ -44,7 +46,7 @@ struct Args {
 static Args leer_args(const std::vector<std::string> & a) {
     static const char * banderas[] = {"--si", "--verbose", "--sin-color", "--sin-pensar", "--cpu", "--kv-f16", "--elegir",
                                       "--ayuda", "-h", "--help", "--version", "--medir", "--sin-especulativa",
-                                      "--repetitivo", "--sin-mtp"};
+                                      "--repetitivo", "--sin-mtp", "--sin-adivino", "--sin-revisar"};
     Args r;
     for (size_t i = 1; i < a.size(); ++i) {
         const std::string & x = a[i];
@@ -66,7 +68,7 @@ static Args leer_args(const std::vector<std::string> & a) {
 
 static void ayuda() {
     std::printf(
-        "%s👨‍🍳 cece-local-ai-run %s%s · llama.cpp %s · reparto de memoria al estilo Strata\n\n"
+        "%s👨‍🍳 cece-local-ai-run %s%s · motor propio (nucleo) + llama.cpp %s de respaldo\n\n"
         "  %schat%s [modelo] [--continuar N|ultimo] [--contexto 8192] [--sistema \"...\"] [--pensar no|bajo|medio|alto|xmax]\n"
         "        Conversa en la terminal. Los chats se guardan solos.\n"
         "  %smodelos%s                      el catálogo (✓ = instalado)\n"
@@ -77,11 +79,14 @@ static void ayuda() {
         "  %sbuscar%s <texto>                busca GGUF en Hugging Face\n"
         "  %schats%s [borrar N]              tus conversaciones guardadas\n"
         "  %sequipo%s                        GPU, RAM y CPU que ve el motor\n"
+        "  graficas                      revisa las gráficas y ofrece el controlador recomendado para IA\n"
         "  %sbench%s [modelo] [--prompt 512] [--gen 128] [--rep 3] [--repetitivo]   mide tok/s de verdad\n"
         "  %sactualizar%s                    pone al día el catálogo (repos y cuantizaciones)\n"
         "  %susar%s <modelo>                 modelo por defecto · %sdesinstalar%s <modelo>\n\n"
         "  Gráficas: --backend cuda|rocm|sycl|vulkan|metal · --gpu 0,1 · --cpu (sin GPU) · equipo --medir\n"
-        "  Motor: --kv auto|q8|f16 · --temp 0.7 · --max 4096 · --margen-vram 0.6 · --hilos N · --verbose\n"
+        "  Motor: --motor auto|cece|llama (auto: el propio si sabe ese modelo) · --temp 0.7 · --max 4096 · --hilos N\n"
+        "  Motor propio: --ram-expertos GB (cocina en RAM) · --vram GB · --sin-adivino · --sin-revisar (gráficas)\n"
+        "  llama.cpp: --kv auto|q8|f16 · --margen-vram 0.6 · --verbose\n"
         "  Velocidad: --especulativa auto|mtp|ngram|no (o --sin-especulativa) · --borrador N · --lote N (prompt)\n"
         "             --carga auto|mmap|ram|dio · --pensar medio (bajo = 1024 tokens, medio = 4096, alto = sin límite,\n"
         "             xmax = sin límite + razona a fondo + repasa antes de responder + contexto 32768)\n"
@@ -109,6 +114,16 @@ static json cargar_config() {
     return json::object();
 }
 static void guardar_config(const json & c) { escribir_archivo(carpeta_datos() / "config.json", c.dump(2)); }
+
+static OpcionesCece opciones_cece(const Args & a) {
+    OpcionesCece o;
+    o.ram_expertos_gb = a.num("--ram-expertos", 0);
+    o.adivino = !a.tiene("--sin-adivino");
+    if (a.tiene("--cpu")) o.gpu = -2;
+    else if (a.tiene("--gpu") && a.str("--gpu").find(',') == std::string::npos) o.gpu = (int) a.num("--gpu", -1);
+    o.vram_gb = a.num("--vram", 0);
+    return o;
+}
 
 static Opciones opciones_motor(const Args & a) {
     Opciones o;
@@ -438,14 +453,27 @@ static void borrar_contextos(const std::string & chat_id) {
         if (empieza(ruta_txt(x.path().filename()), chat_id + "-")) fuera.push_back(x.path());
     for (const auto & f : fuera) fs::remove(f, ec);
 }
-static void guardar_contexto(Motor & motor, const Chat & chat) {
+template <class M> static void guardar_contexto(M & motor, const Chat & chat) {
     if (chat.id.empty() || chat.mensajes.empty()) return;
     if (motor.guardar_estado(ruta_contexto(chat.id, motor.huella_estado()))) podar_contextos();
 }
-static void recuperar_contexto(Motor & motor, const Chat & chat) {
+template <class M> static void recuperar_contexto(M & motor, const Chat & chat) {
     if (chat.id.empty()) return;
     const size_t n = motor.cargar_estado(ruta_contexto(chat.id, motor.huella_estado()));
     if (n > 0) std::printf("%s⚡ Contexto recuperado: %zu tokens que no hay que volver a leer.%s\n", TENUE, n, RESET);
+}
+
+template <class M>
+static int conversar(M & motor, const Args & a, const InfoModelo & m, const Equipo & e, Plan & plan, Chat & chat, const std::string & id);
+
+// --motor cece | llama | auto (auto: el propio si sabe ejecutar esa arquitectura).
+static bool usar_motor_cece(const Args & a, const InfoModelo & m) {
+    const std::string q = a.tiene("--motor") ? minus(a.str("--motor")) : "auto";
+    if (q == "llama" || q == "llama.cpp") return false;
+    const bool sabe = motor_cece_sabe(m);
+    if (q == "cece" && !sabe)
+        std::printf("%s⚠ El motor propio aún no sabe ejecutar «%s»: uso llama.cpp.%s\n", AMARILLO, m.arch.c_str(), RESET);
+    return sabe;
 }
 
 static int cmd_chat(const Args & a, const Equipo & e) {
@@ -489,14 +517,32 @@ static int cmd_chat(const Args & a, const Equipo & e) {
     // xmax piensa mucho: si no se pidió otro contexto, 32768 tokens (o lo que permita el modelo y la memoria).
     if (minus(a.str("--pensar")) == "xmax" && !a.tiene("--contexto")) opc.contexto = 32768;
     Plan plan = planificar(m, e, opc);
+    instalar_ctrl_c();
+    if (usar_motor_cece(a, m)) {
+        MotorCece motor;
+        std::string err;
+        std::printf("\n%s🧠 Motor propio de cece (nucleo):%s cargando…\n", NEGRITA, RESET);
+        if (!motor.cargar(m, plan, err, opciones_cece(a))) {
+            std::printf("%s✗ %s%s\n", ROJO, err.c_str(), RESET);
+            return 1;
+        }
+        std::printf("   %s%s%s\n", TENUE, motor.descripcion().c_str(), RESET);
+        if (!motor.aviso_especulativa().empty()) std::printf("   %s⚠ %s%s\n", AMARILLO, motor.aviso_especulativa().c_str(), RESET);
+        if (a.tiene("--temp")) { motor.muestreo.temp = (float) a.num("--temp", 0.7); motor.rehacer_muestreo(); }
+        return conversar(motor, a, m, e, plan, chat, id);
+    }
     imprimir_plan(m, e, plan);
     Motor motor;
     std::string err;
-    instalar_ctrl_c();
     if (!motor.cargar(m, plan, err)) { std::printf("%s✗ %s%s\n", ROJO, err.c_str(), RESET); return 1; }
     if (!motor.aviso_especulativa().empty()) std::printf("   %s⚠ %s%s\n", AMARILLO, motor.aviso_especulativa().c_str(), RESET);
     if (a.tiene("--temp")) { motor.muestreo.temp = (float) a.num("--temp", 0.7); motor.rehacer_muestreo(); }
+    return conversar(motor, a, m, e, plan, chat, id);
+}
 
+// El bucle del chat (igual con los dos motores).
+template <class M>
+static int conversar(M & motor, const Args & a, const InfoModelo & m, const Equipo & e, Plan & plan, Chat & chat, const std::string & id) {
     chat.modelo = id;
     if (a.tiene("--sistema")) chat.sistema = a.str("--sistema");
     NivelPensar nivel;
@@ -508,7 +554,7 @@ static int cmd_chat(const Args & a, const Equipo & e) {
     }
     const int max_tokens = (int) a.num("--max", 0);
     std::printf("\n%s💬 %s%s · contexto %u · %s/ayuda%s para los comandos\n", NEGRITA,
-                m.nombre.empty() ? ruta_txt(archivo.filename()).c_str() : m.nombre.c_str(),
+                m.nombre.empty() ? ruta_txt(m.archivos.at(0).filename()).c_str() : m.nombre.c_str(),
                 RESET, motor.contexto(), CIAN, RESET);
     if (!chat.mensajes.empty()) {
         mostrar_historial(chat);
@@ -583,7 +629,16 @@ static int cmd_chat(const Args & a, const Equipo & e) {
                 } else std::printf("%sUsa /pensar no, bajo, medio, alto, xmax o un número de tokens (ahora: %s).%s\n", AMARILLO, nivel.nombre.c_str(), RESET);
             }
             else if (cmd == "/temp") { motor.muestreo.temp = (float) std::atof(arg.c_str()); motor.rehacer_muestreo(); std::printf("%s✓ temperatura %.2f%s\n", VERDE, motor.muestreo.temp, RESET); }
-            else if (cmd == "/plan") imprimir_plan(m, e, plan);
+            else if (cmd == "/plan") {
+                if constexpr (std::is_same_v<M, MotorCece>) std::printf("%s%s%s\n", TENUE, motor.descripcion().c_str(), RESET);
+                else imprimir_plan(m, e, plan);
+            }
+            else if (cmd == "/cocina") {
+                if constexpr (std::is_same_v<M, MotorCece>) {
+                    const std::string st = motor.estadisticas();
+                    std::printf("%s%s%s\n", TENUE, st.empty() ? "Este modelo no tiene expertos (no usa la cocina)." : st.c_str(), RESET);
+                } else std::printf("%sLa cocina de expertos es del motor propio (--motor cece).%s\n", AMARILLO, RESET);
+            }
             else std::printf("%sComando desconocido.%s\n", AMARILLO, RESET), ayuda_chat();
             continue;
         }
@@ -680,6 +735,8 @@ static int cmd_analizar(const Args & a, const Equipo & e) {
     return 0;
 }
 
+template <class M> static int medir_con(M & motor, const Args & a, int n_prompt, int n_gen, int reps);
+
 // ⏱️ Mide de verdad: lectura del prompt y generación, con el mismo plan que el chat.
 static int cmd_bench(const Args & a, const Equipo & e) {
     fs::path archivo;
@@ -699,11 +756,23 @@ static int cmd_bench(const Args & a, const Equipo & e) {
     const int reps = std::clamp((int) a.num("--rep", 3), 1, 50);
     o.contexto = std::max<uint32_t>(o.contexto, (uint32_t) (n_prompt + n_gen + 64));
     Plan plan = planificar(m, e, o);
+    instalar_ctrl_c();
+    if (usar_motor_cece(a, m)) {
+        MotorCece motor;
+        if (!motor.cargar(m, plan, err, opciones_cece(a))) { std::printf("%s✗ %s%s\n", ROJO, err.c_str(), RESET); return 1; }
+        std::printf("\n%s🧠 Motor propio:%s %s\n", NEGRITA, RESET, motor.descripcion().c_str());
+        const int r = medir_con(motor, a, n_prompt, n_gen, reps);
+        if (!motor.estadisticas().empty()) std::printf("   %s%s%s\n", TENUE, motor.estadisticas().c_str(), RESET);
+        return r;
+    }
     imprimir_plan(m, e, plan);
     Motor motor;
-    instalar_ctrl_c();
     if (!motor.cargar(m, plan, err)) { std::printf("%s✗ %s%s\n", ROJO, err.c_str(), RESET); return 1; }
     if (!motor.aviso_especulativa().empty()) std::printf("   %s⚠ %s%s\n", AMARILLO, motor.aviso_especulativa().c_str(), RESET);
+    return medir_con(motor, a, n_prompt, n_gen, reps);
+}
+
+template <class M> static int medir_con(M & motor, const Args & a, int n_prompt, int n_gen, int reps) {
     motor.muestreo.temp = (float) a.num("--temp", 0.0);  // voraz: el texto es el mismo con y sin especulativa
     motor.muestreo.semilla = 42;
     motor.muestreo.ignorar_fin = true;
@@ -725,6 +794,45 @@ static int cmd_bench(const Args & a, const Equipo & e) {
     }
     if (ok > 0) std::printf("   %smedia%s %13.1f %14.1f\n", NEGRITA, RESET, sl / ok, sg / ok);
     return 0;
+}
+
+// 🔎 Gráficas y controladores: qué hay, si Vulkan las ve y, si falta algo, ofrecer el controlador recomendado.
+static int cmd_graficas() {
+    std::printf("\n%s🔎 Gráficas y controladores%s\n", NEGRITA, RESET);
+    std::string err;
+    const auto vk = nucleo::listar_gpus_vulkan(&err);
+    if (vk.empty()) std::printf("  Vulkan: %s\n", err.c_str());
+    for (const auto & g : vk)
+        std::printf("  Vulkan %d: %s · %s · %.1f GB · %s %s\n", g.indice, g.nombre.c_str(),
+                    g.discreta ? "dedicada" : g.integrada ? "integrada" : g.software ? "software (CPU)" : "otra", g.vram / 1073741824.0,
+                    g.driver.c_str(), g.info_driver.c_str());
+    const auto est = revisar_graficas();
+    if (est.empty()) std::printf("  El sistema no informa de ninguna gráfica dedicada o integrada.\n");
+    ofrecer_controladores(est, true);
+    json c = cargar_config();
+    c.erase("graficas_ok");
+    guardar_config(c);
+    return 0;
+}
+
+// Al arrancar: si la lista de gráficas/controladores cambió (o la última vez había un problema), se revisa.
+static void revisar_al_arrancar() {
+    std::string err, firma;
+    for (const auto & g : nucleo::listar_gpus_vulkan(&err))
+        if (!g.software) firma += g.nombre + "|" + std::to_string(g.version_driver) + ";";
+    if (firma.empty()) firma = "sin-vulkan";
+    json c = cargar_config();
+    if (c.value("graficas_ok", std::string()) == firma) return;
+    const auto est = revisar_graficas();
+    bool problemas = false;
+    for (const auto & x : est) problemas |= !x.problema.empty();
+    if (problemas) {
+        std::printf("\n%s🔎 Gráficas%s\n", NEGRITA, RESET);
+        ofrecer_controladores(est, false);
+    } else {
+        c["graficas_ok"] = firma;
+        guardar_config(c);
+    }
 }
 
 static int cmd_equipo(const Equipo & e) {
@@ -842,6 +950,7 @@ int main(int argc, char ** argv) {
     if (a.orden == "chat" || a.orden == "analizar" || a.orden == "instalar" || a.orden == "install" || a.orden == "equipo" ||
         a.orden == "bench")
         medir_equipo(e, a.tiene("--medir"), true);
+    if ((a.orden == "chat" || a.orden == "bench") && !a.tiene("--sin-revisar") && !a.tiene("--cpu")) revisar_al_arrancar();
     int rc = 0;
     if (a.orden == "chat") rc = cmd_chat(a, e);
     else if (a.orden == "bench") rc = cmd_bench(a, e);
@@ -863,6 +972,7 @@ int main(int argc, char ** argv) {
             std::printf("\n   Sigue uno con: %scece-local-ai-run chat --continuar N%s\n", CIAN, RESET);
         }
     } else if (a.orden == "equipo") rc = cmd_equipo(e);
+    else if (a.orden == "graficas" || a.orden == "gráficas" || a.orden == "controladores") rc = cmd_graficas();
     else if (a.orden == "actualizar" || a.orden == "update") rc = cmd_actualizar();
     else if (a.orden == "usar") {
         fs::path f;

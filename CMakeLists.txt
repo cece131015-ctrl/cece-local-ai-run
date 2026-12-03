@@ -1,4 +1,4 @@
-# cece-local-ai-run: motor de IA local (llama.cpp + reparto de memoria al estilo Strata).
+# cece-local-ai-run: motor de IA local.  Motor propio (nucleo/) y llama.cpp para las arquitecturas que el propio aún no sabe.
 #
 #   cmake -S . -B build -DCMAKE_BUILD_TYPE=Release [-DGGML_CUDA=ON] [-DGGML_VULKAN=ON] [-DGGML_HIP=ON] [-DGGML_SYCL=ON]
 #   cmake --build build --config Release -j
@@ -74,8 +74,11 @@ else()
   FetchContent_MakeAvailable(llama_cpp)
 endif()
 
+# 🧠 El motor propio (nucleo/): GGUF, kernels de CPU y Vulkan, cocina de expertos, tokenizador y plantillas.
+add_subdirectory(nucleo)
+
 add_executable(cece-local-ai-run src/cece-local-ai-run.cpp)
-target_link_libraries(cece-local-ai-run PRIVATE llama llama-common)
+target_link_libraries(cece-local-ai-run PRIVATE llama llama-common cece-nucleo)
 target_compile_definitions(cece-local-ai-run PRIVATE CECE_LLAMA_TAG="${CECE_LLAMA_TAG}")
 if(CECE_UNIVERSAL)
   target_compile_definitions(cece-local-ai-run PRIVATE CECE_UNIVERSAL=1)

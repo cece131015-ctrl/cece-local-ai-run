@@ -1,0 +1,942 @@
+// nucleo/src/modelos/modelo.cpp - cálculo de cada arquitectura.
+//
+// Las fórmulas siguen a llama.cpp (src/models/*.cpp, src/llama-graph.cpp; MIT, The ggml authors) para dar los
+// mismos números: mismo orden de normas, misma escala de atención, mismo enrutado de expertos.
+#include "modelo.hpp"
+
+#include "../kernels/vulkan/cocinero.hpp"
+
+#include <algorithm>
+#include <chrono>
+#include <cmath>
+#include <cstring>
+#include <map>
+#include <numeric>
+#include <stdexcept>
+
+namespace cece::nucleo {
+
+namespace {
+
+using Reloj = std::chrono::steady_clock;
+double ms_desde(Reloj::time_point t) { return std::chrono::duration<double, std::milli>(Reloj::now() - t).count(); }
+
+// Fuente por defecto: los expertos se leen tal cual del archivo mapeado.
+class FuenteDirecta : public FuenteExpertos {
+  public:
+    explicit FuenteDirecta(const std::vector<Capa> & capas) : capas_(capas) {}
+    VistaExperto pedir(int il, int e) override {
+        const Capa & c = capas_[il];
+        VistaExperto v;
+        auto recorta = [e](const Peso & p) {
+            Peso r = p;
+            if (!p.vacio()) {
+                r.datos = p.datos + (size_t) e * p.nb2;
+                r.ne[2] = 1;
+            }
+            return r;
+        };
+        v.gate = recorta(c.gate_exps);
+        v.up = recorta(c.up_exps);
+        v.down = recorta(c.down_exps);
+        v.gate_up = recorta(c.gate_up_exps);
+        return v;
+    }
+
+  private:
+    const std::vector<Capa> & capas_;
+};
+
+}  // namespace
+
+const char * nombre_arq(Arq a) {
+    switch (a) {
+        case Arq::Qwen2: return "qwen2";
+        case Arq::Qwen3: return "qwen3";
+        case Arq::Qwen3Moe: return "qwen3moe";
+        case Arq::Qwen35: return "qwen35";
+        case Arq::Qwen35Moe: return "qwen35moe";
+        case Arq::DeepSeek2: return "deepseek2";
+    }
+    return "?";
+}
+
+bool arq_soportada(const std::string & arch, Arq * a) {
+    static const std::pair<const char *, Arq> t[] = {
+        {"qwen2", Arq::Qwen2}, {"qwen3", Arq::Qwen3}, {"qwen3moe", Arq::Qwen3Moe},
+        {"qwen35", Arq::Qwen35}, {"qwen35moe", Arq::Qwen35Moe}, {"deepseek2", Arq::DeepSeek2},
+    };
+    for (auto & [n, x] : t) {
+        if (arch == n) {
+            if (a) *a = x;
+            return true;
+        }
+    }
+    return false;
+}
+
+Modelo::Modelo(const fs::path & ruta, int hilos) : g_(std::make_unique<Gguf>(ruta)), hilos_(hilos) {
+    leer_hparams();
+    leer_pesos();
+    directa_ = std::make_unique<FuenteDirecta>(capas_);
+    fuente_ = directa_.get();
+}
+
+Modelo::~Modelo() = default;
+
+void Modelo::leer_hparams() {
+    const std::string a = g_->arquitectura();
+    if (!arq_soportada(a, &hp_.arq)) throw std::runtime_error("el motor propio aún no sabe ejecutar '" + a + "'");
+    auto k = [&](const char * s) { return a + "." + s; };
+    Hparams & h = hp_;
+    h.n_embd = (int) g_->entero(k("embedding_length"));
+    h.n_capas = (int) g_->entero(k("block_count"));
+    h.n_ctx_entreno = (int) g_->entero(k("context_length"), 4096);
+    h.n_vocab = (int) g_->entero(k("vocab_size"), 0);
+    if (h.n_vocab == 0) {
+        if (const Valor * v = g_->clave("tokenizer.ggml.tokens")) h.n_vocab = (int) v->lista.size();
+    }
+    const size_t L = (size_t) h.n_capas;
+    for (auto x : g_->enteros(k("attention.head_count"), L)) h.n_cabezas.push_back((int) x);
+    h.n_cabezas_kv = h.n_cabezas;
+    if (g_->clave(k("attention.head_count_kv"))) {
+        h.n_cabezas_kv.clear();
+        for (auto x : g_->enteros(k("attention.head_count_kv"), L)) h.n_cabezas_kv.push_back((int) x);
+    }
+    for (auto x : g_->enteros(k("feed_forward_length"), L)) h.n_ff.push_back((int) x);
+    const int nh = h.n_cabezas.empty() ? 1 : std::max(1, h.n_cabezas[0]);
+    h.hd_k = (int) g_->entero(k("attention.key_length"), h.n_embd / nh);
+    h.hd_v = (int) g_->entero(k("attention.value_length"), h.n_embd / nh);
+    h.n_rot = (int) g_->entero(k("rope.dimension_count"), h.hd_k);
+    h.eps = (float) g_->real(k("attention.layer_norm_rms_epsilon"), 1e-6);
+
+    // RoPE (llama-model.cpp + llama-context.cpp)
+    h.rope_base = (float) g_->real(k("rope.freq_base"), 10000.0);
+    const std::string tipo_escala = g_->texto(k("rope.scaling.type"), "linear");
+    float factor = (float) g_->real(k("rope.scaling.factor"), 0.0);
+    if (factor == 0.0f) factor = (float) g_->real(k("rope.scale_linear"), 0.0);
+    h.rope_escala = factor == 0.0f ? 1.0f : 1.0f / factor;
+    if (tipo_escala == "none") h.rope_escala = 1.0f;
+    h.ctx_original = (int) g_->entero(k("rope.scaling.original_context_length"), 0);
+    if (h.ctx_original == 0) h.ctx_original = h.n_ctx_entreno;
+    float ext = (float) g_->real(k("rope.scaling.yarn_ext_factor"), -1.0);
+    if (ext < 0.0f) ext = tipo_escala == "yarn" ? 1.0f : 0.0f;
+    h.yarn_ext = ext;
+    h.yarn_rapido = (float) g_->real(k("rope.scaling.yarn_beta_fast"), 32.0);
+    h.yarn_lento = (float) g_->real(k("rope.scaling.yarn_beta_slow"), 1.0);
+    const float yarn_attn_hp = (float) g_->real(k("rope.scaling.yarn_attn_factor"), 1.0);
+    const float rope_attn = (float) g_->real(k("rope.scaling.attn_factor"), 1.0);
+    if (h.arq == Arq::DeepSeek2 && g_->clave(k("rope.scaling.yarn_log_multiplier")))
+        h.yarn_log_mul = (float) g_->real(k("rope.scaling.yarn_log_multiplier"), 0.0) / 0.1f;
+    {
+        // llama_model::get_yarn_attn_factor (+ la excepción de deepseek2) y el ajuste de llama-context.
+        auto mscale = [](float s, float m) { return s <= 1.0f ? 1.0f : 0.1f * m * std::log(s) + 1.0f; };
+        float f = yarn_attn_hp;
+        if (h.yarn_ext != 0.0f) {
+            const float fac = 1.0f / h.rope_escala;
+            if (h.arq == Arq::DeepSeek2 && h.yarn_log_mul != 0.0f && h.yarn_log_mul != 1.0f) f = 1.0f;
+            else if (h.yarn_log_mul != 0.0f) f = mscale(fac, 1.0f) / mscale(fac, h.yarn_log_mul);
+            else f = mscale(fac, 1.0f);
+            f *= 1.0f / (1.0f + 0.1f * std::log(fac));
+        }
+        h.yarn_atencion = f * rope_attn;
+    }
+    if (h.arq == Arq::Qwen35 || h.arq == Arq::Qwen35Moe) {
+        auto s = g_->enteros(k("rope.dimension_sections"), 4);
+        for (int i = 0; i < 4; ++i) h.secciones[i] = (int) s[i];
+        h.escala_atencion = (float) g_->real(k("attention.scale"), 0.0);
+    }
+
+    // MoE
+    h.n_expertos = (int) g_->entero(k("expert_count"), 0);
+    for (auto x : g_->enteros(k("expert_used_count"), L)) h.n_exp_usados.push_back((int) x);
+    if (h.n_exp_usados.empty()) h.n_exp_usados.assign(L, 0);
+    h.n_grupos = (int) g_->entero(k("expert_group_count"), 0);
+    h.n_grupos_usados = (int) g_->entero(k("expert_group_used_count"), 0);
+    h.n_ff_exp = (int) g_->entero(k("expert_feed_forward_length"), 0);
+    h.n_ff_compartido = (int) g_->entero(k("expert_shared_feed_forward_length"), 0);
+    h.n_compartidos = (int) g_->entero(k("expert_shared_count"), 0);
+    if (h.arq == Arq::DeepSeek2) {
+        h.capas_densas_inicio = (int) g_->entero(k("leading_dense_block_count"), 0);
+        h.escala_pesos = (float) g_->real(k("expert_weights_scale"), 0.0);
+        h.normalizar_pesos = g_->entero(k("expert_weights_norm"), 0) != 0;
+        int gf = (int) g_->entero(k("expert_gating_func"), 0);
+        if (gf == 0) gf = ((h.n_capas == 47 || h.n_capas == 48) && h.n_vocab == 154880) ? 2 : 1;
+        h.puerta = (Puerta) gf;
+        h.q_lora = (int) g_->entero(k("attention.q_lora_rank"), 0);
+        h.kv_lora = (int) g_->entero(k("attention.kv_lora_rank"), 0);
+        h.hd_k_mla = (int) g_->entero(k("attention.key_length_mla"), 0);
+        h.hd_v_mla = (int) g_->entero(k("attention.value_length_mla"), 0);
+    } else {
+        h.puerta = Puerta::Softmax;
+        h.normalizar_pesos = true;  // qwen3moe / qwen35moe: siempre normalizan
+        h.escala_pesos = (float) g_->real(k("expert_weights_scale"), 0.0);
+    }
+
+    // Gated DeltaNet
+    h.recurrente.assign(L, false);
+    if (h.arq == Arq::Qwen35 || h.arq == Arq::Qwen35Moe) {
+        h.ssm_conv = (int) g_->entero(k("ssm.conv_kernel"));
+        h.ssm_interno = (int) g_->entero(k("ssm.inner_size"));
+        h.ssm_estado = (int) g_->entero(k("ssm.state_size"));
+        h.ssm_dt_rango = (int) g_->entero(k("ssm.time_step_rank"));
+        h.ssm_grupos = (int) g_->entero(k("ssm.group_count"));
+        if (g_->clave(k("attention.recurrent_layers"))) {
+            auto r = g_->enteros(k("attention.recurrent_layers"), L);
+            for (size_t i = 0; i < L; ++i) h.recurrente[i] = r[i] != 0;
+        } else {
+            const int cada = (int) g_->entero(k("full_attention_interval"), 4);
+            for (size_t i = 0; i < L; ++i) h.recurrente[i] = (i + 1) % cada != 0;
+        }
+    }
+}
+
+Peso Modelo::peso(const std::string & nombre, bool obligatorio) {
+    Peso p;
+    const InfoTensor * t = g_->tensor(nombre);
+    if (!t) {
+        if (obligatorio) throw std::runtime_error("falta el tensor " + nombre);
+        return p;
+    }
+    p.tipo = t->tipo;
+    for (int d = 0; d < 4; ++d) p.ne[d] = t->ne[d];
+    p.nb1 = t->bytes_fila();
+    p.nb2 = p.nb1 * (size_t) t->ne[1];
+    p.datos = g_->datos(*t);
+    return p;
+}
+
+std::vector<float> Modelo::vector(const std::string & nombre, bool obligatorio) {
+    Peso p = peso(nombre, obligatorio);
+    if (p.vacio()) return {};
+    std::vector<float> v((size_t) (p.ne[0] * p.ne[1] * p.ne[2]));
+    descuantizar(p.tipo, p.datos, v.data(), (int64_t) v.size());
+    return v;
+}
+
+void Modelo::leer_pesos() {
+    const Hparams & h = hp_;
+    tok_embd_ = peso("token_embd.weight");
+    norm_salida_ = vector("output_norm.weight");
+    salida_ = peso("output.weight", false);
+    if (salida_.vacio()) salida_ = tok_embd_;
+    sesgo_salida_ = vector("output.bias", false);
+    if (h.n_vocab == 0) hp_.n_vocab = (int) salida_.ne[1];
+    capas_.resize((size_t) h.n_capas);
+    for (int il = 0; il < h.n_capas; ++il) {
+        Capa & c = capas_[il];
+        auto n = [il](const char * s) { return "blk." + std::to_string(il) + "." + s; };
+        c.attn_norm = vector(n("attn_norm.weight"));
+        c.ffn_norm = vector(n("ffn_norm.weight"), false);
+        if (c.ffn_norm.empty()) c.ffn_norm = vector(n("post_attention_norm.weight"));
+        c.recurrente = h.recurrente[il];
+        if (c.recurrente) {
+            c.wqkv = peso(n("attn_qkv.weight"));
+            c.ssm_z = peso(n("attn_gate.weight"));
+            c.ssm_beta = peso(n("ssm_beta.weight"));
+            c.ssm_alpha = peso(n("ssm_alpha.weight"));
+            c.ssm_out = peso(n("ssm_out.weight"));
+            c.ssm_dt_b = vector(n("ssm_dt.bias"));
+            c.ssm_a = vector(n("ssm_a"));
+            c.ssm_norm = vector(n("ssm_norm.weight"));
+            c.conv1d = vector(n("ssm_conv1d.weight"));
+        } else if (h.arq == Arq::DeepSeek2) {
+            c.mla = true;
+            c.wq = peso(n("attn_q.weight"), false);
+            if (c.wq.vacio()) {
+                c.wq_a = peso(n("attn_q_a.weight"));
+                c.wq_b = peso(n("attn_q_b.weight"));
+                c.q_a_norm = vector(n("attn_q_a_norm.weight"));
+            }
+            c.wkv_a = peso(n("attn_kv_a_mqa.weight"));
+            c.kv_a_norm = vector(n("attn_kv_a_norm.weight"));
+            c.wk_b = peso(n("attn_k_b.weight"), false);
+            c.wv_b = peso(n("attn_v_b.weight"), false);
+            if (c.wk_b.vacio()) c.wkv_b = peso(n("attn_kv_b.weight"));
+            c.wo = peso(n("attn_output.weight"));
+        } else {
+            c.wqkv = peso(n("attn_qkv.weight"), false);
+            if (c.wqkv.vacio()) {
+                c.wq = peso(n("attn_q.weight"));
+                c.wk = peso(n("attn_k.weight"));
+                c.wv = peso(n("attn_v.weight"));
+            }
+            c.bq = vector(n("attn_q.bias"), false);
+            c.bk = vector(n("attn_k.bias"), false);
+            c.bv = vector(n("attn_v.bias"), false);
+            c.bqkv = vector(n("attn_qkv.bias"), false);
+            c.wo = peso(n("attn_output.weight"));
+            c.bo = vector(n("attn_output.bias"), false);
+            c.q_norm = vector(n("attn_q_norm.weight"), false);
+            c.k_norm = vector(n("attn_k_norm.weight"), false);
+        }
+        // FFN
+        const bool es_moe = h.n_expertos > 0 && !(h.arq == Arq::DeepSeek2 && il < h.capas_densas_inicio) &&
+                            g_->tensor(n("ffn_gate_inp.weight")) != nullptr;
+        c.moe = es_moe;
+        if (es_moe) {
+            c.n_usados = h.n_exp_usados[il];
+            c.router = peso(n("ffn_gate_inp.weight"));
+            c.router_b = vector(n("ffn_gate_inp.bias"), false);
+            c.sesgo_seleccion = vector(n("exp_probs_b.bias"), false);
+            c.gate_up_exps = peso(n("ffn_gate_up_exps.weight"), false);
+            if (c.gate_up_exps.vacio()) {
+                c.gate_exps = peso(n("ffn_gate_exps.weight"));
+                c.up_exps = peso(n("ffn_up_exps.weight"));
+            }
+            c.down_exps = peso(n("ffn_down_exps.weight"));
+            c.gate_sh = peso(n("ffn_gate_shexp.weight"), false);
+            c.up_sh = peso(n("ffn_up_shexp.weight"), false);
+            c.down_sh = peso(n("ffn_down_shexp.weight"), false);
+            c.puerta_sh = peso(n("ffn_gate_inp_shexp.weight"), false);
+        } else {
+            c.ffn_gate = peso(n("ffn_gate.weight"));
+            c.ffn_up = peso(n("ffn_up.weight"));
+            c.ffn_down = peso(n("ffn_down.weight"));
+        }
+    }
+}
+
+uint64_t Modelo::usar_gpu(Cocinero * c, uint64_t reserva) {
+    gpu_ = c;
+    usar_cocinero(c);
+    if (!c) return 0;
+    uint64_t subidos = 0;
+    auto sube = [&](Peso & w) {
+        if (w.vacio() || w.gpu) return;
+        const uint64_t b = (uint64_t) w.nb2 * (uint64_t) w.ne[2];
+        if (c->libre() < b + reserva) return;
+        if (c->subir_peso(w)) subidos += b;
+    };
+    // Primero lo que se usa en cada token y en cada capa; la salida (vocabulario) al final.
+    for (Capa & cp : capas_)
+        for (Peso * w : {&cp.wq, &cp.wk, &cp.wv, &cp.wqkv, &cp.wo, &cp.wq_a, &cp.wq_b, &cp.wkv_a, &cp.wkv_b, &cp.ssm_z,
+                         &cp.ssm_beta, &cp.ssm_alpha, &cp.ssm_out, &cp.ffn_gate, &cp.ffn_up, &cp.ffn_down, &cp.gate_sh,
+                         &cp.up_sh, &cp.down_sh})
+            sube(*w);
+    sube(salida_);
+    return subidos;
+}
+
+Estado Modelo::nuevo_estado(int n_ctx) const {
+    const Hparams & h = hp_;
+    Estado st;
+    st.n_ctx = n_ctx;
+    st.k.resize((size_t) h.n_capas);
+    st.v.resize((size_t) h.n_capas);
+    st.conv.resize((size_t) h.n_capas);
+    st.ssm.resize((size_t) h.n_capas);
+    for (int il = 0; il < h.n_capas; ++il) {
+        const Capa & c = capas_[il];
+        if (c.recurrente) {
+            const int canales = h.ssm_interno + 2 * h.ssm_grupos * h.ssm_estado;
+            const int hv = h.ssm_interno / h.ssm_dt_rango;
+            st.conv[il].assign((size_t) (h.ssm_conv - 1) * canales, 0.0f);
+            st.ssm[il].assign((size_t) h.ssm_dt_rango * hv * hv, 0.0f);
+        } else if (c.mla && !c.wk_b.vacio()) {
+            st.k[il].assign((size_t) n_ctx * (h.kv_lora + h.n_rot), 0.0f);  // V = los primeros kv_lora valores de K
+        } else if (c.mla) {
+            st.k[il].assign((size_t) n_ctx * h.n_cabezas[il] * h.hd_k_mla, 0.0f);
+            st.v[il].assign((size_t) n_ctx * h.n_cabezas[il] * h.hd_v_mla, 0.0f);
+        } else {
+            st.k[il].assign((size_t) n_ctx * h.n_cabezas_kv[il] * h.hd_k, 0.0f);
+            st.v[il].assign((size_t) n_ctx * h.n_cabezas_kv[il] * h.hd_v, 0.0f);
+        }
+    }
+    return st;
+}
+
+Rope Modelo::rope_capa(int) const {
+    const Hparams & h = hp_;
+    Rope r;
+    r.n_dims = h.n_rot;
+    r.base = h.rope_base;
+    r.escala_frec = h.rope_escala;
+    r.ext = h.yarn_ext;
+    r.atencion = h.yarn_atencion;
+    r.beta_rapido = h.yarn_rapido;
+    r.beta_lento = h.yarn_lento;
+    r.ctx_original = h.ctx_original;
+    switch (h.arq) {
+        case Arq::DeepSeek2: r.neox = false; break;
+        case Arq::Qwen35:
+        case Arq::Qwen35Moe:
+            r.neox = false;
+            r.imrope = true;
+            for (int i = 0; i < 4; ++i) r.secciones[i] = h.secciones[i];
+            break;
+        default: r.neox = true; break;
+    }
+    return r;
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+void Modelo::evaluar(Estado & st, const int32_t * tokens, int n, std::vector<float> & logits, bool todos) {
+    const Hparams & h = hp_;
+    if (st.n_pos + n > st.n_ctx) throw std::runtime_error("no cabe en el contexto");
+    const int64_t E = h.n_embd;
+    std::vector<float> x((size_t) (n * E)), hn((size_t) (n * E)), sal((size_t) (n * E));
+    for (int t = 0; t < n; ++t) {
+        if (tokens[t] < 0 || tokens[t] >= tok_embd_.ne[1]) throw std::runtime_error("token fuera del vocabulario");
+        fila_f32(tok_embd_, tokens[t], x.data() + t * E);
+    }
+    for (int il = 0; il < h.n_capas; ++il) {
+        const Capa & c = capas_[il];
+        auto t0 = Reloj::now();
+        hilos_.para(n, [&](int64_t a, int64_t b, int) {
+            for (int64_t t = a; t < b; ++t) rms_norm(x.data() + t * E, c.attn_norm.data(), hn.data() + t * E, E, h.eps);
+        });
+        if (c.recurrente) deltanet(il, st, hn.data(), n, sal.data());
+        else if (c.mla) atencion_mla(il, st, hn.data(), n, sal.data());
+        else atencion_normal(il, st, hn.data(), n, sal.data());
+        for (int64_t i = 0; i < n * E; ++i) x[i] += sal[i];
+        rendimiento.ms_atencion += ms_desde(t0);
+        t0 = Reloj::now();
+        hilos_.para(n, [&](int64_t a, int64_t b, int) {
+            for (int64_t t = a; t < b; ++t) rms_norm(x.data() + t * E, c.ffn_norm.data(), hn.data() + t * E, E, h.eps);
+        });
+        if (c.moe) moe(il, hn.data(), n, sal.data());
+        else ffn_densa(c.ffn_gate, c.ffn_up, c.ffn_down, hn.data(), n, sal.data());
+        for (int64_t i = 0; i < n * E; ++i) x[i] += sal[i];
+        rendimiento.ms_ffn += ms_desde(t0);
+    }
+    auto t0 = Reloj::now();
+    const int desde = todos ? 0 : n - 1;
+    const int cuantos = n - desde;
+    for (int t = desde; t < n; ++t) rms_norm(x.data() + t * E, norm_salida_.data(), hn.data() + (t - desde) * E, E, h.eps);
+    logits.assign((size_t) cuantos * h.n_vocab, 0.0f);
+    matmul(hilos_, salida_, hn.data(), E, logits.data(), h.n_vocab, cuantos);
+    if (!sesgo_salida_.empty())
+        for (int t = 0; t < cuantos; ++t)
+            for (int j = 0; j < h.n_vocab; ++j) logits[(size_t) t * h.n_vocab + j] += sesgo_salida_[j];
+    rendimiento.ms_salida += ms_desde(t0);
+    rendimiento.tokens += (uint64_t) n;
+    st.n_pos += n;
+}
+
+// Atención de Qwen2/3/3MoE y la de Qwen3.5 (con puerta por cabeza).
+void Modelo::atencion_normal(int il, Estado & st, const float * hn, int n, float * sal) {
+    const Hparams & h = hp_;
+    const Capa & c = capas_[il];
+    const int nh = h.n_cabezas[il], nkv = h.n_cabezas_kv[il], hd = h.hd_k, hdv = h.hd_v;
+    const bool con_puerta = h.arq == Arq::Qwen35 || h.arq == Arq::Qwen35Moe;
+    const int dq = nh * hd * (con_puerta ? 2 : 1), dk = nkv * hd, dv = nkv * hdv;
+    const int64_t E = h.n_embd;
+    std::vector<float> q((size_t) n * dq), k((size_t) n * dk), v((size_t) n * dv);
+    if (!c.wqkv.vacio()) {
+        std::vector<float> qkv((size_t) n * (dq + dk + dv));
+        matmul(hilos_, c.wqkv, hn, E, qkv.data(), dq + dk + dv, n);
+        for (int t = 0; t < n; ++t) {
+            float * f = qkv.data() + (size_t) t * (dq + dk + dv);
+            if (!c.bqkv.empty()) for (int i = 0; i < dq + dk + dv; ++i) f[i] += c.bqkv[i];
+            std::memcpy(q.data() + (size_t) t * dq, f, (size_t) dq * 4);
+            std::memcpy(k.data() + (size_t) t * dk, f + dq, (size_t) dk * 4);
+            std::memcpy(v.data() + (size_t) t * dv, f + dq + dk, (size_t) dv * 4);
+        }
+    } else {
+        matmul(hilos_, c.wq, hn, E, q.data(), dq, n);
+        matmul(hilos_, c.wk, hn, E, k.data(), dk, n);
+        matmul(hilos_, c.wv, hn, E, v.data(), dv, n);
+    }
+    auto suma = [](float * f, const std::vector<float> & b, int n_tok, int d) {
+        if (b.empty()) return;
+        for (int t = 0; t < n_tok; ++t) for (int i = 0; i < d; ++i) f[(size_t) t * d + i] += b[i];
+    };
+    suma(q.data(), c.bq, n, dq);
+    suma(k.data(), c.bk, n, dk);
+    suma(v.data(), c.bv, n, dv);
+
+    const Rope rope = rope_capa(il);
+    const int paso_q = con_puerta ? 2 * hd : hd;
+    float * K = st.k[il].data();
+    float * V = st.v[il].data();
+    // Normas por cabeza, RoPE y guardar K/V en la caché.
+    hilos_.para(n, [&](int64_t a, int64_t b, int) {
+        std::vector<float> tmp((size_t) hd);
+        for (int64_t t = a; t < b; ++t) {
+            const int64_t pos = st.n_pos + t;
+            for (int hh = 0; hh < nh; ++hh) {
+                float * qh = q.data() + (size_t) t * dq + (size_t) hh * paso_q;
+                if (!c.q_norm.empty()) {
+                    rms_norm(qh, c.q_norm.data(), tmp.data(), hd, h.eps);
+                    std::memcpy(qh, tmp.data(), (size_t) hd * 4);
+                }
+                rope.aplicar(qh, pos);
+            }
+            for (int hh = 0; hh < nkv; ++hh) {
+                float * kh = k.data() + (size_t) t * dk + (size_t) hh * hd;
+                if (!c.k_norm.empty()) {
+                    rms_norm(kh, c.k_norm.data(), tmp.data(), hd, h.eps);
+                    std::memcpy(kh, tmp.data(), (size_t) hd * 4);
+                }
+                rope.aplicar(kh, pos);
+            }
+            std::memcpy(K + (size_t) pos * dk, k.data() + (size_t) t * dk, (size_t) dk * 4);
+            std::memcpy(V + (size_t) pos * dv, v.data() + (size_t) t * dv, (size_t) dv * 4);
+        }
+    });
+    const float escala = h.escala_atencion != 0.0f ? h.escala_atencion : 1.0f / std::sqrt((float) hd);
+    const int grupo = nh / nkv;
+    std::vector<float> o((size_t) n * nh * hdv);
+    hilos_.para((int64_t) n * nh, [&](int64_t a, int64_t b, int) {
+        std::vector<float> p((size_t) (st.n_pos + n));
+        for (int64_t i = a; i < b; ++i) {
+            const int t = (int) (i / nh), hh = (int) (i % nh), kvh = hh / grupo;
+            const float * qh = q.data() + (size_t) t * dq + (size_t) hh * paso_q;
+            float * oh = o.data() + ((size_t) t * nh + hh) * hdv;
+            atencion(qh, K + (size_t) kvh * hd, dk, V + (size_t) kvh * hdv, dv, st.n_pos + t + 1, hd, hdv, escala, oh, p.data());
+            if (con_puerta) {
+                const float * gate = qh + hd;
+                for (int j = 0; j < hdv; ++j) oh[j] *= sigmoide(gate[j]);
+            }
+        }
+    });
+    matmul(hilos_, c.wo, o.data(), (int64_t) nh * hdv, sal, h.n_embd, n);
+    suma(sal, c.bo, n, h.n_embd);
+}
+
+// MLA de DeepSeek/Kimi.  Con attn_k_b/attn_v_b se usa la forma "absorbida": la caché guarda el vector latente
+// comprimido (kv_lora) más la parte con RoPE, una sola "cabeza" para todas.
+void Modelo::atencion_mla(int il, Estado & st, const float * hn, int n, float * sal) {
+    const Hparams & h = hp_;
+    const Capa & c = capas_[il];
+    const int nh = h.n_cabezas[il], hk = h.hd_k_mla, hv = h.hd_v_mla, rot = h.n_rot, nope = hk - rot, lora = h.kv_lora;
+    const int64_t E = h.n_embd;
+    std::vector<float> q((size_t) n * nh * hk);
+    if (!c.wq.vacio()) {
+        matmul(hilos_, c.wq, hn, E, q.data(), (int64_t) nh * hk, n);
+    } else {
+        std::vector<float> qa((size_t) n * h.q_lora), qn((size_t) n * h.q_lora);
+        matmul(hilos_, c.wq_a, hn, E, qa.data(), h.q_lora, n);
+        for (int t = 0; t < n; ++t) rms_norm(qa.data() + (size_t) t * h.q_lora, c.q_a_norm.data(), qn.data() + (size_t) t * h.q_lora, h.q_lora, h.eps);
+        matmul(hilos_, c.wq_b, qn.data(), h.q_lora, q.data(), (int64_t) nh * hk, n);
+    }
+    std::vector<float> kvpe((size_t) n * (lora + rot));
+    matmul(hilos_, c.wkv_a, hn, E, kvpe.data(), lora + rot, n);
+
+    // kq_scale con la corrección de YaRN (deepseek2.cpp)
+    const float attn_org = h.yarn_atencion * (1.0f + 0.1f * std::log(1.0f / h.rope_escala));
+    const float mscale = attn_org * (1.0f + 0.1f * h.yarn_log_mul * std::log(1.0f / h.rope_escala));
+    const float escala = mscale * mscale / std::sqrt((float) hk);
+    const Rope rope = rope_capa(il);
+    std::vector<float> o((size_t) n * nh * hv);
+
+    if (!c.wk_b.vacio()) {
+        const int dK = lora + rot;
+        float * K = st.k[il].data();
+        // Caché: [kv_cmpr normalizado | k_pe con RoPE]
+        for (int t = 0; t < n; ++t) {
+            const int64_t pos = st.n_pos + t;
+            float * f = kvpe.data() + (size_t) t * dK;
+            float * dst = K + (size_t) pos * dK;
+            rms_norm(f, c.kv_a_norm.data(), dst, lora, h.eps);
+            std::memcpy(dst + lora, f + lora, (size_t) rot * 4);
+            rope.aplicar(dst + lora, pos);
+        }
+        // q_abs = wk_b(h) · q_nope ; Q = [q_abs | q_pe]
+        std::vector<float> Q((size_t) n * nh * dK);
+        hilos_.para((int64_t) n * nh, [&](int64_t a, int64_t b, int) {
+            std::vector<float> fila((size_t) nope);
+            for (int64_t i = a; i < b; ++i) {
+                const int t = (int) (i / nh), hh = (int) (i % nh);
+                float * qh = q.data() + ((size_t) t * nh + hh) * hk;
+                float * Qh = Q.data() + ((size_t) t * nh + hh) * dK;
+                for (int j = 0; j < lora; ++j) {
+                    fila_f32(c.wk_b, j, fila.data(), hh);
+                    Qh[j] = producto(fila.data(), qh, nope);
+                }
+                std::memcpy(Qh + lora, qh + nope, (size_t) rot * 4);
+                rope.aplicar(Qh + lora, st.n_pos + t);
+            }
+        });
+        // Atención (V = las primeras `lora` columnas de K) y descompresión con wv_b.
+        hilos_.para((int64_t) n * nh, [&](int64_t a, int64_t b, int) {
+            std::vector<float> p((size_t) (st.n_pos + n)), lat((size_t) lora), fila((size_t) lora);
+            for (int64_t i = a; i < b; ++i) {
+                const int t = (int) (i / nh), hh = (int) (i % nh);
+                const float * Qh = Q.data() + ((size_t) t * nh + hh) * dK;
+                atencion(Qh, K, dK, K, dK, st.n_pos + t + 1, dK, lora, escala, lat.data(), p.data());
+                float * oh = o.data() + ((size_t) t * nh + hh) * hv;
+                for (int j = 0; j < hv; ++j) {
+                    fila_f32(c.wv_b, j, fila.data(), hh);
+                    oh[j] = producto(fila.data(), lat.data(), lora);
+                }
+            }
+        });
+    } else {
+        // Sin absorción: wkv_b descomprime K_nope y V por cabeza.
+        std::vector<float> cmpr((size_t) n * lora), kv((size_t) n * nh * (nope + hv));
+        for (int t = 0; t < n; ++t) rms_norm(kvpe.data() + (size_t) t * (lora + rot), c.kv_a_norm.data(), cmpr.data() + (size_t) t * lora, lora, h.eps);
+        matmul(hilos_, c.wkv_b, cmpr.data(), lora, kv.data(), (int64_t) nh * (nope + hv), n);
+        float * K = st.k[il].data();
+        float * V = st.v[il].data();
+        for (int t = 0; t < n; ++t) {
+            const int64_t pos = st.n_pos + t;
+            std::vector<float> kpe(kvpe.begin() + (size_t) t * (lora + rot) + lora, kvpe.begin() + (size_t) (t + 1) * (lora + rot));
+            rope.aplicar(kpe.data(), pos);
+            for (int hh = 0; hh < nh; ++hh) {
+                const float * f = kv.data() + ((size_t) t * nh + hh) * (nope + hv);
+                float * kd = K + ((size_t) pos * nh + hh) * hk;
+                std::memcpy(kd, f, (size_t) nope * 4);
+                std::memcpy(kd + nope, kpe.data(), (size_t) rot * 4);
+                std::memcpy(V + ((size_t) pos * nh + hh) * hv, f + nope, (size_t) hv * 4);
+                rope.aplicar(q.data() + ((size_t) t * nh + hh) * hk, pos, nope);
+            }
+        }
+        hilos_.para((int64_t) n * nh, [&](int64_t a, int64_t b, int) {
+            std::vector<float> p((size_t) (st.n_pos + n));
+            for (int64_t i = a; i < b; ++i) {
+                const int t = (int) (i / nh), hh = (int) (i % nh);
+                atencion(q.data() + ((size_t) t * nh + hh) * hk, K + (size_t) hh * hk, (int64_t) nh * hk, V + (size_t) hh * hv,
+                         (int64_t) nh * hv, st.n_pos + t + 1, hk, hv, escala, o.data() + ((size_t) t * nh + hh) * hv, p.data());
+            }
+        });
+    }
+    matmul(hilos_, c.wo, o.data(), (int64_t) nh * hv, sal, h.n_embd, n);
+}
+
+// Gated DeltaNet de Qwen3.5 (delta-net-base.cpp + ggml_ssm_conv + ggml_gated_delta_net).
+void Modelo::deltanet(int il, Estado & st, const float * hn, int n, float * sal) {
+    const Hparams & h = hp_;
+    const Capa & c = capas_[il];
+    const int hk = h.ssm_estado, nk = h.ssm_grupos, nv = h.ssm_dt_rango, hv = h.ssm_interno / nv, Kc = h.ssm_conv;
+    const int canales = h.ssm_interno + 2 * nk * hk;
+    const int64_t E = h.n_embd;
+    if (hk != hv) throw std::runtime_error("DeltaNet con tamaños de cabeza distintos (no soportado)");
+    std::vector<float> qkv((size_t) n * canales), z((size_t) n * h.ssm_interno), beta((size_t) n * nv), alfa((size_t) n * nv);
+    matmul(hilos_, c.wqkv, hn, E, qkv.data(), canales, n);
+    matmul(hilos_, c.ssm_z, hn, E, z.data(), h.ssm_interno, n);
+    matmul(hilos_, c.ssm_beta, hn, E, beta.data(), nv, n);
+    matmul(hilos_, c.ssm_alpha, hn, E, alfa.data(), nv, n);
+    for (int t = 0; t < n; ++t)
+        for (int j = 0; j < nv; ++j) {
+            float & b = beta[(size_t) t * nv + j];
+            b = sigmoide(b);
+            float & g = alfa[(size_t) t * nv + j];
+            g = softplus(g + c.ssm_dt_b[j]) * c.ssm_a[j];
+        }
+    // Convolución causal por canal con el estado de los K-1 pasos anteriores.
+    std::vector<float> ventana((size_t) (Kc - 1 + n) * canales), conv((size_t) n * canales);
+    std::memcpy(ventana.data(), st.conv[il].data(), (size_t) (Kc - 1) * canales * 4);
+    std::memcpy(ventana.data() + (size_t) (Kc - 1) * canales, qkv.data(), (size_t) n * canales * 4);
+    hilos_.para(canales, [&](int64_t a, int64_t b, int) {
+        for (int64_t ch = a; ch < b; ++ch) {
+            const float * w = c.conv1d.data() + (size_t) ch * Kc;
+            for (int t = 0; t < n; ++t) {
+                float s = 0;
+                for (int kk = 0; kk < Kc; ++kk) s += ventana[(size_t) (t + kk) * canales + ch] * w[kk];
+                conv[(size_t) t * canales + ch] = silu(s);
+            }
+        }
+    }, 64);
+    std::memcpy(st.conv[il].data(), ventana.data() + (size_t) n * canales, (size_t) (Kc - 1) * canales * 4);
+    // Normas L2 de q y k: x / sqrt(sum(x²) + eps)
+    for (int t = 0; t < n; ++t) {
+        float * f = conv.data() + (size_t) t * canales;
+        for (int g = 0; g < 2 * nk; ++g) {
+            float * x = f + (size_t) g * hk;
+            double s = 0;
+            for (int i = 0; i < hk; ++i) s += (double) x[i] * x[i];
+            const float esc = 1.0f / std::sqrt((float) s + h.eps);
+            for (int i = 0; i < hk; ++i) x[i] *= esc;
+        }
+    }
+    // Regla delta por cabeza de v.  Estado guardado traspuesto: M[j*S + i] = S[i][j].
+    std::vector<float> out((size_t) n * nv * hv);
+    const float escala = 1.0f / std::sqrt((float) hv);
+    hilos_.para(nv, [&](int64_t a, int64_t b, int) {
+        std::vector<float> delta((size_t) hv);
+        for (int64_t hh = a; hh < b; ++hh) {
+            float * M = st.ssm[il].data() + (size_t) hh * hv * hv;
+            const int kh = (int) (hh % nk);
+            for (int t = 0; t < n; ++t) {
+                const float * f = conv.data() + (size_t) t * canales;
+                const float * qd = f + (size_t) kh * hk;
+                const float * kd = f + (size_t) (nk + kh) * hk;
+                const float * vd = f + (size_t) 2 * nk * hk + (size_t) hh * hv;
+                const float bt = beta[(size_t) t * nv + hh];
+                const float dec = std::exp(alfa[(size_t) t * nv + hh]);
+                for (int64_t i = 0; i < (int64_t) hv * hv; ++i) M[i] *= dec;
+                for (int j = 0; j < hv; ++j) delta[j] = (vd[j] - producto(M + (size_t) j * hv, kd, hv)) * bt;
+                for (int j = 0; j < hv; ++j) {
+                    float * fila = M + (size_t) j * hv;
+                    const float d = delta[j];
+                    for (int i = 0; i < hv; ++i) fila[i] += kd[i] * d;
+                }
+                float * o = out.data() + ((size_t) t * nv + hh) * hv;
+                for (int j = 0; j < hv; ++j) o[j] = producto(M + (size_t) j * hv, qd, hv) * escala;
+            }
+        }
+    });
+    // rms(out por cabeza) * silu(z) -> ssm_out
+    std::vector<float> tmp((size_t) hv);
+    for (int t = 0; t < n; ++t)
+        for (int hh = 0; hh < nv; ++hh) {
+            float * o = out.data() + ((size_t) t * nv + hh) * hv;
+            const float * zz = z.data() + (size_t) t * h.ssm_interno + (size_t) hh * hv;
+            rms_norm(o, c.ssm_norm.data(), tmp.data(), hv, h.eps);
+            for (int j = 0; j < hv; ++j) o[j] = tmp[j] * silu(zz[j]);
+        }
+    matmul(hilos_, c.ssm_out, out.data(), h.ssm_interno, sal, E, n);
+}
+
+void Modelo::ffn_densa(const Peso & g, const Peso & u, const Peso & d, const float * hn, int n, float * sal) {
+    const int64_t E = hp_.n_embd, F = g.ne[1];
+    std::vector<float> a((size_t) n * F), b((size_t) n * F);
+    matmul(hilos_, g, hn, E, a.data(), F, n);
+    matmul(hilos_, u, hn, E, b.data(), F, n);
+    for (size_t i = 0; i < a.size(); ++i) a[i] = silu(a[i]) * b[i];
+    matmul(hilos_, d, a.data(), F, sal, E, n);
+}
+
+// Enrutado de expertos (build_moe_ffn de llama.cpp).
+void Modelo::enrutar(int il, const float * hn, int n, std::vector<int> & sel, std::vector<float> & pesos, int k_pedido) {
+    const Hparams & h = hp_;
+    const Capa & c = capas_[il];
+    const int ne = (int) c.router.ne[1];
+    const int k = k_pedido > 0 ? std::min(k_pedido, ne) : c.n_usados;
+    std::vector<float> lg((size_t) n * ne);
+    matmul(hilos_, c.router, hn, h.n_embd, lg.data(), ne, n, 0, 0, -1);
+    sel.assign((size_t) n * k, 0);
+    pesos.assign((size_t) n * k, 0.0f);
+    std::vector<float> prob((size_t) ne), selp((size_t) ne);
+    std::vector<int> idx((size_t) ne);
+    for (int t = 0; t < n; ++t) {
+        float * l = lg.data() + (size_t) t * ne;
+        if (!c.router_b.empty()) for (int e = 0; e < ne; ++e) l[e] += c.router_b[e];
+        switch (h.puerta) {
+            case Puerta::Softmax: std::copy(l, l + ne, prob.begin()); softmax(prob.data(), ne); break;
+            case Puerta::Sigmoide: for (int e = 0; e < ne; ++e) prob[e] = sigmoide(l[e]); break;
+            case Puerta::SoftmaxPeso: std::copy(l, l + ne, prob.begin()); break;
+            case Puerta::RaizSoftplus: for (int e = 0; e < ne; ++e) prob[e] = std::sqrt(softplus(l[e])); break;
+        }
+        selp = prob;
+        if (!c.sesgo_seleccion.empty()) for (int e = 0; e < ne; ++e) selp[e] += c.sesgo_seleccion[e];
+        if (h.n_grupos > 1) {
+            // Puntuación de cada grupo = suma de sus 2 mejores; se quedan los n_grupos_usados mejores grupos.
+            const int por = ne / h.n_grupos;
+            std::vector<std::pair<float, int>> gs;
+            for (int g = 0; g < h.n_grupos; ++g) {
+                float m1 = -INFINITY, m2 = -INFINITY;
+                for (int e = g * por; e < (g + 1) * por; ++e) {
+                    if (selp[e] > m1) { m2 = m1; m1 = selp[e]; }
+                    else if (selp[e] > m2) m2 = selp[e];
+                }
+                gs.push_back({m1 + m2, g});
+            }
+            std::stable_sort(gs.begin(), gs.end(), [](auto & a, auto & b) { return a.first > b.first; });
+            std::vector<bool> vale((size_t) h.n_grupos, false);
+            for (int i = 0; i < h.n_grupos_usados; ++i) vale[gs[i].second] = true;
+            for (int e = 0; e < ne; ++e) if (!vale[e / por]) selp[e] = -INFINITY;
+        }
+        std::iota(idx.begin(), idx.end(), 0);
+        std::partial_sort(idx.begin(), idx.begin() + k, idx.end(), [&](int a, int b) {
+            return selp[a] > selp[b] || (selp[a] == selp[b] && a < b);
+        });
+        float * w = pesos.data() + (size_t) t * k;
+        int * s = sel.data() + (size_t) t * k;
+        for (int i = 0; i < k; ++i) {
+            s[i] = idx[i];
+            w[i] = prob[idx[i]];
+        }
+        if (h.puerta == Puerta::SoftmaxPeso) softmax(w, k);
+        if (h.normalizar_pesos) {
+            double suma = 0;
+            for (int i = 0; i < k; ++i) suma += w[i];
+            const float sm = std::max((float) suma, 6.103515625e-5f);
+            for (int i = 0; i < k; ++i) w[i] /= sm;
+        }
+        if (h.escala_pesos != 0.0f && h.escala_pesos != 1.0f) for (int i = 0; i < k; ++i) w[i] *= h.escala_pesos;
+    }
+}
+
+void Modelo::moe(int il, const float * hn, int n, float * sal) {
+    const Hparams & h = hp_;
+    const Capa & c = capas_[il];
+    const int64_t E = h.n_embd;
+    std::vector<int> sel;
+    std::vector<float> w;
+    enrutar(il, hn, n, sel, w);
+    const int k = c.n_usados;
+
+    // Agrupa los tokens por experto: cada experto se pide una vez y se usa con todos sus tokens.
+    std::vector<std::vector<std::pair<int, float>>> por_exp((size_t) c.router.ne[1]);
+    for (int t = 0; t < n; ++t)
+        for (int i = 0; i < k; ++i) por_exp[sel[(size_t) t * k + i]].push_back({t, w[(size_t) t * k + i]});
+    std::vector<int> usados;
+    for (int e = 0; e < (int) por_exp.size(); ++e) if (!por_exp[e].empty()) usados.push_back(e);
+    fuente_->elegidos(il, usados);  // los que falten se piden ya (urgentes)
+
+    // Adivino: con este mismo estado, ¿qué elegiría el enrutador de la siguiente capa MoE?  Se avisa a la cocina
+    // para que los pasaplatos los suban a la RAM mientras aquí se calcula esta capa y la atención de la siguiente.
+    if (adivino_ && n <= 4) {  // con lotes grandes (el prompt) se usan casi todos: no hace falta adivinar
+        int sig = il + 1;
+        while (sig < h.n_capas && !capas_[sig].moe) ++sig;
+        if (sig < h.n_capas) {
+            std::vector<int> s2;
+            std::vector<float> w2;
+            enrutar(sig, hn, n, s2, w2, capas_[sig].n_usados + adivino_extra_);
+            std::sort(s2.begin(), s2.end());
+            s2.erase(std::unique(s2.begin(), s2.end()), s2.end());
+            fuente_->anticipar(sig, s2);
+        }
+    }
+
+    std::fill(sal, sal + n * E, 0.0f);
+    // Se calcula por "tandas": todos los expertos que ya están listos a la vez (un solo reparto entre hilos para
+    // gate/up y otro para down).  Si alguno aún viene del SSD, se calcula en la tanda siguiente.
+    std::vector<int> pendientes = usados;
+    std::map<int, Entrada> entradas;  // la entrada cuantizada una vez por formato de peso
+    while (!pendientes.empty()) {
+        std::vector<int> tanda;
+        for (size_t i = 0; i < pendientes.size();) {
+            if (fuente_->listo(il, pendientes[i])) {
+                tanda.push_back(pendientes[i]);
+                pendientes.erase(pendientes.begin() + (long) i);
+            } else {
+                ++i;
+            }
+        }
+        if (tanda.empty()) {  // nada listo: se espera al primero
+            tanda.push_back(pendientes.front());
+            pendientes.erase(pendientes.begin());
+        }
+        const std::vector<int> pedidos = tanda;
+        std::vector<VistaExperto> ve(tanda.size());
+        for (size_t j = 0; j < tanda.size(); ++j) ve[j] = fuente_->pedir(il, tanda[j]);
+        // 👨‍🍳 Los expertos que están (o caben) en la gráfica se calculan allí: gate/up de todos en un envío y down
+        // de todos en otro.  El resto sigue en la CPU.
+        if (gpu_) {
+            std::vector<int> t_cpu;
+            std::vector<VistaExperto> v_cpu;
+            std::vector<std::vector<float>> xin, gu, act, ys;
+            std::vector<int> g_j;
+            std::vector<Cocinero::Tarea> tareas;
+            for (size_t j = 0; j < tanda.size(); ++j) {
+                if (!fuente_->en_gpu(il, tanda[j], ve[j])) {
+                    t_cpu.push_back(tanda[j]);
+                    v_cpu.push_back(ve[j]);
+                    continue;
+                }
+                g_j.push_back((int) j);
+            }
+            xin.resize(g_j.size());
+            gu.resize(g_j.size());
+            act.resize(g_j.size());
+            ys.resize(g_j.size());
+            std::vector<int64_t> Fg(g_j.size());
+            for (size_t q = 0; q < g_j.size(); ++q) {
+                const VistaExperto & v = ve[g_j[q]];
+                const auto & lista = por_exp[tanda[g_j[q]]];
+                const int m = (int) lista.size();
+                xin[q].resize((size_t) m * E);
+                for (int i = 0; i < m; ++i) std::memcpy(xin[q].data() + (size_t) i * E, hn + (size_t) lista[i].first * E, (size_t) E * 4);
+                Fg[q] = !v.gate_up.vacio() ? v.gate_up.ne[1] / 2 : v.gate.ne[1];
+                gu[q].resize((size_t) m * 2 * Fg[q]);
+                if (!v.gate_up.vacio()) {
+                    tareas.push_back({&v.gate_up, xin[q].data(), E, gu[q].data(), 2 * Fg[q], m});
+                } else {
+                    tareas.push_back({&v.gate, xin[q].data(), E, gu[q].data(), 2 * Fg[q], m});
+                    tareas.push_back({&v.up, xin[q].data(), E, gu[q].data() + Fg[q], 2 * Fg[q], m});
+                }
+            }
+            if (!tareas.empty()) {
+                gpu_->matvec(tareas);
+                tareas.clear();
+                for (size_t q = 0; q < g_j.size(); ++q) {
+                    const int m = (int) por_exp[tanda[g_j[q]]].size();
+                    act[q].resize((size_t) m * Fg[q]);
+                    for (int i = 0; i < m; ++i)
+                        for (int64_t f = 0; f < Fg[q]; ++f)
+                            act[q][(size_t) i * Fg[q] + f] = silu(gu[q][(size_t) i * 2 * Fg[q] + f]) * gu[q][(size_t) i * 2 * Fg[q] + Fg[q] + f];
+                    ys[q].resize((size_t) m * E);
+                    tareas.push_back({&ve[g_j[q]].down, act[q].data(), Fg[q], ys[q].data(), E, m});
+                }
+                gpu_->matvec(tareas);
+                for (size_t q = 0; q < g_j.size(); ++q) {
+                    const auto & lista = por_exp[tanda[g_j[q]]];
+                    for (size_t i = 0; i < lista.size(); ++i) {
+                        float * d = sal + (size_t) lista[i].first * E;
+                        const float * yy = ys[q].data() + i * E;
+                        for (int64_t k2 = 0; k2 < E; ++k2) d[k2] += lista[i].second * yy[k2];
+                    }
+                }
+            }
+            tanda = t_cpu;
+            ve = v_cpu;
+        }
+        const int nt = (int) tanda.size();
+        // Filas de gate+up de cada experto (prefijos para repartir todas las filas entre los hilos).
+        std::vector<int64_t> F((size_t) nt), ini((size_t) nt + 1, 0), off_act((size_t) nt + 1, 0);
+        for (int j = 0; j < nt; ++j) {
+            F[j] = !ve[j].gate_up.vacio() ? ve[j].gate_up.ne[1] / 2 : ve[j].gate.ne[1];
+            ini[j + 1] = ini[j] + 2 * F[j];
+            off_act[j + 1] = off_act[j] + F[j] * (int64_t) por_exp[tanda[j]].size();
+        }
+        for (int j = 0; j < nt; ++j) {
+            const Tipo tp = !ve[j].gate_up.vacio() ? ve[j].gate_up.tipo : ve[j].gate.tipo;
+            if (!entradas[(int) tp].lista()) entradas[(int) tp].preparar(hilos_, tp, hn, E, n, E);
+            if (ve[j].gate_up.vacio() && ve[j].up.tipo != tp && !entradas[(int) ve[j].up.tipo].lista())
+                entradas[(int) ve[j].up.tipo].preparar(hilos_, ve[j].up.tipo, hn, E, n, E);
+        }
+        std::vector<float> gu((size_t) off_act[nt] * 2);  // por experto: [token][gate F | up F]
+        hilos_.para(ini[nt], [&](int64_t a, int64_t b, int) {
+            int j = (int) (std::upper_bound(ini.begin(), ini.end(), a) - ini.begin()) - 1;
+            for (int64_t r = a; r < b; ++r) {
+                while (r >= ini[j + 1]) ++j;
+                const int64_t fl = r - ini[j];
+                const VistaExperto & v = ve[j];
+                const Peso * w;
+                const uint8_t * fila;
+                if (!v.gate_up.vacio()) { w = &v.gate_up; fila = v.gate_up.fila(fl); }
+                else if (fl < F[j]) { w = &v.gate; fila = v.gate.fila(fl); }
+                else { w = &v.up; fila = v.up.fila(fl - F[j]); }
+                const Entrada & en = entradas.at((int) w->tipo);
+                const auto & lista = por_exp[tanda[j]];
+                float * base = gu.data() + (size_t) off_act[j] * 2;
+                for (size_t i = 0; i < lista.size(); ++i) base[i * 2 * F[j] + fl] = en.dot(*w, fila, lista[i].first);
+            }
+        }, 8);
+        // Activación SiLU(gate)·up, compacta: por experto [token][F]
+        std::vector<float> act((size_t) off_act[nt]);
+        for (int j = 0; j < nt; ++j) {
+            const size_t m = por_exp[tanda[j]].size();
+            for (size_t i = 0; i < m; ++i) {
+                const float * g = gu.data() + (size_t) off_act[j] * 2 + i * 2 * F[j];
+                float * d = act.data() + (size_t) off_act[j] + i * F[j];
+                for (int64_t f = 0; f < F[j]; ++f) d[f] = silu(g[f]) * g[F[j] + f];
+            }
+        }
+        // down: cada hilo se queda con unas filas de la salida y suma la aportación de todos los expertos.
+        std::vector<Entrada> en_down((size_t) nt);
+        for (int j = 0; j < nt; ++j)
+            en_down[j].preparar(hilos_, ve[j].down.tipo, act.data() + off_act[j], F[j], (int) por_exp[tanda[j]].size(), F[j]);
+        hilos_.para(E, [&](int64_t a, int64_t b, int) {
+            for (int j = 0; j < nt; ++j) {
+                const auto & lista = por_exp[tanda[j]];
+                for (int64_t d = a; d < b; ++d) {
+                    const uint8_t * fila = ve[j].down.fila(d);
+                    for (size_t i = 0; i < lista.size(); ++i)
+                        sal[(size_t) lista[i].first * E + d] += lista[i].second * en_down[j].dot(ve[j].down, fila, (int) i);
+                }
+            }
+        }, 16);
+        for (int e2 : pedidos) fuente_->soltar(il, e2);
+    }
+    // Experto(s) compartido(s)
+    if (!c.gate_sh.vacio()) {
+        std::vector<float> s((size_t) n * E);
+        ffn_densa(c.gate_sh, c.up_sh, c.down_sh, hn, n, s.data());
+        if (!c.puerta_sh.vacio()) {
+            std::vector<float> g((size_t) n);
+            matmul(hilos_, c.puerta_sh, hn, E, g.data(), 1, n);
+            for (int t = 0; t < n; ++t) {
+                const float f = sigmoide(g[t]);
+                for (int64_t j = 0; j < E; ++j) s[(size_t) t * E + j] *= f;
+            }
+        }
+        for (size_t i = 0; i < s.size(); ++i) sal[i] += s[i];
+    }
+}
+
+}  // namespace cece::nucleo

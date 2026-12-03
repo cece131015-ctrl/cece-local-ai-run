@@ -1,0 +1,124 @@
+// nucleo/src/cocina/cocina.hpp - la cocina de expertos del motor propio (idea de Cece, estructura de Strata).
+//
+//   🥫 Despensa (SSD)      cada experto se lee suelto del GGUF (sus filas de gate/up/down están seguidas).
+//   🧑‍🍳 Ayudante (RAM)      caché de expertos con presupuesto fijo; saca el que lleva más tiempo sin usarse.
+//   🏃 Pasaplatos (CPU)    hilos que traen expertos del SSD a la RAM (urgentes primero, luego los adivinados).
+//   👨‍🍳 Cocinero (GPU)      calcula con los expertos que ya están en la gráfica (kernels/vulkan).
+//   🔮 Adivino             antes de terminar una capa prueba el enrutador de la siguiente con el mismo estado y
+//                          pide esos expertos por adelantado; mide cuánto acierta.
+#pragma once
+
+#include "../modelos/modelo.hpp"
+
+#include <atomic>
+#include <condition_variable>
+#include <cstdint>
+#include <deque>
+#include <mutex>
+#include <string>
+#include <thread>
+#include <unordered_map>
+#include <vector>
+
+namespace cece::nucleo {
+
+class Cocinero;
+struct BuferGpu;
+
+struct EstadisticasCocina {
+    // ayudante (RAM)
+    uint64_t pedidos = 0, en_ram = 0, esperados = 0, leidos_al_momento = 0;
+    // pasaplatos
+    uint64_t traidos = 0, bytes_traidos = 0, desalojados = 0;
+    double ms_esperando = 0, ms_leyendo = 0;
+    // gráfica
+    uint64_t gpu_pedidos = 0, gpu_ya = 0, gpu_subidos = 0, bytes_a_gpu = 0;
+    double ms_subiendo = 0;
+    // adivino
+    uint64_t adivinados = 0, adivinados_bien = 0, elegidos = 0, elegidos_adivinados = 0;
+
+    double acierto_ram() const { return pedidos ? 100.0 * en_ram / pedidos : 0; }
+    double precision_adivino() const { return adivinados ? 100.0 * adivinados_bien / adivinados : 0; }
+    double cobertura_adivino() const { return elegidos ? 100.0 * elegidos_adivinados / elegidos : 0; }
+    std::string resumen() const;
+};
+
+class Cocina : public FuenteExpertos {
+  public:
+    // presupuesto_ram: bytes para el ayudante (0 = automático).  hilos: pasaplatos (0 = automático).
+    Cocina(Modelo & m, uint64_t presupuesto_ram = 0, int hilos = 0);
+    ~Cocina() override;
+
+    VistaExperto pedir(int capa, int e) override;
+    void soltar(int capa, int e) override;
+    void anticipar(int capa, const std::vector<int> & expertos) override;
+    void elegidos(int capa, const std::vector<int> & expertos) override;
+    bool listo(int capa, int e) override;
+    bool en_gpu(int capa, int e, VistaExperto & v) override;
+    // 👨‍🍳 Huecos para expertos en la VRAM (se llenan desde la RAM, copiando el procesador).  Devuelve cuántos.
+    int usar_gpu(Cocinero * c, uint64_t bytes);
+    int huecos_gpu() const { return (int) gpu_.size(); }
+
+    EstadisticasCocina estadisticas();
+    int huecos() const { return (int) huecos_.size(); }
+    uint64_t bytes_por_experto() const { return bytes_hueco_; }
+    uint64_t bytes_expertos_modelo() const { return bytes_total_; }
+
+  private:
+    // Dónde está cada trozo de un experto en el archivo.
+    struct Trozo {
+        int archivo = 0;
+        uint64_t desplazamiento = 0, bytes = 0;
+        Peso forma;  // tipo y dimensiones (una matriz)
+    };
+    struct Receta {  // un experto: 2 o 3 trozos
+        Trozo t[3];
+        int n = 0;
+        bool fusionado = false;  // gate_up + down
+        uint64_t bytes = 0;
+    };
+    enum class Estado : uint8_t { Vacio, Cargando, Listo };
+    struct Hueco {
+        int capa = -1, e = -1;
+        Estado estado = Estado::Vacio;
+        int fijado = 0;
+        uint64_t uso = 0;
+        uint8_t * datos = nullptr;
+    };
+
+    Modelo & m_;
+    std::vector<std::vector<Receta>> recetas_;  // [capa][experto]
+    std::vector<Hueco> huecos_;
+    uint8_t * memoria_ = nullptr;
+    uint64_t bytes_hueco_ = 0, bytes_total_ = 0;
+    std::unordered_map<uint64_t, int> donde_;  // clave(capa, e) -> hueco
+    std::mutex mu_;
+    std::condition_variable cv_listo_, cv_trabajo_;
+    std::deque<uint64_t> urgentes_, anticipados_;
+    std::vector<std::thread> pasaplatos_;
+    bool salir_ = false;
+    uint64_t reloj_ = 0;
+    EstadisticasCocina est_;
+    struct HuecoGpu {
+        int capa = -1, e = -1;
+        uint64_t uso = 0;
+        BuferGpu * b = nullptr;
+    };
+    Cocinero * cocinero_ = nullptr;
+    std::vector<HuecoGpu> gpu_;
+    std::unordered_map<uint64_t, int> donde_gpu_;
+    uint64_t reloj_gpu_ = 0, ronda_gpu_ = 0;
+    // adivino: lo último que se adivinó para cada capa
+    std::vector<std::vector<int>> adivinado_;
+
+    static uint64_t clave(int capa, int e) { return ((uint64_t) (uint32_t) capa << 32) | (uint32_t) e; }
+    int buscar_hueco_libre();               // con mu_ tomado
+    void traer(int h);                      // lee del SSD (sin mu_)
+    void bucle_pasaplatos();
+    VistaExperto vista(int capa, int e, const uint8_t * datos) const;
+    void encolar(int capa, int e, bool urgente);  // con mu_ tomado
+};
+
+uint64_t ram_libre_bytes();
+
+}  // namespace cece::nucleo

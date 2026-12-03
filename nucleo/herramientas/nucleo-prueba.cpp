@@ -1,0 +1,115 @@
+// nucleo-prueba: calcula logits con el motor propio y los compara con un archivo de referencia (llama.cpp).
+//   nucleo-prueba modelo.gguf [ref.bin] [--uno]   (--uno: token a token, para probar la caché)
+#include "../src/cocina/cocina.hpp"
+#include "../src/kernels/vulkan/cocinero.hpp"
+#include "../src/modelos/modelo.hpp"
+#include <chrono>
+#include <memory>
+#include <cmath>
+#include <cstdio>
+#include <cstring>
+using namespace cece::nucleo;
+int main(int argc, char ** argv) {
+    if (argc < 2) { std::fprintf(stderr, "uso: nucleo-prueba modelo.gguf [ref.bin] [--uno] [--adivino]\n"); return 1; }
+    bool uno = false, adiv = false;
+    const char * ref = nullptr;
+    double cocina_mb = -1;
+    int generar = 0, extra = 0, hilos = 0, prompt = 0;
+    bool gpu = false;
+    double vram_mb = 0;
+    for (int i = 2; i < argc; ++i) {
+        if (!std::strcmp(argv[i], "--uno")) uno = true;
+        else if (!std::strcmp(argv[i], "--adivino")) adiv = true;
+        else if (!std::strcmp(argv[i], "--cocina") && i + 1 < argc) cocina_mb = std::atof(argv[++i]);
+        else if (!std::strcmp(argv[i], "--generar") && i + 1 < argc) generar = std::atoi(argv[++i]);
+        else if (!std::strcmp(argv[i], "--extra") && i + 1 < argc) extra = std::atoi(argv[++i]);
+        else if (!std::strcmp(argv[i], "--hilos") && i + 1 < argc) hilos = std::atoi(argv[++i]);
+        else if (!std::strcmp(argv[i], "--prompt") && i + 1 < argc) prompt = std::atoi(argv[++i]);
+        else if (!std::strcmp(argv[i], "--gpu")) gpu = true;
+        else if (!std::strcmp(argv[i], "--vram") && i + 1 < argc) vram_mb = std::atof(argv[++i]);
+        else ref = argv[i];
+    }
+    std::unique_ptr<Cocinero> coc;  // se destruye después de la cocina
+    Modelo m(argv[1], hilos);
+    m.usar_adivino(adiv, extra);
+    std::unique_ptr<Cocina> cocina;
+    if (cocina_mb >= 0) {
+        cocina = std::make_unique<Cocina>(m, (uint64_t) (cocina_mb * 1048576.0));
+        m.usar_fuente(cocina.get());
+        std::printf("cocina: %d huecos de %.2f MB (expertos del modelo: %.1f MB)\n", cocina->huecos(),
+                    cocina->bytes_por_experto() / 1048576.0, cocina->bytes_expertos_modelo() / 1048576.0);
+    }
+    if (gpu) {
+        std::string err;
+        coc = Cocinero::crear(-1, (uint64_t) (vram_mb * 1048576.0), err);
+        if (!coc) { std::printf("sin gráfica: %s\n", err.c_str()); return 1; }
+        const uint64_t reserva = cocina ? coc->limite() / 4 : 0;
+        const uint64_t sub = m.usar_gpu(coc.get(), reserva);
+        int hg = cocina ? cocina->usar_gpu(coc.get(), coc->libre()) : 0;
+        std::printf("gráfica %s: %.1f MB de pesos densos, %d huecos de expertos\n", coc->gpu().nombre.c_str(), sub / 1048576.0, hg);
+    }
+    if (prompt > 0) {
+        Estado st = m.nuevo_estado(prompt + 4);
+        std::vector<int32_t> t((size_t) prompt);
+        for (int i = 0; i < prompt; ++i) t[i] = (i * 7919 + 13) % m.hp().n_vocab;
+        std::vector<float> lg;
+        auto t0 = std::chrono::steady_clock::now();
+        m.evaluar(st, t.data(), prompt, lg, false);
+        const double s = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+        std::printf("prompt de %d tokens en %.2f s (%.1f tok/s)\n", prompt, s, prompt / s);
+        return 0;
+    }
+    if (generar > 0) {
+        Estado st = m.nuevo_estado(generar + 16);
+        std::vector<int32_t> sal = {1, 5, 9, 23};
+        std::vector<float> lg;
+        m.evaluar(st, sal.data(), (int) sal.size(), lg, false);
+        auto t0 = std::chrono::steady_clock::now();
+        for (int i = 0; i < generar; ++i) {
+            int best = 0;
+            for (int j = 1; j < (int) lg.size(); ++j) if (lg[j] > lg[best]) best = j;
+            sal.push_back(best);
+            m.evaluar(st, &sal.back(), 1, lg, false);
+        }
+        const double s = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+        std::printf("generados %d tokens en %.2f s (%.2f tok/s):", generar, s, generar / s);
+        for (size_t i = 4; i < sal.size() && i < 40; ++i) std::printf(" %d", sal[i]);
+        std::printf("\n");
+        if (cocina) std::printf("%s\n", cocina->estadisticas().resumen().c_str());
+        return 0;
+    }
+    const int32_t toks[] = {1, 5, 9, 23, 77, 3, 64, 100};
+    const int n = 8, V = m.hp().n_vocab;
+    Estado st = m.nuevo_estado(64);
+    std::vector<float> lg, todo;
+    if (uno) {
+        for (int i = 0; i < n; ++i) { m.evaluar(st, toks + i, 1, lg, false); todo.insert(todo.end(), lg.begin(), lg.end()); }
+    } else {
+        m.evaluar(st, toks, n, todo, true);
+    }
+    if (cocina) std::printf("%s\n", cocina->estadisticas().resumen().c_str());
+    if (coc) std::printf("gráfica: %llu envíos, %llu tareas, %.0f ms\n", (unsigned long long) coc->est.envios, (unsigned long long) coc->est.tareas, coc->est.ms_esperando);
+    std::printf("%s: %d tokens, vocab %d, logits[0][0..3] = %.5f %.5f %.5f %.5f\n", nombre_arq(m.hp().arq), n, V, todo[0], todo[1], todo[2], todo[3]);
+    if (!ref) { m.usar_gpu(nullptr); return 0; }
+    FILE * f = std::fopen(ref, "rb");
+    if (!f) { std::perror(ref); return 1; }
+    std::vector<float> r((size_t) n * V);
+    if (std::fread(r.data(), 4, r.size(), f) != r.size()) { std::fprintf(stderr, "referencia corta\n"); return 1; }
+    std::fclose(f);
+    double maxd = 0, maxr = 0;
+    int argmax_ok = 0;
+    for (int t = 0; t < n; ++t) {
+        int a = 0, b = 0;
+        for (int j = 0; j < V; ++j) {
+            const double d = std::fabs(todo[(size_t) t * V + j] - r[(size_t) t * V + j]);
+            maxd = std::max(maxd, d);
+            maxr = std::max(maxr, (double) std::fabs(r[(size_t) t * V + j]));
+            if (todo[(size_t) t * V + j] > todo[(size_t) t * V + a]) a = j;
+            if (r[(size_t) t * V + j] > r[(size_t) t * V + b]) b = j;
+        }
+        argmax_ok += a == b;
+    }
+    const bool ok = maxd <= 1e-3 * std::max(1.0, maxr);
+    std::printf("  diferencia máxima %.3g (logits hasta %.3g), mismo token elegido %d/%d -> %s\n", maxd, maxr, argmax_ok, n, ok ? "IGUAL" : "DISTINTO");
+    return ok ? 0 : 2;
+}

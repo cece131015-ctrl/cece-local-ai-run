@@ -1,7 +1,9 @@
 # 👨‍🍳 cece-local-ai-run
 
-Motor de IA local para la terminal de **Windows, macOS y Linux**. Ejecuta los modelos con **llama.cpp** y reparte la
-memoria **al estilo de Strata**, para que los modelos grandes quepan con poca RAM y VRAM. Además:
+Motor de IA local para la terminal de **Windows, macOS y Linux**. Desde la 2.0 trae **su propio motor** (`nucleo/`), que
+no depende de llama.cpp ni de Strata: lee el GGUF, calcula en la CPU y en la gráfica (Vulkan) y guarda los expertos en
+una "cocina" que **adivina qué expertos hará falta** y los sube a la RAM y a la gráfica antes de que se pidan.
+llama.cpp sigue dentro solo como respaldo para los modelos que el motor propio aún no sabe ejecutar. Además:
 
 - guarda todos los chats;
 - instala modelos de Hugging Face;
@@ -74,6 +76,49 @@ cece-local-ai-run bench qwen3.8-flash-next       mide los tok/s de verdad en tu 
 Dentro del chat: `/nuevo`, `/chats`, `/abrir N`, `/borrar N`, `/sistema TEXTO`, `/pensar no|bajo|medio|alto|xmax|N`,
 `/temp 0.7`, `/plan`, `/salir`. Termina una línea con `\` para escribir varias líneas. **Ctrl+C** corta una respuesta;
 si no hay respuesta en marcha, sale guardando el chat y su contexto.
+
+## 🧠 Motor propio (2.0)
+
+`--motor auto` (lo normal) usa el motor propio si sabe ejecutar el modelo y llama.cpp si no. `--motor cece` o
+`--motor llama` lo fuerzan.
+
+**Modelos que sabe ejecutar:** Qwen2 / 2.5 / 3 (normales), Qwen3 MoE, Qwen3.5 / 3.6 / 3.8 (híbridos: atención con
+puerta + Gated DeltaNet, MoE con experto compartido), DeepSeek V2 / V3 / V3.1 / R1 y Kimi K2.x (MLA + MoE con sesgo de
+selección y grupos de expertos). Formatos de peso: F32, F16, BF16, Q4_0, Q4_1, Q5_0, Q5_1, Q8_0, Q2_K…Q6_K, IQ1…IQ4,
+TQ1/TQ2 y MXFP4 (en la CPU); en la gráfica F32, F16, BF16, Q4_0, Q8_0, Q4_K, Q5_K y Q6_K, y el resto va a la CPU.
+
+**Cómo trabaja la cocina** (la estructura de Strata, con tu idea de adivinar):
+
+| Rol | Pieza | Qué hace |
+| --- | --- | --- |
+| 🥫 Despensa | SSD | Cada experto se lee **suelto** del GGUF (sus filas de gate/up/down están seguidas) |
+| 🧑‍🍳 Ayudante | RAM | Caché de expertos con un tamaño fijo (`--ram-expertos GB`); saca el que lleva más tiempo sin usarse |
+| 🏃 Pasaplatos | CPU | Hilos que traen del SSD a la RAM: primero los que hacen falta ya, luego los adivinados. El procesador copia los de la RAM a la gráfica |
+| 👨‍🍳 Cocinero | GPU | Pesos densos en la VRAM y huecos para expertos; calcula con Vulkan (NVIDIA, AMD, Intel) |
+| 🔮 Adivino | — | Antes de acabar una capa prueba el enrutador de la **capa siguiente** con el mismo estado y pide esos expertos (y `--extra` de margen) por adelantado |
+
+`/cocina` en el chat enseña cuántos expertos ya estaban en la RAM y en la VRAM, cuánto se leyó del SSD y cuánto acierta
+el adivino. Con los modelos de prueba acierta el 60-70 % de lo que adivina y adivina el 70-95 % de lo elegido.
+
+**Gráficas y controladores.** Al arrancar mira qué gráficas tiene el equipo y si Vulkan las ve con un controlador
+reciente. Si falta algo te dice qué controlador se recomienda para IA y **pregunta antes** de instalarlo (por defecto
+no): Intel con `winget` (Intel Driver & Support Assistant); NVIDIA y AMD en Windows abren su página oficial (la NVIDIA
+App y AMD Adrenalin no están en winget); en Linux, `ubuntu-drivers` para NVIDIA y Mesa (RADV/ANV) para AMD e Intel.
+`cece-local-ai-run graficas` lo revisa cuando quieras; `--sin-revisar` lo salta.
+
+**Comprobado contra llama.cpp** con el mismo GGUF:
+
+- logits de las 6 arquitecturas con modelos aleatorios de llama.cpp: diferencia máxima ~1e-7, por lotes y token a
+  token, en la CPU y en la gráfica;
+- Q4_0, Q4_K_M, Q5_K_M, Q6_K, Q8_0 e IQ4_XS: ~1e-7 (usa los mismos kernels de ggml, copiados);
+- tokenizador: idéntico en los 142 casos de prueba de llama.cpp (Qwen2, Qwen3.5, Llama-BPE);
+- plantilla de chat (el Jinja del propio modelo) y 32 tokens generados: idénticos;
+- velocidad en un MoE de 1 GB con 2 núcleos: genera a 34 tok/s (llama.cpp: 31-37); lee el prompt a 122-150 tok/s
+  (llama.cpp: 196-224, porque reempaqueta los pesos para multiplicar por bloques; mejora pendiente).
+
+**Aún no:** DeepSeek V3.2 / V4 / V4.1, Kimi Linear / K3 / K3.1, Qwen3-Next y Qwen4-exp (van por llama.cpp), guardar
+el contexto entre sesiones con el motor propio, decodificación especulativa con el motor propio, y la lectura del prompt
+por bloques en la gráfica.
 
 ## Leer, pensar y escribir más rápido (1.3)
 
@@ -229,9 +274,27 @@ src/catalogo.hpp            catálogo, búsqueda en Hugging Face, elección de c
 src/chats.hpp               guardar, listar, abrir y borrar chats
 src/hardware.hpp            gráficas de todas las marcas (fichas, deduplicado, mejor backend), CPU, RAM y medidas
 src/util.hpp                consola, procesos y rutas para los tres sistemas
+src/motor_cece.hpp          el motor propio con la misma forma que el de llama.cpp (chat y banco)
+src/controladores.hpp       gráficas del sistema, Vulkan y controladores recomendados para IA
+
+nucleo/                     🧠 el motor propio (biblioteca cece-nucleo)
+  src/core/gguf.*           lector de GGUF (también partido en varios archivos)
+  src/quant/                formatos de los pesos y descuantización (copiada de ggml, nombres propios)
+  src/kernels/cpu/          productos con pesos cuantizados (AVX2 o genérico, se elige al arrancar), normas, RoPE/YaRN
+  src/kernels/vulkan/       👨‍🍳 el cocinero: shaders (matvec.comp → spirv.h), Vulkan cargado al arrancar
+  src/modelos/modelo.*      Qwen2/3, Qwen3 MoE, Qwen3.5 (DeltaNet), DeepSeek/Kimi (MLA)
+  src/cocina/cocina.*       🥫🧑‍🍳🏃🔮 despensa, ayudante, pasaplatos y adivino; huecos de expertos en la VRAM
+  src/tokenizador/          BPE propio + Unicode de llama.cpp
+  src/charla/               conversación: plantilla Jinja del modelo, memoria entre turnos, muestreo, <think>
+  herramientas/             pruebas: nucleo-prueba, tok-prueba, charla-prueba, gpu-prueba, gguf-ver
+  AVISOS.md                 de dónde viene lo copiado y sus licencias
 ```
 
 ## Probado y no probado
+
+**Motor propio:** ver la sección 🧠 (logits, tokenizador, plantilla y salida idénticos a llama.cpp en la CPU y en
+la gráfica por software, con AddressSanitizer, UBSan y ThreadSanitizer sin avisos). No probado en una gráfica de verdad
+ni en Windows: el código evita todo lo que solo existe en Linux, pero no lo he podido compilar con MSVC.
 
 **Probado en Linux**, con la CPU y con Vulkan (sobre un dispositivo de software), usando modelos GGUF de prueba: uno
 denso, uno MoE (también partido en 3 archivos), un MoE de 1 GB para medir, y modelos aleatorios de llama.cpp de las
