@@ -1,5 +1,12 @@
 // motor.hpp - carga el modelo con el plan y conversa: plantilla de chat del propio modelo (Jinja de llama.cpp),
 // reutiliza el KV entre turnos, separa el razonamiento (<think>…) de la respuesta y se puede parar con Ctrl+C.
+//
+// Velocidad (1.2):
+//   ⚡ decodificación especulativa: la cabeza MTP del modelo (Qwen3.5+, GLM, DeepSeek…) y/o n-gramas adivinan varios
+//      tokens y el modelo los comprueba todos en una sola pasada.  Con muestreo voraz el texto es idéntico.
+//   🔁 modelos con memoria recurrente/híbrida: un checkpoint al final del mensaje del usuario evita releer toda la
+//      conversación en cada turno.
+//   🧵 un grupo de hilos fijo (no se crean ni destruyen hilos en cada token).
 #pragma once
 
 #include "chats.hpp"
@@ -8,20 +15,29 @@
 #include "util.hpp"
 
 #include "chat.h"
+#include "common.h"
+#include "ggml-cpu.h"
 #include "llama.h"
+#include "sampling.h"
+#include "speculative.h"
 
 namespace cece {
 
 struct Muestreo {
     float temp = 0.7f, top_p = 0.95f, min_p = 0.05f, repeticion = 1.0f;
     int top_k = 40;
+    uint32_t semilla = LLAMA_DEFAULT_SEED;
+    bool ignorar_fin = false;  // solo para medir: no para al generar fin de texto
 };
 
 struct Respuesta {
     std::string texto, razonamiento, error;
     int tokens = 0, olvidados = 0;
-    double tok_s = 0, lectura_tok_s = 0;
+    int leidos = 0, reutilizados = 0;  // tokens del prompt calculados / ya en memoria
+    int propuestos = 0, aceptados = 0; // tokens del borrador especulativo
+    double tok_s = 0, lectura_tok_s = 0, segundos = 0;
     bool parada = false;
+    uint64_t huella = 1469598103934665603ull;  // FNV-1a de los tokens generados (para comparar salidas)
 };
 
 // Separa en streaming el razonamiento de la respuesta aunque las etiquetas lleguen partidas en varios tokens.
@@ -37,6 +53,7 @@ class Separador {
             if (pensando_) {
                 size_t mejor = std::string::npos, largo = 0;
                 for (const auto & f : fines_) {
+                    if (f.empty()) continue;
                     const size_t p = pend_.find(f);
                     if (p != std::string::npos && p < mejor) { mejor = p; largo = f.size(); }
                 }
@@ -59,10 +76,11 @@ class Separador {
             // Sin etiqueta completa: se guarda solo lo que podría ser el principio de una.
             size_t guardar = 0;
             auto probar = [&](const std::string & tag) {
+                if (tag.empty()) return;
                 for (size_t k = std::min(tag.size() - 1, pend_.size()); k > guardar; --k)
                     if (pend_.compare(pend_.size() - k, k, tag, 0, k) == 0) { guardar = k; break; }
             };
-            if (pensando_) for (const auto & f : fines_) { if (!f.empty()) probar(f); }
+            if (pensando_) for (const auto & f : fines_) probar(f);
             else probar(ini_);
             std::string sale = pend_.substr(0, pend_.size() - guardar);
             pend_ = pend_.substr(pend_.size() - guardar);
@@ -88,19 +106,102 @@ class Separador {
     std::string pend_;
 };
 
+// 🧵 Hilos de la CPU que esperan trabajo entre token y token.  Sin esto, en los binarios sin OpenMP (macOS, clang)
+// ggml crea y destruye todos los hilos en cada token.
+class Hilos {
+  public:
+    ~Hilos() { soltar(); }
+    void unir(llama_context * ctx, int n, int n_lote) {
+        ggml_backend_dev_t cpu = ggml_backend_dev_by_type(GGML_BACKEND_DEVICE_TYPE_CPU);
+        if (cpu == nullptr) return;
+        ggml_backend_reg_t reg = ggml_backend_dev_backend_reg(cpu);
+        auto * nuevo = (decltype(ggml_threadpool_new) *) ggml_backend_reg_get_proc_address(reg, "ggml_threadpool_new");
+        libre_ = (decltype(ggml_threadpool_free) *) ggml_backend_reg_get_proc_address(reg, "ggml_threadpool_free");
+        if (nuevo == nullptr || libre_ == nullptr) { libre_ = nullptr; return; }
+        ggml_threadpool_params p = ggml_threadpool_params_default(std::max(1, n));
+        ggml_threadpool_params pl = ggml_threadpool_params_default(std::max(1, n_lote));
+        if (!ggml_threadpool_params_match(&p, &pl)) {
+            lote_ = nuevo(&pl);
+            p.paused = true;  // el de generar duerme mientras se lee el prompt
+        }
+        gen_ = nuevo(&p);
+        if (gen_ == nullptr) { soltar(); return; }
+        llama_attach_threadpool(ctx, gen_, lote_);
+        ctx_ = ctx;
+    }
+    void soltar() {
+        if (ctx_) llama_detach_threadpool(ctx_);
+        ctx_ = nullptr;
+        if (libre_) {
+            if (gen_) libre_(gen_);
+            if (lote_) libre_(lote_);
+        }
+        gen_ = lote_ = nullptr;
+    }
+
+  private:
+    llama_context * ctx_ = nullptr;
+    ggml_threadpool * gen_ = nullptr, * lote_ = nullptr;
+    decltype(ggml_threadpool_free) * libre_ = nullptr;
+};
+
+// ⚖️ ¿Compensa la especulativa en ESTE equipo?  Depende de dónde estén los pesos: con todo en la GPU comprobar 4
+// tokens cuesta casi lo mismo que 1, pero con los expertos de un MoE en la RAM cada token del lote despierta otros
+// expertos y la comprobación sale cara.  En vez de adivinarlo, se mide: tandas con borrador y sin él, y se queda con
+// la más rápida (volviendo a probar la otra de vez en cuando, porque el texto cambia).
+struct Control {
+    bool on = true, probando = true;
+    int quedan = 0, peor_seguidas = 0;
+    double r_on = -1, r_off = -1;  // tokens/s medios de cada modo
+    int tok = 0;
+    double seg = 0;
+    bool puede_apagar = true;      // con cabeza MTP hay un coste fijo (alimentarla en cada paso) que se puede quitar
+    bool apagar_del_todo = false;  // la cabeza MTP siempre pierde: se libera y se sigue solo con n-gramas
+
+    void anotar(int n, double s) {
+        tok += n;
+        seg += s;
+        if (tok < (on ? 32 : 16)) return;
+        const double r = seg > 0 ? tok / seg : 0;
+        tok = 0;
+        seg = 0;
+        double & mio = on ? r_on : r_off;
+        mio = mio < 0 ? r : 0.6 * mio + 0.4 * r;
+        if (!probando && --quedan > 0) return;
+        if (r_off < 0) { on = false; probando = true; return; }  // aún no se ha medido sin borrador
+        const bool mejor_on = r_on >= r_off * 1.03;
+        peor_seguidas = r_off > r_on * 1.2 ? peor_seguidas + 1 : 0;
+        if (peor_seguidas >= 3 && puede_apagar) apagar_del_todo = true;
+        if (probando) {  // acaba de medir: se usa el mejor durante un rato
+            on = mejor_on;
+            probando = false;
+            quedan = 6;
+        } else {         // se vuelve a probar el otro modo una tanda
+            on = !mejor_on;
+            probando = true;
+        }
+    }
+};
+
 class Motor {
   public:
     Muestreo muestreo;
 
     ~Motor() {
-        if (batch_) llama_batch_ext_free(batch_);
-        if (smpl_) llama_sampler_free(smpl_);
+        if (spec_) common_speculative_free(spec_);
+        if (smpl_) common_sampler_free(smpl_);
         tmpls_.reset();
+        lote_.reset();
+        if (ctx_dft_) llama_free(ctx_dft_);
+        hilos_.soltar();
         if (ctx_) llama_free(ctx_);
+        if (model_dft_) llama_model_free(model_dft_);
         if (model_) llama_model_free(model_);
     }
 
     uint32_t contexto() const { return ctx_ ? llama_n_ctx(ctx_) : 0; }
+    bool especulativa() const { return spec_ != nullptr; }
+    const std::string & aviso_especulativa() const { return aviso_esp_; }
 
     bool cargar(const InfoModelo & m, Plan & p, std::string & err) {
         fijar(p);
@@ -115,8 +216,22 @@ class Motor {
             return !g_parar.load();
         };
         model_ = llama_model_load_from_file(ruta_txt(m.archivos.at(0)).c_str(), p.mp);
+        if (!model_ && p.mp.load_mode == LLAMA_LOAD_MODE_NONE && !g_parar.load()) {
+            // Sin memoria fijada suficiente (o el sistema no la da): se mapea, como siempre.
+            p.mp.load_mode = LLAMA_LOAD_MODE_MMAP;
+            model_ = llama_model_load_from_file(ruta_txt(m.archivos.at(0)).c_str(), p.mp);
+        }
+        if (!model_ && p.mp.load_mtp && !g_parar.load()) {  // la cabeza MTP no cabe: sin ella
+            p.mp.load_mtp = false;
+            p.mtp = false;
+            quitar_tipo(p, COMMON_SPECULATIVE_TYPE_DRAFT_MTP);
+            model_ = llama_model_load_from_file(ruta_txt(m.archivos.at(0)).c_str(), p.mp);
+        }
         if (g_color) std::fprintf(stderr, "\r%60s\r", "");
         if (!model_) { err = "llama.cpp no pudo cargar el modelo (¿memoria insuficiente o archivo incompleto?)"; return false; }
+
+        recurrente_ = llama_model_is_recurrent(model_) || llama_model_is_hybrid(model_);
+        if (p.mtp && recurrente_ && p.cp.n_rs_seq == 0) p.cp.n_rs_seq = (uint32_t) p.borrador;
         ctx_ = llama_init_from_model(model_, p.cp);
         if (!ctx_ && p.cp.type_k != GGML_TYPE_F16) {  // algunos backends no admiten KV cuantizado
             p.cp.type_k = p.cp.type_v = GGML_TYPE_F16;
@@ -128,6 +243,7 @@ class Motor {
             ctx_ = llama_init_from_model(model_, p.cp);
         }
         if (!ctx_) { err = "no se pudo crear el contexto (prueba con --contexto 4096)"; return false; }
+        hilos_.unir(ctx_, p.cp.n_threads, p.cp.n_threads_batch);
         vocab_ = llama_model_get_vocab(model_);
         try {
             tmpls_ = common_chat_templates_init(model_, "");
@@ -135,21 +251,27 @@ class Motor {
             err = std::string("la plantilla de chat del modelo no es válida: ") + e.what();
             return false;
         }
-        batch_ = llama_batch_ext_init(ctx_);
+        lote_ = std::make_unique<common_batch>(ctx_);
+        preparar_especulativa(p);
+        // ¿Se puede borrar el final de la memoria?  (También sirve de calentamiento: decodifica 2 tokens.)
+        rm_tgt_ = common_context_can_seq_rm(ctx_);
+        llama_memory_clear(llama_get_memory(ctx_), true);
+        if (ctx_dft_) llama_memory_clear(llama_get_memory(ctx_dft_), true);
         leer_muestreo_recomendado();
         return true;
     }
 
-    // Responde al historial (el último mensaje es del usuario).  `mostrar` imprime en directo.
+    // Responde al historial (el último mensaje es del usuario) e imprime en directo.
     Respuesta responder(std::vector<Mensaje> historial, const std::string & sistema, bool pensar, int max_tokens) {
         Respuesta r;
         common_chat_params params;
         std::vector<llama_token> prompt;
+        size_t fin_usuario = 0;
         const uint32_t n_ctx = contexto();
         const uint32_t reserva = (uint32_t) std::min<int>(max_tokens > 0 ? max_tokens : 2048, (int) n_ctx / 4);
         for (;;) {
             if (!renderizar(historial, sistema, pensar, params, r.error)) return r;
-            prompt = tokenizar(params.prompt);
+            prompt = tokenizar(params.prompt, fin_usuario);
             if (prompt.size() + reserva <= n_ctx) break;
             // El contexto no da para todo: se olvidan los mensajes más antiguos (nunca el último).
             if (historial.size() <= 1) {
@@ -164,32 +286,14 @@ class Motor {
                 ++r.olvidados;
             }
         }
-
-        // Reutiliza lo que ya está en el KV (el prefijo común con el turno anterior).
-        llama_memory_t mem = llama_get_memory(ctx_);
-        size_t comun = 0;
-        while (comun < en_cache_.size() && comun < prompt.size() && en_cache_[comun] == prompt[comun]) ++comun;
-        if (comun == prompt.size() && comun > 0) --comun;  // hace falta al menos un token para tener logits
-        if (comun < en_cache_.size()) {
-            if (!llama_memory_seq_rm(mem, 0, (llama_pos) comun, -1)) {  // modelos recurrentes: no se puede recortar
-                llama_memory_clear(mem, true);
-                comun = 0;
-            }
-            en_cache_.resize(comun);
-        }
+        if (prompt.empty()) { r.error = "el mensaje está vacío"; return r; }
 
         g_parar = false;
         g_generando = true;
-        const auto t0 = std::chrono::steady_clock::now();
-        if (!decodificar(prompt, comun, r.error)) {
+        if (!leer_prompt(prompt, fin_usuario, r)) {
             g_generando = false;
-            llama_memory_clear(mem, true);
-            en_cache_.clear();
             return r;
         }
-        const double t_lectura = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
-        r.lectura_tok_s = t_lectura > 0 ? (double) (prompt.size() - comun) / t_lectura : 0;
-        en_cache_ = prompt;
 
         // Estado inicial: ¿la plantilla ya abrió el bloque de razonamiento?
         const std::string texto_prompt = params.prompt.str();
@@ -221,68 +325,84 @@ class Motor {
             }
             std::fflush(stdout);
         };
-
-        llama_sampler_reset(smpl_);
-        std::string crudo;
-        const auto t1 = std::chrono::steady_clock::now();
-        const int limite = max_tokens > 0 ? max_tokens : (int) n_ctx;
-        bool roto = false;
-        while (r.tokens < limite) {
-            if (g_parar.load()) { r.parada = true; break; }
-            if (en_cache_.size() + 1 >= n_ctx) { r.parada = true; r.error = "se llenó el contexto"; break; }
-            const llama_token t = llama_sampler_sample(smpl_, ctx_, -1);
-            if (llama_vocab_is_eog(vocab_, t)) break;
-            char buf[512];
-            const int n = llama_token_to_piece(vocab_, t, buf, sizeof buf, 0, true);
-            std::string trozo = n > 0 ? std::string(buf, (size_t) n) : std::string();
-            crudo += trozo;
-            bool fin = false;
-            for (const auto & stop : params.additional_stops) {
-                if (stop.empty()) continue;
-                const size_t p = crudo.find(stop, crudo.size() > trozo.size() + stop.size() ? crudo.size() - trozo.size() - stop.size() : 0);
-                if (p != std::string::npos) {
-                    const size_t corte = crudo.size() - trozo.size();
-                    trozo = p > corte ? trozo.substr(0, p - corte) : std::string();
-                    fin = true;
-                    break;
-                }
-            }
-            sep.meter(trozo, emitir);
-            ++r.tokens;
-            if (fin) break;
-            if (!decodificar({t}, 0, r.error)) {
-                roto = true;
-                break;
-            }
-            en_cache_.push_back(t);
-        }
-        if (roto) {  // el KV puede haber quedado a medias: el próximo turno se lee entero
-            llama_memory_clear(llama_get_memory(ctx_), true);
-            en_cache_.clear();
-        }
+        generar(max_tokens > 0 ? max_tokens : (int) n_ctx, params.additional_stops, r,
+                [&](const std::string & trozo) { sep.meter(trozo, emitir); });
         sep.terminar(emitir);
         if (en_razon_mostrado) std::printf("%s", RESET);
         g_generando = false;
-        const double t_gen = std::chrono::duration<double>(std::chrono::steady_clock::now() - t1).count();
-        r.tok_s = t_gen > 0 ? r.tokens / t_gen : 0;
         r.texto = recortar(r.texto);
         r.razonamiento = recortar(r.razonamiento);
         return r;
     }
 
+    // ⏱️ Banco de pruebas: lee `n_prompt` tokens y genera `n_gen` (sin parar en el fin de texto).
+    Respuesta medir(int n_prompt, int n_gen, bool repetitivo) {
+        Respuesta r;
+        const std::string base = repetitivo
+            ? "int suma(int a, int b) { return a + b; }\nint resta(int a, int b) { return a - b; }\n"
+            : "La cocina de Cece tiene un cocinero, un ayudante, un pasaplatos y una despensa llena de especias. ";
+        std::vector<llama_token> toks, trozo;
+        const int n = -llama_tokenize(vocab_, base.c_str(), (int32_t) base.size(), nullptr, 0, false, false);
+        trozo.resize((size_t) std::max(0, n));
+        if (n > 0) llama_tokenize(vocab_, base.c_str(), (int32_t) base.size(), trozo.data(), n, false, false);
+        if (trozo.empty()) trozo.push_back(0);
+        while ((int) toks.size() < n_prompt) toks.insert(toks.end(), trozo.begin(), trozo.end());
+        toks.resize((size_t) std::max(1, n_prompt));
+        // Empieza de cero cada vez (sin reutilizar nada).
+        llama_memory_clear(llama_get_memory(ctx_), true);
+        if (ctx_dft_) llama_memory_clear(llama_get_memory(ctx_dft_), true);
+        en_cache_.clear();
+        ckpt_.clear();
+        g_parar = false;
+        if (!leer_prompt(toks, 0, r)) return r;
+        generar(n_gen, {}, r, [](const std::string &) {});
+        return r;
+    }
+
+    void rehacer_muestreo() {
+        common_params_sampling s;
+        s.temp = muestreo.temp;
+        s.top_k = muestreo.top_k;
+        s.top_p = muestreo.top_p;
+        s.min_p = muestreo.min_p;
+        s.penalty_repeat = muestreo.repeticion;
+        s.penalty_last_n = muestreo.repeticion != 1.0f ? 256 : 0;
+        s.seed = muestreo.semilla;
+        s.ignore_eos = muestreo.ignorar_fin;
+        s.no_perf = true;
+        if (smpl_) common_sampler_free(smpl_);
+        smpl_ = common_sampler_init(model_, s);
+    }
+
   private:
-    llama_model * model_ = nullptr;
-    llama_context * ctx_ = nullptr;
+    llama_model * model_ = nullptr, * model_dft_ = nullptr;
+    llama_context * ctx_ = nullptr, * ctx_dft_ = nullptr;
     const llama_vocab * vocab_ = nullptr;
     common_chat_templates_ptr tmpls_;
-    llama_sampler * smpl_ = nullptr;
-    llama_batch_ext * batch_ = nullptr;
-    std::vector<llama_token> en_cache_;
+    common_sampler * smpl_ = nullptr;
+    common_speculative * spec_ = nullptr;
+    std::unique_ptr<common_batch> lote_;
+    Hilos hilos_;
+    std::string aviso_esp_;
+    Control control_;
+    bool adaptar_ = false;  // "auto": la especulativa solo se usa mientras mida más rápida
+    common_params_speculative sp_;  // para rehacerla sin la cabeza MTP
+    int mtp_propuestos_ = 0, mtp_aceptados_ = 0;  // aciertos de la cabeza MTP (sus borradores son de ≤ 8 tokens)
+
+    std::vector<llama_token> en_cache_;  // tokens cuyo KV está en el contexto (posiciones 0..n-1)
+    llama_token siguiente_ = LLAMA_TOKEN_NULL;  // el próximo token que entra (aún no está en el KV)
+    bool recurrente_ = false;
+    common_context_seq_rm_type rm_tgt_ = COMMON_CONTEXT_SEQ_RM_TYPE_PART, rm_dft_ = COMMON_CONTEXT_SEQ_RM_TYPE_PART;
+    common_prompt_checkpoint ckpt_;  // estado recurrente al final del último mensaje del usuario
 
     static std::string barra(float f) {
         std::string s;
         for (int i = 0; i < 20; ++i) s += i < (int) (f * 20) ? "█" : "░";
         return s;
+    }
+
+    static void quitar_tipo(Plan & p, common_speculative_type t) {
+        p.tipos_esp.erase(std::remove(p.tipos_esp.begin(), p.tipos_esp.end(), t), p.tipos_esp.end());
     }
 
     float meta_f(const char * clave, float def) {
@@ -300,24 +420,82 @@ class Motor {
         rehacer_muestreo();
     }
 
-  public:
-    void rehacer_muestreo() {
-        if (smpl_) llama_sampler_free(smpl_);
-        smpl_ = llama_sampler_chain_init(llama_sampler_chain_default_params());
-        if (muestreo.repeticion != 1.0f)
-            llama_sampler_chain_add(smpl_, llama_sampler_init_penalties(llama_vocab_n_tokens(vocab_), 256, muestreo.repeticion, 0.0f, 0.0f));
-        if (muestreo.temp <= 0.0f) {
-            llama_sampler_chain_add(smpl_, llama_sampler_init_greedy());
-            return;
+    // ⚡ Cabeza MTP (contexto propio que lee los estados ocultos del modelo) y/o n-gramas.
+    void preparar_especulativa(Plan & p) {
+        if (p.tipos_esp.empty()) return;
+        if (p.mtp) {
+            if (!p.mtp_archivo.empty()) {
+                llama_model_params mp = p.mp;
+                mp.load_mtp = true;
+                mp.progress_callback = nullptr;
+                g_silenciar_llama = true;
+                model_dft_ = llama_model_load_from_file(ruta_txt(p.mtp_archivo).c_str(), mp);
+                g_silenciar_llama = false;
+            }
+            llama_context_params cp = p.cp;
+            cp.ctx_type = LLAMA_CONTEXT_TYPE_MTP;
+            cp.n_ctx = llama_n_ctx(ctx_);
+            cp.n_rs_seq = 0;
+            cp.ctx_other = ctx_;
+            cp.moe_cache_size = 0;  // la caché de expertos ya la tiene el modelo grande
+            cp.samplers = nullptr;
+            cp.n_samplers = 0;
+            llama_model * m = model_dft_ ? model_dft_ : model_;
+            if (!p.mtp_archivo.empty() && model_dft_ == nullptr) m = nullptr;
+            g_silenciar_llama = true;
+            ctx_dft_ = m ? llama_init_from_model(m, cp) : nullptr;
+            g_silenciar_llama = false;
+            if (ctx_dft_ == nullptr) {
+                aviso_esp_ = "la cabeza MTP no se pudo preparar; sigo sin ella";
+                quitar_tipo(p, COMMON_SPECULATIVE_TYPE_DRAFT_MTP);
+                p.mtp = false;
+            }
         }
-        if (muestreo.top_k > 0) llama_sampler_chain_add(smpl_, llama_sampler_init_top_k(muestreo.top_k));
-        llama_sampler_chain_add(smpl_, llama_sampler_init_top_p(muestreo.top_p, 1));
-        llama_sampler_chain_add(smpl_, llama_sampler_init_min_p(muestreo.min_p, 1));
-        llama_sampler_chain_add(smpl_, llama_sampler_init_temp(muestreo.temp));
-        llama_sampler_chain_add(smpl_, llama_sampler_init_dist(LLAMA_DEFAULT_SEED));
+        if (p.tipos_esp.empty()) return;
+        adaptar_ = p.adaptar;
+        control_ = Control{};
+        control_.puede_apagar = ctx_dft_ != nullptr;
+        mtp_propuestos_ = mtp_aceptados_ = 0;
+        sp_ = common_params_speculative{};
+        sp_.types = p.tipos_esp;
+        sp_.draft.ctx_tgt = ctx_;
+        sp_.draft.ctx_dft = ctx_dft_;
+        sp_.draft.n_max = p.borrador;
+        sp_.ngram_mod.n_max = p.ngram_max;
+        sp_.ngram_mod.n_min = p.ngram_min;
+        iniciar_especulativa();
+        if (ctx_dft_) rm_dft_ = common_context_can_seq_rm(ctx_dft_);
     }
 
-  private:
+    void iniciar_especulativa() {
+        g_silenciar_llama = true;
+        try {
+            spec_ = common_speculative_init(sp_, 1);
+        } catch (const std::exception & e) {
+            spec_ = nullptr;
+            aviso_esp_ = std::string("la decodificación especulativa no arrancó: ") + e.what();
+        }
+        g_silenciar_llama = false;
+    }
+
+    // La cabeza MTP no compensa en este equipo: se libera (también su memoria) y se sigue solo con n-gramas, que no
+    // cuestan nada mientras no encuentran repeticiones.
+    void quitar_mtp() {
+        if (spec_) common_speculative_free(spec_);
+        spec_ = nullptr;
+        if (ctx_dft_) llama_free(ctx_dft_);
+        ctx_dft_ = nullptr;
+        if (model_dft_) llama_model_free(model_dft_);
+        model_dft_ = nullptr;
+        sp_.types.erase(std::remove(sp_.types.begin(), sp_.types.end(), COMMON_SPECULATIVE_TYPE_DRAFT_MTP), sp_.types.end());
+        sp_.draft.ctx_dft = nullptr;
+        control_ = Control{};
+        control_.puede_apagar = false;
+        if (sp_.types.empty()) return;
+        iniciar_especulativa();
+        if (spec_) common_speculative_begin(spec_, 0, en_cache_);
+    }
+
     bool renderizar(const std::vector<Mensaje> & historial, const std::string & sistema, bool pensar,
                     common_chat_params & out, std::string & err) {
         common_chat_templates_inputs in;
@@ -353,8 +531,12 @@ class Motor {
         }
     }
 
-    std::vector<llama_token> tokenizar(const common_chat_prompt & prompt) {
+    // Tokeniza por partes (lo que escribe el usuario nunca se interpreta como tokens especiales) y devuelve en
+    // `fin_usuario` dónde acaba el último texto del usuario: ahí se guarda el checkpoint de los modelos recurrentes,
+    // porque todo lo anterior seguirá igual en el turno siguiente.
+    std::vector<llama_token> tokenizar(const common_chat_prompt & prompt, size_t & fin_usuario) {
         std::vector<llama_token> r;
+        fin_usuario = 0;
         const std::string todo = prompt.str();
         if (llama_vocab_get_add_bos(vocab_)) {
             const llama_token bos = llama_vocab_bos(vocab_);
@@ -364,36 +546,230 @@ class Motor {
         }
         for (const auto & parte : prompt.parts) {
             if (parte.text.empty()) continue;
-            // Lo que escribe el usuario nunca se interpreta como tokens especiales.
             const bool especiales = !parte.is_input;
             int n = -llama_tokenize(vocab_, parte.text.c_str(), (int32_t) parte.text.size(), nullptr, 0, false, especiales);
             std::vector<llama_token> t((size_t) std::max(0, n));
             if (n > 0) llama_tokenize(vocab_, parte.text.c_str(), (int32_t) parte.text.size(), t.data(), n, false, especiales);
             r.insert(r.end(), t.begin(), t.end());
+            if (parte.is_input) fin_usuario = r.size();
         }
         return r;
     }
 
-    bool decodificar(const std::vector<llama_token> & toks, size_t desde, std::string & err) {
-        const size_t n_batch = std::max<uint32_t>(1, llama_n_batch(ctx_));
-        for (size_t i = desde; i < toks.size(); i += n_batch) {
-            if (g_parar.load() && toks.size() > 1) { err = "lectura interrumpida"; return false; }
-            const size_t fin = std::min(toks.size(), i + n_batch);
-            llama_batch_ext_clear(batch_);
-            for (size_t k = i; k < fin; ++k) {
-                const int32_t idx = llama_batch_ext_add_token(batch_, 0, toks[k]);
-                if (idx < 0) { err = "lote lleno"; return false; }
-                const llama_pos pos = (llama_pos) (en_cache_.size() + (k - desde));
-                llama_batch_ext_set_pos(batch_, idx, &pos);
-                if (k + 1 == toks.size()) llama_batch_ext_set_output_logits(batch_, idx, true);
+    // Deja la memoria con solo los primeros `n` tokens de en_cache_.  Si no se puede (memoria recurrente), vuelve
+    // al checkpoint o, como último recurso, la vacía.  Devuelve cuántos tokens quedan.
+    size_t recortar_memoria(size_t n) {
+        llama_memory_t mem = llama_get_memory(ctx_);
+        if (n >= en_cache_.size()) {
+            // Puede quedar KV de un borrador aceptado más allá del fin: se quita (si no se puede, ver abajo).
+            const llama_pos maxp = llama_memory_seq_pos_max(mem, 0);
+            if (maxp < (llama_pos) en_cache_.size()) return en_cache_.size();
+            n = en_cache_.size();
+        }
+        if (llama_memory_seq_rm(mem, 0, (llama_pos) n, -1)) {
+            if (ctx_dft_) llama_memory_seq_rm(llama_get_memory(ctx_dft_), 0, (llama_pos) n, -1);
+            en_cache_.resize(n);
+            return n;
+        }
+        if (!ckpt_.empty() && (size_t) ckpt_.n_tokens <= n && (size_t) ckpt_.n_tokens <= en_cache_.size() &&
+            ckpt_.load_tgt(ctx_, 0, LLAMA_STATE_SEQ_FLAGS_PARTIAL_ONLY)) {
+            llama_memory_seq_rm(mem, 0, ckpt_.pos_max + 1, -1);
+            if (ctx_dft_) {
+                if (rm_dft_ == COMMON_CONTEXT_SEQ_RM_TYPE_FULL) ckpt_.load_dft(ctx_dft_, 0, LLAMA_STATE_SEQ_FLAGS_PARTIAL_ONLY);
+                llama_memory_seq_rm(llama_get_memory(ctx_dft_), 0, ckpt_.pos_max + 1, -1);
             }
-            const int rc = llama_process(ctx_, LLAMA_PROCESS_TYPE_DECODE, batch_);
-            if (rc != 0) {
-                err = rc == 1 ? "no queda sitio en el contexto" : fmt("error al decodificar (%d)", rc);
-                return false;
-            }
+            en_cache_.resize((size_t) ckpt_.n_tokens);
+            return en_cache_.size();
+        }
+        llama_memory_clear(mem, true);
+        if (ctx_dft_) llama_memory_clear(llama_get_memory(ctx_dft_), true);
+        en_cache_.clear();
+        ckpt_.clear();
+        return 0;
+    }
+
+    bool decodificar_lote(std::string & err) {
+        const int rc = llama_process(ctx_, LLAMA_PROCESS_TYPE_DECODE, lote_->get());
+        if (rc != 0) {
+            err = rc == 1 ? "no queda sitio en el contexto" : fmt("error al decodificar (%d)", rc);
+            return false;
+        }
+        if (spec_ && !common_speculative_process(spec_, *lote_)) {
+            // El borrador se queda sin datos: se sigue sin especulativa (el texto no cambia).
+            common_speculative_free(spec_);
+            spec_ = nullptr;
+            aviso_esp_ = "la decodificación especulativa falló y se desactivó";
         }
         return true;
+    }
+
+    // Lee el prompt reutilizando lo que ya está en memoria; deja el último token aparte (entra con el borrador).
+    bool leer_prompt(const std::vector<llama_token> & prompt, size_t fin_usuario, Respuesta & r) {
+        const size_t n = prompt.size();
+        size_t comun = 0;
+        while (comun < en_cache_.size() && comun < n && en_cache_[comun] == prompt[comun]) ++comun;
+        comun = std::min(comun, n - 1);
+        comun = recortar_memoria(comun);
+        r.reutilizados = (int) comun;
+
+        const auto t0 = std::chrono::steady_clock::now();
+        const size_t n_lote = std::max<uint32_t>(1, llama_n_batch(ctx_));
+        // Checkpoint al final del mensaje del usuario (solo memoria recurrente y si aún no existe ahí).
+        const bool con_ckpt = recurrente_ && fin_usuario > comun && fin_usuario < n &&
+                              (ckpt_.empty() || (size_t) ckpt_.n_tokens != fin_usuario);
+        size_t i = comun;
+        while (i < n - 1) {
+            if (g_parar.load()) {
+                r.error = "lectura interrumpida";
+                recortar_memoria(0);
+                return false;
+            }
+            size_t fin = std::min(n - 1, i + n_lote);
+            if (con_ckpt && i < fin_usuario && fin > fin_usuario) fin = fin_usuario;
+            lote_->clear();
+            for (size_t k = i; k < fin; ++k) lote_->add(prompt[k], (llama_pos) k, 0, false);
+            if (!decodificar_lote(r.error)) {
+                recortar_memoria(0);
+                return false;
+            }
+            en_cache_.insert(en_cache_.end(), prompt.begin() + (long) i, prompt.begin() + (long) fin);
+            i = fin;
+            if (con_ckpt && i == fin_usuario) {
+                llama_memory_t mem = llama_get_memory(ctx_);
+                ckpt_.clear();
+                ckpt_.update_pos((int64_t) i, llama_memory_seq_pos_min(mem, 0), llama_memory_seq_pos_max(mem, 0));
+                ckpt_.update_tgt(ctx_, 0, LLAMA_STATE_SEQ_FLAGS_PARTIAL_ONLY);
+                if (ctx_dft_ && rm_dft_ == COMMON_CONTEXT_SEQ_RM_TYPE_FULL)
+                    ckpt_.update_dft(ctx_dft_, 0, LLAMA_STATE_SEQ_FLAGS_PARTIAL_ONLY);
+            }
+        }
+        siguiente_ = prompt[n - 1];
+        r.leidos = (int) (n - 1 - comun);
+        const double t = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+        r.lectura_tok_s = t > 0 && r.leidos > 0 ? r.leidos / t : 0;
+        if (spec_) common_speculative_begin(spec_, 0, en_cache_);
+        return true;
+    }
+
+    // ¿Hace falta guardar el estado para deshacer un borrador de `n` tokens?
+    bool necesita_ckpt(common_context_seq_rm_type t, size_t n, const llama_context * c) const {
+        return t == COMMON_CONTEXT_SEQ_RM_TYPE_FULL ||
+               (t == COMMON_CONTEXT_SEQ_RM_TYPE_RS && n > llama_n_rs_seq(c));
+    }
+
+    // Genera hasta `limite` tokens.  Cada paso evalúa [siguiente, borrador…] de una vez y acepta lo que coincide con
+    // lo que el modelo habría elegido.
+    template <typename F>
+    void generar(int limite, const std::vector<std::string> & stops, Respuesta & r, F && salida) {
+        const uint32_t n_ctx = contexto();
+        llama_memory_t mem = llama_get_memory(ctx_);
+        llama_tokens borrador;
+        common_prompt_checkpoint ck;
+        bool ck_tgt = false, repeticion = false;
+        std::string crudo;
+        bool fin = false;
+        const auto t1 = std::chrono::steady_clock::now();
+        while (r.tokens < limite && !fin) {
+            if (g_parar.load()) { r.parada = true; break; }
+            const size_t n_past = en_cache_.size();
+            if (n_past + 2 >= n_ctx) { r.parada = true; r.error = "se llenó el contexto"; break; }
+
+            const auto t_paso = std::chrono::steady_clock::now();
+            if (spec_ && adaptar_ && control_.apagar_del_todo && borrador.empty()) quitar_mtp();
+            const bool adivinar = spec_ && (!adaptar_ || control_.on);
+            if (borrador.empty() && adivinar) {
+                ck.update_pos((int64_t) n_past, llama_memory_seq_pos_min(mem, 0), llama_memory_seq_pos_max(mem, 0));
+                int n_max = std::min<int>((int) n_ctx - (int) n_past - 2, limite - r.tokens - 1);
+                common_speculative_get_draft_params(spec_, 0) = {
+                    /* .drafting = */ true,
+                    /* .n_max    = */ std::max(0, n_max),
+                    /* .pos0     = */ (llama_pos) n_past,
+                    /* .id_last  = */ siguiente_,
+                    /* .prompt   = */ &en_cache_,
+                    /* .result   = */ &borrador,
+                };
+                common_speculative_draft(spec_);
+                ck_tgt = !borrador.empty() && necesita_ckpt(rm_tgt_, borrador.size(), ctx_);
+                if (ck_tgt) ck.update_tgt(ctx_, 0, LLAMA_STATE_SEQ_FLAGS_PARTIAL_ONLY);
+                if (ctx_dft_) llama_memory_seq_rm(llama_get_memory(ctx_dft_), 0, (llama_pos) n_past, -1);
+            }
+
+            lote_->clear();
+            lote_->add(siguiente_, (llama_pos) n_past, 0, true);
+            for (size_t k = 0; k < borrador.size(); ++k) lote_->add(borrador[k], (llama_pos) (n_past + 1 + k), 0, true);
+            if (!decodificar_lote(r.error)) { recortar_memoria(0); break; }
+
+            common_sampler * guardado = ck_tgt ? common_sampler_clone(smpl_) : nullptr;
+            const size_t n_borr = borrador.size();
+            std::vector<llama_token> ids = common_sampler_sample_and_accept_n(smpl_, ctx_, borrador);
+            if (ids.empty()) { r.error = "el muestreo no devolvió nada"; if (guardado) common_sampler_free(guardado); break; }
+
+            const bool era_repeticion = repeticion;
+            if (!repeticion) {
+                r.propuestos += (int) n_borr;
+                r.aceptados += (int) (ids.size() - 1);
+            }
+            if (ck_tgt && ids.size() - 1 < n_borr) {
+                // Aceptación parcial y memoria que no se puede recortar: se vuelve al estado anterior al borrador y se
+                // repite con lo aceptado (es determinista: el muestreador también vuelve atrás).
+                ck.load_tgt(ctx_, 0, LLAMA_STATE_SEQ_FLAGS_PARTIAL_ONLY);
+                llama_memory_seq_rm(mem, 0, ck.pos_max + 1, -1);
+                if (ctx_dft_) llama_memory_seq_rm(llama_get_memory(ctx_dft_), 0, ck.pos_max + 1, -1);
+                common_sampler_free(smpl_);
+                smpl_ = guardado;
+                borrador = std::move(ids);
+                ck_tgt = false;  // el reintento se acepta entero
+                repeticion = true;
+                continue;
+            }
+            repeticion = false;
+            if (guardado) common_sampler_free(guardado);
+            if (spec_) common_speculative_accept(spec_, 0, (uint16_t) (ids.size() - 1));
+            if (spec_ && adaptar_)
+                control_.anotar((int) ids.size(), std::chrono::duration<double>(std::chrono::steady_clock::now() - t_paso).count());
+            // Una cabeza MTP buena acierta el 60-80% de sus tokens; si esta no llega ni al 25% (cabeza de otro modelo,
+            // muy mal cuantizada...) solo gasta tiempo: fuera, aunque los n-gramas estén ganando por su cuenta.
+            if (ctx_dft_ && !era_repeticion && n_borr > 0 && n_borr <= (size_t) sp_.draft.n_max) {
+                mtp_propuestos_ += (int) n_borr;
+                mtp_aceptados_ += (int) (ids.size() - 1);
+                if (adaptar_ && mtp_propuestos_ >= 60 && mtp_aceptados_ * 4 < mtp_propuestos_) control_.apagar_del_todo = true;
+            }
+
+            for (llama_token id : ids) {
+                en_cache_.push_back(siguiente_);
+                siguiente_ = id;
+                if (!muestreo.ignorar_fin && llama_vocab_is_eog(vocab_, id)) { fin = true; break; }
+                r.huella = (r.huella ^ (uint32_t) id) * 1099511628211ull;
+                char buf[512];
+                const int n = llama_token_to_piece(vocab_, id, buf, sizeof buf, 0, true);
+                std::string trozo = n > 0 ? std::string(buf, (size_t) n) : std::string();
+                crudo += trozo;
+                for (const auto & stop : stops) {
+                    if (stop.empty()) continue;
+                    const size_t desde = crudo.size() > trozo.size() + stop.size() ? crudo.size() - trozo.size() - stop.size() : 0;
+                    const size_t p = crudo.find(stop, desde);
+                    if (p != std::string::npos) {
+                        const size_t corte = crudo.size() - trozo.size();
+                        trozo = p > corte ? trozo.substr(0, p - corte) : std::string();
+                        fin = true;
+                        break;
+                    }
+                }
+                salida(trozo);
+                ++r.tokens;
+                if (fin || r.tokens >= limite) break;
+            }
+            borrador.clear();
+            // Quita el KV de lo rechazado o de lo que va tras el fin.  Si la memoria no lo permite se vuelve a un
+            // estado coherente (checkpoint o vacía) y, si aún quedaba por generar, se para.
+            const size_t antes = en_cache_.size();
+            if (recortar_memoria(antes) < antes && !fin) {
+                r.error = "no se pudo deshacer el borrador; la próxima respuesta releerá el contexto";
+                break;
+            }
+        }
+        r.segundos = std::chrono::duration<double>(std::chrono::steady_clock::now() - t1).count();
+        r.tok_s = r.segundos > 0 ? r.tokens / r.segundos : 0;
     }
 };
 

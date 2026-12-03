@@ -4,10 +4,12 @@
 
 #include "util.hpp"
 
+#include "common.h"
 #include "gguf.h"
 #include "llama.h"
 
 #include <map>
+#include <regex>
 
 namespace cece {
 
@@ -18,9 +20,13 @@ struct InfoModelo {
     std::string arch = "?", nombre, etiqueta_tamano, tipo_principal;
     bool tiene_plantilla = false;
     uint64_t bytes_total = 0, bytes_expertos = 0, bytes_tablas = 0;  // tablas = n-grama/Engram (lectura perezosa)
+    uint64_t bytes_mtp = 0;     // capas MTP (NextN): solo se cargan si se usa la decodificación especulativa MTP
     double params_total = 0, params_expertos = 0;
-    int capas = 0, expertos = 0, expertos_usados = 0;
+    int capas = 0, capas_mtp = 0, expertos = 0, expertos_usados = 0;
     uint64_t contexto_entrenado = 0;
+    bool recurrente = false;    // memoria recurrente o híbrida (Qwen3.5+, Mamba...): no se puede recortar a mitad
+    bool solo_mtp = false;      // archivo que solo trae la cabeza MTP (se usa junto al modelo, no solo)
+    fs::path mtp_aparte;        // cabeza MTP en un archivo aparte (mtp-….gguf en la misma carpeta)
 
     bool es_moe() const { return expertos > 1 && bytes_expertos > 0; }
     uint64_t bytes_densos() const { return bytes_total - bytes_expertos - bytes_tablas; }
@@ -35,8 +41,18 @@ struct InfoModelo {
     }
 };
 
+// Exactamente lo que llama.cpp manda a la RAM con el reparto de expertos (LLM_FFN_EXPS_REGEX): pesos, escalas y
+// sesgos de ffn_{up,down,gate,gate_up}_exps y de los expertos por trozos (_chexps).  Así las cuentas del plan
+// coinciden con lo que de verdad se coloca en cada sitio.
 inline bool es_tensor_experto(const std::string & n) {
-    return contiene(n, "_exps.") || contiene(n, "_chexps.") || termina(n, "_exps") || termina(n, "_chexps");
+    static const std::regex re(LLM_FFN_EXPS_REGEX);
+    return std::regex_search(n, re);
+}
+
+// Capa de un tensor "blk.N.…" (-1 si no es de una capa).
+inline int capa_de(const std::string & n) {
+    if (!empieza(n, "blk.")) return -1;
+    return std::atoi(n.c_str() + 4);
 }
 inline bool es_tensor_tabla(const std::string & n) { return contiene(n, "per_layer_token_embd"); }
 
@@ -76,9 +92,12 @@ inline std::string gguf_texto(const gguf_context * g, const std::string & clave)
     return gguf_get_val_str(g, id);
 }
 
+inline fs::path buscar_mtp_aparte(const struct InfoModelo & m);
+
 inline InfoModelo leer_gguf(const fs::path & primero) {
     InfoModelo m;
     std::map<std::string, uint64_t> por_tipo;
+    bool tronco = false;
     gguf_init_params ip{};
     ip.no_alloc = true;
     ip.ctx = nullptr;
@@ -93,9 +112,14 @@ inline InfoModelo leer_gguf(const fs::path & primero) {
     m.etiqueta_tamano = gguf_texto(g0, "general.size_label");
     m.tiene_plantilla = gguf_find_key(g0, "tokenizer.chat_template") >= 0;
     m.capas = (int) gguf_entero(g0, m.arch + ".block_count");
+    m.capas_mtp = (int) gguf_entero(g0, m.arch + ".nextn_predict_layers");
     m.expertos = (int) gguf_entero(g0, m.arch + ".expert_count");
     m.expertos_usados = (int) gguf_entero(g0, m.arch + ".expert_used_count");
     m.contexto_entrenado = (uint64_t) gguf_entero(g0, m.arch + ".context_length");
+    // Estado recurrente (SSM / delta net / RWKV / conv corta): esos modelos no pueden borrar el final de su memoria.
+    m.recurrente = gguf_entero(g0, m.arch + ".ssm.state_size") > 0 || gguf_entero(g0, m.arch + ".ssm.conv_kernel") > 0 ||
+                   gguf_entero(g0, m.arch + ".wkv.head_size") > 0 || gguf_entero(g0, m.arch + ".shortconv.l_cache") > 0;
+    const int primera_mtp = m.capas_mtp > 0 ? m.capas - m.capas_mtp : INT32_MAX;
 
     // Las partes se llaman <prefijo>-0000N-of-0000M.gguf.
     std::vector<fs::path> rutas = {primero};
@@ -126,6 +150,9 @@ inline InfoModelo leer_gguf(const fs::path & primero) {
             for (int d = 0; d < GGML_MAX_DIMS; ++d) elems *= (double) ne[d];
             m.bytes_total += b;
             m.params_total += elems;
+            const int capa = capa_de(n);
+            if (capa >= primera_mtp) m.bytes_mtp += b;
+            else if (capa >= 0) tronco = true;
             if (es_tensor_tabla(n)) m.bytes_tablas += b;
             else if (es_tensor_experto(n)) {
                 m.bytes_expertos += b;
@@ -139,8 +166,67 @@ inline InfoModelo leer_gguf(const fs::path & primero) {
     uint64_t max = 0;
     for (const auto & [t, b] : por_tipo)
         if (b > max) { max = b; m.tipo_principal = t; }
+    // Un archivo con capas MTP pero sin ninguna capa del tronco es solo la cabeza MTP.
+    m.solo_mtp = m.capas_mtp > 0 && m.bytes_mtp > 0 && !tronco;
+    if (!m.solo_mtp && m.capas_mtp == 0) m.mtp_aparte = buscar_mtp_aparte(m);
     m.ok = true;
     return m;
+}
+
+// Lee solo la cabecera (sin tensores): arquitectura, capas MTP y si es solo la cabeza MTP (sin capas del tronco).
+inline bool cabecera_mtp(const fs::path & p, std::string & arch, int & capas_mtp, bool & solo_mtp) {
+    gguf_init_params ip{};
+    ip.no_alloc = true;
+    ip.ctx = nullptr;
+    gguf_context * g = gguf_init_from_file(ruta_txt(p).c_str(), ip);
+    if (g == nullptr) return false;
+    arch = gguf_texto(g, "general.architecture");
+    capas_mtp = (int) gguf_entero(g, arch + ".nextn_predict_layers");
+    const int primera = (int) gguf_entero(g, arch + ".block_count") - capas_mtp;
+    bool tronco = false;
+    for (int64_t t = 0; t < gguf_get_n_tensors(g) && !tronco; ++t) {
+        const int c = capa_de(gguf_get_tensor_name(g, t));
+        tronco = c >= 0 && c < primera;
+    }
+    solo_mtp = capas_mtp > 0 && !tronco;
+    gguf_free(g);
+    return true;
+}
+
+// Bits aproximados de la cuantización que aparece en un nombre de archivo (Q4_K_M → 4, IQ3_XXS → 3, BF16 → 16).
+inline int bits_en_nombre(const std::string & nombre) {
+    const std::string n = minus(nombre);
+    if (contiene(n, "f32")) return 32;
+    if (contiene(n, "f16")) return 16;  // también BF16
+    if (contiene(n, "mxfp4") || contiene(n, "nvfp4")) return 4;
+    static const std::regex re(R"((?:iq|tq|q)([1-8])_)");
+    std::smatch s;
+    if (std::regex_search(n, s, re)) return s[1].str()[0] - '0';
+    return 0;
+}
+
+// Cabeza MTP en un archivo aparte: los repos la publican como "mtp-<modelo>-<cuant>.gguf" junto al modelo (llama.cpp
+// la descarga igual con -hf).  Se busca en la carpeta del modelo y se prefiere la misma cuantización.
+inline fs::path buscar_mtp_aparte(const InfoModelo & m) {
+    if (m.archivos.empty() || m.capas_mtp > 0) return {};
+    std::error_code ec;
+    const fs::path dir = m.archivos[0].parent_path().empty() ? fs::path(".") : m.archivos[0].parent_path();
+    const std::string base = ruta_txt(m.archivos[0].filename());
+    const int bits = bits_en_nombre(base);
+    fs::path mejor;
+    int mejor_dif = 1 << 30;
+    for (const auto & e : fs::directory_iterator(dir, ec)) {
+        if (!e.is_regular_file(ec)) continue;
+        const std::string n = ruta_txt(e.path().filename()), nl = minus(n);
+        if (!termina(nl, ".gguf") || !contiene(nl, "mtp") || e.path() == m.archivos[0]) continue;
+        std::string arch;
+        int capas = 0;
+        bool solo = false;
+        if (!cabecera_mtp(e.path(), arch, capas, solo) || !solo || arch != m.arch) continue;
+        const int dif = std::abs(bits_en_nombre(n) - bits);
+        if (dif < mejor_dif) { mejor_dif = dif; mejor = e.path(); }
+    }
+    return mejor;
 }
 
 // ¿Sabe esta versión de llama.cpp ejecutar la arquitectura?  Carga solo el vocabulario (rápido).

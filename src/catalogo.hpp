@@ -216,14 +216,19 @@ inline std::string etiqueta_cuant(const std::string & ruta_repo) {
 
 inline double bits_cuant(const std::string & c) {
     const std::string s = empieza(c, "UD-") ? c.substr(3) : c;
+    // Sin etiqueta reconocible ("GGUF": un único archivo sin cuantización en el nombre): se supone ~4,5 bits para
+    // que se pueda elegir (antes daba un número absurdo y el repo no se podía instalar).
+    const bool q = s.size() >= 2 && (s[0] == 'Q' || (s[0] == 'I' && s.size() >= 3 && s[1] == 'Q'));
     if (s == "F32") return 32;
     if (s == "BF16" || s == "F16") return 16;
     if (empieza(s, "MXFP4")) return 4.25;
     if (s == "NVFP4") return 4.5;
     if (empieza(s, "TQ1")) return 1.7;
     if (empieza(s, "TQ2")) return 2.1;
+    if (!q) return 4.5;
     const bool iq = empieza(s, "IQ");
     const char d = iq ? s[2] : s[1];
+    if (d < '1' || d > '8') return 4.5;
     const double base = d - '0';
     return base + (iq ? 0.1 : 0.5);
 }
@@ -311,13 +316,18 @@ inline bool descargar(const std::string & repo, const std::string & archivo, con
 
 inline bool descargar_url(const std::string & url, const fs::path & destino, std::string & err) {
     std::error_code ec;
+    if (fs::exists(destino, ec) && fs::file_size(destino, ec) > 0) return true;  // ya estaba
     fs::create_directories(destino.parent_path(), ec);
     const fs::path parte = destino.string() + ".part";
-    std::vector<std::string> a = {"curl", "-L", "--fail", "-#", "-C", "-", "--retry", "5", "-o", ruta_txt(parte), url};
+    std::vector<std::string> a = {"curl", "-L", "--fail", "-#", "-C", "-", "--retry", "5", "--retry-delay", "3", "-o", ruta_txt(parte), url};
     const int rc = ejecutar(a);
-    if (rc != 0) { err = fmt("la descarga falló (curl %d)", rc); return false; }
+    if (rc != 0) {
+        err = rc == -1 ? "no encuentro `curl`" : fmt("la descarga falló (curl %d); vuelve a ejecutar para continuarla", rc);
+        return false;
+    }
     fs::rename(parte, destino, ec);
-    return !ec;
+    if (ec) { err = "no se pudo renombrar " + ruta_txt(parte); return false; }
+    return true;
 }
 
 }  // namespace cece

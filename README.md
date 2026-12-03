@@ -68,10 +68,54 @@ cece-local-ai-run instalar D:\modelos\mio.gguf   un archivo tuyo
 cece-local-ai-run analizar qwen3.8-flash-next    qué necesita y cómo lo repartiría
 cece-local-ai-run actualizar                     pone al día repos y cuantizaciones del catálogo
 cece-local-ai-run equipo                         la GPU, la RAM y la CPU que ve el motor
+cece-local-ai-run bench qwen3.8-flash-next       mide los tok/s de verdad en tu equipo
 ```
 
 Dentro del chat: `/nuevo`, `/chats`, `/abrir N`, `/borrar N`, `/sistema TEXTO`, `/pensar on|off`, `/temp 0.7`, `/plan`,
 `/salir`. Termina una línea con `\` para escribir varias líneas. **Ctrl+C** corta una respuesta sin salir.
+
+## Velocidad (1.2)
+
+- **Decodificación especulativa.** El modelo adivina varios tokens y los comprueba todos en una sola pasada:
+  - **cabeza MTP** de Qwen3.5/3.6/3.8, GLM, DeepSeek…, venga dentro del GGUF o aparte (`mtp-…gguf`, se descarga sola al
+    instalar);
+  - **n-gramas**: cuando la respuesta repite algo ya escrito (código que se reescribe, citas, el razonamiento que se
+    repite en la respuesta) copia el trozo de golpe.
+
+  Por defecto (`--especulativa auto`) **se mide en marcha** si compensa en tu equipo: alterna tandas con y sin borrador
+  y se queda con la más rápida. Si la cabeza MTP acierta menos del 25 %, se descarga y libera su memoria. Con los
+  expertos de un MoE en la RAM, comprobar varios tokens despierta más expertos, así que allí puede no compensar:
+  el motor lo detecta solo.
+- **Modelos híbridos (Qwen3.5 y siguientes):** su memoria recurrente no se puede recortar, y antes se releía toda la
+  conversación en cada turno. Ahora guarda un checkpoint al final de tu mensaje y solo lee lo nuevo.
+- **~280 MB menos de VRAM** con vocabularios de 150k: llama.cpp reservaba sitio para 512 filas de logits que nunca se
+  usan. Esa VRAM pasa a la caché de expertos.
+- **Expertos en la RAM con GPU:** se leen a RAM fijada (*pinned*) en vez de mapearlos; así suben a la GPU más deprisa
+  (lo que recomienda llama.cpp). Si el sistema no da esa memoria, vuelve a mapear.
+- **Hilos:** para generar usa solo los núcleos rápidos (en Intel híbridos los núcleos E frenan a todos); para leer el
+  prompt, todos. Un grupo de hilos fijo evita crear hilos en cada token (binarios sin OpenMP, como en macOS).
+- **Solo CPU:** si sobra RAM, el KV va en 16 bits: el prompt se lee un 18 % más rápido.
+
+Medido en una CPU de 2 núcleos con un MoE sintético de 1 GB (Q4_K_M, 64 expertos), `bench --rep 3`:
+
+| | Lectura del prompt | Generación |
+| --- | ---: | ---: |
+| `llama-bench` (referencia) | 291 tok/s | 39–43 tok/s |
+| cece 1.1 | 250 tok/s | 39–45 tok/s |
+| cece 1.2 sin especulativa | 287–295 tok/s | 37–38 tok/s |
+| cece 1.2 con n-gramas, texto que se repite | 288 tok/s | 82–95 tok/s |
+
+En la CPU la generación ya iba a la par de llama.cpp (la limita la velocidad de la RAM). Lo que sube es la lectura del
+prompt y, cuando el texto se repite, la generación. Con texto nuevo los n-gramas no ayudan y el control automático los
+deja apagados. Las ganancias de la cabeza MTP y de la caché de expertos dependen de la GPU y del modelo, y no las he
+podido medir aquí.
+
+Con muestreo voraz, el texto con especulativa es el mismo salvo donde dos tokens casi empatan: evaluar varios tokens
+en un lote cambia el último decimal (pasa igual en llama.cpp; lo comprobé con su ejemplo `speculative-simple`).
+
+Opciones: `--especulativa auto|mtp|ngram|no` (o `--sin-especulativa`), `--borrador 3`, `--kv auto|q8|f16`,
+`--carga auto|mmap|ram`, `--hilos N`. En el chat, `--verbose` enseña cuántos tokens del prompt se leen y cuántos se
+reutilizan.
 
 ## Modelos del catálogo
 
@@ -113,7 +157,8 @@ Las cifras no se adivinan: el motor **mide** cada plan con llama.cpp sin reserva
 - **Si el tronco no cabe** (o el modelo es denso), usa el ajuste automático de llama.cpp, que reparte capas y expertos.
 - **Modelos más grandes que la RAM:** se mapean desde el SSD y el sistema trae lo que se usa. Las tablas n-grama y
   Engram (Qwen3.8-Flash-Next, DeepSeek V4.1) se leen por filas (`lazy`).
-- **Memoria de la conversación (KV) en 8 bits.** Si el modelo no lo admite, vuelve solo a 16 bits.
+- **Memoria de la conversación (KV) en 8 bits con GPU** (16 bits si todo va en la CPU y sobra RAM). Si el modelo no
+  admite 8 bits, vuelve solo a 16.
 - **Contexto de 8K por defecto** (`--contexto`). Cuando se llena, olvida los mensajes más antiguos y te lo dice.
 - **Plantilla de chat del propio modelo** (Jinja de llama.cpp). El razonamiento (`<think>`) se muestra en gris y se
   guarda aparte.
@@ -147,8 +192,9 @@ src/util.hpp                consola, procesos y rutas para los tres sistemas
 
 ## Probado y no probado
 
-**Probado en Linux**, con la CPU y con Vulkan (sobre un dispositivo de software), usando modelos GGUF diminutos de
-prueba: uno denso y uno MoE, este último también partido en 3 archivos. Funcionan:
+**Probado en Linux**, con la CPU y con Vulkan (sobre un dispositivo de software), usando modelos GGUF de prueba: uno
+denso, uno MoE (también partido en 3 archivos), un MoE de 1 GB para medir, y modelos aleatorios de llama.cpp de las
+arquitecturas qwen3moe, qwen35moe (híbrida, con cabeza MTP dentro y aparte), deepseek2 y glm4moe. Funcionan:
 
 - la versión universal: carga los backends como bibliotecas aparte y funciona copiada a otra carpeta o desde un enlace;
 - la detección de gráficas, probada con 23 casos simulados: RTX vista por CUDA y por Vulkan, Radeon por ROCm y por
@@ -157,7 +203,10 @@ prueba: uno denso y uno MoE, este último también partido en 3 archivos. Funcio
 - las medidas de la RAM y de la conexión RAM→GPU, y `--backend`, `--gpu` y `--cpu`;
 - instalar un archivo propio, y buscar un modelo que no está, añadirlo al catálogo y descargarlo por partes;
 - analizar el GGUF, el plan Strata y el reparto automático;
-- chatear, guardar y continuar chats;
+- chatear, guardar y continuar chats (también los abiertos con la ruta de un `.gguf`);
+- la decodificación especulativa (MTP dentro y aparte, n-gramas, el control automático) y los checkpoints de los
+  modelos híbridos, también por el camino de la GPU (Vulkan por software);
+- todo lo anterior compilado con AddressSanitizer y UBSan, sin errores;
 - `instalar.sh` de principio a fin.
 
 Hugging Face está bloqueado desde mi entorno, así que la búsqueda y la descarga se probaron contra un servidor que imita
@@ -168,7 +217,9 @@ su API.
 - gráficas reales con CUDA, ROCm, SYCL o Metal;
 - Windows (el código compila con MinGW, pero no lo he ejecutado) y macOS;
 - los caminos `hip` y `sycl` de los scripts;
-- descargas reales y modelos grandes de verdad.
+- descargas reales y modelos grandes de verdad;
+- la velocidad real de la cabeza MTP: los modelos de prueba tienen cabezas aleatorias, que no aciertan nunca (sirven
+  para probar que funciona y que el motor la apaga cuando no compensa).
 
 Las velocidades que enseña el plan son estimaciones aproximadas.
 

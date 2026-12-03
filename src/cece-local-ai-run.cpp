@@ -22,7 +22,7 @@ using namespace cece;
 #define CECE_LLAMA_TAG "?"
 #endif
 
-static const char * kVersion = "1.1.0";
+static const char * kVersion = "1.2.0";
 static bool g_verbose = false;
 
 // ------------------------------------------------------------------ argumentos
@@ -43,7 +43,8 @@ struct Args {
 
 static Args leer_args(const std::vector<std::string> & a) {
     static const char * banderas[] = {"--si", "--verbose", "--sin-color", "--sin-pensar", "--cpu", "--kv-f16", "--elegir",
-                                      "--ayuda", "-h", "--help", "--version", "--medir"};
+                                      "--ayuda", "-h", "--help", "--version", "--medir", "--sin-especulativa",
+                                      "--repetitivo", "--sin-mtp"};
     Args r;
     for (size_t i = 1; i < a.size(); ++i) {
         const std::string & x = a[i];
@@ -76,13 +77,15 @@ static void ayuda() {
         "  %sbuscar%s <texto>                busca GGUF en Hugging Face\n"
         "  %schats%s [borrar N]              tus conversaciones guardadas\n"
         "  %sequipo%s                        GPU, RAM y CPU que ve el motor\n"
+        "  %sbench%s [modelo] [--prompt 512] [--gen 128] [--rep 3] [--repetitivo]   mide tok/s de verdad\n"
         "  %sactualizar%s                    pone al día el catálogo (repos y cuantizaciones)\n"
         "  %susar%s <modelo>                 modelo por defecto · %sdesinstalar%s <modelo>\n\n"
         "  Gráficas: --backend cuda|rocm|sycl|vulkan|metal · --gpu 0,1 · --cpu (sin GPU) · equipo --medir\n"
-        "  Motor: --kv-f16 · --temp 0.7 · --max 4096 · --margen-vram 0.6 · --verbose\n"
+        "  Motor: --kv auto|q8|f16 · --temp 0.7 · --max 4096 · --margen-vram 0.6 · --hilos N · --carga auto|mmap|ram · --verbose\n"
+        "  Velocidad: --especulativa auto|mtp|ngram|no (o --sin-especulativa) · --borrador 3\n"
         "  Datos en %s (cámbialo con CECE_HOME)\n",
         NEGRITA, kVersion, RESET, CECE_LLAMA_TAG, CIAN, RESET, CIAN, RESET, CIAN, RESET, CIAN, RESET, CIAN, RESET, CIAN,
-        RESET, CIAN, RESET, CIAN, RESET, CIAN, RESET, CIAN, RESET, ruta_txt(carpeta_datos()).c_str());
+        RESET, CIAN, RESET, CIAN, RESET, CIAN, RESET, CIAN, RESET, CIAN, RESET, ruta_txt(carpeta_datos()).c_str());
 }
 
 static bool preguntar(const std::string & q, const Args & a) {
@@ -108,9 +111,13 @@ static void guardar_config(const json & c) { escribir_archivo(carpeta_datos() / 
 static Opciones opciones_motor(const Args & a) {
     Opciones o;
     o.contexto = (uint32_t) std::max(512.0, a.num("--contexto", 8192));
-    o.kv_q8 = !a.tiene("--kv-f16");
+    o.kv = a.tiene("--kv-f16") ? "f16" : a.str("--kv", "auto");
     o.forzar_cpu = a.tiene("--cpu");
     o.margen_vram_gb = a.num("--margen-vram", 0.6);
+    o.especulativo = a.tiene("--sin-especulativa") ? "no" : a.str("--especulativa", "auto");
+    o.borrador = (int) a.num("--borrador", 3);
+    o.carga = a.str("--carga", "auto");
+    o.hilos = (int) a.num("--hilos", 0);
     return o;
 }
 
@@ -127,6 +134,9 @@ static void explicar_modelo(const InfoModelo & m, const Equipo & e) {
                 m.tipo_principal.c_str(), m.capas, (unsigned long long) m.contexto_entrenado, m.archivos.size(),
                 m.tiene_plantilla ? " · trae plantilla de chat" : "");
     if (m.bytes_tablas) std::printf("   tabla n-grama/Engram de %s: se puede quedar en el SSD\n", gb(m.bytes_tablas).c_str());
+    if (m.capas_mtp > 0) std::printf("   ⚡ trae cabeza MTP (%d capa%s): puede adivinar varios tokens por paso\n", m.capas_mtp, m.capas_mtp == 1 ? "" : "s");
+    else if (!m.mtp_aparte.empty()) std::printf("   ⚡ cabeza MTP aparte: %s\n", ruta_txt(m.mtp_aparte.filename()).c_str());
+    if (m.recurrente) std::printf("   🔁 memoria recurrente/híbrida: guarda un checkpoint por turno para no releer el chat\n");
     const uint64_t rapida = (e.memoria_unificada ? 0 : e.vram_libre()) + e.ram_libre;
     std::printf("   Necesita leer ≈ %s por token. Tu memoria rápida libre: %s → %s\n", gb(m.bytes_activos()).c_str(),
                 gb(rapida).c_str(),
@@ -141,10 +151,29 @@ struct Instalado {
     fs::path archivo;
 };
 
-static std::vector<Cuant> archivos_de_repo(const std::string & repo, std::string & err) {
+static std::vector<Cuant> archivos_de_repo(const std::string & repo, std::string & err, std::vector<ArchivoRepo> * todos = nullptr) {
     std::vector<ArchivoRepo> arch;
     if (!hf_archivos(repo, arch, err)) return {};
+    if (todos) *todos = arch;
     return agrupar_cuant(arch);
+}
+
+// ⚡ La cabeza MTP que algunos repos publican aparte (mtp-<modelo>-<cuant>.gguf): la de la misma cuantización o la
+// más parecida, en la carpeta del modelo o en la raíz del repo.
+static std::string elegir_mtp(const std::vector<ArchivoRepo> & todos, const std::string & primero) {
+    const std::string carpeta = primero.rfind('/') == std::string::npos ? "" : primero.substr(0, primero.rfind('/') + 1);
+    const int bits = bits_en_nombre(primero);
+    std::string mejor;
+    int mejor_dif = 1 << 30;
+    for (const auto & f : todos) {
+        const std::string base = f.ruta.substr(f.ruta.rfind('/') == std::string::npos ? 0 : f.ruta.rfind('/') + 1);
+        const std::string b = minus(base), dir = f.ruta.substr(0, f.ruta.size() - base.size());
+        if (!termina(b, ".gguf") || !(empieza(b, "mtp") || contiene(b, "-mtp-") || contiene(b, "mtp-only"))) continue;
+        if (!dir.empty() && dir != carpeta) continue;
+        const int dif = std::abs(bits_en_nombre(base) - bits) * 2 + (dir == carpeta ? 0 : 1);
+        if (dif < mejor_dif) { mejor_dif = dif; mejor = f.ruta; }
+    }
+    return mejor;
 }
 
 static Instalado instalar(const std::string & spec_in, const Args & a, const Equipo & e) {
@@ -242,15 +271,16 @@ static Instalado instalar(const std::string & spec_in, const Args & a, const Equ
     for (const auto & x : ent->value("alternativas", json::array())) repos.push_back(x);
     std::string repo;
     std::vector<Cuant> cuants;
+    std::vector<ArchivoRepo> todos;
     for (const auto & r : repos) {
-        cuants = archivos_de_repo(r, err);
+        cuants = archivos_de_repo(r, err, &todos);
         if (!cuants.empty()) { repo = r; break; }
         std::printf("%s   %s no responde o no tiene GGUF; pruebo otra fuente…%s\n", TENUE, r.c_str(), RESET);
     }
     if (cuants.empty()) {
         const std::string q = ent->value("buscar", "").empty() ? ent->value("nombre", spec) : ent->value("buscar", "");
         for (const auto & f : hf_buscar(q, err)) {
-            cuants = archivos_de_repo(f.id, err);
+            cuants = archivos_de_repo(f.id, err, &todos);
             if (!cuants.empty()) { repo = f.id; break; }
         }
     }
@@ -293,6 +323,14 @@ static Instalado instalar(const std::string & spec_in, const Args & a, const Equ
             return res;
         }
     }
+    // ⚡ Cabeza MTP aparte: pesa poco y hace que el modelo adivine varios tokens por paso.
+    std::string mtp_local;
+    if (const std::string mtp = elegir_mtp(todos, c->archivos[0]); !mtp.empty() && !a.tiene("--sin-mtp")) {
+        const std::string base = base_de(mtp);
+        std::printf("⬇️  %s %s(cabeza MTP: decodificación especulativa)%s\n", base.c_str(), TENUE, RESET);
+        if (descargar(repo, mtp, dir / c->nombre / ruta(base), err)) mtp_local = ruta_txt(dir / c->nombre / ruta(base));
+        else std::printf("   %s⚠ %s (el modelo funciona igual, sin la cabeza MTP)%s\n", AMARILLO, err.c_str(), RESET);
+    }
 
     // 📖 Lo lee y entiende qué necesita.
     const InfoModelo m = leer_gguf(primero);
@@ -305,10 +343,12 @@ static Instalado instalar(const std::string & spec_in, const Args & a, const Equ
     cat = cargar_catalogo();
     if (json * x = buscar_entrada(cat, id)) {
         (*x)["instalado"] = {{"cuant", c->nombre}, {"archivo", ruta_txt(primero)}, {"bytes", m.bytes_total}, {"fecha", ahora()}};
+        if (!mtp_local.empty()) (*x)["instalado"]["mtp"] = mtp_local;
         (*x)["analisis"] = {{"arquitectura", m.arch}, {"params_b", std::round(m.params_total / 1e8) / 10}, {"moe", m.es_moe()},
                             {"expertos", m.expertos}, {"expertos_por_token", m.expertos_usados},
                             {"activos_b", std::round(m.params_activos() / 1e8) / 10}, {"contexto", m.contexto_entrenado},
-                            {"tabla_ssd_gb", std::round(m.bytes_tablas / 1e8) / 10}, {"soportado", soportada}};
+                            {"tabla_ssd_gb", std::round(m.bytes_tablas / 1e8) / 10}, {"soportado", soportada},
+                            {"mtp", m.capas_mtp > 0 ? "dentro" : (m.mtp_aparte.empty() ? "no" : "aparte")}};
         if (x->value("tipo", "?") == "?")
             (*x)["tipo"] = m.es_moe() ? fmt("MoE %.0fB (%.1fB activos)", m.params_total / 1e9, m.params_activos() / 1e9)
                                       : fmt("denso %.0fB", m.params_total / 1e9);
@@ -394,25 +434,33 @@ static int cmd_chat(const Args & a, const Equipo & e) {
         if (!ins.ok) return 1;
         archivo = ins.archivo;
         id = ins.id;
+        en_catalogo = true;
     }
     const InfoModelo m = leer_gguf(archivo);
     if (!m.ok) { std::printf("%s✗ %s%s\n", ROJO, m.error.c_str(), RESET); return 1; }
     std::string e_arch;
     if (!arquitectura_soportada(m, e_arch)) { std::printf("%s✗ %s%s\n", ROJO, e_arch.c_str(), RESET); return 1; }
 
+    // Un modelo abierto por su ruta (no del catálogo) se recuerda por la ruta: así --continuar lo vuelve a encontrar.
+    if (!en_catalogo) {
+        std::error_code ec;
+        id = ruta_txt(fs::absolute(archivo, ec));
+    }
     Plan plan = planificar(m, e, opciones_motor(a));
     imprimir_plan(m, e, plan);
     Motor motor;
     std::string err;
     instalar_ctrl_c();
     if (!motor.cargar(m, plan, err)) { std::printf("%s✗ %s%s\n", ROJO, err.c_str(), RESET); return 1; }
+    if (!motor.aviso_especulativa().empty()) std::printf("   %s⚠ %s%s\n", AMARILLO, motor.aviso_especulativa().c_str(), RESET);
     if (a.tiene("--temp")) { motor.muestreo.temp = (float) a.num("--temp", 0.7); motor.rehacer_muestreo(); }
 
     chat.modelo = id;
     if (a.tiene("--sistema")) chat.sistema = a.str("--sistema");
     bool pensar = !a.tiene("--sin-pensar");
     const int max_tokens = (int) a.num("--max", 0);
-    std::printf("\n%s💬 %s%s · contexto %u · %s/ayuda%s para los comandos\n", NEGRITA, m.nombre.empty() ? id.c_str() : m.nombre.c_str(),
+    std::printf("\n%s💬 %s%s · contexto %u · %s/ayuda%s para los comandos\n", NEGRITA,
+                m.nombre.empty() ? ruta_txt(archivo.filename()).c_str() : m.nombre.c_str(),
                 RESET, motor.contexto(), CIAN, RESET);
     if (!chat.mensajes.empty()) mostrar_historial(chat);
 
@@ -484,7 +532,10 @@ static int cmd_chat(const Args & a, const Equipo & e) {
         ia.tok_s = r.tok_s;
         chat.mensajes.push_back(ia);
         const bool guardado = guardar_chat(chat);
-        std::printf("%s   %.1f tok/s · %d tokens%s%s%s%s%s\n", TENUE, r.tok_s, r.tokens, r.parada ? " · cortada" : "",
+        std::string extra;
+        if (r.propuestos > 0) extra += fmt(" · ⚡ %d/%d adivinados", r.aceptados, r.propuestos);
+        if (g_verbose) extra += fmt(" · prompt: %d leídos a %.0f tok/s, %d reutilizados", r.leidos, r.lectura_tok_s, r.reutilizados);
+        std::printf("%s   %.1f tok/s · %d tokens%s%s%s%s%s%s\n", TENUE, r.tok_s, r.tokens, extra.c_str(), r.parada ? " · cortada" : "",
                     r.olvidados ? fmt(" · se olvidaron %d mensajes antiguos", r.olvidados).c_str() : "",
                     !r.error.empty() ? (" · " + r.error).c_str() : "", guardado ? " · guardado" : " · ⚠ no se pudo guardar", RESET);
     }
@@ -541,6 +592,53 @@ static int cmd_analizar(const Args & a, const Equipo & e) {
     if (!arquitectura_soportada(m, err)) { std::printf("   %s⚠ %s%s\n", AMARILLO, err.c_str(), RESET); return 1; }
     Plan p = planificar(m, e, opciones_motor(a));
     imprimir_plan(m, e, p);
+    return 0;
+}
+
+// ⏱️ Mide de verdad: lectura del prompt y generación, con el mismo plan que el chat.
+static int cmd_bench(const Args & a, const Equipo & e) {
+    fs::path archivo;
+    std::string id;
+    bool en_cat = false;
+    const std::string n = a.sueltos.empty() ? "" : a.sueltos[0];
+    if (!resolver_modelo(n, archivo, id, en_cat)) {
+        std::printf("%s✗ %s%s\n", ROJO, n.empty() ? "Indica un modelo o un archivo .gguf" : ("«" + n + "» no está instalado").c_str(), RESET);
+        return 1;
+    }
+    const InfoModelo m = leer_gguf(archivo);
+    if (!m.ok) { std::printf("%s✗ %s%s\n", ROJO, m.error.c_str(), RESET); return 1; }
+    std::string err;
+    if (!arquitectura_soportada(m, err)) { std::printf("%s✗ %s%s\n", ROJO, err.c_str(), RESET); return 1; }
+    Opciones o = opciones_motor(a);
+    const int n_prompt = std::max(1, (int) a.num("--prompt", 512)), n_gen = std::max(1, (int) a.num("--gen", 128));
+    const int reps = std::clamp((int) a.num("--rep", 3), 1, 50);
+    o.contexto = std::max<uint32_t>(o.contexto, (uint32_t) (n_prompt + n_gen + 64));
+    Plan plan = planificar(m, e, o);
+    imprimir_plan(m, e, plan);
+    Motor motor;
+    instalar_ctrl_c();
+    if (!motor.cargar(m, plan, err)) { std::printf("%s✗ %s%s\n", ROJO, err.c_str(), RESET); return 1; }
+    if (!motor.aviso_especulativa().empty()) std::printf("   %s⚠ %s%s\n", AMARILLO, motor.aviso_especulativa().c_str(), RESET);
+    motor.muestreo.temp = (float) a.num("--temp", 0.0);  // voraz: el texto es el mismo con y sin especulativa
+    motor.muestreo.semilla = 42;
+    motor.muestreo.ignorar_fin = true;
+    motor.rehacer_muestreo();
+    std::printf("\n%s⏱️  Banco%s · prompt %d tokens · genera %d · %d repeticiones · especulativa %s\n", NEGRITA, RESET, n_prompt,
+                n_gen, reps, motor.especulativa() ? "sí" : "no");
+    std::printf("   %-4s %14s %14s %14s %18s\n", "rep", "lectura tok/s", "genera tok/s", "adivinados", "huella");
+    double sl = 0, sg = 0;
+    int ok = 0;
+    for (int i = 0; i < reps && !g_parar.load(); ++i) {
+        const Respuesta r = motor.medir(n_prompt, n_gen, a.tiene("--repetitivo"));
+        if (!r.error.empty() && r.tokens == 0) { std::printf("%s✗ %s%s\n", ROJO, r.error.c_str(), RESET); return 1; }
+        std::printf("   %-4d %14.1f %14.1f %14s %18llx\n", i + 1, r.lectura_tok_s, r.tok_s,
+                    r.propuestos ? fmt("%d/%d", r.aceptados, r.propuestos).c_str() : "-", (unsigned long long) r.huella);
+        std::fflush(stdout);
+        sl += r.lectura_tok_s;
+        sg += r.tok_s;
+        ++ok;
+    }
+    if (ok > 0) std::printf("   %smedia%s %13.1f %14.1f\n", NEGRITA, RESET, sl / ok, sg / ok);
     return 0;
 }
 
@@ -656,10 +754,12 @@ int main(int argc, char ** argv) {
     pref.sin_gpu = a.tiene("--cpu") || minus(bks) == "cpu";
     Equipo e = detectar_equipo(pref);
     // Medir la RAM y la conexión con la gráfica (una vez; se guarda en equipo.json).
-    if (a.orden == "chat" || a.orden == "analizar" || a.orden == "instalar" || a.orden == "install" || a.orden == "equipo")
+    if (a.orden == "chat" || a.orden == "analizar" || a.orden == "instalar" || a.orden == "install" || a.orden == "equipo" ||
+        a.orden == "bench")
         medir_equipo(e, a.tiene("--medir"), true);
     int rc = 0;
     if (a.orden == "chat") rc = cmd_chat(a, e);
+    else if (a.orden == "bench") rc = cmd_bench(a, e);
     else if (a.orden == "modelos") rc = cmd_modelos();
     else if (a.orden == "instalar" || a.orden == "install") {
         if (a.sueltos.empty()) { std::printf("Uso: cece-local-ai-run instalar <modelo|hf:repo[:CUANT]|archivo.gguf|URL>\n"); rc = 1; }
