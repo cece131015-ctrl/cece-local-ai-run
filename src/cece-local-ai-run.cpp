@@ -24,7 +24,7 @@ using namespace cece;
 #define CECE_LLAMA_TAG "?"
 #endif
 
-static const char * kVersion = "2.1.0";
+static const char * kVersion = "2.2.0";
 static bool g_verbose = false;
 
 // ------------------------------------------------------------------ argumentos
@@ -131,6 +131,7 @@ static OpcionesCece opciones_cece(const Args & a) {
     }
     o.vram_gb = a.num("--vram", 0);
     o.perfil = !a.tiene("--sin-perfil");
+    o.lote = (int) a.num("--lote", 0);
     return o;
 }
 

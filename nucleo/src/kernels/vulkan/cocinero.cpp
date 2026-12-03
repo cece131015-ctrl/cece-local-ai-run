@@ -7,10 +7,12 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cstdlib>
 #include <cstring>
 #include <map>
 #include <mutex>
 #include <stdexcept>
+#include <vector>
 
 #if defined(_WIN32)
 #ifndef WIN32_LEAN_AND_MEAN
@@ -200,6 +202,7 @@ struct Cocinero::Impl {
     VkDescriptorSetLayout dsl = VK_NULL_HANDLE;
     VkPipelineLayout pl = VK_NULL_HANDLE;
     std::map<int, VkPipeline> tuberias;  // por formato
+    std::map<int, VkPipeline> tuberias_gemm;  // por formato: matmul por bloques para muchos tokens (leer el prompt)
     VkDescriptorPool pool = VK_NULL_HANDLE;
     VkCommandPool cpool = VK_NULL_HANDLE;
     VkCommandBuffer cb = VK_NULL_HANDLE;
@@ -361,21 +364,26 @@ std::unique_ptr<Cocinero> Cocinero::crear(int indice, uint64_t limite_vram, std:
     pli.pushConstantRangeCount = 1;
     pli.pPushConstantRanges = &pc;
     v.vkCreatePipelineLayout(d.dev, &pli, nullptr, &d.pl);
-    for (const auto & s : kShadersMatvec) {
+    auto tuberia = [&](const uint32_t * codigo, size_t bytes, VkPipeline & tub) {
         VkShaderModuleCreateInfo mi {VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
-        mi.codeSize = s.bytes;
-        mi.pCode = s.codigo;
+        mi.codeSize = bytes;
+        mi.pCode = codigo;
         VkShaderModule mod;
-        if (v.vkCreateShaderModule(d.dev, &mi, nullptr, &mod) != VK_SUCCESS) continue;
+        if (v.vkCreateShaderModule(d.dev, &mi, nullptr, &mod) != VK_SUCCESS) return false;
         VkComputePipelineCreateInfo ci {VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO};
         ci.stage.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
         ci.stage.stage = VK_SHADER_STAGE_COMPUTE_BIT;
         ci.stage.module = mod;
         ci.stage.pName = "main";
         ci.layout = d.pl;
-        VkPipeline tub;
-        if (v.vkCreateComputePipelines(d.dev, VK_NULL_HANDLE, 1, &ci, nullptr, &tub) == VK_SUCCESS) d.tuberias[s.tipo] = tub;
+        const bool ok = v.vkCreateComputePipelines(d.dev, VK_NULL_HANDLE, 1, &ci, nullptr, &tub) == VK_SUCCESS;
         v.vkDestroyShaderModule(d.dev, mod, nullptr);
+        return ok;
+    };
+    for (const auto & s : kShadersMatvec) {
+        VkPipeline tub;
+        if (tuberia(s.codigo, s.bytes, tub)) d.tuberias[s.tipo] = tub;
+        if (s.gemm && tuberia(s.gemm, s.bytes_gemm, tub)) d.tuberias_gemm[s.tipo] = tub;
     }
     VkDescriptorPoolSize ps {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 3 * d.max_sets};
     VkDescriptorPoolCreateInfo dpi {VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
@@ -402,6 +410,17 @@ std::unique_ptr<Cocinero> Cocinero::crear(int indice, uint64_t limite_vram, std:
     uint64_t vram = c->info_.vram;
     c->limite_ = limite_vram ? std::min(limite_vram, vram)
                              : (vram > (600ull << 20) ? (uint64_t) (vram * 0.85) - (512ull << 20) : vram / 2);
+    // Velocidad del bus (PCIe): se sube una vez un bloque de 16 MB y se mide (Basalt reparte el prompt con ella).
+    if (BuferGpu * b = c->reservar(16ull << 20)) {
+        std::vector<uint8_t> datos(16ull << 20, 1);
+        c->subir(b, 0, datos.data(), datos.size());  // la primera vez también calienta
+        const auto t0 = std::chrono::steady_clock::now();
+        c->subir(b, 0, datos.data(), datos.size());
+        const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+        if (ms > 0) c->bus_bytes_ms_ = (double) datos.size() / ms;
+        c->liberar(b);
+        c->est.bytes_subidos = 0;
+    }
     return c;
 }
 
@@ -412,6 +431,7 @@ Cocinero::~Cocinero() {
     d_->destruir_bufer(d_->intercambio);
     d_->destruir_bufer(d_->escala);
     for (auto & [t, p] : d_->tuberias) v.vkDestroyPipeline(d_->dev, p, nullptr);
+    for (auto & [t, p] : d_->tuberias_gemm) v.vkDestroyPipeline(d_->dev, p, nullptr);
     v.vkDestroyPipelineLayout(d_->dev, d_->pl, nullptr);
     v.vkDestroyDescriptorSetLayout(d_->dev, d_->dsl, nullptr);
     v.vkDestroyDescriptorPool(d_->dev, d_->pool, nullptr);
@@ -475,6 +495,18 @@ bool Cocinero::subir_peso(Peso & w) {
     w.gpu_base = 0;
     return true;
 }
+
+namespace {
+// desde cuántos tokens a la vez compensa el matmul por bloques (CECE_GEMM_DESDE para probar)
+const int kTokGemm = [] {
+    const char * v = std::getenv("CECE_GEMM_DESDE");
+    return v && *v ? std::max(1, std::atoi(v)) : 16;
+}();
+bool gemm_apagado() {
+    static const bool no = std::getenv("CECE_NUCLEO_SIN_GEMM") != nullptr;
+    return no;
+}
+}  // namespace
 
 void Cocinero::matvec(const std::vector<Tarea> & tareas) {
     if (tareas.empty()) return;
@@ -545,7 +577,10 @@ void Cocinero::matvec(const std::vector<Tarea> & tareas) {
             wr[k].pBufferInfo = &bi[k];
         }
         v.vkUpdateDescriptorSets(d_->dev, 3, wr, 0, nullptr);
-        v.vkCmdBindPipeline(d_->cb, VK_PIPELINE_BIND_POINT_COMPUTE, d_->tuberias.at((int) t.w->tipo));
+        // Muchos tokens (leer el prompt): matmul por bloques, que descuantiza cada peso una sola vez para 32 tokens.
+        auto g = d_->tuberias_gemm.find((int) t.w->tipo);
+        const bool gemm = t.n_tok >= kTokGemm && g != d_->tuberias_gemm.end() && !gemm_apagado();
+        v.vkCmdBindPipeline(d_->cb, VK_PIPELINE_BIND_POINT_COMPUTE, gemm ? g->second : d_->tuberias.at((int) t.w->tipo));
         v.vkCmdBindDescriptorSets(d_->cb, VK_PIPELINE_BIND_POINT_COMPUTE, d_->pl, 0, 1, &ds, 0, nullptr);
         const int64_t filas = t.filas < 0 ? t.w->ne[1] - t.r0 : t.filas;
         uint32_t pcv[10] = {(uint32_t) t.w->ne[0], (uint32_t) (t.r0 + filas), (uint32_t) t.n_tok, (uint32_t) t.w->gpu_base,
@@ -553,11 +588,18 @@ void Cocinero::matvec(const std::vector<Tarea> & tareas) {
                             (uint32_t) t.r0};
         v.vkCmdPushConstants(d_->cb, d_->pl, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof pcv, pcv);
         // Como mucho 65535 grupos por dimensión: las filas se envían por partes si hace falta.
-        for (int64_t f0 = 0; f0 < filas; f0 += 65535) {
-            const uint32_t nf = (uint32_t) std::min<int64_t>(65535, filas - f0);
+        const int64_t por_grupo = gemm ? 32 : 1;  // filas por grupo
+        const int64_t paso = 65535 * por_grupo;
+        for (int64_t f0 = 0; f0 < filas; f0 += paso) {
+            const int64_t nf = std::min<int64_t>(paso, filas - f0);
             pcv[9] = (uint32_t) (t.r0 + f0);
             v.vkCmdPushConstants(d_->cb, d_->pl, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof pcv, pcv);
-            v.vkCmdDispatch(d_->cb, nf, (uint32_t) ((t.n_tok + 7) / 8), 1);
+            if (gemm) {
+                ++est.gemm;
+                v.vkCmdDispatch(d_->cb, (uint32_t) ((nf + 31) / 32), (uint32_t) ((t.n_tok + 31) / 32), 1);
+            } else {
+                v.vkCmdDispatch(d_->cb, (uint32_t) nf, (uint32_t) ((t.n_tok + 7) / 8), 1);
+            }
         }
     }
     d_->barrera(VK_ACCESS_SHADER_WRITE_BIT, VK_ACCESS_HOST_READ_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_HOST_BIT);

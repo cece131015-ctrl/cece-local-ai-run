@@ -1,5 +1,6 @@
 // nucleo/src/cocina/cocina.cpp
 #include "cocina.hpp"
+#include "basalt/cpu_split.hpp"
 
 #include "../kernels/vulkan/cocinero.hpp"
 #include "strata/page_cache_drop.hpp"
@@ -81,6 +82,11 @@ std::string EstadisticasCocina::resumen() const {
                       100.0 * gpu_ya / gpu_pedidos, (unsigned long long) gpu_subidos, bytes_a_gpu / 1048576.0, ms_subiendo,
                       (unsigned long long) gpu_a_cpu);
         r += b;
+        if (prompt_gpu + prompt_cpu) {
+            std::snprintf(b, sizeof b, " · prompt (reparto de Basalt): %llu a la gráfica, %llu a la CPU",
+                          (unsigned long long) prompt_gpu, (unsigned long long) prompt_cpu);
+            r += b;
+        }
     }
     if (devuelto_al_sistema) {
         std::snprintf(b, sizeof b, " · %.0f MB de caché de archivos devueltos al sistema", devuelto_al_sistema / 1048576.0);
@@ -213,7 +219,11 @@ bool Cocina::en_gpu(int capa, int e, VistaExperto & v) {
         if (mejor < 0 || ci < cm || (ci == cm && gpu_[i].uso < gpu_[mejor].uso)) mejor = i;
     }
     if (mejor < 0) { ++est_.gpu_a_cpu; return false; }
-    if (gpu_[mejor].capa >= 0) {
+    auto pl = plan_.find(k);
+    const int8_t plan = pl == plan_.end() ? 0 : pl->second;
+    if (plan < 0) { ++est_.gpu_a_cpu; ++est_.prompt_cpu; return false; }
+    if (plan > 0) ++est_.prompt_gpu;
+    if (gpu_[mejor].capa >= 0 && plan == 0) {
         const float frio = calor_[gpu_[mejor].capa][gpu_[mejor].e];
         if (subidas_paso_ >= presupuesto_subidas_ || calor_[capa][e] <= frio) { ++est_.gpu_a_cpu; return false; }
     }
@@ -245,6 +255,53 @@ bool Cocina::en_gpu(int capa, int e, VistaExperto & v) {
     ++est_.gpu_subidos;
     apuntar(h);
     return true;
+}
+
+// 🪨 Leer el prompt con la idea de Basalt (prefill::cpu_take): de los expertos de la capa que están en la RAM pero no
+// en la VRAM, la CPU se queda los de menos filas (como mucho 8 filas cada uno y 1024 en total) mientras la gráfica sube
+// y calcula el resto; cuántos se queda la CPU sale de que los dos terminen a la vez con unos precios fijos.
+void Cocina::plan_prompt(int capa, const std::vector<int> & exps, const std::vector<int> & filas, int hilos) {
+    if (!cocinero_ || gpu_.empty()) return;
+    // Los precios suponen una gráfica dedicada, que calcula mucho más rápido de lo que le llega por el bus (como
+    // las de Basalt).  Con una integrada o por software se queda el reparto normal.  CECE_REPARTO_BASALT=1/0 lo fuerza.
+    static const int forzado = [] {
+        const char * v = std::getenv("CECE_REPARTO_BASALT");
+        return v && *v ? (*v != '0' ? 1 : 0) : -1;
+    }();
+    if (forzado == 0 || (forzado < 0 && !cocinero_->gpu().discreta)) return;
+    constexpr int kCpuFilas = 8, kCpuMaxFilas = 1024;  // los mismos topes que Basalt
+    // Precios de Basalt (hy4flash/session.cpp): lectura de expertos por hilo de CPU, trabajo por fila y la parte del
+    // bus que se aprovecha.  El bus se midió al crear el cocinero.
+    constexpr double kCpuBytesMsHilo = 2.67e6, kCpuMsFila = 0.006, kParteBus = 0.85;
+    std::lock_guard<std::mutex> l(mu_);
+    int bus = 0;
+    std::vector<std::pair<int, int>> cand;  // (filas, experto)
+    for (size_t i = 0; i < exps.size(); ++i) {
+        const uint64_t k = clave(capa, exps[i]);
+        plan_.erase(k);
+        if (donde_gpu_.count(k)) continue;  // ya está en la gráfica
+        ++bus;
+        if (filas[i] <= kCpuFilas) cand.push_back({filas[i], exps[i]});
+    }
+    if (bus == 0) return;
+    std::stable_sort(cand.begin(), cand.end(), [](const auto & a, const auto & b) { return a.first < b.first; });
+    std::vector<int> cand_filas;
+    int total = 0;
+    for (const auto & c : cand) {
+        if (total + c.first > kCpuMaxFilas) break;
+        cand_filas.push_back(c.first);
+        total += c.first;
+    }
+    basalt::prefill::CpuBusRates r;
+    r.cpu_bytes_per_ms = kCpuBytesMsHilo * std::max(1, hilos);
+    r.cpu_ms_per_row = kCpuMsFila;
+    r.card_bytes_per_ms = cocinero_->bus_bytes_ms() * kParteBus;
+    const int toma = basalt::prefill::cpu_take(r, (double) bytes_hueco_, bus, cand_filas);
+    for (size_t i = 0; i < exps.size(); ++i) {
+        const uint64_t k = clave(capa, exps[i]);
+        if (!donde_gpu_.count(k)) plan_[k] = 1;
+    }
+    for (int i = 0; i < toma; ++i) plan_[clave(capa, cand[(size_t) i].second)] = -1;
 }
 
 bool Cocina::guardar_perfil(const fs::path & ruta) {
@@ -443,6 +500,7 @@ void Cocina::anticipar(int capa, const std::vector<int> & expertos, int lejania)
 
 void Cocina::nuevo_paso() {
     std::lock_guard<std::mutex> l(mu_);
+    plan_.clear();
     subidas_paso_ = 0;
     if (++pasos_ % 128 == 0)
         for (auto & v : calor_) for (float & x : v) x *= 0.5f;

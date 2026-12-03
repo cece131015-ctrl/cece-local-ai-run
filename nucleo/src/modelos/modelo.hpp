@@ -50,6 +50,11 @@ class FuenteExpertos {
     virtual bool listo(int capa, int e) { (void) capa; (void) e; return true; }
     // Pone el experto también en la gráfica (si hay cocinero y sitio) y lo apunta en `v`.  false: se hace en la CPU.
     virtual bool en_gpu(int capa, int e, VistaExperto & v) { (void) capa; (void) e; (void) v; return false; }
+    // Leer el prompt (Basalt): `filas[i]` tokens van al experto exps[i] de esta capa.  La fuente puede decidir qué
+    // expertos que no están en la VRAM se suben a la gráfica y cuáles calcula la CPU.  `hilos`: los de la CPU.
+    virtual void plan_prompt(int capa, const std::vector<int> & exps, const std::vector<int> & filas, int hilos) {
+        (void) capa; (void) exps; (void) filas; (void) hilos;
+    }
 };
 
 struct Hparams {
@@ -176,6 +181,9 @@ class Modelo {
                    const std::vector<float> * bg = nullptr, const std::vector<float> * bu = nullptr,
                    const std::vector<float> * bd = nullptr);
     void moe(int il, const float * h, int n, float * sal, const float * residuo);
+    using PorExperto = std::vector<std::vector<std::pair<int, float>>>;  // por experto: (token, peso)
+    void moe_cpu_lote(const PorExperto & por_exp, const std::vector<int> & tanda, const std::vector<VistaExperto> & ve,
+                      const std::vector<int64_t> & F, const std::vector<int64_t> & off_act, const float * hn, float * sal);
     void adivinar(int il, const float * residuo, const float * compartido, int n, Hilos & h);
     // 🔮 El adivino trabaja en su propio hilo (como el de Strata): recibe el último trabajo por un buzón que
     // nunca bloquea y siempre se queda con el más nuevo (LatestLookaheadMailbox).

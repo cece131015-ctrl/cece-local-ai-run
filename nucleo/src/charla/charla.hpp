@@ -33,6 +33,7 @@ struct OpcionesCharla {
     std::vector<int> gpus;
     fs::path perfil;             // perfil de expertos (calor) para guardar al salir y cargar al empezar
     double vram_gb = 0;          // 0 = automático (~85% de la VRAM)
+    int trozo_prompt = 0;        // tokens por trozo al leer el prompt (0 = automático, plan de Basalt)
 };
 
 struct MuestreoCharla {
@@ -87,6 +88,7 @@ class Charla {
                            const PensarCharla & pensar, bool generar = true) const;
 
   private:
+    std::vector<int64_t> trozos_prompt(int64_t tokens) const;  // en cuántos trozos se lee el prompt (Basalt)
     std::unique_ptr<Modelo> m_;
     std::unique_ptr<Tokenizador> tok_;
     std::vector<std::unique_ptr<Cocinero>> cocineros_;
@@ -98,6 +100,7 @@ class Charla {
     std::string aviso_gpu_;
     Estado st_;
     int n_ctx_ = 0;
+    int trozo_ = 0;  // --lote: tokens por trozo del prompt (0 = automático)
     std::vector<int32_t> en_memoria_, generados_;  // tokens que ya están en la caché, en orden
     // Modelos con capas recurrentes: no se puede "volver atrás", así que se guarda una foto al terminar el prompt.
     struct Foto {

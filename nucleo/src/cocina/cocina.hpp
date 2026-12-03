@@ -33,6 +33,7 @@ struct EstadisticasCocina {
     double ms_esperando = 0, ms_leyendo = 0;
     // gráfica (reparto en tres de Strata: en la VRAM → GPU, si no → CPU, y solo unos pocos se suben por token)
     uint64_t gpu_pedidos = 0, gpu_ya = 0, gpu_subidos = 0, bytes_a_gpu = 0, gpu_a_cpu = 0;
+    uint64_t prompt_gpu = 0, prompt_cpu = 0;  // leyendo el prompt: los que el reparto de Basalt mandó a cada lado
     double ms_subiendo = 0;
     // adivino
     uint64_t adivinados = 0, adivinados_bien = 0, elegidos = 0, elegidos_adivinados = 0, adivinados_lejos = 0;
@@ -61,6 +62,7 @@ class Cocina : public FuenteExpertos {
     void elegidos(int capa, const std::vector<int> & expertos) override;
     bool listo(int capa, int e) override;
     bool en_gpu(int capa, int e, VistaExperto & v) override;
+    void plan_prompt(int capa, const std::vector<int> & exps, const std::vector<int> & filas, int hilos) override;
     // 👨‍🍳 Huecos para expertos en la VRAM (se llenan desde la RAM, copiando el procesador).  Devuelve cuántos.
     int usar_gpu(Cocinero * c, uint64_t bytes);
     int huecos_gpu() const { return (int) gpu_.size(); }
@@ -115,6 +117,8 @@ class Cocina : public FuenteExpertos {
     std::unordered_map<uint64_t, int> donde_gpu_;
     uint64_t reloj_gpu_ = 0, ronda_gpu_ = 0;
     int subidas_paso_ = 0, presupuesto_subidas_ = 1 << 30;
+    // Plan para leer el prompt (Basalt): +1 = a la gráfica aunque no quede presupuesto, -1 = lo hace la CPU.
+    std::unordered_map<uint64_t, int8_t> plan_;
     int cargando_ = 0;  // huecos que están trayendo los pasaplatos
     // Platos aparte: si no queda ningún hueco libre (todo fijado o trayéndose), el experto se lee en uno temporal.
     std::unordered_map<uint64_t, std::vector<uint8_t>> aparte_;

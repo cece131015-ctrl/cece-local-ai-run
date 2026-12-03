@@ -40,6 +40,8 @@ class Cocinero {
     uint64_t usada() const { return usada_; }
     uint64_t limite() const { return limite_; }
     uint64_t libre() const { return limite_ > usada_ ? limite_ - usada_ : 0; }
+    // Bytes por milisegundo que pasan de la RAM a la VRAM (medido una vez al crear el cocinero; 0 si no se pudo).
+    double bus_bytes_ms() const { return bus_bytes_ms_; }
 
     // Reserva memoria en la gráfica (nullptr si no queda) y sube datos (por el búfer intermedio).
     BuferGpu * reservar(uint64_t bytes);
@@ -61,7 +63,7 @@ class Cocinero {
     void matvec(const std::vector<Tarea> & tareas);
 
     struct Estadisticas {
-        uint64_t envios = 0, tareas = 0, bytes_subidos = 0;
+        uint64_t envios = 0, tareas = 0, bytes_subidos = 0, gemm = 0;
         double ms_esperando = 0;
     } est;
 
@@ -71,6 +73,7 @@ class Cocinero {
     std::unique_ptr<Impl> d_;
     InfoGpu info_;
     uint64_t usada_ = 0, limite_ = 0;
+    double bus_bytes_ms_ = 0;
 };
 
 // Conecta el cocinero a los kernels de CPU: matmul() usa la GPU para los pesos que estén allí.

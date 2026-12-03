@@ -10,13 +10,18 @@ han copiado (y renombrado, para que puedan convivir con la ggml que trae llama.c
 | `src/tokenizador/unicode*` | llama.cpp (`src/unicode*`) | MIT, © The ggml authors |
 | `src/charla/jinja/*`, `src/charla/json.*` | llama.cpp (`common/jinja`, `common/json`) | MIT, © The ggml authors |
 | Fórmulas de los modelos (RoPE/YaRN, MoE, Gated DeltaNet, MLA) | llama.cpp (`src/models/*`, `src/llama-graph.cpp`) | MIT, © The ggml authors |
+| `src/quant/ggml/repack_x86.cpp`, `src/quant/ggml/repack_cece.h` (núcleos "repack" de 8 filas x 4 tokens con AVX2 y los reordenadores de bloques; generados por `scripts/extraer_repack.py`) | ggml (`ggml-cpu/arch/x86/repack.cpp`, `ggml-cpu/repack.{h,cpp}`) | MIT, © The ggml authors |
+| `src/quant/ggml/llamafile/sgemm_cece.cpp`, `sgemm.h` (tinyBLAS, copiado sin cambios tras un puente de nombres) | llama.cpp (`ggml-cpu/llamafile/sgemm.cpp`), de [llamafile](https://github.com/Mozilla-Ocho/llamafile) | MIT, © 2024 Mozilla Foundation |
+| `ggml_v_expf` en `src/kernels/cpu/simd_avx2.cpp` (exponencial con AVX2) y la forma del softmax | ggml (`ggml-cpu/vec.h`, `vec.cpp`) | MIT, © The ggml authors |
+| `src/cocina/basalt/cpu_split.hpp` (reparto CPU/gráfica de los expertos al leer el prompt) y `src/cocina/basalt/chunk_plan.hpp` (trozos del prompt), copiados tal cual; los precios fijos del reparto salen de `src/models/hy4flash/session.cpp` | [Basalt](https://github.com/jesdga95/basalt) (`include/basalt/prefill/`) | MIT, © 2026 Jesús Gulfo |
 | `terceros/vulkan/*`, `terceros/vk_video/*` | Khronos Vulkan-Headers | Apache-2.0, © The Khronos Group Inc. |
 | `terceros/nlohmann/*` | nlohmann/json | MIT, © Niels Lohmann |
 | `src/cocina/strata/router_lookahead_v2.hpp` (adivino de L+1 y L+2) y `src/cocina/strata/page_cache_drop.hpp` (devolver la caché de archivos), copiados tal cual | [Strata](https://github.com/Niko1221/Strata) (`engine/include/strata/core/`) | MIT, © 2026 Niko1221, Harin Mani Karri y los colaboradores de Strata |
 | Estructura y reglas de la cocina (expertos sueltos del SSD, caché en VRAM, la CPU calculando los fallos a la vez, presupuesto de subidas con poca VRAM, perfil de expertos #477) | Strata (diseño, `expert_cache.hpp`, `low_vram_rules.hpp`) | MIT |
 
-Strata se distribuye con la licencia MIT ("Copyright (c) 2026 Niko1221 and the Strata contributors"), con el mismo
-texto que la de abajo.
+Strata ("Copyright (c) 2026 Niko1221 and the Strata contributors"), Basalt ("Copyright (c) 2026 Jesús Gulfo") y
+tinyBLAS/llamafile ("Copyright 2024 Mozilla Foundation") se distribuyen con la licencia MIT, con el mismo texto que la
+de abajo.
 
 Texto de la licencia MIT de llama.cpp/ggml:
 
@@ -44,5 +49,5 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-Los shaders de `src/kernels/vulkan/matvec.comp` son propios (las fórmulas de descuantización siguen a ggml). `spirv.h`
+Los shaders de `src/kernels/vulkan/matvec.comp` y `matmul.comp` (y `descuantizar.glsl`) son propios (las fórmulas de descuantización siguen a ggml). `spirv.h`
 se genera con `src/kernels/vulkan/generar_spirv.sh` (hace falta `glslc` solo para regenerarlo).

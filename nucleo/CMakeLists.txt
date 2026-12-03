@@ -1,6 +1,7 @@
 # nucleo: el motor de IA propio de cece-local-ai-run (sin depender de llama.cpp ni de Strata).
 #
-# Partes copiadas (MIT/Apache, ver AVISOS.md): kernels de cuantización de ggml, Unicode y Jinja de llama.cpp,
+# Partes copiadas (MIT/Apache, ver AVISOS.md): kernels de cuantización de ggml (también los "repack" de 8x4 y
+# tinyBLAS de llamafile), Unicode y Jinja de llama.cpp, el reparto del prompt de Basalt, la caché de Strata,
 # cabeceras de Vulkan (Khronos) y nlohmann/json.  Todo con nombres propios para poder convivir con la ggml de
 # llama.cpp en el mismo programa.
 cmake_minimum_required(VERSION 3.18)
@@ -51,12 +52,24 @@ set_source_files_properties(${Q}/quants.c PROPERTIES COMPILE_DEFINITIONS GGML_CP
 if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64|amd64|i[3-6]86|x86)$")
   target_sources(cece-nucleo PRIVATE ${Q}/arch/x86/quants.c)
   if(MSVC)
-    set(_avx2 /arch:AVX2 ${_forzar})
+    set(_avx2_cxx /arch:AVX2)
+    set(_avx2_def CECE_COPIA_AVX2 __FMA__ __F16C__)  # MSVC no los define con /arch:AVX2 (ggml hace lo mismo)
   else()
-    set(_avx2 -mavx2 -mfma -mf16c ${_forzar})
+    set(_avx2_cxx -mavx2 -mfma -mf16c)
+    set(_avx2_def CECE_COPIA_AVX2)
   endif()
   set_source_files_properties(${Q}/arch/x86/quants.c PROPERTIES INCLUDE_DIRECTORIES ${Q}
-                              COMPILE_DEFINITIONS CECE_COPIA_AVX2 COMPILE_OPTIONS "${_avx2}")
+                              COMPILE_DEFINITIONS "${_avx2_def}" COMPILE_OPTIONS "${_avx2_cxx};${_forzar}")
+  if(CMAKE_SIZEOF_VOID_P EQUAL 8)
+    # Leer el prompt rápido: núcleos de 8 filas x 4 tokens (repack de ggml), tinyBLAS (llamafile) y las
+    # operaciones en float con AVX2 (atención, softmax, Q8_K).  Solo x86-64.
+    set(_avx2_cpp ${Q}/repack_x86.cpp ${Q}/llamafile/sgemm_cece.cpp ${N}/kernels/cpu/simd_avx2.cpp)
+    target_sources(cece-nucleo PRIVATE ${_avx2_cpp})
+    set_source_files_properties(${_avx2_cpp} PROPERTIES INCLUDE_DIRECTORIES "${Q};${Q}/llamafile"
+                                COMPILE_DEFINITIONS "${_avx2_def}" COMPILE_OPTIONS "${_avx2_cxx}")
+  else()
+    target_compile_definitions(cece-nucleo PRIVATE CECE_SIN_AVX2)
+  endif()
 else()
   target_compile_definitions(cece-nucleo PRIVATE CECE_SIN_AVX2)
 endif()

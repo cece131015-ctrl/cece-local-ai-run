@@ -35,21 +35,37 @@ void matmul(Hilos & h, const Peso & w, const float * x, int64_t ld_x, float * y,
             int64_t matriz = 0, int64_t r0 = 0, int64_t filas = -1);
 
 // Entrada preparada para multiplicarla por filas de pesos de un formato: se cuantiza una sola vez (como ggml).
+// Con `bloques`, si el formato tiene núcleo de 8 filas x 4 tokens (repack de ggml), la entrada se guarda intercalada
+// de 4 en 4 tokens para bloque(); entonces dot() no se puede usar.
 class Entrada {
   public:
-    void preparar(Hilos & h, Tipo tipo_peso, const float * x, int64_t ld, int n, int64_t cols);
+    // x: filas de `cols` floats separadas `ld`.  Con `idx`, el token i es la fila idx[i] de x.
+    void preparar(Hilos & h, Tipo tipo_peso, const float * x, int64_t ld, int n, int64_t cols, const int * idx = nullptr,
+                  bool bloques = false);
     float dot(const Peso & w, const uint8_t * fila, int t) const;
+    // y[t * ld_y + r] = fila (f0 + r) del peso (matriz `matriz`) por el token t, para r < nf y todos los tokens.
+    // Lo llama cada hilo con sus filas.
+    void bloque(const Peso & w, int64_t matriz, int64_t f0, int64_t nf, float * y, int64_t ld_y) const;
     bool lista() const { return x_ != nullptr; }
+    bool en_bloques() const { return kb_ != nullptr; }
+    int tokens() const { return n_; }
     Tipo tipo_peso() const { return tipo_; }
 
   private:
     Tipo tipo_ = Tipo::F32;
     const KernelTipo * k_ = nullptr;
+    const KernelBloque * kb_ = nullptr;
     const float * x_ = nullptr;
+    const int * idx_ = nullptr;
     int64_t ld_ = 0, cols_ = 0;
+    int n_ = 0;
     std::vector<uint8_t> q_;
     size_t qb_ = 0;
+    const float * fila_x(int t) const { return x_ + (idx_ ? idx_[t] : t) * ld_; }
 };
+
+// Desde cuántos tokens compensa reordenar los pesos para el núcleo de bloques (leer el prompt).
+constexpr int kTokBloques = 4;
 
 // Gancho del cocinero (GPU): si está puesto y el peso está en la gráfica, matmul lo calcula allí.
 using FnMatmulGpu = bool (*)(const Peso & w, const float * x, int64_t ld_x, float * y, int64_t ld_y, int n_tok,
@@ -81,6 +97,11 @@ inline float silu(float x) { return x / (1.0f + std::exp(-x)); }
 inline float sigmoide(float x) { return 1.0f / (1.0f + std::exp(-x)); }
 inline float softplus(float x) { return x > 20.0f ? x : std::log1p(std::exp(x)); }
 void softmax(float * x, int64_t n);
+
+// Varias consultas que comparten K/V (cabezas de un grupo y varios tokens): cada fila de K/V se lee una vez para
+// todas.  npos[i] = posiciones que ve la consulta i; p: nq * max(npos) floats de trabajo.
+void atencion_grupo(const float * const * qs, const int64_t * npos, int nq, const float * K, int64_t ld_k, const float * V,
+                    int64_t ld_v, int64_t d_k, int64_t d_v, float escala, float * const * sal, float * p);
 
 // Atención causal de una cabeza de consulta contra la caché: q[d_k], K[pos][d_k], V[pos][d_v] (filas con paso ld).
 void atencion(const float * q, const float * K, int64_t ld_k, const float * V, int64_t ld_v, int64_t n_pos, int64_t d_k,

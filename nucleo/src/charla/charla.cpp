@@ -1,5 +1,6 @@
 // nucleo/src/charla/charla.cpp
 #include "charla.hpp"
+#include "../cocina/basalt/chunk_plan.hpp"
 
 #include "jinja/caps.h"
 #include "jinja/lexer.h"
@@ -104,6 +105,7 @@ Charla::Charla(const fs::path & ruta, const OpcionesCharla & o) {
     m_ = std::make_unique<Modelo>(ruta, o.hilos);
     tok_ = std::make_unique<Tokenizador>(m_->gguf());
     n_ctx_ = std::max(256, std::min(o.contexto, m_->hp().n_ctx_entreno > 0 ? m_->hp().n_ctx_entreno : o.contexto));
+    trozo_ = o.trozo_prompt;
     st_ = m_->nuevo_estado(n_ctx_);
     for (bool r : m_->hp().recurrente) recurrente_ |= r;
     bool hay_expertos = false;
@@ -354,11 +356,11 @@ ResultadoCharla Charla::responder(const std::vector<MensajeCharla> & historial, 
     r.reutilizados = reutil;
     std::vector<float> lg;
     auto t0 = Reloj::now();
-    const int lote = 512;
-    for (size_t i = (size_t) reutil; i < prompt.size(); i += lote) {
-        const int n = (int) std::min<size_t>(lote, prompt.size() - i);
-        m_->evaluar(st_, prompt.data() + i, n, lg, false);
-        en_memoria_.insert(en_memoria_.end(), prompt.begin() + (long) i, prompt.begin() + (long) i + n);
+    size_t i = (size_t) reutil;
+    for (const int64_t n : trozos_prompt((int64_t) (prompt.size() - i))) {
+        m_->evaluar(st_, prompt.data() + i, (int) n, lg, false);
+        en_memoria_.insert(en_memoria_.end(), prompt.begin() + (long) i, prompt.begin() + (long) (i + n));
+        i += (size_t) n;
     }
     r.leidos = (int) prompt.size() - reutil;
     const double ts = seg_desde(t0);
@@ -434,6 +436,26 @@ ResultadoCharla Charla::responder(const std::vector<MensajeCharla> & historial, 
     return r;
 }
 
+// 🪨 Trozos en que se lee el prompt (Basalt, prefill::one_card_chunks): iguales y en la rejilla de 256 tokens, los
+// menos posibles.  Si los expertos no caben en la RAM y vienen del disco, los trozos son más grandes: cada trozo
+// vuelve a traer casi todos los expertos, así se traen menos veces.  El tope también mira la memoria que piden.
+std::vector<int64_t> Charla::trozos_prompt(int64_t tokens) const {
+    int64_t cap = 512;
+    if (cocina_ && (uint64_t) cocina_->huecos() * cocina_->bytes_por_experto() < cocina_->bytes_expertos_modelo()) {
+        // gate/up/activación de un trozo: tokens * expertos por token * 3 * ancho (floats); como mucho ~512 MB
+        const Hparams & h = m_->hp();
+        int64_t k = 1;
+        for (int c : h.n_exp_usados) k = std::max<int64_t>(k, c);
+        const int64_t f = std::max<int64_t>(1, h.n_ff_exp);
+        const int64_t por_token = k * 3 * f * 4;
+        cap = std::max<int64_t>(512, std::min<int64_t>(2048, (512ll << 20) / std::max<int64_t>(1, por_token) / 256 * 256));
+    }
+    if (trozo_ > 0) cap = std::max<int64_t>(16, trozo_);
+    if (const char * v = std::getenv("CECE_TROZO_PROMPT")) cap = std::max<int64_t>(16, std::atoll(v));
+    const auto [trozo, cabeza] = basalt::prefill::one_card_chunks(tokens, cap, false, 0);
+    return basalt::prefill::chunk_list(tokens, trozo, cabeza);
+}
+
 ResultadoCharla Charla::medir(int n_prompt, int n_gen) {
     ResultadoCharla r;
     st_ = m_->nuevo_estado(n_ctx_);
@@ -443,7 +465,11 @@ ResultadoCharla Charla::medir(int n_prompt, int n_gen) {
     for (int i = 0; i < n_prompt; ++i) p[i] = 100 + (i * 7919) % std::max(1, tok_->n_vocab() - 200);
     std::vector<float> lg;
     auto t0 = Reloj::now();
-    for (int i = 0; i < n_prompt; i += 512) m_->evaluar(st_, p.data() + i, std::min(512, n_prompt - i), lg, false);
+    int i0 = 0;
+    for (const int64_t n : trozos_prompt(n_prompt)) {
+        m_->evaluar(st_, p.data() + i0, (int) n, lg, false);
+        i0 += (int) n;
+    }
     const double tl = seg_desde(t0);
     r.leidos = n_prompt;
     r.lectura_tok_s = tl > 0 ? n_prompt / tl : 0;

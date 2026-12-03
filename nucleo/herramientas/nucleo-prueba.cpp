@@ -13,6 +13,7 @@ int main(int argc, char ** argv) {
     if (argc < 2) { std::fprintf(stderr, "uso: nucleo-prueba modelo.gguf [ref.bin] [--uno] [--adivino]\n"); return 1; }
     bool uno = false, adiv = false;
     const char * ref = nullptr;
+    const char * guardar = nullptr;
     double cocina_mb = -1;
     int generar = 0, extra = 0, hilos = 0, prompt = 0;
     bool gpu = false;
@@ -26,6 +27,7 @@ int main(int argc, char ** argv) {
         else if (!std::strcmp(argv[i], "--hilos") && i + 1 < argc) hilos = std::atoi(argv[++i]);
         else if (!std::strcmp(argv[i], "--prompt") && i + 1 < argc) prompt = std::atoi(argv[++i]);
         else if (!std::strcmp(argv[i], "--gpu")) gpu = true;
+        else if (!std::strcmp(argv[i], "--guardar") && i + 1 < argc) guardar = argv[++i];
         else if (!std::strcmp(argv[i], "--vram") && i + 1 < argc) vram_mb = std::atof(argv[++i]);
         else ref = argv[i];
     }
@@ -90,6 +92,10 @@ int main(int argc, char ** argv) {
     if (cocina) std::printf("%s\n", cocina->estadisticas().resumen().c_str());
     if (coc) std::printf("gráfica: %llu envíos, %llu tareas, %.0f ms\n", (unsigned long long) coc->est.envios, (unsigned long long) coc->est.tareas, coc->est.ms_esperando);
     std::printf("%s: %d tokens, vocab %d, logits[0][0..3] = %.5f %.5f %.5f %.5f\n", nombre_arq(m.hp().arq), n, V, todo[0], todo[1], todo[2], todo[3]);
+    if (guardar) {  // los logits, para comparar dos ejecuciones
+        FILE * g = std::fopen(guardar, "wb");
+        if (g) { std::fwrite(todo.data(), 4, todo.size(), g); std::fclose(g); }
+    }
     if (!ref) { m.usar_gpu(nullptr); return 0; }
     FILE * f = std::fopen(ref, "rb");
     if (!f) { std::perror(ref); return 1; }

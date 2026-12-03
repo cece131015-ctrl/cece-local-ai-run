@@ -3,6 +3,7 @@
 #include "../src/core/gguf.hpp"
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <random>
 using namespace cece::nucleo;
 int main(int argc, char ** argv) {
@@ -16,7 +17,8 @@ int main(int argc, char ** argv) {
     if (!c) { std::printf("cocinero: %s\n", err.c_str()); return 1; }
     std::printf("usando %s, límite %.1f GB\n", c->gpu().nombre.c_str(), c->limite() / 1073741824.0);
     if (argc < 2) return 0;
-    // Prueba con los pesos de un GGUF: cada tensor 2D de formato conocido, 3 tokens.
+    // Prueba con los pesos de un GGUF: cada tensor 2D de formato conocido, con 3 tokens (matvec) y 40 (matmul por bloques).
+    const int nt = argc > 2 ? std::atoi(argv[2]) : 3;
     Gguf g(argv[1]);
     Hilos h(2);
     std::mt19937 rng(1);
@@ -27,7 +29,6 @@ int main(int argc, char ** argv) {
         Peso w;
         w.tipo = t.tipo; w.ne[0] = t.ne[0]; w.ne[1] = t.ne[1]; w.ne[2] = t.ne[2];
         w.nb1 = t.bytes_fila(); w.nb2 = w.nb1 * t.ne[1]; w.datos = g.datos(t);
-        const int nt = 3;
         std::vector<float> x(nt * w.ne[0]), y1(nt * w.ne[1]), y2(nt * w.ne[1]);
         for (auto & v : x) v = nd(rng);
 #if defined(_WIN32)
@@ -47,6 +48,6 @@ int main(int argc, char ** argv) {
         if (!bien || n <= 12) std::printf("  %-32s %-5s [%lld x %lld x %lld] dif %.2e (máx %.2f) %s\n", t.nombre.c_str(), info_tipo(t.tipo).nombre, (long long) w.ne[0], (long long) w.ne[1], (long long) w.ne[2], md, mx, bien ? "ok" : "MAL");
         c->liberar(w.gpu);
     }
-    std::printf("%d/%d tensores iguales en GPU y CPU (subidos %.1f MB, %llu envíos)\n", ok, n, c->est.bytes_subidos / 1048576.0, (unsigned long long) c->est.envios);
+    std::printf("%d/%d tensores iguales en GPU y CPU con %d tokens (subidos %.1f MB, %llu envíos, %llu por bloques)\n", ok, n, nt, c->est.bytes_subidos / 1048576.0, (unsigned long long) c->est.envios, (unsigned long long) c->est.gemm);
     return ok == n ? 0 : 2;
 }

@@ -144,13 +144,49 @@ App y AMD Adrenalin no están en winget); en Linux, `ubuntu-drivers` para NVIDIA
 - plantilla de chat (el Jinja del propio modelo; si no admite el rol "system", se junta con el primer mensaje como
   hace llama.cpp) y 32 tokens generados: idénticos, también con un Mixtral de prueba con vocabulario SentencePiece y
   plantilla `[INST]`;
-- velocidad en un MoE de 1 GB con 2 núcleos: genera a 35,6 tok/s (llama.cpp: 30,6-37); lee el prompt a 122-150 tok/s
-  (llama.cpp: 196-224, porque reempaqueta los pesos para multiplicar por bloques; mejora pendiente). Con la cocina
-  forzada a 300 MB para 768 MB de expertos, 28,8 tok/s.
+- velocidad en un MoE de 1 GB con 2 núcleos: genera a 36 tok/s (llama.cpp: 30,6-37); lee el prompt a ~195-226 tok/s
+  desde la 2.2 (llama.cpp: 210-231; ver abajo). Con la cocina forzada a 300 MB para 768 MB de expertos, 28,8 tok/s.
 
 **Aún no:** DeepSeek V3.2 / V4 / V4.1, Kimi Linear / K3 / K3.1, Qwen4-exp, Gemma y Phi (van por llama.cpp), guardar
-el contexto entre sesiones con el motor propio, decodificación especulativa con el motor propio, y la lectura del prompt
-por bloques en la gráfica.
+el contexto entre sesiones con el motor propio y decodificación especulativa con el motor propio.
+
+## 🪨 Leer el prompt rápido (2.2, con la tecnología de Basalt)
+
+Pensado para un PC de unos 700 € (por ejemplo una RTX 5060 de 8 GB, 16 GB de DDR5 y un Ryzen 7) con un modelo MoE
+grande: los expertos que no caben en la VRAM viven en la RAM (y si tampoco caben, en el SSD), como en
+[Basalt](https://github.com/jesdga95/basalt). La 2.2 se centra en la **lectura del prompt** (lo que tarda antes de
+empezar a contestar):
+
+| Qué | De dónde | Qué cambia |
+| --- | --- | --- |
+| Núcleos de 8 filas x 4 tokens (Q4_K, Q4_0, IQ4_NL, MXFP4) | "repack" de ggml, copiado | Cada trozo de pesos se descomprime una vez para 4 tokens. Las filas se reordenan al vuelo, así **no hace falta otra copia del modelo en la RAM** (ggml la hace) |
+| tinyBLAS (Q8_0, Q5_0, Q4_0, IQ4_NL, F16, F32) | llamafile, copiado | Bloques de filas x tokens en registros, para los formatos que no tienen núcleo de 8x4 |
+| Atención por grupos | propio | Las cabezas que comparten K/V (GQA) y 4 tokens leen cada fila de la caché una sola vez; exp y softmax con AVX2 (de ggml) |
+| Matmul por bloques en la gráfica (`matmul.comp`) | propio | Con 16 tokens o más, cada grupo descomprime 32 filas una vez y las usa con 32 tokens (antes, otra vez cada 8 tokens). Los 16 formatos |
+| Reparto CPU/gráfica de los expertos | Basalt (`prefill::cpu_take`), copiado | Al leer el prompt, de los expertos que están en la RAM y no en la VRAM, la CPU se queda los de menos tokens (hasta 8) mientras la gráfica sube y calcula el resto; cuántos, sale de que terminen a la vez (velocidad del bus medida al arrancar, precios de Basalt). Solo con gráfica dedicada; `CECE_REPARTO_BASALT=1/0` lo fuerza |
+| Trozos del prompt | Basalt (`prefill::chunk_plan`), copiado | Trozos iguales en la rejilla de 256 tokens. Si los expertos vienen del SSD, trozos de hasta 2048 (cada trozo vuelve a traer casi todos los expertos, así se traen menos veces). `--lote N` lo fija |
+| Cuantizar la entrada (Q8_K) con AVX2 | propio | Los mismos bytes que la versión de referencia de ggml, más rápido (también al escribir) |
+
+Las partes con AVX2 se compilan aparte y se eligen al arrancar: el programa sigue funcionando en cualquier x86-64 (y
+en ARM con los kernels genéricos).
+
+**Medido** (MoE de 1 GB, Q4_K_M, 2 núcleos, solo CPU; `bench --prompt 512`):
+
+| | Lee el prompt | Escribe |
+| --- | --- | --- |
+| motor propio 2.1 | ~126 tok/s (88-97 con 512 tokens en `nucleo-prueba`) | 35 tok/s |
+| **motor propio 2.2** | **~195-226 tok/s** | **36 tok/s** |
+| llama.cpp b12931 | 210-231 tok/s | 29-31 tok/s |
+
+Los resultados siguen siendo los de llama.cpp: logits de las 10 arquitecturas a ~1e-7 en lote y token a token, en la
+CPU y en la gráfica. La única diferencia: en un modelo denso Q4_K_M de prueba, un token sale a 1,5e-3 porque el núcleo
+de 8x4 suma en otro orden y un valor cae justo en el límite de redondeo de la siguiente cuantización (llama.cpp tiene
+el mismo efecto entre sus núcleos); el token elegido es el mismo.
+
+**Sin medir aquí:** la gráfica de verdad. En esta máquina solo hay Vulkan por software (llvmpipe), donde los shaders
+dan los mismos números pero no se puede medir la velocidad ni el reparto de Basalt (por eso el reparto está apagado con
+gráficas integradas o por software). Basalt usa CUDA y solo funciona con NVIDIA Blackwell; aquí se copió su forma de
+repartir y trocear, y el cálculo va con Vulkan (NVIDIA, AMD e Intel).
 
 ## Leer, pensar y escribir más rápido (1.3)
 
@@ -312,16 +348,20 @@ src/controladores.hpp       gráficas del sistema, Vulkan y controladores recome
 nucleo/                     🧠 el motor propio (biblioteca cece-nucleo)
   src/core/gguf.*           lector de GGUF (también partido en varios archivos)
   src/quant/                formatos de los pesos y descuantización (copiada de ggml, nombres propios)
-  src/kernels/cpu/          productos con pesos cuantizados (AVX2 o genérico, se elige al arrancar), normas, RoPE/YaRN
-  src/kernels/vulkan/       👨‍🍳 el cocinero: shaders (matvec.comp → spirv.h), Vulkan cargado al arrancar
+  src/quant/ggml/repack_*   núcleos de 8 filas x 4 tokens de ggml (leer el prompt)
+  src/quant/ggml/llamafile/ tinyBLAS de llamafile (leer el prompt con Q8_0/Q5_0/F16…)
+  src/kernels/cpu/          productos con pesos cuantizados (AVX2 o genérico, se elige al arrancar), normas, RoPE/YaRN,
+                            atención por grupos y softmax con AVX2 (simd_avx2.cpp)
+  src/kernels/vulkan/       👨‍🍳 el cocinero: shaders (matvec.comp y matmul.comp → spirv.h), Vulkan cargado al arrancar
   src/modelos/modelo.*      Qwen2/3, Qwen3 MoE, Qwen3.5 (DeltaNet), DeepSeek/Kimi (MLA)
   src/cocina/cocina.*       🥫🧑‍🍳🏃🔮 despensa, ayudante, pasaplatos y adivino; huecos de expertos en la VRAM
   src/cocina/strata/        código copiado de Strata: RouterLookahead v2 y page_cache_drop
+  src/cocina/basalt/        código copiado de Basalt: reparto CPU/gráfica del prompt y trozos del prompt
   src/tokenizador/          BPE propio + Unicode de llama.cpp
   src/charla/               conversación: plantilla Jinja del modelo, memoria entre turnos, muestreo, <think>
   herramientas/             pruebas: nucleo-prueba, tok-prueba, charla-prueba, gpu-prueba, gguf-ver
   AVISOS.md                 de dónde viene lo copiado y sus licencias
-```
+scripts/extraer_repack.py   vuelve a copiar los núcleos "repack" de una versión nueva de ggml
 
 ## Probado y no probado
 
