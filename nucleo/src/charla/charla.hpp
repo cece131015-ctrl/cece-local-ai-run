@@ -82,6 +82,11 @@ class Charla {
     const std::vector<std::unique_ptr<Cocinero>> & cocineros() const { return cocineros_; }
     const std::string & aviso_gpu() const { return aviso_gpu_; }
     std::string descripcion() const;
+    // Memoria entre sesiones: guarda en disco lo que el modelo ya ha leído (caché K/V y estado recurrente) para no volver a
+    // leer la conversación.  `cargar_estado` devuelve cuántos tokens se recuperaron (0 si no hay nada válido).
+    bool guardar_estado(const fs::path & archivo);
+    size_t cargar_estado(const fs::path & archivo);
+    const std::string & huella() const { return huella_; }  // identifica el modelo y el contexto con que se guardó
     const std::vector<int32_t> & generados() const { return generados_; }  // los tokens de la última respuesta
     // Plantilla aplicada (para depurar).
     std::string renderizar(const std::vector<MensajeCharla> & historial, const std::string & sistema,
@@ -100,6 +105,7 @@ class Charla {
     std::string aviso_gpu_;
     Estado st_;
     int n_ctx_ = 0;
+    std::string huella_;
     int trozo_ = 0;  // --lote: tokens por trozo del prompt (0 = automático)
     std::vector<int32_t> en_memoria_, generados_;  // tokens que ya están en la caché, en orden
     // Modelos con capas recurrentes: no se puede "volver atrás", así que se guarda una foto al terminar el prompt.

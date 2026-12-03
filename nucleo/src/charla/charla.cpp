@@ -106,6 +106,19 @@ Charla::Charla(const fs::path & ruta, const OpcionesCharla & o) {
     tok_ = std::make_unique<Tokenizador>(m_->gguf());
     n_ctx_ = std::max(256, std::min(o.contexto, m_->hp().n_ctx_entreno > 0 ? m_->hp().n_ctx_entreno : o.contexto));
     trozo_ = o.trozo_prompt;
+    {   // huella del estado guardable: archivo, tamaño, fecha y forma del modelo
+        std::error_code ec;
+        std::string h = "cece-kv-2|" + ruta.string();
+        h += "|" + std::to_string(fs::file_size(ruta, ec)) + "|" + std::to_string((long long) fs::last_write_time(ruta, ec).time_since_epoch().count());
+        const Hparams & hp = m_->hp();
+        h += "|" + std::to_string(hp.n_capas) + "|" + std::to_string(n_ctx_);
+        for (int i = 0; i < hp.n_capas; ++i) h += "|" + std::to_string(hp.n_cabezas_kv[i]) + "," + std::to_string(hp.recurrente[i] ? 1 : 0);
+        uint64_t x = 1469598103934665603ull;
+        for (unsigned char c : h) x = (x ^ c) * 1099511628211ull;
+        char b[24];
+        std::snprintf(b, sizeof b, "%016llx", (unsigned long long) x);
+        huella_ = b;
+    }
     st_ = m_->nuevo_estado(n_ctx_);
     for (bool r : m_->hp().recurrente) recurrente_ |= r;
     bool hay_expertos = false;
@@ -270,6 +283,118 @@ void Charla::hacer_foto() {
     foto_.n_pos = st_.n_pos;
     foto_.conv = st_.conv;
     foto_.ssm = st_.ssm;
+}
+
+// ---------------------------------------------------------------------------------- memoria entre sesiones
+namespace {
+constexpr char kMagiaKV[8] = {'C', 'E', 'C', 'E', 'K', 'V', '0', '2'};
+struct Escritor {
+    FILE * f;
+    bool ok = true;
+    void bytes(const void * p, size_t n) { if (ok && n && std::fwrite(p, 1, n, f) != n) ok = false; }
+    template <class T> void num(T v) { bytes(&v, sizeof v); }
+    void floats(const float * p, size_t n) { num<uint64_t>(n); bytes(p, n * sizeof(float)); }
+};
+struct Lector {
+    FILE * f;
+    bool ok = true;
+    void bytes(void * p, size_t n) { if (ok && n && std::fread(p, 1, n, f) != n) ok = false; }
+    template <class T> T num() { T v{}; bytes(&v, sizeof v); return v; }
+    // Lee un vector de floats; `esperado` = su tamaño exacto (0 = vacío) para no fiarse del archivo.
+    bool floats(float * p, size_t esperado) {
+        const uint64_t n = num<uint64_t>();
+        if (!ok || n != esperado) { ok = false; return false; }
+        bytes(p, esperado * sizeof(float));
+        return ok;
+    }
+};
+}  // namespace
+
+bool Charla::guardar_estado(const fs::path & archivo) {
+    // Posición que se puede reutilizar: en los modelos con capas recurrentes solo la de la foto (no se puede "volver atrás").
+    size_t n = std::min<size_t>(en_memoria_.size(), (size_t) st_.n_pos);
+    const bool usa_foto = recurrente_;
+    if (usa_foto) {
+        if (foto_.n_pos <= 0) return false;
+        n = std::min<size_t>(n, (size_t) foto_.n_pos);
+        if ((size_t) foto_.n_pos != n) return false;
+    }
+    if (n == 0) return false;
+    std::error_code ec;
+    fs::create_directories(archivo.parent_path(), ec);
+    const fs::path tmp = archivo.string() + ".tmp";
+    FILE * f = std::fopen(tmp.string().c_str(), "wb");
+    if (!f) return false;
+    Escritor w{f};
+    w.bytes(kMagiaKV, sizeof kMagiaKV);
+    w.num<uint32_t>((uint32_t) huella_.size());
+    w.bytes(huella_.data(), huella_.size());
+    w.num<uint32_t>((uint32_t) n);
+    w.bytes(en_memoria_.data(), n * sizeof(int32_t));
+    w.num<uint32_t>((uint32_t) st_.k.size());
+    for (size_t il = 0; il < st_.k.size(); ++il) {
+        // Solo las filas usadas: cada fila mide tamaño/n_ctx.
+        const size_t fk = st_.k[il].empty() ? 0 : st_.k[il].size() / (size_t) st_.n_ctx;
+        const size_t fv = st_.v[il].empty() ? 0 : st_.v[il].size() / (size_t) st_.n_ctx;
+        w.floats(st_.k[il].data(), fk * n);
+        w.floats(st_.v[il].data(), fv * n);
+        const auto & cv = usa_foto ? foto_.conv[il] : st_.conv[il];
+        const auto & ss = usa_foto ? foto_.ssm[il] : st_.ssm[il];
+        w.floats(cv.data(), cv.size());
+        w.floats(ss.data(), ss.size());
+    }
+    w.bytes("FIN!", 4);
+    const bool ok = w.ok && std::fflush(f) == 0;
+    std::fclose(f);
+    if (!ok) { fs::remove(tmp, ec); return false; }
+    fs::rename(tmp, archivo, ec);
+    return !ec;
+}
+
+size_t Charla::cargar_estado(const fs::path & archivo) {
+    std::error_code ec;
+    if (!fs::exists(archivo, ec)) return 0;
+    FILE * f = std::fopen(archivo.string().c_str(), "rb");
+    if (!f) return 0;
+    Lector r{f};
+    auto fuera = [&]() { std::fclose(f); return (size_t) 0; };
+    char magia[8];
+    r.bytes(magia, sizeof magia);
+    if (!r.ok || std::memcmp(magia, kMagiaKV, sizeof magia) != 0) return fuera();
+    const uint32_t lh = r.num<uint32_t>();
+    if (!r.ok || lh != huella_.size()) return fuera();
+    std::string h(lh, '\0');
+    r.bytes(h.data(), lh);
+    if (!r.ok || h != huella_) return fuera();   // otro modelo, otro archivo u otro contexto: no sirve
+    const uint32_t n = r.num<uint32_t>();
+    if (!r.ok || n == 0 || (int) n >= n_ctx_) return fuera();
+    std::vector<int32_t> toks(n);
+    r.bytes(toks.data(), n * sizeof(int32_t));
+    const uint32_t capas = r.num<uint32_t>();
+    if (!r.ok || (int) capas != m_->hp().n_capas) return fuera();
+    Estado nuevo = m_->nuevo_estado(n_ctx_);   // si algo falla, el estado actual no se toca
+    for (uint32_t il = 0; il < capas && r.ok; ++il) {
+        const size_t fk = nuevo.k[il].empty() ? 0 : nuevo.k[il].size() / (size_t) n_ctx_;
+        const size_t fv = nuevo.v[il].empty() ? 0 : nuevo.v[il].size() / (size_t) n_ctx_;
+        r.floats(nuevo.k[il].data(), fk * n);
+        r.floats(nuevo.v[il].data(), fv * n);
+        r.floats(nuevo.conv[il].data(), nuevo.conv[il].size());
+        r.floats(nuevo.ssm[il].data(), nuevo.ssm[il].size());
+    }
+    char fin[4];
+    r.bytes(fin, 4);
+    if (!r.ok || std::memcmp(fin, "FIN!", 4) != 0) return fuera();
+    std::fclose(f);
+    nuevo.n_pos = (int) n;
+    st_ = std::move(nuevo);
+    en_memoria_ = std::move(toks);
+    foto_ = Foto{};
+    if (recurrente_) {
+        foto_.n_pos = (int) n;
+        foto_.conv = st_.conv;
+        foto_.ssm = st_.ssm;
+    }
+    return n;
 }
 
 int Charla::preparar_memoria(const std::vector<int32_t> & prompt) {

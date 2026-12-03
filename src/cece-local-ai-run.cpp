@@ -8,6 +8,7 @@
 #include "chats.hpp"
 #include "gguf_info.hpp"
 #include "hardware.hpp"
+#include "memoria.hpp"
 #include "motor.hpp"
 #include "motor_cece.hpp"
 #include "controladores.hpp"
@@ -24,7 +25,7 @@ using namespace cece;
 #define CECE_LLAMA_TAG "?"
 #endif
 
-static const char * kVersion = "2.2.0";
+static const char * kVersion = "2.3.0";
 static bool g_verbose = false;
 
 // ------------------------------------------------------------------ argumentos
@@ -46,7 +47,7 @@ struct Args {
 static Args leer_args(const std::vector<std::string> & a) {
     static const char * banderas[] = {"--si", "--verbose", "--sin-color", "--sin-pensar", "--cpu", "--kv-f16", "--elegir",
                                       "--ayuda", "-h", "--help", "--version", "--medir", "--sin-especulativa",
-                                      "--repetitivo", "--sin-mtp", "--sin-adivino", "--sin-revisar", "--sin-perfil"};
+                                      "--repetitivo", "--sin-mtp", "--sin-adivino", "--sin-revisar", "--sin-perfil", "--sin-memoria"};
     Args r;
     for (size_t i = 1; i < a.size(); ++i) {
         const std::string & x = a[i];
@@ -433,6 +434,7 @@ static void mostrar_historial(const Chat & c, size_t ultimos = 6) {
 
 static void ayuda_chat() {
     std::printf("%s  /nuevo · /chats · /abrir N · /borrar N · /sistema TEXTO · /pensar no|bajo|medio|alto|xmax · /temp X · /plan · /salir\n"
+                "  🧠 /recordar TEXTO · /memoria · /olvidar N|todo  (o escribe «recuerda que…» / «olvida que…»)\n"
                 "  Termina una línea con \\ para escribir varias líneas. Ctrl+C corta una respuesta; sin respuesta en\n"
                 "  marcha, sale guardando el chat y su contexto.%s\n",
                 TENUE, RESET);
@@ -563,9 +565,13 @@ static int conversar(M & motor, const Args & a, const InfoModelo & m, const Equi
         else std::printf("%s⚠ --pensar acepta no, bajo, medio, alto, xmax o un número de tokens; uso «medio»%s\n", AMARILLO, RESET);
     }
     const int max_tokens = (int) a.num("--max", 0);
+    // 🧠 Memoria a largo plazo: común a todos los modelos y chats (--sin-memoria la desactiva en esta sesión).
+    const bool con_memoria = !a.tiene("--sin-memoria");
+    std::vector<DatoMemoria> memoria = con_memoria ? cargar_memoria() : std::vector<DatoMemoria>{};
     std::printf("\n%s💬 %s%s · contexto %u · %s/ayuda%s para los comandos\n", NEGRITA,
                 m.nombre.empty() ? ruta_txt(m.archivos.at(0).filename()).c_str() : m.nombre.c_str(),
                 RESET, motor.contexto(), CIAN, RESET);
+    if (!memoria.empty()) std::printf("%s🧠 Memoria: %zu dato%s (/memoria para verlos)%s\n", TENUE, memoria.size(), memoria.size() == 1 ? "" : "s", RESET);
     if (!chat.mensajes.empty()) {
         mostrar_historial(chat);
         recuperar_contexto(motor, chat);
@@ -600,6 +606,32 @@ static int conversar(M & motor, const Args & a, const InfoModelo & m, const Equi
                 chat = Chat{};
                 chat.modelo = id;
                 std::printf("%s✓ Chat nuevo.%s\n", VERDE, RESET);
+            }
+            else if (cmd == "/recordar") {
+                if (!con_memoria) std::printf("%sLa memoria está desactivada (--sin-memoria).%s\n", AMARILLO, RESET);
+                else if (memoria_anadir(memoria, arg) && guardar_memoria(memoria)) std::printf("%s🧠 Anotado (%zu en la memoria).%s\n", VERDE, memoria.size(), RESET);
+                else std::printf("%sUsa /recordar TEXTO (si ya estaba apuntado no se repite).%s\n", AMARILLO, RESET);
+            }
+            else if (cmd == "/memoria") {
+                if (memoria.empty()) std::printf("%sLa memoria está vacía. Usa /recordar TEXTO o escribe «recuerda que…».%s\n", TENUE, RESET);
+                for (size_t i = 0; i < memoria.size(); ++i)
+                    std::printf("%s%2zu%s  %s  %s(%s)%s\n", CIAN, i + 1, RESET, memoria[i].texto.c_str(), TENUE, memoria[i].fecha.c_str(), RESET);
+            }
+            else if (cmd == "/olvidar") {
+                const std::string q = minus(arg);
+                const int n = std::atoi(arg.c_str());
+                if (q == "todo" || q == "todos") {
+                    memoria.clear();
+                    guardar_memoria(memoria);
+                    std::printf("%s✓ Memoria vacía.%s\n", VERDE, RESET);
+                } else if (n >= 1 && (size_t) n <= memoria.size()) {
+                    memoria.erase(memoria.begin() + (n - 1));
+                    guardar_memoria(memoria);
+                    std::printf("%s✓ Olvidado (%zu en la memoria).%s\n", VERDE, memoria.size(), RESET);
+                } else if (memoria_quitar_texto(memoria, arg) > 0) {
+                    guardar_memoria(memoria);
+                    std::printf("%s✓ Olvidado (%zu en la memoria).%s\n", VERDE, memoria.size(), RESET);
+                } else std::printf("%sUsa /olvidar N, /olvidar TEXTO o /olvidar todo (mira la lista con /memoria).%s\n", AMARILLO, RESET);
             }
             else if (cmd == "/chats") imprimir_chats(listar_chats());
             else if (cmd == "/abrir") {
@@ -655,6 +687,14 @@ static int conversar(M & motor, const Args & a, const InfoModelo & m, const Equi
             continue;
         }
 
+        if (con_memoria) {   // «recuerda que…» / «olvida que…»: se apunta y además el mensaje llega al modelo
+            std::string dato;
+            const int que = memoria_pedida(texto, dato);
+            if (que > 0 && memoria_anadir(memoria, dato) && guardar_memoria(memoria))
+                std::printf("%s🧠 Anotado (%zu en la memoria).%s\n", VERDE, memoria.size(), RESET);
+            else if (que < 0 && memoria_quitar_texto(memoria, dato) > 0 && guardar_memoria(memoria))
+                std::printf("%s🧠 Olvidado (%zu en la memoria).%s\n", VERDE, memoria.size(), RESET);
+        }
         Mensaje u;
         u.rol = "user";
         u.texto = texto;
@@ -663,7 +703,7 @@ static int conversar(M & motor, const Args & a, const InfoModelo & m, const Equi
         std::printf("%sIA ›%s ", MAGENTA, RESET);
         std::fflush(stdout);
         const int olvidados_antes = chat.olvidados;
-        const Respuesta r = motor.responder(chat.mensajes, chat.sistema, nivel, max_tokens, chat.olvidados);
+        const Respuesta r = motor.responder(chat.mensajes, sistema_con_memoria(chat.sistema, memoria), nivel, max_tokens, chat.olvidados);
         std::printf("\n");
         if (!r.error.empty() && r.texto.empty() && r.razonamiento.empty()) {
             std::printf("%s✗ %s%s\n", ROJO, r.error.c_str(), RESET);

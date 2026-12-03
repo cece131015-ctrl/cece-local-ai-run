@@ -147,8 +147,8 @@ App y AMD Adrenalin no están en winget); en Linux, `ubuntu-drivers` para NVIDIA
 - velocidad en un MoE de 1 GB con 2 núcleos: genera a 36 tok/s (llama.cpp: 30,6-37); lee el prompt a ~195-226 tok/s
   desde la 2.2 (llama.cpp: 210-231; ver abajo). Con la cocina forzada a 300 MB para 768 MB de expertos, 28,8 tok/s.
 
-**Aún no:** DeepSeek V3.2 / V4 / V4.1, Kimi Linear / K3 / K3.1, Qwen4-exp, Gemma y Phi (van por llama.cpp), guardar
-el contexto entre sesiones con el motor propio y decodificación especulativa con el motor propio.
+**Aún no:** DeepSeek V3.2 / V4 / V4.1, Kimi Linear / K3 / K3.1, Qwen4-exp, Gemma y Phi (van por llama.cpp) y
+decodificación especulativa con el motor propio.
 
 ## 🪨 Leer el prompt rápido (2.2, con la tecnología de Basalt)
 
@@ -187,6 +187,28 @@ el mismo efecto entre sus núcleos); el token elegido es el mismo.
 dan los mismos números pero no se puede medir la velocidad ni el reparto de Basalt (por eso el reparto está apagado con
 gráficas integradas o por software). Basalt usa CUDA y solo funciona con NVIDIA Blackwell; aquí se copió su forma de
 repartir y trocear, y el cálculo va con Vulkan (NVIDIA, AMD e Intel).
+
+## 🧠 Memoria (2.3)
+
+Los modelos ahora tienen dos memorias, y funcionan con los dos motores:
+
+| Memoria | Qué guarda | Cómo se usa |
+| --- | --- | --- |
+| **De la conversación** (contexto) | Lo que el modelo ya leyó de cada chat (caché K/V y estado recurrente) | Al continuar el chat (`--continuar`, `/abrir`) no se vuelve a leer: se ve como «⚡ Contexto recuperado». Se guardan los 4 últimos chats |
+| **A largo plazo** | Lo que le pides recordar, común a todos los modelos y chats | Se añade a las instrucciones de sistema |
+
+En el chat:
+
+- `/recordar TEXTO` · `/memoria` (ver la lista) · `/olvidar N`, `/olvidar TEXTO` o `/olvidar todo`
+- En lenguaje natural: «recuerda que vivo en Madrid», «olvida que…». Se apunta y el mensaje llega al modelo.
+- `--sin-memoria` la apaga en esa sesión. Se guarda en `memoria.json` (como mucho 60 datos de 400 letras, para no
+  gastar el contexto; si se pasa, se olvida lo más antiguo).
+
+**Comprobado** (modelos de prueba pequeños, solo CPU): con el contexto recuperado la respuesta sale idéntica a releer
+la conversación entera en Qwen3 MoE, Qwen3.5 (capas recurrentes), Qwen3.5 MoE y DeepSeek (MLA); un archivo de contexto
+cortado o de otro modelo se ignora y se relee. Si cambias la memoria a largo plazo, el principio del prompt cambia y esa
+vez se relee el chat (después vuelve a reutilizarse). Un contexto guardado ocupa lo que el K/V del modelo con los tokens
+usados (cientos de MB en chats largos).
 
 ## Leer, pensar y escribir más rápido (1.3)
 
@@ -324,6 +346,8 @@ Las cifras no se adivinan: el motor **mide** cada plan con llama.cpp sin reserva
 
 ```
 chats/AAAAMMDD-HHMMSS-titulo.json   un archivo por conversación (mensajes, razonamiento, tok/s, fecha)
+contexto/*.kv                       lo que el modelo ya leyó de cada chat (los 4 últimos)
+memoria.json                        la memoria a largo plazo (/recordar)
 catalogo.json                       el catálogo, con lo que va descubriendo
 modelos/<id>/<cuant>/…              los GGUF descargados
 config.json                         el modelo por defecto
@@ -340,6 +364,7 @@ src/plan.hpp                el reparto cocinero/ayudante/pasaplatos/despensa
 src/gguf_info.hpp           lee el GGUF y entiende qué necesita
 src/catalogo.hpp            catálogo, búsqueda en Hugging Face, elección de cuantización y descargas (curl)
 src/chats.hpp               guardar, listar, abrir y borrar chats
+src/memoria.hpp             memoria a largo plazo (/recordar, /memoria, /olvidar)
 src/hardware.hpp            gráficas de todas las marcas (fichas, deduplicado, mejor backend), CPU, RAM y medidas
 src/util.hpp                consola, procesos y rutas para los tres sistemas
 src/motor_cece.hpp          el motor propio con la misma forma que el de llama.cpp (chat y banco)

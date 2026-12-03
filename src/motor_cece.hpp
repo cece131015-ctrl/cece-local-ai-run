@@ -140,10 +140,10 @@ class MotorCece {
         return r;
     }
 
-    // El estado entre sesiones aún no se guarda con el motor propio (se vuelve a leer la conversación).
-    std::string huella_estado() const { return "cece"; }
-    bool guardar_estado(const fs::path &) { return false; }
-    size_t cargar_estado(const fs::path &) { return 0; }
+    // ⚡ El contexto del chat se guarda en disco (K/V y estado recurrente): al continuarlo no se vuelve a leer.
+    std::string huella_estado() const { return ch_ ? "cece-" + ch_->huella() : "cece"; }
+    bool guardar_estado(const fs::path & f) { return ch_ && ch_->guardar_estado(f); }
+    size_t cargar_estado(const fs::path & f) { return ch_ ? ch_->cargar_estado(f) : 0; }
 
   private:
     std::unique_ptr<nucleo::Charla> ch_;
