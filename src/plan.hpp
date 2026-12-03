@@ -224,6 +224,11 @@ inline Plan planificar(const InfoModelo & m, const Equipo & e, const Opciones & 
         } else {
             md = medir(m, p.mp, p.cp, 0);
         }
+        // Contexto muy grande (xmax pide 32768): si su KV se come más del 40% de la RAM libre, se reduce.
+        while (md.ok && p.cp.n_ctx > 8192 && (double) md.host_kv > (double) e.ram_libre * 0.4) {
+            p.cp.n_ctx = std::max<uint32_t>(8192, p.cp.n_ctx / 2);
+            md = medir(m, p.mp, p.cp, 0);
+        }
         p.ok = md.ok;
         if (!md.ok) p.avisos.push_back("no se pudo medir: " + md.error);
         p.ram_pesos = md.host_pesos;

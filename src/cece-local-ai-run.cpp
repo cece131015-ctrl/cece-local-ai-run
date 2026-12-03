@@ -22,7 +22,7 @@ using namespace cece;
 #define CECE_LLAMA_TAG "?"
 #endif
 
-static const char * kVersion = "1.3.0";
+static const char * kVersion = "1.4.0";
 static bool g_verbose = false;
 
 // ------------------------------------------------------------------ argumentos
@@ -67,7 +67,7 @@ static Args leer_args(const std::vector<std::string> & a) {
 static void ayuda() {
     std::printf(
         "%s👨‍🍳 cece-local-ai-run %s%s · llama.cpp %s · reparto de memoria al estilo Strata\n\n"
-        "  %schat%s [modelo] [--continuar N|ultimo] [--contexto 8192] [--sistema \"...\"] [--pensar no|bajo|medio|alto]\n"
+        "  %schat%s [modelo] [--continuar N|ultimo] [--contexto 8192] [--sistema \"...\"] [--pensar no|bajo|medio|alto|xmax]\n"
         "        Conversa en la terminal. Los chats se guardan solos.\n"
         "  %smodelos%s                      el catálogo (✓ = instalado)\n"
         "  %sinstalar%s <modelo>             del catálogo, hf:usuario/repo[:CUANT], una URL o un .gguf tuyo\n"
@@ -83,7 +83,8 @@ static void ayuda() {
         "  Gráficas: --backend cuda|rocm|sycl|vulkan|metal · --gpu 0,1 · --cpu (sin GPU) · equipo --medir\n"
         "  Motor: --kv auto|q8|f16 · --temp 0.7 · --max 4096 · --margen-vram 0.6 · --hilos N · --verbose\n"
         "  Velocidad: --especulativa auto|mtp|ngram|no (o --sin-especulativa) · --borrador N · --lote N (prompt)\n"
-        "             --carga auto|mmap|ram|dio · --pensar medio (bajo = 1024 tokens, medio = 4096, alto = sin límite)\n"
+        "             --carga auto|mmap|ram|dio · --pensar medio (bajo = 1024 tokens, medio = 4096, alto = sin límite,\n"
+        "             xmax = sin límite + razona a fondo + repasa antes de responder + contexto 32768)\n"
         "  Datos en %s (cámbialo con CECE_HOME)\n",
         NEGRITA, kVersion, RESET, CECE_LLAMA_TAG, CIAN, RESET, CIAN, RESET, CIAN, RESET, CIAN, RESET, CIAN, RESET, CIAN,
         RESET, CIAN, RESET, CIAN, RESET, CIAN, RESET, CIAN, RESET, CIAN, RESET, ruta_txt(carpeta_datos()).c_str());
@@ -406,7 +407,7 @@ static void mostrar_historial(const Chat & c, size_t ultimos = 6) {
 }
 
 static void ayuda_chat() {
-    std::printf("%s  /nuevo · /chats · /abrir N · /borrar N · /sistema TEXTO · /pensar no|bajo|medio|alto · /temp X · /plan · /salir\n"
+    std::printf("%s  /nuevo · /chats · /abrir N · /borrar N · /sistema TEXTO · /pensar no|bajo|medio|alto|xmax · /temp X · /plan · /salir\n"
                 "  Termina una línea con \\ para escribir varias líneas. Ctrl+C corta una respuesta; sin respuesta en\n"
                 "  marcha, sale guardando el chat y su contexto.%s\n",
                 TENUE, RESET);
@@ -484,7 +485,10 @@ static int cmd_chat(const Args & a, const Equipo & e) {
         std::error_code ec;
         id = ruta_txt(fs::absolute(archivo, ec));
     }
-    Plan plan = planificar(m, e, opciones_motor(a));
+    Opciones opc = opciones_motor(a);
+    // xmax piensa mucho: si no se pidió otro contexto, 32768 tokens (o lo que permita el modelo y la memoria).
+    if (minus(a.str("--pensar")) == "xmax" && !a.tiene("--contexto")) opc.contexto = 32768;
+    Plan plan = planificar(m, e, opc);
     imprimir_plan(m, e, plan);
     Motor motor;
     std::string err;
@@ -500,7 +504,7 @@ static int cmd_chat(const Args & a, const Equipo & e) {
     else if (a.tiene("--pensar")) {
         const std::string n = minus(a.str("--pensar"));
         if (NivelPensar::valido(n)) nivel.nombre = n;
-        else std::printf("%s⚠ --pensar acepta no, bajo, medio, alto o un número de tokens; uso «medio»%s\n", AMARILLO, RESET);
+        else std::printf("%s⚠ --pensar acepta no, bajo, medio, alto, xmax o un número de tokens; uso «medio»%s\n", AMARILLO, RESET);
     }
     const int max_tokens = (int) a.num("--max", 0);
     std::printf("\n%s💬 %s%s · contexto %u · %s/ayuda%s para los comandos\n", NEGRITA,
@@ -570,8 +574,13 @@ static int cmd_chat(const Args & a, const Equipo & e) {
                     nivel.nombre = n;
                     const int pres = nivel.presupuesto();
                     std::printf("%s✓ Razonamiento: %s%s.%s\n", VERDE, n.c_str(),
-                                n == "no" ? " (responde directamente)" : pres < 0 ? " (sin límite)" : fmt(" (hasta %d tokens)", pres).c_str(), RESET);
-                } else std::printf("%sUsa /pensar no, bajo, medio, alto o un número de tokens (ahora: %s).%s\n", AMARILLO, nivel.nombre.c_str(), RESET);
+                                n == "no" ? " (responde directamente)"
+                                : nivel.xmax() ? " (sin límite, razona a fondo y repasa antes de responder)"
+                                : pres < 0 ? " (sin límite)" : fmt(" (hasta %d tokens)", pres).c_str(), RESET);
+                    if (nivel.xmax() && motor.contexto() < 16384)
+                        std::printf("%s  El contexto es de %u tokens y puede quedarse corto: abre el chat con --pensar xmax "
+                                    "(usa 32768) o --contexto 32768.%s\n", AMARILLO, motor.contexto(), RESET);
+                } else std::printf("%sUsa /pensar no, bajo, medio, alto, xmax o un número de tokens (ahora: %s).%s\n", AMARILLO, nivel.nombre.c_str(), RESET);
             }
             else if (cmd == "/temp") { motor.muestreo.temp = (float) std::atof(arg.c_str()); motor.rehacer_muestreo(); std::printf("%s✓ temperatura %.2f%s\n", VERDE, motor.muestreo.temp, RESET); }
             else if (cmd == "/plan") imprimir_plan(m, e, plan);
@@ -604,7 +613,9 @@ static int cmd_chat(const Args & a, const Equipo & e) {
         const bool guardado = guardar_chat(chat);
         std::string extra;
         if (r.propuestos > 0) extra += fmt(" · ⚡ %d/%d adivinados", r.aceptados, r.propuestos);
-        if (r.razon_recortada) extra += fmt(" · 💭 razonamiento cerrado a los %d tokens (/pensar alto: sin límite)", nivel.presupuesto());
+        if (r.razon_recortada) extra += fmt(" · 💭 razonamiento cerrado a los %d tokens (/pensar alto o xmax: sin límite)", nivel.presupuesto());
+        if (nivel.xmax() && r.tokens_razon > 0)
+            extra += fmt(" · 🧠 xmax: %d tokens pensando%s", r.tokens_razon, r.repasos ? fmt(", %d repaso%s", r.repasos, r.repasos == 1 ? "" : "s").c_str() : "");
         if (g_verbose) extra += fmt(" · prompt: %d leídos a %.0f tok/s, %d reutilizados", r.leidos, r.lectura_tok_s, r.reutilizados);
         std::printf("%s   %.1f tok/s · %d tokens%s%s%s%s%s%s\n", TENUE, r.tok_s, r.tokens, extra.c_str(), r.parada ? " · cortada" : "",
                     r.olvidados > olvidados_antes ? fmt(" · se olvidaron %d mensajes antiguos (no caben en el contexto)", r.olvidados).c_str() : "",

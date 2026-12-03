@@ -71,7 +71,7 @@ cece-local-ai-run equipo                         la GPU, la RAM y la CPU que ve 
 cece-local-ai-run bench qwen3.8-flash-next       mide los tok/s de verdad en tu equipo
 ```
 
-Dentro del chat: `/nuevo`, `/chats`, `/abrir N`, `/borrar N`, `/sistema TEXTO`, `/pensar no|bajo|medio|alto|N`,
+Dentro del chat: `/nuevo`, `/chats`, `/abrir N`, `/borrar N`, `/sistema TEXTO`, `/pensar no|bajo|medio|alto|xmax|N`,
 `/temp 0.7`, `/plan`, `/salir`. Termina una línea con `\` para escribir varias líneas. **Ctrl+C** corta una respuesta;
 si no hay respuesta en marcha, sale guardando el chat y su contexto.
 
@@ -98,6 +98,17 @@ si no hay respuesta en marcha, sale guardando el chat y su contexto.
   **medio**: hasta 4.096 tokens de razonamiento; al llegar, el motor cierra el `<think>` con una frase y el modelo
   responde. `bajo` = 1.024, `alto` = sin límite. El nivel también se pasa a la plantilla (`reasoning_effort`) para los
   modelos que lo entienden.
+- **xmax** (`--pensar xmax` o `/pensar xmax`): sin límite de tokens y **pensando más** de lo que el modelo pensaría
+  solo:
+  - cuando el modelo intenta cerrar el razonamiento (`</think>`), el motor cambia ese cierre por
+    *"Wait, let me think about this more carefully and double-check my reasoning."* y el modelo repasa lo pensado
+    (hasta 2 veces). Es el *budget forcing* del trabajo s1, que mejora las respuestas difíciles;
+  - pide a la plantilla el esfuerzo máximo (`reasoning_effort: high`) y añade al mensaje de sistema que razone paso a
+    paso, pruebe varios enfoques y compruebe la respuesta;
+  - abre el chat con 32.768 tokens de contexto (si la memoria da; si no, menos) y deja la mitad libre para pensar.
+
+  Tarda más en responder: es para preguntas difíciles. Los repasos funcionan con los modelos cuyo cierre del
+  razonamiento es un solo token (Qwen3 y siguientes, DeepSeek…); en los demás, xmax es sin límite + esfuerzo máximo.
 
 **Escribir**
 - **La cabeza MTP adivina más cuando está segura:** borradores de hasta 6 tokens (3 en modelos con memoria recurrente),

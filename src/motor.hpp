@@ -21,6 +21,8 @@
 #include "sampling.h"
 #include "speculative.h"
 
+#include <functional>
+
 namespace cece {
 
 struct Muestreo {
@@ -39,6 +41,7 @@ struct Respuesta {
     bool parada = false;
     bool razon_recortada = false;      // el razonamiento llegó a su presupuesto y se cerró
     int tokens_razon = 0;
+    int repasos = 0;                   // xmax: veces que el motor hizo repasar el razonamiento
     uint64_t huella = 1469598103934665603ull;  // FNV-1a de los tokens generados (para comparar salidas)
 };
 
@@ -190,22 +193,48 @@ struct Control {
 // 💭 Cuánto piensa el modelo antes de responder.  Un modelo de razonamiento puede pensar miles de tokens: con poca
 // GPU eso son minutos.  El presupuesto cierra el razonamiento (con una frase para que el modelo responda ya) y el
 // nivel también se pasa a la plantilla (reasoning_effort) para los modelos que lo entienden.
+//
+// 🧠 xmax: sin límite y pensando MÁS de lo que el modelo pensaría solo.  Cuando intenta cerrar el razonamiento, el
+// motor cambia ese cierre por "Wait, …" y el modelo repasa lo que ha pensado ("budget forcing", del trabajo s1:
+// alargar el razonamiento así mejora las respuestas difíciles).  Lo hace hasta `repasos()` veces; además pide a la
+// plantilla el esfuerzo máximo, le indica que razone paso a paso y comprueba, y deja medio contexto para pensar.
 struct NivelPensar {
-    std::string nombre = "medio";  // no, bajo, medio, alto o un número de tokens
+    std::string nombre = "medio";  // no, bajo, medio, alto, xmax o un número de tokens
     static bool es_numero(const std::string & n) {
         return !n.empty() && n.size() < 8 && std::all_of(n.begin(), n.end(), [](char c) { return c >= '0' && c <= '9'; });
     }
     bool activo() const { return nombre != "no"; }
+    bool xmax() const { return nombre == "xmax"; }
     int presupuesto() const {
         if (es_numero(nombre)) return std::atoi(nombre.c_str());
         return nombre == "bajo" ? 1024 : nombre == "medio" ? 4096 : -1;
     }
+    int repasos() const { return xmax() ? 2 : 0; }
     const char * esfuerzo() const {
         if (es_numero(nombre)) return presupuesto() <= 1024 ? "low" : presupuesto() <= 4096 ? "medium" : "high";
-        return nombre == "bajo" ? "low" : nombre == "medio" ? "medium" : nombre == "alto" ? "high" : nullptr;
+        if (nombre == "bajo") return "low";
+        if (nombre == "medio") return "medium";
+        if (nombre == "alto" || xmax()) return "high";
+        return nullptr;
     }
     static bool valido(const std::string & n) {
-        return n == "no" || n == "bajo" || n == "medio" || n == "alto" || es_numero(n);
+        return n == "no" || n == "bajo" || n == "medio" || n == "alto" || n == "xmax" || es_numero(n);
+    }
+    static constexpr const char * kInstruccionXmax =
+        "Think deeply and step by step before answering. Consider several approaches, check every step, look for "
+        "mistakes and edge cases, and verify the final answer before you give it.";
+    static constexpr const char * kRepaso = "\n\nWait, let me think about this more carefully and double-check my reasoning.\n";
+};
+
+// Cambia el cierre del razonamiento por un repaso (solo con xmax).
+struct Repaso {
+    std::vector<llama_token> cierres;  // tokens que cierran el razonamiento (</think> y parecidos)
+    std::vector<llama_token> seguir;   // "Wait, let me think…" ya tokenizado
+    int quedan = 0, hechos = 0;
+    std::function<bool()> pensando;    // ¿estamos dentro del razonamiento ahora mismo?
+    bool toca(llama_token t) const {
+        return quedan > 0 && !seguir.empty() && pensando && pensando() &&
+               std::find(cierres.begin(), cierres.end(), t) != cierres.end();
     }
 };
 
@@ -312,7 +341,12 @@ class Motor {
         std::vector<llama_token> prompt;
         size_t fin_usuario = 0;
         const uint32_t n_ctx = contexto();
-        const uint32_t reserva = (uint32_t) std::min<int>(max_tokens > 0 ? max_tokens : 2048, (int) n_ctx / 4);
+        // xmax deja medio contexto libre para pensar (los mensajes viejos se olvidan antes).
+        const uint32_t reserva = nivel.xmax() ? n_ctx / 2
+                                              : (uint32_t) std::min<int>(max_tokens > 0 ? max_tokens : 2048, (int) n_ctx / 4);
+        std::string sistema_final = sistema;
+        if (nivel.xmax()) sistema_final = sistema.empty() ? NivelPensar::kInstruccionXmax
+                                                          : sistema + "\n\n" + NivelPensar::kInstruccionXmax;
         auto quitar_primero = [&]() {
             historial.erase(historial.begin());
             ++r.olvidados;
@@ -326,7 +360,7 @@ class Motor {
         while (r.olvidados < olvidar && historial.size() > 1) quitar_primero();
         bool recortando = false;
         for (;;) {
-            if (!renderizar(historial, sistema, nivel, params, r.error)) return r;
+            if (!renderizar(historial, sistema_final, nivel, params, r.error)) return r;
             prompt = tokenizar(params.prompt, fin_usuario);
             // Cuando hay que olvidar, se olvida de sobra (hasta dejar el 60% del contexto): así se relee el chat una
             // vez cada muchos turnos y no en todos.
@@ -384,10 +418,22 @@ class Motor {
             }
             std::fflush(stdout);
         };
+        Repaso repaso;
+        if (nivel.repasos() > 0 && params.supports_thinking) {
+            for (std::string f : params.thinking_end_tags) {
+                f = recortar(f);
+                const auto t = f.empty() ? std::vector<llama_token>{} : common_tokenize(vocab_, f, false, true);
+                if (t.size() == 1) repaso.cierres.push_back(t[0]);  // cierre de un solo token (lo normal en Qwen, DeepSeek…)
+            }
+            repaso.seguir = common_tokenize(vocab_, NivelPensar::kRepaso, false, false);
+            repaso.quedan = nivel.repasos();
+            repaso.pensando = [&sep]() { return sep.pensando(); };
+        }
         generar(max_tokens > 0 ? max_tokens : (int) n_ctx, params.additional_stops, r, [&](const std::string & trozo) {
             if (sep.pensando()) ++r.tokens_razon;
             sep.meter(trozo, emitir);
-        });
+        }, repaso.cierres.empty() ? nullptr : &repaso);
+        r.repasos = repaso.hechos;
         r.razon_recortada = nivel.presupuesto() >= 0 && r.tokens_razon >= nivel.presupuesto();
         sep.terminar(emitir);
         if (en_razon_mostrado) std::printf("%s", RESET);
@@ -498,6 +544,8 @@ class Motor {
         s.seed = muestreo.semilla;
         s.ignore_eos = muestreo.ignorar_fin;
         s.no_perf = true;
+        if (cp && presupuesto < 0 && std::getenv("CECE_PRUEBA_PRESUPUESTO"))  // solo para pruebas: fuerza un cierre
+            presupuesto = std::atoi(std::getenv("CECE_PRUEBA_PRESUPUESTO"));
         if (cp && presupuesto >= 0 && cp->supports_thinking && !cp->thinking_start_tag.empty() && !cp->thinking_end_tags.empty()) {
             auto tok = [&](const std::string & t) { return common_tokenize(vocab_, t, false, true); };
             s.reasoning_budget_tokens = presupuesto;
@@ -814,13 +862,54 @@ class Motor {
                (t == COMMON_CONTEXT_SEQ_RM_TYPE_RS && n > llama_n_rs_seq(c));
     }
 
+    // Pasa al texto los tokens aceptados.  Con xmax, si uno cierra el razonamiento y quedan repasos, se cambia por el
+    // texto del repaso (el cierre nunca llega a la memoria: el último token aceptado aún no se ha evaluado) y lo que
+    // venía detrás en el borrador se descarta.  Devuelve false si hay que parar.
+    template <typename F>
+    bool emitir_ids(const std::vector<llama_token> & ids, const std::vector<std::string> & stops, std::string & crudo,
+                    bool & fin, Respuesta & r, int limite, F && salida, Repaso * repaso, std::vector<llama_token> & forzados) {
+        for (llama_token id : ids) {
+            en_cache_.push_back(siguiente_);
+            if (repaso && repaso->toca(id)) {
+                --repaso->quedan;
+                ++repaso->hechos;
+                id = repaso->seguir.front();
+                forzados.assign(repaso->seguir.begin() + 1, repaso->seguir.end());
+            }
+            siguiente_ = id;
+            if (!muestreo.ignorar_fin && llama_vocab_is_eog(vocab_, id)) { fin = true; break; }
+            r.huella = (r.huella ^ (uint32_t) id) * 1099511628211ull;
+            char buf[512];
+            const int n = llama_token_to_piece(vocab_, id, buf, sizeof buf, 0, true);
+            std::string trozo = n > 0 ? std::string(buf, (size_t) n) : std::string();
+            crudo += trozo;
+            for (const auto & stop : stops) {
+                if (stop.empty()) continue;
+                const size_t desde = crudo.size() > trozo.size() + stop.size() ? crudo.size() - trozo.size() - stop.size() : 0;
+                const size_t p = crudo.find(stop, desde);
+                if (p != std::string::npos) {
+                    const size_t corte = crudo.size() - trozo.size();
+                    trozo = p > corte ? trozo.substr(0, p - corte) : std::string();
+                    fin = true;
+                    break;
+                }
+            }
+            salida(trozo);
+            ++r.tokens;
+            if (fin || r.tokens >= limite) break;
+            if (!forzados.empty()) break;  // tras un repaso, lo que quedaba del borrador ya no vale
+        }
+        return !fin && r.tokens < limite;
+    }
+
     // Genera hasta `limite` tokens.  Cada paso evalúa [siguiente, borrador…] de una vez y acepta lo que coincide con
     // lo que el modelo habría elegido.
     template <typename F>
-    void generar(int limite, const std::vector<std::string> & stops, Respuesta & r, F && salida) {
+    void generar(int limite, const std::vector<std::string> & stops, Respuesta & r, F && salida, Repaso * repaso = nullptr) {
         const uint32_t n_ctx = contexto();
         llama_memory_t mem = llama_get_memory(ctx_);
         llama_tokens borrador;
+        std::vector<llama_token> forzados;  // tokens que entran sin muestrear (el texto del repaso)
         common_prompt_checkpoint ck;
         bool ck_tgt = false, repeticion = false;
         std::string crudo;
@@ -833,7 +922,8 @@ class Motor {
 
             const auto t_paso = std::chrono::steady_clock::now();
             if (spec_ && adaptar_ && control_.apagar_del_todo && borrador.empty()) quitar_mtp();
-            const bool adivinar = spec_ && (!adaptar_ || control_.on);
+            const bool forzando = !forzados.empty();
+            const bool adivinar = spec_ && (!adaptar_ || control_.on) && !forzando;
             if (borrador.empty() && adivinar) {
                 ck.update_pos((int64_t) n_past, llama_memory_seq_pos_min(mem, 0), llama_memory_seq_pos_max(mem, 0));
                 int n_max = std::min<int>((int) n_ctx - (int) n_past - 2, limite - r.tokens - 1);
@@ -855,6 +945,16 @@ class Motor {
             lote_->add(siguiente_, (llama_pos) n_past, 0, true);
             for (size_t k = 0; k < borrador.size(); ++k) lote_->add(borrador[k], (llama_pos) (n_past + 1 + k), 0, true);
             if (!decodificar_lote(r.error)) { recortar_memoria(0); break; }
+
+            if (forzando) {  // el siguiente token ya está decidido: entra tal cual
+                const llama_token t = forzados.front();
+                forzados.erase(forzados.begin());
+                common_sampler_accept(smpl_, t, true);
+                if (spec_) common_speculative_accept(spec_, 0, 0);
+                if (!emitir_ids({t}, stops, crudo, fin, r, limite, salida, nullptr, forzados)) break;
+                recortar_memoria(en_cache_.size());
+                continue;
+            }
 
             common_sampler * guardado = ck_tgt ? common_sampler_clone(smpl_) : nullptr;
             const size_t n_borr = borrador.size();
@@ -892,30 +992,7 @@ class Motor {
                 if (adaptar_ && mtp_propuestos_ >= 60 && mtp_aceptados_ * 4 < mtp_propuestos_) control_.apagar_del_todo = true;
             }
 
-            for (llama_token id : ids) {
-                en_cache_.push_back(siguiente_);
-                siguiente_ = id;
-                if (!muestreo.ignorar_fin && llama_vocab_is_eog(vocab_, id)) { fin = true; break; }
-                r.huella = (r.huella ^ (uint32_t) id) * 1099511628211ull;
-                char buf[512];
-                const int n = llama_token_to_piece(vocab_, id, buf, sizeof buf, 0, true);
-                std::string trozo = n > 0 ? std::string(buf, (size_t) n) : std::string();
-                crudo += trozo;
-                for (const auto & stop : stops) {
-                    if (stop.empty()) continue;
-                    const size_t desde = crudo.size() > trozo.size() + stop.size() ? crudo.size() - trozo.size() - stop.size() : 0;
-                    const size_t p = crudo.find(stop, desde);
-                    if (p != std::string::npos) {
-                        const size_t corte = crudo.size() - trozo.size();
-                        trozo = p > corte ? trozo.substr(0, p - corte) : std::string();
-                        fin = true;
-                        break;
-                    }
-                }
-                salida(trozo);
-                ++r.tokens;
-                if (fin || r.tokens >= limite) break;
-            }
+            emitir_ids(ids, stops, crudo, fin, r, limite, salida, repaso, forzados);
             borrador.clear();
             // Quita el KV de lo rechazado o de lo que va tras el fin.  Si la memoria no lo permite se vuelve a un
             // estado coherente (checkpoint o vacía) y, si aún quedaba por generar, se para.
