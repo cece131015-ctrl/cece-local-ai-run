@@ -26,6 +26,93 @@ using namespace cece;
 #define CECE_LLAMA_TAG "?"
 #endif
 
+// ================================================================== Basalt (copiado del nucleo) ==================================================================
+// Plan de lectura del prompt: trozos iguales en la rejilla de 256 tokens (menos trozos = menos pasadas) y reparto de los expertos
+// de RAM entre la CPU y el puente de la gráfica.  Es el mismo código de nucleo/src/cocina/basalt/, aquí dentro del archivo.
+namespace cece::basalt {
+
+/// The rows of the last card's output a split read can hold for the draft layer before the kept last chunk: the last
+/// two chunks handed on stay in the two hand-off buffers they came in, and earlier ones go past `chunk` rows in either
+/// buffer of `hand_rows` rows, which no chunk writes.  `chunks`: the part's chunk sizes, the kept last one included.
+inline int64_t split_draft_room(const std::vector<int64_t>& chunks, int64_t chunk, int64_t hand_rows) {
+    int64_t room = 2 * std::max<int64_t>(0, hand_rows - chunk);
+    for (size_t i = chunks.size() >= 3 ? chunks.size() - 3 : 0; i + 1 < chunks.size(); ++i) room += chunks[i];
+    return room;
+}
+
+/// `tokens` up on the 256-token grid, at most `cap`.
+inline int64_t grid_chunk(int64_t tokens, int64_t cap) {
+    if (tokens <= 0 || cap <= 0) return 0;
+    return std::min(cap, (tokens + 255) / 256 * 256);
+}
+
+/// How one card reads a part of `tokens` in chunks of at most `cap`: equal chunks on the 256-token grid for the fewest
+/// chunks, and with `head_ok` a long part starts with a chunk of `head_chunk`.  The chunk, and the head chunk (0: none;
+/// never one the chunk does not exceed, as the prompt path reads no first chunk longer than the rest).
+inline std::pair<int64_t, int64_t> one_card_chunks(int64_t tokens, int64_t cap, bool head_ok, int64_t head_chunk) {
+    int64_t want = grid_chunk(tokens, cap);
+    if (want > 0 && tokens > cap) {
+        const int64_t parts = (tokens + cap - 1) / cap;
+        want = grid_chunk((tokens + parts - 1) / parts, cap);
+    }
+    int64_t head = 0;
+    if (head_ok && tokens > cap && tokens >= 2 * head_chunk && cap > head_chunk) {
+        const int64_t rem = tokens - head_chunk, parts = (rem + cap - 1) / cap;
+        want = grid_chunk((rem + parts - 1) / parts, cap);
+        head = head_chunk;
+    }
+    if (head >= want) head = 0;
+    return {want, head};
+}
+
+/// The sizes of the chunks the prompt path reads a part of `tokens` in, for a chunk and head chunk: a first chunk of
+/// min(head, chunk) when the part is longer than one chunk, then chunks of `chunk`, the last one what is left.
+inline std::vector<int64_t> chunk_list(int64_t tokens, int64_t chunk, int64_t head) {
+    std::vector<int64_t> v;
+    const int64_t first = tokens > chunk && head > 0 ? std::min(head, chunk) : chunk;
+    for (int64_t at = 0; chunk > 0 && at < tokens;) {
+        const int64_t T = std::min(at == 0 ? first : chunk, tokens - at);
+        v.push_back(T);
+        at += T;
+    }
+    return v;
+}
+
+}  // namespace cece::basalt
+
+namespace cece::basalt {
+
+/// The prices of the split, fixed for a run (no timing during a request, so the same request takes the same split every
+/// run). Both sides read the same pinned memory: each rate is the one measured with the other side running.
+struct CpuBusRates {
+    double cpu_bytes_per_ms = 0;    ///< the CPU pool's reads of expert weights
+    double cpu_ms_per_row = 0;      ///< the CPU's work per (token, expert) row beyond the read
+    double card_bytes_per_ms = 0;   ///< the main card's staging of experts from RAM and their products
+};
+
+/// Of `n` RAM experts of `blob` bytes each, how many the CPU takes: it takes candidates in the order of `cand_rows` (their
+/// rows, the fewest first), as many as make the longer of its time and the card's time for the rest the shortest. 0 when a
+/// rate is missing.
+inline int cpu_take(const CpuBusRates& r, double blob, int n, const std::vector<int>& cand_rows) {
+    if (r.cpu_bytes_per_ms <= 0 || r.card_bytes_per_ms <= 0 || n <= 0) return 0;
+    const double cpu_exp = blob / r.cpu_bytes_per_ms, card_exp = blob / r.card_bytes_per_ms;
+    int best = 0;
+    double best_t = n * card_exp, cpu_t = 0;
+    const int m = std::min<int>((int) cand_rows.size(), n);
+    for (int k = 1; k <= m; ++k) {
+        cpu_t += cpu_exp + cand_rows[(size_t) k - 1] * r.cpu_ms_per_row;
+        const double t = std::max(cpu_t, (n - k) * card_exp);
+        if (t < best_t) {
+            best_t = t;
+            best = k;
+        }
+    }
+    return best;
+}
+
+}  // namespace cece::basalt
+// ==================================================================================================================================================
+
 static const char * kVersion = "2.5.0";
 static bool g_verbose = false;
 
@@ -967,6 +1054,15 @@ static int cmd_perfil(const Args & a) {
         }
     } else {
         std::printf("   Cuántos tok/s esperar con %s%s%s: ≈ %.1f escribir · ≈ %.0f leer. Cuello de botella: %s.\n", NEGRITA, reco.c_str(), RESET, er.escribir, er.leer, cuello_txt(er.cuello).c_str());
+    }
+    if (a.tiene("--prompt")) {   // plan de trozos de Basalt para un prompt de N tokens
+        const int64_t n = (int64_t) a.num("--prompt", 4096), cap = a.tiene("--lote") ? (int64_t) a.num("--lote", 2048) : 2048;
+        const auto pc = basalt::one_card_chunks(n, cap, true, 512);
+        const auto lista = basalt::chunk_list(n, pc.first, pc.second);
+        std::printf("   Basalt: prompt de %lld tokens → %zu trozos (trozo %lld%s):", (long long) n, lista.size(), (long long) pc.first,
+                    pc.second ? fmt(", primero de %lld", (long long) pc.second).c_str() : "");
+        for (size_t i = 0; i < lista.size() && i < 12; ++i) std::printf(" %lld", (long long) lista[i]);
+        std::printf("%s\n", lista.size() > 12 ? " …" : "");
     }
     if (!p->nota.empty()) std::printf("   %s%s%s\n", TENUE, p->nota.c_str(), RESET);
     std::printf("   %sSon estimaciones (±30 %%), no mediciones: dependen de tu gráfica, tu RAM y tu SSD reales.%s\n\n", TENUE, RESET);
