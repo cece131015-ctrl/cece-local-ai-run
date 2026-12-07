@@ -34,6 +34,10 @@ struct OpcionesCharla {
     fs::path perfil;             // perfil de expertos (calor) para guardar al salir y cargar al empezar
     double vram_gb = 0;          // 0 = automático (~85% de la VRAM)
     int trozo_prompt = 0;        // tokens por trozo al leer el prompt (0 = automático, plan de Basalt)
+    // Escritura especulativa (sin modelo extra): se busca en lo ya escrito cómo siguió la última vez la misma frase y se
+    // comprueban esos tokens de golpe, leyendo los pesos una sola vez.  La respuesta no cambia, solo cuesta menos.
+    bool especulativa = true;
+    int borrador = 6;            // tokens como mucho por comprobación (0 = apagado)
 };
 
 struct MuestreoCharla {
@@ -55,6 +59,7 @@ struct PensarCharla {
 struct ResultadoCharla {
     std::string texto, razonamiento, error;
     int tokens = 0, leidos = 0, reutilizados = 0, tokens_razon = 0, repasos = 0, olvidados = 0;
+    int propuestos = 0, aceptados = 0;  // tokens del borrador especulativo
     double tok_s = 0, lectura_tok_s = 0, segundos = 0;
     bool parada = false, razon_recortada = false;
     uint64_t huella = 1469598103934665603ull;  // FNV-1a de los tokens generados (para comparar salidas)
@@ -121,6 +126,18 @@ class Charla {
     int32_t tok_cierre_ = -1, tok_inicio_ = -1;  // </think> y <think> si son un solo token
 
     int muestrear(std::vector<float> & logits, const std::vector<int32_t> & recientes);
+    // Mete el token `t` (ya elegido) en la memoria y deja en `lg` los logits del siguiente.  Si lo que se había adivinado
+    // coincide, no hay que calcular nada; si no, se calcula (con un borrador nuevo si hay con qué).
+    void avanzar(int32_t t, std::vector<float> & lg, ResultadoCharla & r);
+    std::vector<int32_t> proponer(int32_t t, int max) const;
+    struct Borrador {
+        std::vector<int32_t> toks;   // lo adivinado que ya está en la caché K/V, sin confirmar
+        std::vector<float> lg;       // logits tras cada uno de esos tokens (toks.size() filas)
+        int acertados = 0;           // aciertos de la comprobación en curso
+        int espera = 0, castigo = 1; // tras un fallo total se deja de adivinar un rato, cada vez más largo
+    } borr_;
+    bool espec_ = true;
+    int k_borr_ = 6;
     int preparar_memoria(const std::vector<int32_t> & prompt);  // devuelve cuántos tokens se reutilizan
     void hacer_foto();
 };

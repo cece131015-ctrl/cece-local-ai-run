@@ -74,6 +74,9 @@ int main(int argc, char ** argv) {
             m.evaluar(st, &sal.back(), 1, lg, false);
         }
         const double s = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+        std::printf("reparto: atención %.1f ms · FFN/MoE %.1f ms · salida %.1f ms (por token, %llu tokens medidos)\n",
+                    m.rendimiento.ms_atencion / m.rendimiento.tokens, m.rendimiento.ms_ffn / m.rendimiento.tokens,
+                    m.rendimiento.ms_salida / m.rendimiento.tokens, (unsigned long long) m.rendimiento.tokens);
         std::printf("generados %d tokens en %.2f s (%.2f tok/s):", generar, s, generar / s);
         for (size_t i = 4; i < sal.size() && i < 40; ++i) std::printf(" %d", sal[i]);
         std::printf("\n");

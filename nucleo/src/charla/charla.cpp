@@ -106,6 +106,9 @@ Charla::Charla(const fs::path & ruta, const OpcionesCharla & o) {
     tok_ = std::make_unique<Tokenizador>(m_->gguf());
     n_ctx_ = std::max(256, std::min(o.contexto, m_->hp().n_ctx_entreno > 0 ? m_->hp().n_ctx_entreno : o.contexto));
     trozo_ = o.trozo_prompt;
+    espec_ = o.especulativa;
+    k_borr_ = std::max(0, std::min(o.borrador, 16));
+    if (const char * v = std::getenv("CECE_BORRADOR")) k_borr_ = std::max(0, std::min(16, std::atoi(v)));
     {   // huella del estado guardable: archivo, tamaño, fecha y forma del modelo
         std::error_code ec;
         std::string h = "cece-kv-2|" + ruta.string();
@@ -397,6 +400,74 @@ size_t Charla::cargar_estado(const fs::path & archivo) {
     return n;
 }
 
+// ---------------------------------------------------------------------------------- escritura especulativa
+// Busca en lo que ya hay en memoria (prompt y respuesta) la última vez que acabó igual que ahora (3 tokens, o 2 si no
+// hay) y propone lo que vino después.
+std::vector<int32_t> Charla::proponer(int32_t t, int max) const {
+    std::vector<int32_t> d;
+    const std::vector<int32_t> & h = en_memoria_;   // `t` va al final de la historia aunque aún no esté
+    const long n = (long) h.size() + 1;
+    auto en = [&](long i) { return i == n - 1 ? t : h[(size_t) i]; };
+    if (n < 4 || max <= 0) return d;
+    const long ventana = std::max<long>(0, n - 4096);
+    for (int largo = 3; largo >= 2 && d.empty(); --largo) {
+        for (long j = n - 2; j >= ventana + largo - 1; --j) {
+            bool igual = true;
+            for (int q = 0; q < largo && igual; ++q) igual = en(j - q) == en(n - 1 - q);
+            if (!igual) continue;
+            for (long i = j + 1; i < n && (int) d.size() < max; ++i) d.push_back(en(i));   // lo que vino después
+            break;
+        }
+    }
+    if ((int) d.size() > max) d.resize((size_t) max);
+    return d;
+}
+
+void Charla::avanzar(int32_t t, std::vector<float> & lg, ResultadoCharla & r) {
+    const int V = m_->hp().n_vocab;
+    Borrador & b = borr_;
+    if (!b.toks.empty()) {
+        if (b.toks.front() == t) {   // acierto: su K/V y los logits de después ya están calculados
+            ++r.aceptados;
+            ++b.acertados;
+            lg.assign(b.lg.begin(), b.lg.begin() + V);
+            b.lg.erase(b.lg.begin(), b.lg.begin() + V);
+            b.toks.erase(b.toks.begin());
+            en_memoria_.push_back(t);
+            if (b.toks.empty()) { b.castigo = 1; b.acertados = 0; }
+            return;
+        }
+        // Fallo: se vuelve a la posición de antes del borrador (la caché que sobra se sobrescribe).
+        st_.n_pos -= (int) b.toks.size();
+        b.toks.clear();
+        b.lg.clear();
+        if (b.acertados == 0) { b.espera = b.castigo; b.castigo = std::min(b.castigo * 2, 32); }
+        else b.castigo = 1;
+        b.acertados = 0;
+    }
+    std::vector<int32_t> d;
+    if (espec_ && k_borr_ > 0 && !recurrente_) {
+        if (b.espera > 0) --b.espera;
+        else d = proponer(t, std::min(k_borr_, n_ctx_ - 2 - st_.n_pos));
+    }
+    if (d.empty()) {
+        m_->evaluar(st_, &t, 1, lg, false);
+        en_memoria_.push_back(t);
+        return;
+    }
+    std::vector<int32_t> lote;
+    lote.push_back(t);
+    lote.insert(lote.end(), d.begin(), d.end());
+    std::vector<float> todo;
+    m_->evaluar(st_, lote.data(), (int) lote.size(), todo, true);
+    lg.assign(todo.begin(), todo.begin() + V);
+    b.toks = d;
+    b.lg.assign(todo.begin() + V, todo.end());
+    b.acertados = 0;
+    r.propuestos += (int) d.size();
+    en_memoria_.push_back(t);
+}
+
 int Charla::preparar_memoria(const std::vector<int32_t> & prompt) {
     size_t comun = 0;
     while (comun < prompt.size() && comun < en_memoria_.size() && prompt[comun] == en_memoria_[comun]) ++comun;
@@ -428,11 +499,34 @@ int Charla::muestrear(std::vector<float> & lg, const std::vector<int32_t> & reci
         for (int32_t t : recientes)
             if (t >= 0 && t < V) lg[t] = lg[t] > 0 ? lg[t] / s.repeticion : lg[t] * s.repeticion;
     if (s.temp <= 0.0f) return (int) (std::max_element(lg.begin(), lg.end()) - lg.begin());
-    std::vector<int> idx((size_t) V);
-    for (int i = 0; i < V; ++i) idx[i] = i;
     int k = s.top_k > 0 ? std::min(s.top_k, V) : V;
-    std::partial_sort(idx.begin(), idx.begin() + k, idx.end(), [&](int a, int b) { return lg[a] > lg[b]; });
-    idx.resize((size_t) k);
+    std::vector<int> idx;
+    if (k < V) {
+        // Los k mayores de una pasada (montículo pequeño): no se ordena el vocabulario entero en cada token.
+        std::vector<std::pair<float, int>> top;
+        top.reserve((size_t) k + 1);
+        auto menor = [](const std::pair<float, int> & a, const std::pair<float, int> & b) { return a.first > b.first; };
+        for (int i = 0; i < V; ++i) {
+            const float v = lg[i];
+            if ((int) top.size() < k) {
+                top.push_back({v, i});
+                if ((int) top.size() == k) std::make_heap(top.begin(), top.end(), menor);
+            } else if (v > top.front().first) {
+                std::pop_heap(top.begin(), top.end(), menor);
+                top.back() = {v, i};
+                std::push_heap(top.begin(), top.end(), menor);
+            }
+        }
+        std::sort(top.begin(), top.end(), [](const std::pair<float, int> & a, const std::pair<float, int> & b) {
+            return a.first != b.first ? a.first > b.first : a.second < b.second;
+        });
+        idx.resize((size_t) k);
+        for (int i = 0; i < k; ++i) idx[i] = top[i].second;
+    } else {
+        idx.resize((size_t) V);
+        for (int i = 0; i < V; ++i) idx[i] = i;
+        std::partial_sort(idx.begin(), idx.begin() + k, idx.end(), [&](int a, int b) { return lg[a] > lg[b]; });
+    }
     std::vector<double> p((size_t) k);
     const double m = lg[idx[0]];
     double suma = 0;
@@ -503,6 +597,7 @@ ResultadoCharla Charla::responder(const std::vector<MensajeCharla> & historial, 
     const std::vector<int32_t> repaso = pensar.texto_repaso.empty() ? std::vector<int32_t>{} : tok_->tokenizar(pensar.texto_repaso, true, false);
     int repasos_quedan = pensar.repasos;
     generados_.clear();
+    borr_ = Borrador{};
     bool seguir = true;
     auto emitir = [&](const std::string & s, bool razon) {
         if (s.empty()) return;
@@ -551,8 +646,7 @@ ResultadoCharla Charla::responder(const std::vector<MensajeCharla> & historial, 
             r.parada = true;
             break;
         }
-        m_->evaluar(st_, &t, 1, lg, false);
-        en_memoria_.push_back(t);
+        avanzar(t, lg, r);
     }
     if (!utf8_pend.empty()) sep.meter(utf8_pend, emitir);
     sep.terminar(emitir);
@@ -598,10 +692,12 @@ ResultadoCharla Charla::medir(int n_prompt, int n_gen) {
     const double tl = seg_desde(t0);
     r.leidos = n_prompt;
     r.lectura_tok_s = tl > 0 ? n_prompt / tl : 0;
+    en_memoria_ = p;
+    borr_ = Borrador{};
     t0 = Reloj::now();
     for (int i = 0; i < n_gen && st_.n_pos < n_ctx_ - 1; ++i) {
         int32_t t = (int32_t) (std::max_element(lg.begin(), lg.end()) - lg.begin());
-        m_->evaluar(st_, &t, 1, lg, false);
+        avanzar(t, lg, r);
         ++r.tokens;
         r.huella = (r.huella ^ (uint64_t) (uint32_t) t) * 1099511628211ull;
     }

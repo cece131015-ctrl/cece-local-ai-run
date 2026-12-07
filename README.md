@@ -148,7 +148,7 @@ App y AMD Adrenalin no están en winget); en Linux, `ubuntu-drivers` para NVIDIA
   desde la 2.2 (llama.cpp: 210-231; ver abajo). Con la cocina forzada a 300 MB para 768 MB de expertos, 28,8 tok/s.
 
 **Aún no:** DeepSeek V3.2 / V4 / V4.1, Kimi Linear / K3 / K3.1, Qwen4-exp, Gemma y Phi (van por llama.cpp) y
-decodificación especulativa con el motor propio.
+la cabeza MTP con el motor propio (los n-gramas sí, desde la 2.4).
 
 ## 🪨 Leer el prompt rápido (2.2, con la tecnología de Basalt)
 
@@ -187,6 +187,42 @@ el mismo efecto entre sus núcleos); el token elegido es el mismo.
 dan los mismos números pero no se puede medir la velocidad ni el reparto de Basalt (por eso el reparto está apagado con
 gráficas integradas o por software). Basalt usa CUDA y solo funciona con NVIDIA Blackwell; aquí se copió su forma de
 repartir y trocear, y el cálculo va con Vulkan (NVIDIA, AMD e Intel).
+
+## ⚡ Escribir y pensar más deprisa (2.4)
+
+Escribir es leer los pesos activos del modelo una vez por token, así que **tok/s ≈ ancho de banda de memoria ÷ MB
+activos por token**. Eso marca el techo, y es lo que decide si 300 tok/s es posible en un equipo:
+
+| Equipo (ejemplo) | Ancho de banda | Modelo | MB activos/token | Techo aproximado |
+| --- | --- | --- | --- | --- |
+| Este banco (2 núcleos) | 26 GB/s | MoE 1,6B (0,5B activos) | 344 | ~75 tok/s (hoy ~37) |
+| PC de ~700 €, solo RAM DDR5 | ~60 GB/s | MoE 30B (3B activos, Q4) | ~1 700 | ~35 tok/s |
+| PC de ~700 € con gráfica de ~450 GB/s | ~450 GB/s | MoE con 3B activos en la gráfica | ~1 700 | ~260 tok/s |
+
+Cambios de la 2.4:
+
+- **Escritura especulativa con el motor propio (n-gramas, sin modelo extra).** Se busca en lo ya escrito (prompt y
+  respuesta) cómo siguió la última vez la misma frase y se comprueban esos tokens de golpe, leyendo los pesos una vez.
+  Con las mismas probabilidades de siempre: solo se aceptan tokens que el modelo habría elegido. Si falla, deja de
+  intentarlo un rato (cada vez más largo), así que cuesta poco cuando no acierta. Se apaga con `--sin-especulativa`;
+  `--borrador N` cambia los tokens por comprobación (6 por defecto). No se usa con capas recurrentes (Qwen3.5+).
+- **Muestreo sin ordenar todo el vocabulario** (los k mejores de una pasada, en vez de ordenar 150 000 logits por token).
+
+**Medido aquí** (banco MoE de 1 GB, 2 núcleos, solo CPU, tandas intercaladas; esta máquina varía hasta ±20 %):
+
+| | cece 2.4 | llama.cpp |
+| --- | --- | --- |
+| Escribir, token a token | 37-40 tok/s | 35-37 tok/s (empate) |
+| Escribir, con texto repetitivo (n-gramas) | ~54 tok/s | - |
+| Leer prompt de 128 tokens | 224-242 tok/s | 260-270 tok/s (llama.cpp algo más rápido) |
+
+La corrección se comprobó así: con los kernels en coma flotante la salida es idéntica con y sin especulativa en
+Qwen2, Qwen3, Qwen3 MoE y DeepSeek. Con los kernels cuantizados (los normales) el lote y el token a token difieren en el
+redondeo, como en llama.cpp, y en un modelo de prueba con pesos al azar eso cambia algún token.
+
+**No medido:** el efecto en texto real (los modelos de prueba son pesos al azar: aciertan o fallan por casualidad), ni
+en una gráfica real. **Pendiente:** kernels AVX-512/VNNI (esta CPU los tiene, el motor propio usa AVX2) y 300 tok/s
+no se alcanzan en esta máquina: hace falta ancho de banda (gráfica) o menos MB activos por token.
 
 ## 🧠 Memoria (2.3)
 

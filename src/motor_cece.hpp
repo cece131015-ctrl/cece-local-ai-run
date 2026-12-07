@@ -24,6 +24,8 @@ struct OpcionesCece {
     double vram_gb = 0;          // 0 = automático
     bool perfil = true;          // recordar los expertos más usados de cada modelo
     int lote = 0;                // tokens por trozo al leer el prompt (0 = plan de Basalt automático)
+    bool especulativa = true;    // comprobar de golpe lo que ya se escribió antes (n-gramas)
+    int borrador = 6;
 };
 
 class MotorCece {
@@ -31,7 +33,7 @@ class MotorCece {
     Muestreo muestreo;
 
     uint32_t contexto() const { return ch_ ? (uint32_t) ch_->contexto() : 0; }
-    bool especulativa() const { return false; }
+    bool especulativa() const { return espec_; }
     const std::string & aviso_especulativa() const { return aviso_; }
     std::string descripcion() const { return ch_ ? ch_->descripcion() : ""; }
 
@@ -47,6 +49,9 @@ class MotorCece {
             o.gpus = oc.gpus;
             o.vram_gb = oc.vram_gb;
             o.trozo_prompt = oc.lote;
+            o.especulativa = oc.especulativa;
+            o.borrador = oc.borrador;
+            espec_ = oc.especulativa;
             // Perfil de expertos de este modelo (Strata #477): qué expertos usa más, para tenerlos listos la próxima vez.
             if (oc.perfil) o.perfil = carpeta_datos() / "perfiles" / (m.archivos.at(0).stem().string() + ".perfil");
             ch_ = std::make_unique<nucleo::Charla>(m.archivos.at(0), o);
@@ -113,6 +118,8 @@ class MotorCece {
         r.razon_recortada = x.razon_recortada;
         r.tokens_razon = x.tokens_razon;
         r.repasos = x.repasos;
+        r.propuestos = x.propuestos;
+        r.aceptados = x.aceptados;
         return r;
     }
 
@@ -125,6 +132,8 @@ class MotorCece {
         r.lectura_tok_s = x.lectura_tok_s;
         r.segundos = x.segundos;
         r.huella = x.huella;
+        r.propuestos = x.propuestos;
+        r.aceptados = x.aceptados;
         return r;
     }
 
@@ -148,6 +157,7 @@ class MotorCece {
   private:
     std::unique_ptr<nucleo::Charla> ch_;
     std::string aviso_;
+    bool espec_ = true;
 };
 
 }  // namespace cece
