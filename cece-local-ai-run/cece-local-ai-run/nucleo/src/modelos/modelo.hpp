@@ -1,0 +1,201 @@
+// nucleo/src/modelos/modelo.hpp - el modelo del motor propio: lee los pesos del GGUF y calcula los logits.
+//
+// Arquitecturas (primera entrega):
+//   qwen2, qwen3            - Qwen2 / 2.5 / 3 normales
+//   qwen3moe                - Qwen3 MoE (30B-A3B, 235B-A22B, Qwen3-Coder...)
+//   qwen35, qwen35moe       - Qwen3.5 / 3.6 / 3.8 (atención con puerta + Gated DeltaNet, MoE con experto compartido)
+//   deepseek2               - DeepSeek V2/V3/V3.1/R1 y Kimi K2.x (MLA + MoE con sesgo de selección y grupos)
+//   llama                   - Llama 1/2/3.x, Mistral, Mixtral (MoE), y la mayoría de sus derivados
+//   mistral3                - Mistral Small/Large 3, Ministral 3 (llama + temperatura de atención y YaRN)
+//   qwen3next               - Qwen3-Next (DeltaNet con cabezas intercaladas, beta/alfa juntas)
+//
+// Los expertos no se leen directamente: se piden a una FuenteExpertos (la cocina), que decide si vienen del SSD,
+// de la RAM o de la gráfica.
+#pragma once
+
+#include "../core/gguf.hpp"
+#include "../kernels/cpu/ops.hpp"
+
+#include <memory>
+#include <string>
+#include <vector>
+
+namespace cece::nucleo {
+
+enum class Arq { Qwen2, Qwen3, Qwen3Moe, Qwen35, Qwen35Moe, DeepSeek2, Llama, Mistral3, Qwen3Next };
+const char * nombre_arq(Arq a);
+bool arq_soportada(const std::string & arch, Arq * a = nullptr);
+
+enum class Puerta { Softmax = 1, Sigmoide = 2, SoftmaxPeso = 3, RaizSoftplus = 4 };
+
+// Las matrices de un experto (una sola matriz cada una, ya recortada al experto).
+struct VistaExperto {
+    Peso gate, up, down, gate_up;  // gate_up: la versión fusionada (primero gate, luego up)
+};
+
+class FuenteExpertos {
+  public:
+    virtual ~FuenteExpertos() = default;
+    // Devuelve las matrices del experto `e` de la capa `capa`.  Válidas hasta soltar().
+    virtual VistaExperto pedir(int capa, int e) = 0;
+    virtual void soltar(int capa, int e) { (void) capa; (void) e; }
+    // Aviso del adivino: probablemente se usarán estos expertos de esta capa (puede ignorarse).
+    // `lejania`: 1 = la capa siguiente, 2 = la de después (menos prioridad).
+    virtual void anticipar(int capa, const std::vector<int> & expertos, int lejania = 1) { (void) capa; (void) expertos; (void) lejania; }
+    // Empieza un paso nuevo (un token o un lote): para los presupuestos por token.
+    virtual void nuevo_paso() {}
+    // Lo que de verdad eligió el enrutador (para medir los aciertos del adivino y pedir ya los que falten).
+    virtual void elegidos(int capa, const std::vector<int> & expertos) { (void) capa; (void) expertos; }
+    // ¿Se puede usar ya sin esperar?
+    virtual bool listo(int capa, int e) { (void) capa; (void) e; return true; }
+    // Pone el experto también en la gráfica (si hay cocinero y sitio) y lo apunta en `v`.  false: se hace en la CPU.
+    virtual bool en_gpu(int capa, int e, VistaExperto & v) { (void) capa; (void) e; (void) v; return false; }
+    // Leer el prompt (Basalt): `filas[i]` tokens van al experto exps[i] de esta capa.  La fuente puede decidir qué
+    // expertos que no están en la VRAM se suben a la gráfica y cuáles calcula la CPU.  `hilos`: los de la CPU.
+    virtual void plan_prompt(int capa, const std::vector<int> & exps, const std::vector<int> & filas, int hilos) {
+        (void) capa; (void) exps; (void) filas; (void) hilos;
+    }
+};
+
+struct Hparams {
+    Arq arq = Arq::Qwen2;
+    int n_embd = 0, n_capas = 0, n_vocab = 0, n_ctx_entreno = 0;
+    std::vector<int> n_cabezas, n_cabezas_kv, n_ff, n_exp_usados;
+    int hd_k = 0, hd_v = 0, n_rot = 0;
+    float eps = 1e-6f;
+    // RoPE
+    float rope_base = 10000.0f, rope_escala = 1.0f, yarn_ext = 0.0f, yarn_atencion = 1.0f, yarn_rapido = 32.0f,
+          yarn_lento = 1.0f, yarn_log_mul = 0.0f;
+    int ctx_original = 0;
+    int secciones[4] = {0, 0, 0, 0};
+    float escala_atencion = 0.0f;  // 0 = 1/sqrt(hd)
+    float temp_atencion = 0.0f;    // Mistral3/Llama4: Q *= log(floor(pos / suelo) + 1) * temp + 1
+    int temp_suelo = 0;
+    std::vector<float> rope_factores;  // rope_freqs (Llama 3.1+)
+    // MoE
+    int n_expertos = 0, n_ff_exp = 0, n_ff_compartido = 0, n_compartidos = 0, n_grupos = 0, n_grupos_usados = 0;
+    int capas_densas_inicio = 0;
+    Puerta puerta = Puerta::Softmax;
+    bool normalizar_pesos = false;
+    float escala_pesos = 0.0f;
+    // MLA (DeepSeek/Kimi)
+    int q_lora = 0, kv_lora = 0, hd_k_mla = 0, hd_v_mla = 0;
+    // Gated DeltaNet (Qwen3.5)
+    std::vector<bool> recurrente;
+    int ssm_conv = 0, ssm_interno = 0, ssm_estado = 0, ssm_grupos = 0, ssm_dt_rango = 0;
+    bool gdn_intercalado = false;  // Qwen3-Next: la cabeza v h usa la q/k h / (nv/nk) (no h % nk)
+};
+
+struct Capa {
+    bool recurrente = false, moe = false, mla = false;
+    std::vector<float> attn_norm, ffn_norm, q_norm, k_norm;
+    // atención normal / con puerta
+    Peso wq, wk, wv, wqkv, wo;
+    std::vector<float> bq, bk, bv, bqkv, bo;
+    // MLA
+    Peso wq_a, wq_b, wkv_a, wk_b, wv_b, wkv_b;
+    std::vector<float> q_a_norm, kv_a_norm;
+    // Gated DeltaNet
+    Peso ssm_z, ssm_beta, ssm_alpha, ssm_out, ssm_in, ssm_ba;  // ssm_in/ssm_ba: formato de Qwen3-Next
+    std::vector<float> ssm_dt_b, ssm_a, ssm_norm, conv1d;
+    // FFN densa
+    Peso ffn_gate, ffn_up, ffn_down;
+    std::vector<float> ffn_gate_b, ffn_up_b, ffn_down_b;
+    // MoE
+    Peso router;
+    std::vector<float> router_b, sesgo_seleccion;
+    Peso gate_exps, up_exps, down_exps, gate_up_exps;  // tensores 3D completos (para la despensa)
+    Peso gate_sh, up_sh, down_sh, puerta_sh;
+    int n_usados = 0;
+};
+
+// Estado de una conversación: caché de atención y estados recurrentes.
+struct Estado {
+    int n_ctx = 0, n_pos = 0;
+    std::vector<std::vector<float>> k, v;          // por capa: [n_ctx][dim]
+    std::vector<std::vector<float>> conv, ssm;     // por capa recurrente
+};
+
+struct Rendimiento {
+    double ms_atencion = 0, ms_ffn = 0, ms_salida = 0;
+    uint64_t tokens = 0;
+};
+
+class Cocinero;
+
+class Modelo {
+  public:
+    Modelo(const fs::path & ruta, int hilos = 0);
+    ~Modelo();
+
+    const Hparams & hp() const { return hp_; }
+    Gguf & gguf() { return *g_; }
+    const Capa & capa(int i) const { return capas_[i]; }
+    Hilos & hilos() { return hilos_; }
+
+    // Fuente de expertos (por defecto: lectura directa del archivo mapeado).
+    void usar_fuente(FuenteExpertos * f) { fuente_ = f ? f : directa_.get(); }
+    // Adivino: al llegar al MoE de una capa, prueba el enrutador de la siguiente sobre el mismo estado y avisa.
+    // `extra`: cuántos expertos de más adivina por token (más aciertos a cambio de más lecturas).
+    void usar_adivino(bool si, int extra = 0) { adivino_ = si; adivino_extra_ = extra; }
+    bool adivino() const { return adivino_; }
+    // En el mismo hilo (para pruebas y para comparar); por defecto va en su propio hilo.
+    void adivino_sincrono(bool si) { adivino_sincrono_ = si; }
+
+    // Sube a la gráfica los pesos densos que quepan (deja `reserva` bytes para los expertos).  Devuelve los bytes subidos.
+    uint64_t usar_gpu(Cocinero * c, uint64_t reserva = 0);
+    // Varias gráficas: las capas se reparten según la VRAM de cada una; la primera guarda además `reserva` bytes
+    // para los expertos.
+    uint64_t usar_gpus(const std::vector<Cocinero *> & cs, uint64_t reserva = 0);
+    Cocinero * gpu() const { return gpu_; }
+
+    Estado nuevo_estado(int n_ctx) const;
+    // Evalúa `n` tokens desde la posición st.n_pos.  Escribe los logits de todos (o solo del último) en `logits`.
+    void evaluar(Estado & st, const int32_t * tokens, int n, std::vector<float> & logits, bool todos = false);
+
+    Rendimiento rendimiento;
+
+  private:
+    std::unique_ptr<Gguf> g_;
+    Hparams hp_;
+    std::vector<Capa> capas_;
+    Peso tok_embd_, salida_;
+    std::vector<float> norm_salida_, sesgo_salida_;
+    Hilos hilos_;
+    std::unique_ptr<FuenteExpertos> directa_;
+    FuenteExpertos * fuente_ = nullptr;
+    bool adivino_ = false, adivino_sincrono_ = false;
+    Cocinero * gpu_ = nullptr;
+    int adivino_extra_ = 0;
+
+    void leer_hparams();
+    void leer_pesos();
+    Peso peso(const std::string & nombre, bool obligatorio = true);
+    std::vector<float> vector(const std::string & nombre, bool obligatorio = true);
+    Rope rope_capa(int il) const;
+
+    void atencion_normal(int il, Estado & st, const float * h, int n, float * sal);
+    void atencion_mla(int il, Estado & st, const float * h, int n, float * sal);
+    void deltanet(int il, Estado & st, const float * h, int n, float * sal);
+    void ffn_densa(const Peso & g, const Peso & u, const Peso & d, const float * h, int n, float * sal,
+                   const std::vector<float> * bg = nullptr, const std::vector<float> * bu = nullptr,
+                   const std::vector<float> * bd = nullptr);
+    void moe(int il, const float * h, int n, float * sal, const float * residuo);
+    using PorExperto = std::vector<std::vector<std::pair<int, float>>>;  // por experto: (token, peso)
+    void moe_cpu_lote(const PorExperto & por_exp, const std::vector<int> & tanda, const std::vector<VistaExperto> & ve,
+                      const std::vector<int64_t> & F, const std::vector<int64_t> & off_act, const float * hn, float * sal);
+    void adivinar(int il, const float * residuo, const float * compartido, int n, Hilos & h);
+    // 🔮 El adivino trabaja en su propio hilo (como el de Strata): recibe el último trabajo por un buzón que
+    // nunca bloquea y siempre se queda con el más nuevo (LatestLookaheadMailbox).
+    struct TrabajoAdivino {
+        int il = -1, n = 0;
+        std::vector<float> residuo, compartido;
+    };
+    struct HiloAdivino;
+    std::unique_ptr<HiloAdivino> hilo_adivino_;
+    void encargar_adivino(int il, const float * residuo, const float * compartido, int n);
+    void enrutar(int il, const float * h, int n, std::vector<int> & sel, std::vector<float> & pesos, int k = -1,
+                 Hilos * hilos = nullptr);
+};
+
+}  // namespace cece::nucleo

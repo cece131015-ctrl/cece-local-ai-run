@@ -1,0 +1,709 @@
+// nucleo/src/charla/charla.cpp
+#include "charla.hpp"
+#include "../cocina/basalt/chunk_plan.hpp"
+
+#include "jinja/caps.h"
+#include "jinja/lexer.h"
+#include "jinja/parser.h"
+#include "jinja/runtime.h"
+#include "jinja/value.h"
+#include "json.h"
+
+#include <algorithm>
+#include <chrono>
+#include <cmath>
+#include <cstring>
+#include <cstdio>
+#include <cstdlib>
+#include <ctime>
+
+namespace cece::nucleo {
+
+namespace {
+using Reloj = std::chrono::steady_clock;
+double seg_desde(Reloj::time_point t) { return std::chrono::duration<double>(Reloj::now() - t).count(); }
+
+// Separa en streaming el razonamiento (<think>…</think>) de la respuesta aunque las etiquetas lleguen partidas.
+class Separador {
+  public:
+    explicit Separador(bool pensando) : pensando_(pensando) {}
+    template <typename F> void meter(const std::string & trozo, F && emitir) {
+        pend_ += trozo;
+        for (;;) {
+            const std::string & tag = pensando_ ? fin_ : ini_;
+            const size_t p = pend_.find(tag);
+            if (p != std::string::npos) {
+                if (p > 0) emitir(limpiar(pend_.substr(0, p)), pensando_);
+                pend_ = pend_.substr(p + tag.size());
+                if (pensando_) quitar_saltos_ = true;
+                pensando_ = !pensando_;
+                continue;
+            }
+            size_t guardar = 0;
+            for (size_t k = std::min(tag.size() - 1, pend_.size()); k > 0; --k)
+                if (pend_.compare(pend_.size() - k, k, tag, 0, k) == 0) {
+                    guardar = k;
+                    break;
+                }
+            std::string sale = pend_.substr(0, pend_.size() - guardar);
+            pend_ = pend_.substr(pend_.size() - guardar);
+            sale = limpiar(sale);
+            if (!sale.empty()) emitir(sale, pensando_);
+            return;
+        }
+    }
+    template <typename F> void terminar(F && emitir) {
+        if (!pend_.empty()) emitir(pend_, pensando_);
+        pend_.clear();
+    }
+    bool pensando() const { return pensando_; }
+
+  private:
+    std::string ini_ = "<think>", fin_ = "</think>", pend_;
+    bool pensando_, quitar_saltos_ = false;
+    std::string limpiar(std::string s) {
+        if (!pensando_ && quitar_saltos_) {
+            size_t i = 0;
+            while (i < s.size() && (s[i] == '\n' || s[i] == '\r' || s[i] == ' ')) ++i;
+            s = s.substr(i);
+            if (!s.empty()) quitar_saltos_ = false;
+        }
+        return s;
+    }
+};
+
+// Cuántos bytes del principio forman caracteres UTF-8 completos (un token puede partir un carácter).
+size_t utf8_completo(const std::string & s) {
+    size_t i = s.size(), atras = 0;
+    while (i > 0 && atras < 4) {
+        const unsigned char c = (unsigned char) s[i - 1];
+        if ((c & 0xC0) != 0x80) {  // inicio de carácter (o ASCII)
+            const size_t largo = c < 0x80 ? 1 : (c >> 5) == 6 ? 2 : (c >> 4) == 14 ? 3 : (c >> 3) == 30 ? 4 : 1;
+            return atras + 1 >= largo ? s.size() : i - 1;
+        }
+        --i;
+        ++atras;
+    }
+    return s.size();
+}
+
+std::string fecha_hoy() {
+    char b[64];
+    const std::time_t t = std::time(nullptr);
+    std::strftime(b, sizeof b, "%d %b %Y", std::localtime(&t));
+    return b;
+}
+}  // namespace
+
+struct Charla::Plantilla {
+    std::string fuente;
+    cece_jinja::program prog;
+    bool sistema = true;  // ¿acepta el rol "system"?  (si no, se junta con el primer mensaje, como llama.cpp)
+};
+
+Charla::Charla(const fs::path & ruta, const OpcionesCharla & o) {
+    m_ = std::make_unique<Modelo>(ruta, o.hilos);
+    tok_ = std::make_unique<Tokenizador>(m_->gguf());
+    n_ctx_ = std::max(256, std::min(o.contexto, m_->hp().n_ctx_entreno > 0 ? m_->hp().n_ctx_entreno : o.contexto));
+    trozo_ = o.trozo_prompt;
+    espec_ = o.especulativa;
+    k_borr_ = std::max(0, std::min(o.borrador, 16));
+    if (const char * v = std::getenv("CECE_BORRADOR")) k_borr_ = std::max(0, std::min(16, std::atoi(v)));
+    {   // huella del estado guardable: archivo, tamaño, fecha y forma del modelo
+        std::error_code ec;
+        std::string h = "cece-kv-2|" + ruta.string();
+        h += "|" + std::to_string(fs::file_size(ruta, ec)) + "|" + std::to_string((long long) fs::last_write_time(ruta, ec).time_since_epoch().count());
+        const Hparams & hp = m_->hp();
+        h += "|" + std::to_string(hp.n_capas) + "|" + std::to_string(n_ctx_);
+        for (int i = 0; i < hp.n_capas; ++i) h += "|" + std::to_string(hp.n_cabezas_kv[i]) + "," + std::to_string(hp.recurrente[i] ? 1 : 0);
+        uint64_t x = 1469598103934665603ull;
+        for (unsigned char c : h) x = (x ^ c) * 1099511628211ull;
+        char b[24];
+        std::snprintf(b, sizeof b, "%016llx", (unsigned long long) x);
+        huella_ = b;
+    }
+    st_ = m_->nuevo_estado(n_ctx_);
+    for (bool r : m_->hp().recurrente) recurrente_ |= r;
+    bool hay_expertos = false;
+    for (int i = 0; i < m_->hp().n_capas; ++i) hay_expertos |= m_->capa(i).moe;
+    hay_expertos_ = hay_expertos;
+    // 👨‍🍳 Gráficas: primero los pesos densos (se usan en cada token, repartidos entre todas); lo que sobra en la
+    // primera, huecos para expertos.
+    if (o.gpu != -2) {
+        std::string err;
+        const std::vector<InfoGpu> todas = listar_gpus_vulkan(&err);
+        const char * sw = std::getenv("CECE_GPU_SOFTWARE");
+        const bool vale_sw = sw && *sw && *sw != '0';
+        std::vector<int> elegidas = o.gpus;
+        if (elegidas.empty() && o.gpu >= 0) elegidas.push_back(o.gpu);
+        if (elegidas.empty()) {
+            int hay_dedicada = 0;
+            for (const InfoGpu & g : todas) hay_dedicada += g.discreta;
+            for (const InfoGpu & g : todas) {
+                if (g.software && !vale_sw) continue;
+                if (o.gpu == -3 || g.discreta || (!hay_dedicada && !g.software)) elegidas.push_back(g.indice);
+            }
+            if (elegidas.empty() && vale_sw)
+                for (const InfoGpu & g : todas) if (g.software) { elegidas.push_back(g.indice); break; }
+            // Sin dedicadas: solo la mejor integrada (dos integradas no suman nada).
+            if (!hay_dedicada && o.gpu != -3 && elegidas.size() > 1) elegidas.resize(1);
+        }
+        const uint64_t limite = (uint64_t) (o.vram_gb * 1073741824.0);
+        for (int idx : elegidas) {
+            std::string e2;
+            auto c = Cocinero::crear(idx, limite, e2);
+            if (c) cocineros_.push_back(std::move(c));
+            else if (err.empty()) err = e2;
+        }
+        if (cocineros_.empty() && (!o.gpus.empty() || o.gpu >= 0)) aviso_gpu_ = err;
+        // La que más VRAM tiene, primero (guarda los expertos).
+        std::stable_sort(cocineros_.begin(), cocineros_.end(), [](auto & a, auto & b) { return a->limite() > b->limite(); });
+        if (!cocineros_.empty()) cocinero_principal_ = cocineros_.front().get();
+    }
+    // 🧑‍🍳 La cocina de expertos hace falta si hay gráfica (los huecos de la VRAM se llenan desde la RAM) o si los
+    // expertos no caben holgados en la RAM.  Si caben, leerlos directamente del archivo es más rápido.
+    if (hay_expertos && o.cocina != 0) {
+        uint64_t bytes_exp = 0;
+        for (const InfoTensor & t : m_->gguf().tensores())
+            if (t.nombre.find("_exps.") != std::string::npos) bytes_exp += t.bytes;
+        const bool hace_falta = o.cocina == 1 || o.ram_expertos_gb > 0 || cocinero_principal_ ||
+                                (double) bytes_exp > 0.5 * (double) ram_libre_bytes();
+        if (hace_falta) {
+            cocina_ = std::make_unique<Cocina>(*m_, (uint64_t) (o.ram_expertos_gb * 1073741824.0));
+            m_->usar_fuente(cocina_.get());
+            m_->usar_adivino(o.adivino, o.adivino_extra);
+        }
+    }
+    if (o.gpu != -2) {
+        std::string err;
+        if (cocinero_principal_) {
+            std::vector<Cocinero *> cs;
+            for (auto & c : cocineros_) cs.push_back(c.get());
+            uint64_t reserva = 0;
+            if (cocina_) {
+                int max_k = 0;
+                for (int i = 0; i < m_->hp().n_capas; ++i) max_k = std::max(max_k, m_->capa(i).n_usados);
+                reserva = std::min<uint64_t>(cocina_->bytes_expertos_modelo(),
+                                             std::max<uint64_t>(cocinero_principal_->limite() / 4, (uint64_t) (4 * max_k) * cocina_->bytes_por_experto()));
+            }
+            vram_densos_ = m_->usar_gpus(cs, reserva);
+            if (cocina_) cocina_->usar_gpu(cocinero_principal_, cocinero_principal_->libre());
+        } else if (!o.gpus.empty() || o.gpu >= 0 || !aviso_gpu_.empty()) {
+            if (aviso_gpu_.empty()) aviso_gpu_ = "no se pudo usar la gráfica";
+        }
+    }
+    // Perfil de expertos de otras veces: los más usados empiezan a subir a la RAM ya.
+    perfil_ = o.perfil;
+    if (cocina_ && !perfil_.empty()) cocina_->cargar_perfil(perfil_);
+    rng_.seed(std::random_device{}());
+    if (tok_->bos() >= 0) bos_txt_ = tok_->pieza(tok_->bos(), true);
+    const int64_t eos = m_->gguf().entero("tokenizer.ggml.eos_token_id", -1);
+    if (eos >= 0) eos_txt_ = tok_->pieza((int32_t) eos, true);
+    tok_inicio_ = tok_->id("<think>");
+    tok_cierre_ = tok_->id("</think>");
+    plantilla_ = std::make_unique<Plantilla>();
+    plantilla_->fuente = tok_->plantilla();
+    if (plantilla_->fuente.empty()) {
+        // Sin plantilla en el GGUF: ChatML, la de Qwen.
+        plantilla_->fuente =
+            "{% for m in messages %}<|im_start|>{{ m.role }}\n{{ m.content }}<|im_end|>\n{% endfor %}"
+            "{% if add_generation_prompt %}<|im_start|>assistant\n{% endif %}";
+    }
+    cece_jinja::lexer lx;
+    plantilla_->prog = cece_jinja::parse_from_tokens(lx.tokenize(plantilla_->fuente));
+    try {
+        plantilla_->sistema = cece_jinja::caps_get(plantilla_->prog).supports_system_role;
+    } catch (...) {
+    }
+}
+
+Charla::~Charla() {
+    if (cocina_ && !perfil_.empty()) cocina_->guardar_perfil(perfil_);
+    m_->usar_fuente(nullptr);  // la cocina se destruye antes que el modelo
+    cocina_.reset();
+    m_->usar_gpus({});
+    cocineros_.clear();
+}
+
+std::string Charla::descripcion() const {
+    std::string s = std::string("motor propio · ") + nombre_arq(m_->hp().arq) + " · CPU " + simd_activo() + " · " +
+                    std::to_string(m_->hilos().n()) + " hilos";
+    if (cocinero_principal_) {
+        char b[512];
+        std::string nombres;
+        for (auto & c : cocineros_) nombres += (nombres.empty() ? "" : " + ") + c->gpu().nombre;
+        std::snprintf(b, sizeof b, " · %s %s (Vulkan): %.2f GB de pesos densos", cocineros_.size() > 1 ? "GPUs" : "GPU",
+                      nombres.c_str(), vram_densos_ / 1073741824.0);
+        s += b;
+        if (cocina_ && cocina_->huecos_gpu() > 0)
+            s += ", " + std::to_string(cocina_->huecos_gpu()) + " expertos en VRAM";
+    }
+    if (cocina_)
+        s += " · cocina: " + std::to_string(cocina_->huecos()) + " expertos en RAM (" +
+             std::to_string((int) (cocina_->huecos() * (double) cocina_->bytes_por_experto() / 1048576.0)) + " MB)" +
+             (m_->adivino() ? " + adivino" : "");
+    return s;
+}
+
+std::string Charla::renderizar(const std::vector<MensajeCharla> & historial, const std::string & sistema,
+                               const PensarCharla & pensar, bool generar) const {
+    cece_comun_json msgs = cece_comun_json::array();
+    std::string sis = sistema;
+    if (!pensar.instruccion.empty()) sis = sis.empty() ? pensar.instruccion : sis + "\n\n" + pensar.instruccion;
+    if (!sis.empty() && plantilla_->sistema) msgs.push_back({{"role", "system"}, {"content", sis}});
+    bool juntar = !sis.empty() && !plantilla_->sistema;
+    for (const auto & m : historial) {
+        cece_comun_json j = cece_comun_json::object();
+        j["role"] = m.rol;
+        j["content"] = juntar ? sis + "\n" + m.texto : m.texto;
+        juntar = false;
+        if (m.rol == "assistant" && !m.razonamiento.empty()) j["reasoning_content"] = m.razonamiento;
+        msgs.push_back(j);
+    }
+    cece_comun_json in = cece_comun_json::object();
+    in["messages"] = msgs;
+    in["add_generation_prompt"] = generar;
+    in["enable_thinking"] = pensar.activo;
+    in["thinking"] = pensar.activo;  // DeepSeek V3.1+
+    if (!pensar.esfuerzo.empty()) in["reasoning_effort"] = pensar.esfuerzo;
+    in["date_string"] = fecha_hoy();
+    in["bos_token"] = bos_txt_;
+    in["eos_token"] = eos_txt_;
+    cece_jinja::context ctx(plantilla_->fuente);
+    cece_jinja::global_from_json(ctx, in, false);
+    ctx.set_val("bos_token", cece_jinja::mk_val<cece_jinja::value_string>(bos_txt_));
+    ctx.set_val("eos_token", cece_jinja::mk_val<cece_jinja::value_string>(eos_txt_));
+    cece_jinja::runtime rt(ctx);
+    const cece_jinja::value r = rt.execute(plantilla_->prog);
+    std::string s = cece_jinja::runtime::gather_string_parts(r)->as_string().str();
+    // El tokenizador ya pone el BOS si el modelo lo pide: no repetirlo.
+    if (tok_->pone_bos() && !bos_txt_.empty() && s.compare(0, bos_txt_.size(), bos_txt_) == 0) s.erase(0, bos_txt_.size());
+    return s;
+}
+
+void Charla::hacer_foto() {
+    if (!recurrente_) return;
+    foto_.n_pos = st_.n_pos;
+    foto_.conv = st_.conv;
+    foto_.ssm = st_.ssm;
+}
+
+// ---------------------------------------------------------------------------------- memoria entre sesiones
+namespace {
+constexpr char kMagiaKV[8] = {'C', 'E', 'C', 'E', 'K', 'V', '0', '2'};
+struct Escritor {
+    FILE * f;
+    bool ok = true;
+    void bytes(const void * p, size_t n) { if (ok && n && std::fwrite(p, 1, n, f) != n) ok = false; }
+    template <class T> void num(T v) { bytes(&v, sizeof v); }
+    void floats(const float * p, size_t n) { num<uint64_t>(n); bytes(p, n * sizeof(float)); }
+};
+struct Lector {
+    FILE * f;
+    bool ok = true;
+    void bytes(void * p, size_t n) { if (ok && n && std::fread(p, 1, n, f) != n) ok = false; }
+    template <class T> T num() { T v{}; bytes(&v, sizeof v); return v; }
+    // Lee un vector de floats; `esperado` = su tamaño exacto (0 = vacío) para no fiarse del archivo.
+    bool floats(float * p, size_t esperado) {
+        const uint64_t n = num<uint64_t>();
+        if (!ok || n != esperado) { ok = false; return false; }
+        bytes(p, esperado * sizeof(float));
+        return ok;
+    }
+};
+}  // namespace
+
+bool Charla::guardar_estado(const fs::path & archivo) {
+    // Posición que se puede reutilizar: en los modelos con capas recurrentes solo la de la foto (no se puede "volver atrás").
+    size_t n = std::min<size_t>(en_memoria_.size(), (size_t) st_.n_pos);
+    const bool usa_foto = recurrente_;
+    if (usa_foto) {
+        if (foto_.n_pos <= 0) return false;
+        n = std::min<size_t>(n, (size_t) foto_.n_pos);
+        if ((size_t) foto_.n_pos != n) return false;
+    }
+    if (n == 0) return false;
+    std::error_code ec;
+    fs::create_directories(archivo.parent_path(), ec);
+    const fs::path tmp = archivo.string() + ".tmp";
+    FILE * f = std::fopen(tmp.string().c_str(), "wb");
+    if (!f) return false;
+    Escritor w{f};
+    w.bytes(kMagiaKV, sizeof kMagiaKV);
+    w.num<uint32_t>((uint32_t) huella_.size());
+    w.bytes(huella_.data(), huella_.size());
+    w.num<uint32_t>((uint32_t) n);
+    w.bytes(en_memoria_.data(), n * sizeof(int32_t));
+    w.num<uint32_t>((uint32_t) st_.k.size());
+    for (size_t il = 0; il < st_.k.size(); ++il) {
+        // Solo las filas usadas: cada fila mide tamaño/n_ctx.
+        const size_t fk = st_.k[il].empty() ? 0 : st_.k[il].size() / (size_t) st_.n_ctx;
+        const size_t fv = st_.v[il].empty() ? 0 : st_.v[il].size() / (size_t) st_.n_ctx;
+        w.floats(st_.k[il].data(), fk * n);
+        w.floats(st_.v[il].data(), fv * n);
+        const auto & cv = usa_foto ? foto_.conv[il] : st_.conv[il];
+        const auto & ss = usa_foto ? foto_.ssm[il] : st_.ssm[il];
+        w.floats(cv.data(), cv.size());
+        w.floats(ss.data(), ss.size());
+    }
+    w.bytes("FIN!", 4);
+    const bool ok = w.ok && std::fflush(f) == 0;
+    std::fclose(f);
+    if (!ok) { fs::remove(tmp, ec); return false; }
+    fs::rename(tmp, archivo, ec);
+    return !ec;
+}
+
+size_t Charla::cargar_estado(const fs::path & archivo) {
+    std::error_code ec;
+    if (!fs::exists(archivo, ec)) return 0;
+    FILE * f = std::fopen(archivo.string().c_str(), "rb");
+    if (!f) return 0;
+    Lector r{f};
+    auto fuera = [&]() { std::fclose(f); return (size_t) 0; };
+    char magia[8];
+    r.bytes(magia, sizeof magia);
+    if (!r.ok || std::memcmp(magia, kMagiaKV, sizeof magia) != 0) return fuera();
+    const uint32_t lh = r.num<uint32_t>();
+    if (!r.ok || lh != huella_.size()) return fuera();
+    std::string h(lh, '\0');
+    r.bytes(h.data(), lh);
+    if (!r.ok || h != huella_) return fuera();   // otro modelo, otro archivo u otro contexto: no sirve
+    const uint32_t n = r.num<uint32_t>();
+    if (!r.ok || n == 0 || (int) n >= n_ctx_) return fuera();
+    std::vector<int32_t> toks(n);
+    r.bytes(toks.data(), n * sizeof(int32_t));
+    const uint32_t capas = r.num<uint32_t>();
+    if (!r.ok || (int) capas != m_->hp().n_capas) return fuera();
+    Estado nuevo = m_->nuevo_estado(n_ctx_);   // si algo falla, el estado actual no se toca
+    for (uint32_t il = 0; il < capas && r.ok; ++il) {
+        const size_t fk = nuevo.k[il].empty() ? 0 : nuevo.k[il].size() / (size_t) n_ctx_;
+        const size_t fv = nuevo.v[il].empty() ? 0 : nuevo.v[il].size() / (size_t) n_ctx_;
+        r.floats(nuevo.k[il].data(), fk * n);
+        r.floats(nuevo.v[il].data(), fv * n);
+        r.floats(nuevo.conv[il].data(), nuevo.conv[il].size());
+        r.floats(nuevo.ssm[il].data(), nuevo.ssm[il].size());
+    }
+    char fin[4];
+    r.bytes(fin, 4);
+    if (!r.ok || std::memcmp(fin, "FIN!", 4) != 0) return fuera();
+    std::fclose(f);
+    nuevo.n_pos = (int) n;
+    st_ = std::move(nuevo);
+    en_memoria_ = std::move(toks);
+    foto_ = Foto{};
+    if (recurrente_) {
+        foto_.n_pos = (int) n;
+        foto_.conv = st_.conv;
+        foto_.ssm = st_.ssm;
+    }
+    return n;
+}
+
+// ---------------------------------------------------------------------------------- escritura especulativa
+// Busca en lo que ya hay en memoria (prompt y respuesta) la última vez que acabó igual que ahora (3 tokens, o 2 si no
+// hay) y propone lo que vino después.
+std::vector<int32_t> Charla::proponer(int32_t t, int max) const {
+    std::vector<int32_t> d;
+    const std::vector<int32_t> & h = en_memoria_;   // `t` va al final de la historia aunque aún no esté
+    const long n = (long) h.size() + 1;
+    auto en = [&](long i) { return i == n - 1 ? t : h[(size_t) i]; };
+    if (n < 4 || max <= 0) return d;
+    const long ventana = std::max<long>(0, n - 4096);
+    for (int largo = 3; largo >= 2 && d.empty(); --largo) {
+        for (long j = n - 2; j >= ventana + largo - 1; --j) {
+            bool igual = true;
+            for (int q = 0; q < largo && igual; ++q) igual = en(j - q) == en(n - 1 - q);
+            if (!igual) continue;
+            for (long i = j + 1; i < n && (int) d.size() < max; ++i) d.push_back(en(i));   // lo que vino después
+            break;
+        }
+    }
+    if ((int) d.size() > max) d.resize((size_t) max);
+    return d;
+}
+
+void Charla::avanzar(int32_t t, std::vector<float> & lg, ResultadoCharla & r) {
+    const int V = m_->hp().n_vocab;
+    Borrador & b = borr_;
+    if (!b.toks.empty()) {
+        if (b.toks.front() == t) {   // acierto: su K/V y los logits de después ya están calculados
+            ++r.aceptados;
+            ++b.acertados;
+            lg.assign(b.lg.begin(), b.lg.begin() + V);
+            b.lg.erase(b.lg.begin(), b.lg.begin() + V);
+            b.toks.erase(b.toks.begin());
+            en_memoria_.push_back(t);
+            if (b.toks.empty()) { b.castigo = 1; b.acertados = 0; }
+            return;
+        }
+        // Fallo: se vuelve a la posición de antes del borrador (la caché que sobra se sobrescribe).
+        st_.n_pos -= (int) b.toks.size();
+        b.toks.clear();
+        b.lg.clear();
+        if (b.acertados == 0) { b.espera = b.castigo; b.castigo = std::min(b.castigo * 2, 32); }
+        else b.castigo = 1;
+        b.acertados = 0;
+    }
+    std::vector<int32_t> d;
+    if (espec_ && k_borr_ > 0 && !recurrente_) {
+        if (b.espera > 0) --b.espera;
+        else d = proponer(t, std::min(k_borr_, n_ctx_ - 2 - st_.n_pos));
+    }
+    if (d.empty()) {
+        m_->evaluar(st_, &t, 1, lg, false);
+        en_memoria_.push_back(t);
+        return;
+    }
+    std::vector<int32_t> lote;
+    lote.push_back(t);
+    lote.insert(lote.end(), d.begin(), d.end());
+    std::vector<float> todo;
+    m_->evaluar(st_, lote.data(), (int) lote.size(), todo, true);
+    lg.assign(todo.begin(), todo.begin() + V);
+    b.toks = d;
+    b.lg.assign(todo.begin() + V, todo.end());
+    b.acertados = 0;
+    r.propuestos += (int) d.size();
+    en_memoria_.push_back(t);
+}
+
+int Charla::preparar_memoria(const std::vector<int32_t> & prompt) {
+    size_t comun = 0;
+    while (comun < prompt.size() && comun < en_memoria_.size() && prompt[comun] == en_memoria_[comun]) ++comun;
+    if (comun == prompt.size() && comun > 0) --comun;  // al menos un token que calcular (para tener logits)
+    if (!recurrente_) {
+        st_.n_pos = (int) comun;
+        en_memoria_.resize(comun);
+        return (int) comun;
+    }
+    // Recurrente: solo se puede seguir desde el final (si coincide todo) o desde la foto.
+    if (comun == en_memoria_.size()) return (int) comun;
+    if (foto_.n_pos > 0 && (size_t) foto_.n_pos <= comun) {
+        st_.n_pos = foto_.n_pos;
+        st_.conv = foto_.conv;
+        st_.ssm = foto_.ssm;
+        en_memoria_.resize((size_t) foto_.n_pos);
+        return foto_.n_pos;
+    }
+    st_ = m_->nuevo_estado(n_ctx_);
+    en_memoria_.clear();
+    foto_.n_pos = -1;
+    return 0;
+}
+
+int Charla::muestrear(std::vector<float> & lg, const std::vector<int32_t> & recientes) {
+    const MuestreoCharla & s = muestreo;
+    const int V = (int) lg.size();
+    if (s.repeticion != 1.0f)
+        for (int32_t t : recientes)
+            if (t >= 0 && t < V) lg[t] = lg[t] > 0 ? lg[t] / s.repeticion : lg[t] * s.repeticion;
+    if (s.temp <= 0.0f) return (int) (std::max_element(lg.begin(), lg.end()) - lg.begin());
+    int k = s.top_k > 0 ? std::min(s.top_k, V) : V;
+    std::vector<int> idx;
+    if (k < V) {
+        // Los k mayores de una pasada (montículo pequeño): no se ordena el vocabulario entero en cada token.
+        std::vector<std::pair<float, int>> top;
+        top.reserve((size_t) k + 1);
+        auto menor = [](const std::pair<float, int> & a, const std::pair<float, int> & b) { return a.first > b.first; };
+        for (int i = 0; i < V; ++i) {
+            const float v = lg[i];
+            if ((int) top.size() < k) {
+                top.push_back({v, i});
+                if ((int) top.size() == k) std::make_heap(top.begin(), top.end(), menor);
+            } else if (v > top.front().first) {
+                std::pop_heap(top.begin(), top.end(), menor);
+                top.back() = {v, i};
+                std::push_heap(top.begin(), top.end(), menor);
+            }
+        }
+        std::sort(top.begin(), top.end(), [](const std::pair<float, int> & a, const std::pair<float, int> & b) {
+            return a.first != b.first ? a.first > b.first : a.second < b.second;
+        });
+        idx.resize((size_t) k);
+        for (int i = 0; i < k; ++i) idx[i] = top[i].second;
+    } else {
+        idx.resize((size_t) V);
+        for (int i = 0; i < V; ++i) idx[i] = i;
+        std::partial_sort(idx.begin(), idx.begin() + k, idx.end(), [&](int a, int b) { return lg[a] > lg[b]; });
+    }
+    std::vector<double> p((size_t) k);
+    const double m = lg[idx[0]];
+    double suma = 0;
+    for (int i = 0; i < k; ++i) suma += p[i] = std::exp((lg[idx[i]] - m) / s.temp);
+    for (auto & x : p) x /= suma;
+    // min_p y top_p
+    int corte = k;
+    for (int i = 1; i < k; ++i)
+        if (p[i] < s.min_p * p[0]) { corte = i; break; }
+    double acum = 0;
+    for (int i = 0; i < corte; ++i) {
+        acum += p[i];
+        if (acum >= s.top_p) { corte = i + 1; break; }
+    }
+    std::discrete_distribution<int> d(p.begin(), p.begin() + corte);
+    return idx[d(rng_)];
+}
+
+ResultadoCharla Charla::responder(const std::vector<MensajeCharla> & historial, const std::string & sistema,
+                                  const PensarCharla & pensar, int max_tokens, int & olvidados,
+                                  const std::function<bool(const std::string &, bool)> & salida) {
+    ResultadoCharla r;
+    if (muestreo.semilla != 0xFFFFFFFFu) rng_.seed(muestreo.semilla);
+    // Prompt: si no cabe, se olvidan los mensajes más antiguos (de dos en dos: pregunta y respuesta).
+    std::vector<int32_t> prompt;
+    for (;;) {
+        if (olvidados < 0) olvidados = 0;
+        std::vector<MensajeCharla> h(historial.begin() + std::min<size_t>((size_t) olvidados, historial.size()), historial.end());
+        try {
+            prompt = tok_->tokenizar(renderizar(h, sistema, pensar), true);
+        } catch (const std::exception & e) {
+            r.error = std::string("plantilla del modelo: ") + e.what();
+            return r;
+        }
+        const int reserva = std::max(256, max_tokens > 0 ? max_tokens : n_ctx_ / 4);
+        if ((int) prompt.size() + reserva <= n_ctx_ || h.size() <= 1) break;
+        olvidados += 2;
+    }
+    r.olvidados = olvidados;
+    if ((int) prompt.size() >= n_ctx_) {
+        r.error = "el mensaje no cabe en el contexto";
+        return r;
+    }
+    // Lectura del prompt (lo que no estaba ya en memoria).
+    const int reutil = preparar_memoria(prompt);
+    r.reutilizados = reutil;
+    std::vector<float> lg;
+    auto t0 = Reloj::now();
+    size_t i = (size_t) reutil;
+    for (const int64_t n : trozos_prompt((int64_t) (prompt.size() - i))) {
+        m_->evaluar(st_, prompt.data() + i, (int) n, lg, false);
+        en_memoria_.insert(en_memoria_.end(), prompt.begin() + (long) i, prompt.begin() + (long) (i + n));
+        i += (size_t) n;
+    }
+    r.leidos = (int) prompt.size() - reutil;
+    const double ts = seg_desde(t0);
+    r.lectura_tok_s = r.leidos > 0 && ts > 0 ? r.leidos / ts : 0;
+    hacer_foto();
+
+    // ¿El prompt ya deja abierto el razonamiento?  (Qwen3.5, DeepSeek R1/V3.1 thinking…)
+    const std::string cola = tok_->texto(std::vector<int32_t>(prompt.end() - std::min<long>(8, (long) prompt.size()), prompt.end()), true);
+    const size_t pi = cola.rfind("<think>"), pc = cola.rfind("</think>");
+    const bool abierto = pi != std::string::npos && (pc == std::string::npos || pc < pi);
+    Separador sep(abierto);
+    std::vector<int32_t> forzados, recientes;
+    std::string utf8_pend;
+    const std::vector<int32_t> cierre = tok_->tokenizar("\n</think>\n\n", true, false);
+    const std::vector<int32_t> repaso = pensar.texto_repaso.empty() ? std::vector<int32_t>{} : tok_->tokenizar(pensar.texto_repaso, true, false);
+    int repasos_quedan = pensar.repasos;
+    generados_.clear();
+    borr_ = Borrador{};
+    bool seguir = true;
+    auto emitir = [&](const std::string & s, bool razon) {
+        if (s.empty()) return;
+        (razon ? r.razonamiento : r.texto) += s;
+        if (seguir && !salida(s, razon)) seguir = false;
+    };
+    t0 = Reloj::now();
+    const int limite = max_tokens > 0 ? max_tokens : n_ctx_;
+    while (r.tokens < limite && st_.n_pos < n_ctx_ - 1) {
+        int32_t t;
+        if (!forzados.empty()) {
+            t = forzados.front();
+            forzados.erase(forzados.begin());
+        } else {
+            t = muestrear(lg, recientes);
+            if (sep.pensando()) {
+                ++r.tokens_razon;
+                // xmax: en vez de cerrar el razonamiento, repasarlo.
+                if (t == tok_cierre_ && repasos_quedan > 0 && !repaso.empty()) {
+                    --repasos_quedan;
+                    ++r.repasos;
+                    forzados = repaso;
+                    t = forzados.front();
+                    forzados.erase(forzados.begin());
+                } else if (pensar.presupuesto >= 0 && r.tokens_razon >= pensar.presupuesto && t != tok_cierre_) {
+                    r.razon_recortada = true;
+                    forzados = cierre;
+                    t = forzados.front();
+                    forzados.erase(forzados.begin());
+                }
+            }
+            if (tok_->es_fin(t) && !muestreo.ignorar_fin) break;
+        }
+        ++r.tokens;
+        r.huella = (r.huella ^ (uint64_t) (uint32_t) t) * 1099511628211ull;
+        generados_.push_back(t);
+        recientes.push_back(t);
+        if (recientes.size() > 64) recientes.erase(recientes.begin());
+        utf8_pend += tok_->pieza(t, t == tok_inicio_ || t == tok_cierre_);
+        const size_t listo = utf8_completo(utf8_pend);
+        if (listo > 0) {
+            sep.meter(utf8_pend.substr(0, listo), emitir);
+            utf8_pend.erase(0, listo);
+        }
+        if (!seguir) {
+            r.parada = true;
+            break;
+        }
+        avanzar(t, lg, r);
+    }
+    if (!utf8_pend.empty()) sep.meter(utf8_pend, emitir);
+    sep.terminar(emitir);
+    r.segundos = seg_desde(t0);
+    r.tok_s = r.segundos > 0 ? r.tokens / r.segundos : 0;
+    return r;
+}
+
+// 🪨 Trozos en que se lee el prompt (Basalt, prefill::one_card_chunks): iguales y en la rejilla de 256 tokens, los
+// menos posibles.  Si los expertos no caben en la RAM y vienen del disco, los trozos son más grandes: cada trozo
+// vuelve a traer casi todos los expertos, así se traen menos veces.  El tope también mira la memoria que piden.
+std::vector<int64_t> Charla::trozos_prompt(int64_t tokens) const {
+    int64_t cap = 512;
+    if (cocina_ && (uint64_t) cocina_->huecos() * cocina_->bytes_por_experto() < cocina_->bytes_expertos_modelo()) {
+        // gate/up/activación de un trozo: tokens * expertos por token * 3 * ancho (floats); como mucho ~512 MB
+        const Hparams & h = m_->hp();
+        int64_t k = 1;
+        for (int c : h.n_exp_usados) k = std::max<int64_t>(k, c);
+        const int64_t f = std::max<int64_t>(1, h.n_ff_exp);
+        const int64_t por_token = k * 3 * f * 4;
+        cap = std::max<int64_t>(512, std::min<int64_t>(2048, (512ll << 20) / std::max<int64_t>(1, por_token) / 256 * 256));
+    }
+    if (trozo_ > 0) cap = std::max<int64_t>(16, trozo_);
+    if (const char * v = std::getenv("CECE_TROZO_PROMPT")) cap = std::max<int64_t>(16, std::atoll(v));
+    const auto [trozo, cabeza] = basalt::prefill::one_card_chunks(tokens, cap, false, 0);
+    return basalt::prefill::chunk_list(tokens, trozo, cabeza);
+}
+
+ResultadoCharla Charla::medir(int n_prompt, int n_gen) {
+    ResultadoCharla r;
+    st_ = m_->nuevo_estado(n_ctx_);
+    en_memoria_.clear();
+    foto_.n_pos = -1;
+    std::vector<int32_t> p((size_t) n_prompt);
+    for (int i = 0; i < n_prompt; ++i) p[i] = 100 + (i * 7919) % std::max(1, tok_->n_vocab() - 200);
+    std::vector<float> lg;
+    auto t0 = Reloj::now();
+    int i0 = 0;
+    for (const int64_t n : trozos_prompt(n_prompt)) {
+        m_->evaluar(st_, p.data() + i0, (int) n, lg, false);
+        i0 += (int) n;
+    }
+    const double tl = seg_desde(t0);
+    r.leidos = n_prompt;
+    r.lectura_tok_s = tl > 0 ? n_prompt / tl : 0;
+    en_memoria_ = p;
+    borr_ = Borrador{};
+    t0 = Reloj::now();
+    for (int i = 0; i < n_gen && st_.n_pos < n_ctx_ - 1; ++i) {
+        int32_t t = (int32_t) (std::max_element(lg.begin(), lg.end()) - lg.begin());
+        avanzar(t, lg, r);
+        ++r.tokens;
+        r.huella = (r.huella ^ (uint64_t) (uint32_t) t) * 1099511628211ull;
+    }
+    r.segundos = seg_desde(t0);
+    r.tok_s = r.segundos > 0 ? r.tokens / r.segundos : 0;
+    return r;
+}
+
+}  // namespace cece::nucleo

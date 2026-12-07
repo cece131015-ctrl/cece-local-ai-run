@@ -1,0 +1,64 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+// matvec.comp - producto matriz (pesos cuantizados, formato GGUF) por vectores, en la GPU.
+// Un grupo de 64 hilos por fila; cada hilo recorre trozos de 32 valores y al final se suma en memoria compartida.
+// Se compila una vez por formato con -DTIPO=n (los mismos números que GGUF).  Los bytes se leen de palabras de
+// 32 bits, así que no hacen falta extensiones de 8/16 bits: funciona en cualquier GPU con Vulkan 1.0.
+//
+// Las fórmulas de descuantización son las de ggml (ggml-quants.c, MIT, The ggml authors).
+
+layout(local_size_x = 64) in;
+
+layout(std430, binding = 0) readonly buffer Pesos { uint w[]; };
+layout(std430, binding = 1) readonly buffer Entrada { float x[]; };
+layout(std430, binding = 2) buffer Salida { float y[]; };
+
+layout(push_constant) uniform P {
+    uint cols;      // valores por fila
+    uint filas;
+    uint n_tok;
+    uint base;      // byte donde empieza la matriz dentro del búfer de pesos
+    uint nb1;       // bytes por fila
+    uint x_off;     // en floats
+    uint ld_x;
+    uint y_off;     // en floats
+    uint ld_y;
+    uint fila0;     // primera fila de este envío
+} p;
+
+#define MAX_TOK 8
+shared float suma[64 * MAX_TOK];
+
+#include "descuantizar.glsl"
+
+void main() {
+    const uint fila = gl_WorkGroupID.x + p.fila0;
+    const uint t0 = gl_WorkGroupID.y * MAX_TOK;
+    const uint tid = gl_LocalInvocationID.x;
+    const uint nt = min(uint(MAX_TOK), p.n_tok - t0);
+    float acc[MAX_TOK];
+    for (uint i = 0; i < MAX_TOK; ++i) acc[i] = 0.0;
+    if (fila < p.filas) {
+        const uint f = p.base + fila * p.nb1;
+        const uint trozos = p.cols / 32u;
+        float v[32];
+        for (uint t = tid; t < trozos; t += 64u) {
+            trozo(f, t, v);
+            for (uint i = 0; i < nt; ++i) {
+                const uint xb = p.x_off + (t0 + i) * p.ld_x + t * 32u;
+                float s = 0.0;
+                for (uint l = 0; l < 32u; ++l) s += v[l] * x[xb + l];
+                acc[i] += s;
+            }
+        }
+    }
+    for (uint i = 0; i < MAX_TOK; ++i) suma[i * 64u + tid] = acc[i];
+    barrier();
+    for (uint k = 32u; k > 0u; k >>= 1) {
+        if (tid < k)
+            for (uint i = 0; i < MAX_TOK; ++i) suma[i * 64u + tid] += suma[i * 64u + tid + k];
+        barrier();
+    }
+    if (tid == 0u && fila < p.filas)
+        for (uint i = 0; i < nt; ++i) y[p.y_off + (t0 + i) * p.ld_y + fila] = suma[i * 64u];
+}

@@ -1,0 +1,496 @@
+# 👨‍🍳 cece-local-ai-run
+
+Motor de IA local para la terminal de **Windows, macOS y Linux**. Desde la 2.0 trae **su propio motor** (`nucleo/`), que
+no depende de llama.cpp ni de Strata: lee el GGUF, calcula en la CPU y en la gráfica (Vulkan) y guarda los expertos en
+una "cocina" que **adivina qué expertos hará falta** y los sube a la RAM y a la gráfica antes de que se pidan.
+llama.cpp sigue dentro solo como respaldo para los modelos que el motor propio aún no sabe ejecutar. Además:
+
+- guarda todos los chats;
+- instala modelos de Hugging Face;
+- si pides un modelo que no está en el catálogo, lo busca, lo añade al catálogo, lee su GGUF y deduce qué necesita.
+
+| Rol | Pieza | Qué hace en el motor |
+| --- | --- | --- |
+| 🍳 **Cocinero** | GPU | El tronco del modelo, el KV y una **caché de los expertos más usados** |
+| 🧑‍🍳 **Ayudante** | RAM | Los expertos (MoE) o las capas que no caben en la GPU |
+| 🏃 **Pasaplatos** | CPU | Calcula en la RAM parte de los fallos de la caché, a la vez que la GPU |
+| 🥫 **Despensa** | SSD | El modelo mapeado en memoria y las tablas n-grama/Engram, que se leen por filas |
+
+## Funciona con cualquier equipo
+
+Un solo programa sirve para cualquier procesador y cualquier gráfica. Cada backend de GPU y cada variante de CPU es una
+biblioteca aparte, y al arrancar se cargan las que tu equipo puede usar.
+
+| Gráfica | Backend que usa | Alternativa |
+| --- | --- | --- |
+| NVIDIA GeForce RTX 50, 40, 30 y 20 (y GTX 16) | CUDA (para las RTX 50 hace falta CUDA 12.8 o más nuevo) | Vulkan |
+| AMD Radeon RX 9000, 7000, 6000 y 5000, AI PRO R9700 | Vulkan, o ROCm si está compilado | ROCm/HIP |
+| AMD integradas: Radeon 8060S/8050S (Strix Halo), 890M, 780M… | Vulkan, con memoria unificada | ROCm/HIP |
+| Intel Arc B (B580, B570, Pro B50/B60), Arc A, Arc 140V, Iris Xe | Vulkan, o SYCL si está compilado | SYCL (oneAPI) |
+| Apple M1 a M4 | Metal | — |
+| Sin gráfica | CPU: elige sola la variante (SSE4.2, AVX2, AVX-512, Zen 4, ARM…) | — |
+
+- **Una tarjeta que ven dos backends** (una RTX por CUDA y por Vulkan) se usa una sola vez, con el mejor de los dos.
+- **Varias gráficas, aunque sean de marcas distintas,** se reparten el modelo. Si hay una dedicada, la integrada no se
+  usa, salvo que la pidas con `--gpu`.
+- **La RAM puede ser de cualquier tamaño.** El motor mide su velocidad y la de la conexión RAM→GPU (la primera vez, y
+  se guarda en `equipo.json`), y con eso decide cuánto calcula la CPU y cuánto se sube a la gráfica. Si el modelo no
+  cabe, se lee desde el SSD.
+- `cece-local-ai-run equipo` enseña qué ve y qué usa. Para elegir a mano: `--backend vulkan` (o `cuda`, `rocm`,
+  `sycl`, `metal`, `cpu`), `--gpu 0,1` o `--cpu`. Para volver a medir: `equipo --medir`.
+
+## Instalar
+
+| Sistema | Orden | Necesita |
+| --- | --- | --- |
+| **Windows** | `instalar.bat` (o `.\instalar.ps1`) | Visual Studio 2022 Build Tools (C++), CMake y Git. Para NVIDIA, el **CUDA Toolkit**; para AMD e Intel, el **Vulkan SDK** (el script se ofrece a instalarlo con winget) |
+| **Linux** | `./instalar.sh` | `build-essential`, `cmake`, `git` y `curl`. Si faltan los paquetes de Vulkan, el script se ofrece a instalarlos |
+| **macOS** | `./instalar.sh` | Xcode Command Line Tools y CMake (`brew install cmake`). Usa Metal |
+
+El script ve qué gráficas y herramientas hay y compila los backends que correspondan. La primera vez descarga y compila
+llama.cpp, y tarda bastante. Otras opciones:
+
+- `.\instalar.ps1 -Backends cuda,vulkan` o `./instalar.sh cuda,vulkan` para elegir los backends;
+- `hip` (ROCm para Radeon) y `sycl` (oneAPI para Intel Arc), que son **experimentales**;
+- `-Nativo` / `--nativo` para compilar solo para tu equipo (más rápido de compilar, pero no sirve en otros).
+
+En Windows la carpeta instalada lleva también las bibliotecas de CUDA, así que la puedes copiar a otro PC.
+
+## Uso
+
+```text
+cece-local-ai-run instalar qwen3.8-27b          descarga la cuantización que cabe en tu equipo
+cece-local-ai-run chat                           conversa (con el modelo por defecto)
+cece-local-ai-run chat --continuar 1             sigue el último chat
+cece-local-ai-run chats                          lista los chats guardados
+cece-local-ai-run modelos                        el catálogo (✓ = instalado)
+cece-local-ai-run instalar "otro modelo"         no está en el catálogo → lo busca y lo añade solo
+cece-local-ai-run instalar hf:unsloth/Qwen3.8-27B-GGUF:IQ3_XXS   un repo y una cuantización concretos
+cece-local-ai-run instalar D:\modelos\mio.gguf   un archivo tuyo
+cece-local-ai-run analizar qwen3.8-flash-next    qué necesita y cómo lo repartiría
+cece-local-ai-run actualizar                     pone al día repos y cuantizaciones del catálogo
+cece-local-ai-run equipo                         la GPU, la RAM y la CPU que ve el motor
+cece-local-ai-run bench qwen3.8-flash-next       mide los tok/s de verdad en tu equipo
+```
+
+Dentro del chat: `/nuevo`, `/chats`, `/abrir N`, `/borrar N`, `/sistema TEXTO`, `/pensar no|bajo|medio|alto|xmax|N`,
+`/temp 0.7`, `/plan`, `/salir`. Termina una línea con `\` para escribir varias líneas. **Ctrl+C** corta una respuesta;
+si no hay respuesta en marcha, sale guardando el chat y su contexto.
+
+## 🧠 Motor propio (2.0, ampliado en 2.1)
+
+`--motor auto` (lo normal) usa el motor propio si sabe ejecutar el modelo y llama.cpp si no; y si el propio no puede
+cargarlo (un tokenizador o una variante que aún no sabe), pasa solo a llama.cpp: **cualquier GGUF funciona**.
+`--motor cece` o `--motor llama` lo fuerzan.
+
+**Modelos que sabe ejecutar:** Qwen2 / 2.5 / 3 (normales), Qwen3 MoE, Qwen3.5 / 3.6 / 3.8 (híbridos: atención con
+puerta + Gated DeltaNet, MoE con experto compartido), **Qwen3-Next**, DeepSeek V2 / V3 / V3.1 / R1 y Kimi K2.x (MLA +
+MoE con sesgo de selección y grupos de expertos), **Llama 1/2/3.x, Mistral y Mixtral** (y casi todos sus derivados, que
+usan la arquitectura `llama`) y **Mistral 3** (Mistral Small/Large 3, Ministral 3, con temperatura de atención).
+Formatos de peso: F32, F16, BF16, Q4_0, Q4_1, Q5_0, Q5_1, Q8_0, Q2_K…Q6_K, IQ1…IQ4, TQ1/TQ2 y MXFP4 en la CPU; en la
+gráfica **F32, F16, BF16, Q4_0, Q4_1, Q5_0, Q5_1, Q8_0, Q2_K, Q3_K, Q4_K, Q5_K, Q6_K, IQ4_NL, IQ4_XS y MXFP4** (los
+IQ1/IQ2/IQ3 van a la CPU).
+
+**Cómo trabaja la cocina** (la estructura de Strata, con tu idea de adivinar):
+
+| Rol | Pieza | Qué hace |
+| --- | --- | --- |
+| 🥫 Despensa | SSD | Cada experto se lee **suelto** del GGUF (sus filas de gate/up/down están seguidas) |
+| 🧑‍🍳 Ayudante | RAM | Caché de expertos con un tamaño fijo (`--ram-expertos GB`); saca el que lleva más tiempo sin usarse |
+| 🏃 Pasaplatos | CPU | Hilos que traen del SSD a la RAM: primero los que hacen falta ya, luego los adivinados. El procesador copia los de la RAM a la gráfica |
+| 👨‍🍳 Cocinero | GPU | Pesos densos en la VRAM y huecos para expertos; calcula con Vulkan (NVIDIA, AMD, Intel) |
+| 🔮 Adivino | — | **RouterLookahead v2 de Strata**: con el residuo tras la atención más el experto compartido, normalizado con la ganancia de la capa objetivo, prueba el enrutador de las capas **L+1 y L+2** y pide esos expertos por adelantado (L+2 solo los que tienen confianza) |
+
+Código copiado de Strata (MIT, en `nucleo/src/cocina/strata/`) y sus ideas:
+
+- **RouterLookahead v2** (`router_lookahead_v2.hpp`): el adivino de arriba, en **su propio hilo** con el buzón de
+  Strata (`LatestLookaheadMailbox`: nunca bloquea y siempre trabaja con lo más nuevo). En el MoE de 1 GB adivina el
+  76 % de los expertos elegidos sin margen (antes 71 %) y el 86 % con `--adivino-extra 4` (antes 84,5 %).
+- **Devolver la caché de archivos** (`page_cache_drop.hpp`): si los expertos no caben en la RAM, cada experto leído se
+  devuelve de la caché del sistema (ya está en la del ayudante), para no tenerlo dos veces.
+- **Reparto en tres**: los expertos que están en la VRAM los calcula la GPU; los demás, la CPU **a la vez** (en otro
+  hilo). Solo se suben a la VRAM unos pocos por token, y solo si están más "calientes" que el que sale (con poca VRAM,
+  2-8 por token, como las reglas de poca VRAM de Strata). `CECE_SUBIDAS_POR_TOKEN` lo cambia.
+- **Perfil de expertos** (idea #477 de Strata): cuenta cuánto se usa cada experto, lo guarda al salir y, la próxima
+  vez que abres el modelo, los más usados empiezan a subir a la RAM desde el principio. `--sin-perfil` lo apaga.
+
+La cocina solo se pone en marcha cuando hace falta: si hay gráfica (los huecos de la VRAM se llenan desde la RAM) o
+si los expertos no caben holgados en la RAM. Si caben, se leen directamente del archivo, que es más rápido.
+`--ram-expertos GB` la activa siempre.
+
+`/cocina` en el chat enseña cuántos expertos ya estaban en la RAM y en la VRAM, cuántos calculó la CPU a la vez, cuánto
+se leyó del SSD y cuánto acierta el adivino.
+
+**Varias gráficas.** Por defecto usa todas las dedicadas a la vez (si no hay ninguna, la integrada): las capas se
+reparten según la VRAM libre de cada una, y los expertos van a la que más tiene. `--gpu 0,1` elige cuáles,
+`--gpu todas` incluye también las integradas y `--cpu` no usa ninguna.
+
+**Gráficas y controladores.** Al arrancar mira qué gráficas tiene el equipo y si Vulkan las ve con un controlador
+reciente. Si falta algo te dice qué controlador se recomienda para IA y **pregunta antes** de instalarlo (por defecto
+no): Intel con `winget` (Intel Driver & Support Assistant); NVIDIA y AMD en Windows abren su página oficial (la NVIDIA
+App y AMD Adrenalin no están en winget); en Linux, `ubuntu-drivers` para NVIDIA y Mesa (RADV/ANV) para AMD e Intel.
+`cece-local-ai-run graficas` lo revisa cuando quieras; `--sin-revisar` lo salta.
+
+**Comprobado contra llama.cpp** con el mismo GGUF:
+
+- logits de las 10 arquitecturas (qwen2, qwen3, qwen3moe, qwen35, qwen35moe, qwen3next, deepseek2, llama, llama
+  MoE/Mixtral y mistral3) con modelos aleatorios de llama.cpp: diferencia máxima ~1e-7, por lotes y token a token, en
+  la CPU y en la gráfica;
+- los 16 formatos de la gráfica, tensor por tensor contra la CPU: ~1e-6;
+- el reparto en tres con poca VRAM (2 huecos para 4 expertos): los mismos tokens que solo con la CPU;
+- Q4_0, Q4_K_M, Q5_K_M, Q6_K, Q8_0 e IQ4_XS: ~1e-7 (usa los mismos kernels de ggml, copiados);
+- tokenizador BPE y **SentencePiece** (Llama 1/2, Mistral 7B, Mixtral): idéntico en los 188 casos de prueba de
+  llama.cpp (Qwen2, Qwen3.5, Llama-BPE y Llama-SPM), también al volver a texto;
+- plantilla de chat (el Jinja del propio modelo; si no admite el rol "system", se junta con el primer mensaje como
+  hace llama.cpp) y 32 tokens generados: idénticos, también con un Mixtral de prueba con vocabulario SentencePiece y
+  plantilla `[INST]`;
+- velocidad en un MoE de 1 GB con 2 núcleos: genera a 36 tok/s (llama.cpp: 30,6-37); lee el prompt a ~195-226 tok/s
+  desde la 2.2 (llama.cpp: 210-231; ver abajo). Con la cocina forzada a 300 MB para 768 MB de expertos, 28,8 tok/s.
+
+**Aún no:** DeepSeek V3.2 / V4 / V4.1, Kimi Linear / K3 / K3.1, Qwen4-exp, Gemma y Phi (van por llama.cpp) y
+la cabeza MTP con el motor propio (los n-gramas sí, desde la 2.4).
+
+## 🪨 Leer el prompt rápido (2.2, con la tecnología de Basalt)
+
+Pensado para un PC de unos 700 € (por ejemplo una RTX 5060 de 8 GB, 16 GB de DDR5 y un Ryzen 7) con un modelo MoE
+grande: los expertos que no caben en la VRAM viven en la RAM (y si tampoco caben, en el SSD), como en
+[Basalt](https://github.com/jesdga95/basalt). La 2.2 se centra en la **lectura del prompt** (lo que tarda antes de
+empezar a contestar):
+
+| Qué | De dónde | Qué cambia |
+| --- | --- | --- |
+| Núcleos de 8 filas x 4 tokens (Q4_K, Q4_0, IQ4_NL, MXFP4) | "repack" de ggml, copiado | Cada trozo de pesos se descomprime una vez para 4 tokens. Las filas se reordenan al vuelo, así **no hace falta otra copia del modelo en la RAM** (ggml la hace) |
+| tinyBLAS (Q8_0, Q5_0, Q4_0, IQ4_NL, F16, F32) | llamafile, copiado | Bloques de filas x tokens en registros, para los formatos que no tienen núcleo de 8x4 |
+| Atención por grupos | propio | Las cabezas que comparten K/V (GQA) y 4 tokens leen cada fila de la caché una sola vez; exp y softmax con AVX2 (de ggml) |
+| Matmul por bloques en la gráfica (`matmul.comp`) | propio | Con 16 tokens o más, cada grupo descomprime 32 filas una vez y las usa con 32 tokens (antes, otra vez cada 8 tokens). Los 16 formatos |
+| Reparto CPU/gráfica de los expertos | Basalt (`prefill::cpu_take`), copiado | Al leer el prompt, de los expertos que están en la RAM y no en la VRAM, la CPU se queda los de menos tokens (hasta 8) mientras la gráfica sube y calcula el resto; cuántos, sale de que terminen a la vez (velocidad del bus medida al arrancar, precios de Basalt). Solo con gráfica dedicada; `CECE_REPARTO_BASALT=1/0` lo fuerza |
+| Trozos del prompt | Basalt (`prefill::chunk_plan`), copiado | Trozos iguales en la rejilla de 256 tokens. Si los expertos vienen del SSD, trozos de hasta 2048 (cada trozo vuelve a traer casi todos los expertos, así se traen menos veces). `--lote N` lo fija |
+| Cuantizar la entrada (Q8_K) con AVX2 | propio | Los mismos bytes que la versión de referencia de ggml, más rápido (también al escribir) |
+
+Las partes con AVX2 se compilan aparte y se eligen al arrancar: el programa sigue funcionando en cualquier x86-64 (y
+en ARM con los kernels genéricos).
+
+**Medido** (MoE de 1 GB, Q4_K_M, 2 núcleos, solo CPU; `bench --prompt 512`):
+
+| | Lee el prompt | Escribe |
+| --- | --- | --- |
+| motor propio 2.1 | ~126 tok/s (88-97 con 512 tokens en `nucleo-prueba`) | 35 tok/s |
+| **motor propio 2.2** | **~195-226 tok/s** | **36 tok/s** |
+| llama.cpp b12931 | 210-231 tok/s | 29-31 tok/s |
+
+Los resultados siguen siendo los de llama.cpp: logits de las 10 arquitecturas a ~1e-7 en lote y token a token, en la
+CPU y en la gráfica. La única diferencia: en un modelo denso Q4_K_M de prueba, un token sale a 1,5e-3 porque el núcleo
+de 8x4 suma en otro orden y un valor cae justo en el límite de redondeo de la siguiente cuantización (llama.cpp tiene
+el mismo efecto entre sus núcleos); el token elegido es el mismo.
+
+**Sin medir aquí:** la gráfica de verdad. En esta máquina solo hay Vulkan por software (llvmpipe), donde los shaders
+dan los mismos números pero no se puede medir la velocidad ni el reparto de Basalt (por eso el reparto está apagado con
+gráficas integradas o por software). Basalt usa CUDA y solo funciona con NVIDIA Blackwell; aquí se copió su forma de
+repartir y trocear, y el cálculo va con Vulkan (NVIDIA, AMD e Intel).
+
+## 🎯 Perfiles de equipo (2.5)
+
+```
+cece-local-ai-run perfil            # lista los perfiles
+cece-local-ai-run perfil 16-32      # tabla por cuantización
+cece-local-ai-run chat --equipo 16-32   # limita VRAM/RAM al perfil y usa su modelo y cuantización
+```
+
+| Perfil | Equipo | Modelo | Objetivo | Estimado (cuantización) |
+|---|---|---|---|---|
+| `16-32` | 16 GB VRAM (~900 GB/s) + 32 GB RAM | gpt-oss 120B | leer 100 · escribir 50 tok/s | ≈ 105 leer / 62 escribir con **Q2_K (~3 bits, 44 GB)** |
+| `5090-128` | RTX 5090 32 GB + 128 GB RAM | Kimi K2.7 Code | — | ≈ 13 leer / 4 escribir con IQ1_M; Q2 ≈ 1,4 escribir (limita el SSD) |
+
+Honesto: con el formato original de gpt-oss (MXFP4, 62 GB) el perfil 16-32 da ~12 tok/s; el objetivo solo se alcanza recuantizando a ~3 bits (pierde calidad). Kimi K2.7 Code (1 T de parámetros) no cabe en 160 GB: lo que sobra se lee del SSD. Son estimaciones (±30 %), no mediciones en hardware real. gpt-oss corre por llama.cpp (no es una de las arquitecturas del motor propio).
+
+## 🪨 Strata como motor (2.6)
+
+Orden de motores: **Strata → motor propio → llama.cpp (solo de respaldo)**. Strata corre Qwen3.5/3.6/3.8, Hy4-Flash e Inkling; el resto (gpt-oss, Kimi K2.x…) sigue por el motor propio o llama.cpp, porque Strata no los tiene.
+
+```
+export CECE_STRATA_DIR=~/Strata                  # tu copia de Strata, ya preparada con ./setup.sh
+export CECE_STRATA_CONFIG=~/Strata/strata-<modelo>.json
+cece-local-ai-run chat <modelo> --motor strata   # o --strata-dir / --strata-config
+```
+
+Arranca el servidor de Strata (`terminal/serve/server.py --engine strata`) y le habla por la API OpenAI con curl. **No probado con un Strata real** (aquí no hay GPU ni Strata compilado): lo comprobado es la elección de motor y el respaldo cuando Strata no está. No se ha borrado llama.cpp: quitarlo dejaría sin funcionar gpt-oss 120B y Kimi K2.7 Code.
+
+## ⚡ Escribir y pensar más deprisa (2.4)
+
+Escribir es leer los pesos activos del modelo una vez por token, así que **tok/s ≈ ancho de banda de memoria ÷ MB
+activos por token**. Eso marca el techo, y es lo que decide si 300 tok/s es posible en un equipo:
+
+| Equipo (ejemplo) | Ancho de banda | Modelo | MB activos/token | Techo aproximado |
+| --- | --- | --- | --- | --- |
+| Este banco (2 núcleos) | 26 GB/s | MoE 1,6B (0,5B activos) | 344 | ~75 tok/s (hoy ~37) |
+| PC de ~700 €, solo RAM DDR5 | ~60 GB/s | MoE 30B (3B activos, Q4) | ~1 700 | ~35 tok/s |
+| PC de ~700 € con gráfica de ~450 GB/s | ~450 GB/s | MoE con 3B activos en la gráfica | ~1 700 | ~260 tok/s |
+
+Cambios de la 2.4:
+
+- **Escritura especulativa con el motor propio (n-gramas, sin modelo extra).** Se busca en lo ya escrito (prompt y
+  respuesta) cómo siguió la última vez la misma frase y se comprueban esos tokens de golpe, leyendo los pesos una vez.
+  Con las mismas probabilidades de siempre: solo se aceptan tokens que el modelo habría elegido. Si falla, deja de
+  intentarlo un rato (cada vez más largo), así que cuesta poco cuando no acierta. Se apaga con `--sin-especulativa`;
+  `--borrador N` cambia los tokens por comprobación (6 por defecto). No se usa con capas recurrentes (Qwen3.5+).
+- **Muestreo sin ordenar todo el vocabulario** (los k mejores de una pasada, en vez de ordenar 150 000 logits por token).
+
+**Medido aquí** (banco MoE de 1 GB, 2 núcleos, solo CPU, tandas intercaladas; esta máquina varía hasta ±20 %):
+
+| | cece 2.4 | llama.cpp |
+| --- | --- | --- |
+| Escribir, token a token | 37-40 tok/s | 35-37 tok/s (empate) |
+| Escribir, con texto repetitivo (n-gramas) | ~54 tok/s | - |
+| Leer prompt de 128 tokens | 224-242 tok/s | 260-270 tok/s (llama.cpp algo más rápido) |
+
+La corrección se comprobó así: con los kernels en coma flotante la salida es idéntica con y sin especulativa en
+Qwen2, Qwen3, Qwen3 MoE y DeepSeek. Con los kernels cuantizados (los normales) el lote y el token a token difieren en el
+redondeo, como en llama.cpp, y en un modelo de prueba con pesos al azar eso cambia algún token.
+
+**No medido:** el efecto en texto real (los modelos de prueba son pesos al azar: aciertan o fallan por casualidad), ni
+en una gráfica real. **Pendiente:** kernels AVX-512/VNNI (esta CPU los tiene, el motor propio usa AVX2) y 300 tok/s
+no se alcanzan en esta máquina: hace falta ancho de banda (gráfica) o menos MB activos por token.
+
+## 🧠 Memoria (2.3)
+
+Los modelos ahora tienen dos memorias, y funcionan con los dos motores:
+
+| Memoria | Qué guarda | Cómo se usa |
+| --- | --- | --- |
+| **De la conversación** (contexto) | Lo que el modelo ya leyó de cada chat (caché K/V y estado recurrente) | Al continuar el chat (`--continuar`, `/abrir`) no se vuelve a leer: se ve como «⚡ Contexto recuperado». Se guardan los 4 últimos chats |
+| **A largo plazo** | Lo que le pides recordar, común a todos los modelos y chats | Se añade a las instrucciones de sistema |
+
+En el chat:
+
+- `/recordar TEXTO` · `/memoria` (ver la lista) · `/olvidar N`, `/olvidar TEXTO` o `/olvidar todo`
+- En lenguaje natural: «recuerda que vivo en Madrid», «olvida que…». Se apunta y el mensaje llega al modelo.
+- `--sin-memoria` la apaga en esa sesión. Se guarda en `memoria.json` (como mucho 60 datos de 400 letras, para no
+  gastar el contexto; si se pasa, se olvida lo más antiguo).
+
+**Comprobado** (modelos de prueba pequeños, solo CPU): con el contexto recuperado la respuesta sale idéntica a releer
+la conversación entera en Qwen3 MoE, Qwen3.5 (capas recurrentes), Qwen3.5 MoE y DeepSeek (MLA); un archivo de contexto
+cortado o de otro modelo se ignora y se relee. Si cambias la memoria a largo plazo, el principio del prompt cambia y esa
+vez se relee el chat (después vuelve a reutilizarse). Un contexto guardado ocupa lo que el K/V del modelo con los tokens
+usados (cientos de MB en chats largos).
+
+## Leer, pensar y escribir más rápido (1.3)
+
+**Leer**
+- **Continuar un chat sin releerlo.** Al salir (`/salir`, Ctrl+C, `/nuevo`, `/abrir`) se guarda el contexto del modelo
+  (KV y estado) en `contexto/`. Con `chat --continuar` o `/abrir` se recupera y solo se lee lo nuevo. Un chat de 1.950
+  tokens tardó **2,6 s** en continuar en vez de **12,7 s** (CPU de 2 núcleos). Se guardan los de los 4 últimos chats y
+  no sirven si cambia el modelo o el contexto.
+- **Contexto lleno sin releerlo todo en cada turno.** Antes, con el contexto lleno, cada mensaje cambiaba el principio
+  del chat y había que leerlo entero otra vez. Ahora, cuando toca olvidar, olvida hasta dejar el 60 % libre y sigue
+  dejando fuera lo mismo: se relee una vez cada varios turnos. En la prueba, de leer todo el chat en cada turno pasó a
+  leer 100 tokens una vez cada 4 turnos.
+- **Lotes de 2.048 tokens para leer el prompt** cuando los expertos están en la RAM y hay GPU (si el cálculo extra no
+  quita más del 30 % de la caché de expertos). La caché de expertos solo actúa con lotes de hasta 32 tokens; con más,
+  llama.cpp sube los expertos a la GPU en cada pasada, y con lotes 4 veces más grandes lo hace 4 veces menos.
+  `--lote N` para elegirlo tú.
+- **Carga con E/S directa** de los modelos que ocupan más de media RAM: no pasan por la caché de disco del sistema
+  (que los duplicaría en la RAM). `--carga dio` para forzarlo.
+
+**Pensar**
+- **Niveles de razonamiento:** `--pensar no|bajo|medio|alto` o un número de tokens (`/pensar` en el chat). Por defecto,
+  **medio**: hasta 4.096 tokens de razonamiento; al llegar, el motor cierra el `<think>` con una frase y el modelo
+  responde. `bajo` = 1.024, `alto` = sin límite. El nivel también se pasa a la plantilla (`reasoning_effort`) para los
+  modelos que lo entienden.
+- **xmax** (`--pensar xmax` o `/pensar xmax`): sin límite de tokens y **pensando más** de lo que el modelo pensaría
+  solo:
+  - cuando el modelo intenta cerrar el razonamiento (`</think>`), el motor cambia ese cierre por
+    *"Wait, let me think about this more carefully and double-check my reasoning."* y el modelo repasa lo pensado
+    (hasta 2 veces). Es el *budget forcing* del trabajo s1, que mejora las respuestas difíciles;
+  - pide a la plantilla el esfuerzo máximo (`reasoning_effort: high`) y añade al mensaje de sistema que razone paso a
+    paso, pruebe varios enfoques y compruebe la respuesta;
+  - abre el chat con 32.768 tokens de contexto (si la memoria da; si no, menos) y deja la mitad libre para pensar.
+
+  Tarda más en responder: es para preguntas difíciles. Los repasos funcionan con los modelos cuyo cierre del
+  razonamiento es un solo token (Qwen3 y siguientes, DeepSeek…); en los demás, xmax es sin límite + esfuerzo máximo.
+
+**Escribir**
+- **La cabeza MTP adivina más cuando está segura:** borradores de hasta 6 tokens (3 en modelos con memoria recurrente),
+  y deja de adivinar cuando su confianza baja del 60 % (75 % con los expertos en la RAM, donde comprobar tokens de más
+  cuesta más).
+
+## Velocidad (1.2)
+
+- **Decodificación especulativa.** El modelo adivina varios tokens y los comprueba todos en una sola pasada:
+  - **cabeza MTP** de Qwen3.5/3.6/3.8, GLM, DeepSeek…, venga dentro del GGUF o aparte (`mtp-…gguf`, se descarga sola al
+    instalar);
+  - **n-gramas**: cuando la respuesta repite algo ya escrito (código que se reescribe, citas, el razonamiento que se
+    repite en la respuesta) copia el trozo de golpe.
+
+  Por defecto (`--especulativa auto`) **se mide en marcha** si compensa en tu equipo: alterna tandas con y sin borrador
+  y se queda con la más rápida. Si la cabeza MTP acierta menos del 25 %, se descarga y libera su memoria. Con los
+  expertos de un MoE en la RAM, comprobar varios tokens despierta más expertos, así que allí puede no compensar:
+  el motor lo detecta solo.
+- **Modelos híbridos (Qwen3.5 y siguientes):** su memoria recurrente no se puede recortar, y antes se releía toda la
+  conversación en cada turno. Ahora guarda un checkpoint al final de tu mensaje y solo lee lo nuevo.
+- **~280 MB menos de VRAM** con vocabularios de 150k: llama.cpp reservaba sitio para 512 filas de logits que nunca se
+  usan. Esa VRAM pasa a la caché de expertos.
+- **Expertos en la RAM con GPU:** se leen a RAM fijada (*pinned*) en vez de mapearlos; así suben a la GPU más deprisa
+  (lo que recomienda llama.cpp). Si el sistema no da esa memoria, vuelve a mapear.
+- **Hilos:** para generar usa solo los núcleos rápidos (en Intel híbridos los núcleos E frenan a todos); para leer el
+  prompt, todos. Un grupo de hilos fijo evita crear hilos en cada token (binarios sin OpenMP, como en macOS).
+- **Solo CPU:** si sobra RAM, el KV va en 16 bits: el prompt se lee un 18 % más rápido.
+
+Medido en una CPU de 2 núcleos con un MoE sintético de 1 GB (Q4_K_M, 64 expertos), `bench --rep 3`:
+
+| | Lectura del prompt | Generación |
+| --- | ---: | ---: |
+| `llama-bench` (referencia) | 291 tok/s | 39–43 tok/s |
+| cece 1.1 | 250 tok/s | 39–45 tok/s |
+| cece 1.2 sin especulativa | 287–295 tok/s | 37–38 tok/s |
+| cece 1.2 con n-gramas, texto que se repite | 288 tok/s | 82–95 tok/s |
+
+En la CPU la generación ya iba a la par de llama.cpp (la limita la velocidad de la RAM). Lo que sube es la lectura del
+prompt y, cuando el texto se repite, la generación. Con texto nuevo los n-gramas no ayudan y el control automático los
+deja apagados. Las ganancias de la cabeza MTP y de la caché de expertos dependen de la GPU y del modelo, y no las he
+podido medir aquí.
+
+Con muestreo voraz, el texto con especulativa es el mismo salvo donde dos tokens casi empatan: evaluar varios tokens
+en un lote cambia el último decimal (pasa igual en llama.cpp; lo comprobé con su ejemplo `speculative-simple`).
+
+Opciones: `--especulativa auto|mtp|ngram|no` (o `--sin-especulativa`), `--borrador 3`, `--kv auto|q8|f16`,
+`--carga auto|mmap|ram`, `--hilos N`. En el chat, `--verbose` enseña cuántos tokens del prompt se leen y cuántos se
+reutilizan.
+
+## Modelos del catálogo
+
+| id | Modelo | En tu PC (RTX 5060 8 GB + 16 GB) |
+| --- | --- | --- |
+| `qwen3.6-35b-a3b` | MoE 35B, 3B activos | El más rápido de la lista |
+| `qwen3.8-27b` | Denso 27B | Cabe a ~3 bits, repartido entre GPU y RAM: va, pero despacio |
+| `qwen3.8-flash-next` | MoE 125B (6B activos) + tabla de 51B | Los expertos en RAM y SSD: funciona, aunque lento |
+| `deepseek-v4.1-flash` | MoE 552B + Engram 196B | El GGUF más pequeño ronda 250 GB: casi todo sale del SSD, muy lento |
+| `kimi-k3.1-pro`, `kimi-k3` | MoE de clase 3T | Más de 300 GB: técnicamente arranca desde el SSD, en la práctica no es usable |
+
+`instalar` elige **la cuantización más grande que cabe en VRAM + RAM**. Si no cabe ninguna, elige la más pequeña y te
+avisa de que se leerá del SSD. Con `--cuant` eliges tú.
+
+### Cualquier modelo: el catálogo se actualiza solo
+
+Si escribes un nombre que no está en el catálogo, `instalar`:
+
+1. busca repos GGUF en Hugging Face, primando los que contienen el nombre y los de cuantizadores conocidos (unsloth,
+   bartowski…);
+2. lo añade al catálogo (`catalogo.json`) con alternativas por si falla;
+3. agrupa los archivos por cuantización (también los partidos en `-00001-of-0000N`) y descarga la que cabe;
+4. **lee el GGUF**: arquitectura, parámetros, expertos, contexto, si trae plantilla de chat y tablas que pueden quedarse
+   en el SSD. Comprueba si llama.cpp sabe ejecutarlo y te enseña cómo lo repartiría.
+
+Si un repo deja de existir, el motor prueba las alternativas y la búsqueda, y guarda la fuente que funciona.
+`CECE_CATALOGO_URL` puede apuntar a un catálogo tuyo en JSON (por ejemplo, en GitHub), y `actualizar` lo mezcla.
+
+## Cómo reparte la memoria (la parte Strata)
+
+Las cifras no se adivinan: el motor **mide** cada plan con llama.cpp sin reservar memoria.
+
+- **MoE:** el tronco va a la GPU y todos los expertos a la RAM. La VRAM que sobra se convierte en una caché de expertos
+  (`moe_cache`) que se va llenando con los más usados, igual que el nivel de VRAM de Strata. Los expertos que no están
+  en la caché se reparten entre la CPU y la GPU según quién los mueva más rápido: la RAM o la conexión RAM→GPU, las
+  dos medidas en tu equipo.
+- **Gráficas integradas y Macs:** como la VRAM es la misma RAM, no se duplica nada en una caché; el modelo va entero a
+  la gráfica si cabe.
+- **Si el tronco no cabe** (o el modelo es denso), usa el ajuste automático de llama.cpp, que reparte capas y expertos.
+- **Modelos más grandes que la RAM:** se mapean desde el SSD y el sistema trae lo que se usa. Las tablas n-grama y
+  Engram (Qwen3.8-Flash-Next, DeepSeek V4.1) se leen por filas (`lazy`).
+- **Memoria de la conversación (KV) en 8 bits con GPU** (16 bits si todo va en la CPU y sobra RAM). Si el modelo no
+  admite 8 bits, vuelve solo a 16.
+- **Contexto de 8K por defecto** (`--contexto`). Cuando se llena, olvida los mensajes más antiguos y te lo dice.
+- **Plantilla de chat del propio modelo** (Jinja de llama.cpp). El razonamiento (`<think>`) se muestra en gris y se
+  guarda aparte.
+
+## Dónde se guarda todo
+
+`%LOCALAPPDATA%\cece-local-ai` (Windows), `~/Library/Application Support/cece-local-ai` (Mac) o
+`~/.local/share/cece-local-ai` (Linux). Lo puedes cambiar con `CECE_HOME`, y los modelos con `CECE_MODELOS`.
+
+```
+chats/AAAAMMDD-HHMMSS-titulo.json   un archivo por conversación (mensajes, razonamiento, tok/s, fecha)
+contexto/*.kv                       lo que el modelo ya leyó de cada chat (los 4 últimos)
+memoria.json                        la memoria a largo plazo (/recordar)
+catalogo.json                       el catálogo, con lo que va descubriendo
+modelos/<id>/<cuant>/…              los GGUF descargados
+config.json                         el modelo por defecto
+```
+
+Para modelos privados o con licencia aceptada en Hugging Face: `HF_TOKEN=…`.
+
+## Archivos
+
+```
+src/cece-local-ai-run.cpp   órdenes, instalación y chat
+src/motor.hpp               carga, plantilla de chat, KV reutilizado entre turnos, razonamiento, Ctrl+C
+src/plan.hpp                el reparto cocinero/ayudante/pasaplatos/despensa
+src/gguf_info.hpp           lee el GGUF y entiende qué necesita
+src/catalogo.hpp            catálogo, búsqueda en Hugging Face, elección de cuantización y descargas (curl)
+src/chats.hpp               guardar, listar, abrir y borrar chats
+src/memoria.hpp             memoria a largo plazo (/recordar, /memoria, /olvidar)
+src/hardware.hpp            gráficas de todas las marcas (fichas, deduplicado, mejor backend), CPU, RAM y medidas
+src/util.hpp                consola, procesos y rutas para los tres sistemas
+src/motor_cece.hpp          el motor propio con la misma forma que el de llama.cpp (chat y banco)
+src/controladores.hpp       gráficas del sistema, Vulkan y controladores recomendados para IA
+
+nucleo/                     🧠 el motor propio (biblioteca cece-nucleo)
+  src/core/gguf.*           lector de GGUF (también partido en varios archivos)
+  src/quant/                formatos de los pesos y descuantización (copiada de ggml, nombres propios)
+  src/quant/ggml/repack_*   núcleos de 8 filas x 4 tokens de ggml (leer el prompt)
+  src/quant/ggml/llamafile/ tinyBLAS de llamafile (leer el prompt con Q8_0/Q5_0/F16…)
+  src/kernels/cpu/          productos con pesos cuantizados (AVX2 o genérico, se elige al arrancar), normas, RoPE/YaRN,
+                            atención por grupos y softmax con AVX2 (simd_avx2.cpp)
+  src/kernels/vulkan/       👨‍🍳 el cocinero: shaders (matvec.comp y matmul.comp → spirv.h), Vulkan cargado al arrancar
+  src/modelos/modelo.*      Qwen2/3, Qwen3 MoE, Qwen3.5 (DeltaNet), DeepSeek/Kimi (MLA)
+  src/cocina/cocina.*       🥫🧑‍🍳🏃🔮 despensa, ayudante, pasaplatos y adivino; huecos de expertos en la VRAM
+  src/cocina/strata/        código copiado de Strata: RouterLookahead v2 y page_cache_drop
+  src/cocina/basalt/        código copiado de Basalt: reparto CPU/gráfica del prompt y trozos del prompt
+  src/tokenizador/          BPE propio + Unicode de llama.cpp
+  src/charla/               conversación: plantilla Jinja del modelo, memoria entre turnos, muestreo, <think>
+  herramientas/             pruebas: nucleo-prueba, tok-prueba, charla-prueba, gpu-prueba, gguf-ver
+  AVISOS.md                 de dónde viene lo copiado y sus licencias
+scripts/extraer_repack.py   vuelve a copiar los núcleos "repack" de una versión nueva de ggml
+
+## Probado y no probado
+
+**Motor propio:** ver la sección 🧠 (logits, tokenizador, plantilla y salida idénticos a llama.cpp en la CPU y en
+la gráfica por software, con AddressSanitizer, UBSan y ThreadSanitizer sin avisos). No probado en una gráfica de verdad
+ni en Windows: el código evita todo lo que solo existe en Linux, pero no lo he podido compilar con MSVC.
+
+**Probado en Linux**, con la CPU y con Vulkan (sobre un dispositivo de software), usando modelos GGUF de prueba: uno
+denso, uno MoE (también partido en 3 archivos), un MoE de 1 GB para medir, y modelos aleatorios de llama.cpp de las
+arquitecturas qwen3moe, qwen35moe (híbrida, con cabeza MTP dentro y aparte), deepseek2 y glm4moe. Funcionan:
+
+- la versión universal: carga los backends como bibliotecas aparte y funciona copiada a otra carpeta o desde un enlace;
+- la detección de gráficas, probada con 23 casos simulados: RTX vista por CUDA y por Vulkan, Radeon por ROCm y por
+  Vulkan, Arc Pro B50 por SYCL y por Vulkan, dos tarjetas iguales, Strix Halo con y sin dedicada, y fichas de RTX 20 a
+  50, RX 5000 a 9000, Arc A/B y Apple;
+- las medidas de la RAM y de la conexión RAM→GPU, y `--backend`, `--gpu` y `--cpu`;
+- instalar un archivo propio, y buscar un modelo que no está, añadirlo al catálogo y descargarlo por partes;
+- analizar el GGUF, el plan Strata y el reparto automático;
+- chatear, guardar y continuar chats (también los abiertos con la ruta de un `.gguf`);
+- la decodificación especulativa (MTP dentro y aparte, n-gramas, el control automático) y los checkpoints de los
+  modelos híbridos, también por el camino de la GPU (Vulkan por software);
+- guardar y recuperar el contexto (también con modelos híbridos y con cabeza MTP), Ctrl+C para salir guardando, el
+  contexto lleno sin releer, el presupuesto de razonamiento y los tres modos de carga;
+- todo lo anterior compilado con AddressSanitizer y UBSan, sin errores;
+- `instalar.sh` de principio a fin.
+
+Hugging Face está bloqueado desde mi entorno, así que la búsqueda y la descarga se probaron contra un servidor que imita
+su API.
+
+**Sin probar:**
+
+- gráficas reales con CUDA, ROCm, SYCL o Metal;
+- Windows (el código compila con MinGW, pero no lo he ejecutado) y macOS;
+- los caminos `hip` y `sycl` de los scripts;
+- descargas reales y modelos grandes de verdad;
+- la velocidad real de la cabeza MTP: los modelos de prueba tienen cabezas aleatorias, que no aciertan nunca (sirven
+  para probar que funciona y que el motor la apaga cuando no compensa);
+- la mejora de los lotes de 2.048 tokens en una GPU de verdad. En la GPU por software (que no tiene que subir nada por
+  PCIe) fue más lenta; si en tu equipo lee peor el prompt, usa `--lote 512`.
+
+Las velocidades que enseña el plan son estimaciones aproximadas.
+
+Si `qwen3.8-flash-next` no carga con los archivos de ISTA-DASLab, usa los de Unsloth:
+`instalar hf:unsloth/Qwen3.8-Flash-Next-GGUF`.

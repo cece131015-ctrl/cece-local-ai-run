@@ -1,0 +1,67 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+// matmul.comp - multiplicación por bloques para leer el prompt (muchos tokens a la vez) en la gráfica.
+// Cada grupo de 64 hilos calcula 32 filas x 32 tokens: los 32 trozos de pesos se descuantizan UNA vez a memoria
+// compartida y se usan con los 32 tokens (en matvec.comp se descuantizan otra vez por cada 8 tokens).
+// Se compila una vez por formato con -DTIPO=n.
+
+layout(local_size_x = 64) in;
+
+layout(std430, binding = 0) readonly buffer Pesos { uint w[]; };
+layout(std430, binding = 1) readonly buffer Entrada { float x[]; };
+layout(std430, binding = 2) buffer Salida { float y[]; };
+
+layout(push_constant) uniform P {
+    uint cols, filas, n_tok, base, nb1, x_off, ld_x, y_off, ld_y, fila0;
+} p;
+
+#include "descuantizar.glsl"
+
+#define TF 32
+#define TT 32
+shared float wt[TF][33];
+shared float xt[TT][33];
+
+void main() {
+    const uint tid = gl_LocalInvocationID.x;
+    const uint f0 = gl_WorkGroupID.x * TF + p.fila0;
+    const uint t0 = gl_WorkGroupID.y * TT;
+    const uint mi_f = tid >> 1;          // la fila de salida de este hilo (0..31)
+    const uint mi_t = (tid & 1u) * 16u;  // y sus 16 tokens
+    float acc[16];
+    for (uint i = 0; i < 16u; ++i) acc[i] = 0.0;
+    const uint trozos = p.cols / 32u;
+    float v[32];
+    for (uint t = 0; t < trozos; ++t) {
+        if (tid < TF) {  // la mitad de los hilos descuantiza un trozo de su fila
+            const uint fila = f0 + tid;
+            if (fila < p.filas) {
+                trozo(p.base + fila * p.nb1, t, v);
+                for (uint l = 0; l < 32u; ++l) wt[tid][l] = v[l];
+            } else {
+                for (uint l = 0; l < 32u; ++l) wt[tid][l] = 0.0;
+            }
+        } else {         // y la otra mitad trae 32 valores de un token
+            const uint k = tid - TF, tok = t0 + k;
+            if (tok < p.n_tok) {
+                const uint xb = p.x_off + tok * p.ld_x + t * 32u;
+                for (uint l = 0; l < 32u; ++l) xt[k][l] = x[xb + l];
+            } else {
+                for (uint l = 0; l < 32u; ++l) xt[k][l] = 0.0;
+            }
+        }
+        barrier();
+        for (uint i = 0; i < 16u; ++i) {
+            float s = 0.0;
+            for (uint l = 0; l < 32u; ++l) s += wt[mi_f][l] * xt[mi_t + i][l];
+            acc[i] += s;
+        }
+        barrier();
+    }
+    const uint fila = f0 + mi_f;
+    if (fila < p.filas)
+        for (uint i = 0; i < 16u; ++i) {
+            const uint tok = t0 + mi_t + i;
+            if (tok < p.n_tok) y[p.y_off + tok * p.ld_y + fila] = acc[i];
+        }
+}

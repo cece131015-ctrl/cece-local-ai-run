@@ -1,0 +1,380 @@
+// nucleo/src/kernels/cpu/ops.cpp
+#include "ops.hpp"
+#include "vecdot.hpp"
+#include "simd.hpp"
+
+#include <cstdlib>
+
+#include <algorithm>
+#include <cstring>
+
+namespace cece::nucleo {
+
+namespace {
+bool usar_avx2() {
+#if defined(CECE_HAY_SIMD_AVX2)
+    static const bool si = cpu_con_avx2();
+    return si;
+#else
+    return false;
+#endif
+}
+}  // namespace
+
+float producto(const float * a, const float * b, int64_t n) {
+#if defined(CECE_HAY_SIMD_AVX2)
+    if (usar_avx2()) return avx2::producto(a, b, n);
+#endif
+    // Cuatro acumuladores: el compilador lo convierte en SIMD y no espera a cada suma.
+    float s0 = 0, s1 = 0, s2 = 0, s3 = 0;
+    int64_t i = 0;
+    for (; i + 16 <= n; i += 16) {
+        for (int k = 0; k < 4; ++k) {
+            s0 += a[i + k] * b[i + k];
+            s1 += a[i + 4 + k] * b[i + 4 + k];
+            s2 += a[i + 8 + k] * b[i + 8 + k];
+            s3 += a[i + 12 + k] * b[i + 12 + k];
+        }
+    }
+    for (; i < n; ++i) s0 += a[i] * b[i];
+    return (s0 + s1) + (s2 + s3);
+}
+
+void fila_f32(const Peso & w, int64_t r, float * dst, int64_t matriz) {
+    descuantizar(w.tipo, w.fila(r, matriz), dst, w.ne[0]);
+}
+
+std::vector<float> peso_f32(const Peso & w) {
+    std::vector<float> v((size_t) (w.ne[0] * w.ne[1]));
+    for (int64_t r = 0; r < w.ne[1]; ++r) fila_f32(w, r, v.data() + r * w.ne[0]);
+    return v;
+}
+
+namespace {
+bool kernels_activos() {
+    static const bool si = [] {
+        const char * e = std::getenv("CECE_NUCLEO_FLOAT");
+        return !(e && *e && *e != '0');
+    }();
+    return si;
+}
+}  // namespace
+
+FnMatmulGpu g_matmul_gpu = nullptr;
+
+void matmul(Hilos & h, const Peso & w, const float * x, int64_t ld_x, float * y, int64_t ld_y, int n_tok,
+            int64_t matriz, int64_t r0, int64_t filas) {
+    if (filas < 0) filas = w.ne[1] - r0;
+    if (w.gpu && g_matmul_gpu && g_matmul_gpu(w, x, ld_x, y, ld_y, n_tok, matriz, r0, filas)) return;
+    const int64_t cols = w.ne[0];
+    const int64_t minimo = n_tok > 8 ? 1 : 16;
+    if (w.tipo == Tipo::F32) {  // sin conversión
+        h.para(filas, [&](int64_t a, int64_t b, int) {
+            for (int64_t r = a; r < b; ++r) {
+                const float * fr = (const float *) w.fila(r0 + r, matriz);
+                for (int t = 0; t < n_tok; ++t) y[t * ld_y + r0 + r] = producto(fr, x + t * ld_x, cols);
+            }
+        }, minimo);
+        return;
+    }
+    const KernelTipo * k = kernels_activos() ? kernel_para(w.tipo) : nullptr;
+    if (n_tok >= kTokBloques && ((k && kernel_bloque(w.tipo)) || tiny_sabe(w.tipo))) {
+        // Leer el prompt: núcleo de 8 filas x 4 tokens (repack de ggml, pesos reordenados al vuelo) o tinyBLAS.
+        static thread_local Entrada propia;  // la de este hilo (en el reparto, los otros usan esta, no la suya)
+        Entrada & en = propia;
+        en.preparar(h, w.tipo, x, ld_x, n_tok, cols, nullptr, true);
+        h.para((filas + 7) / 8, [&](int64_t a, int64_t b, int) {
+            const int64_t fa = a * 8, fb = std::min<int64_t>(filas, b * 8);
+            en.bloque(w, matriz, r0 + fa, fb - fa, y + r0 + fa, ld_y);
+        });
+        return;
+    }
+    if (k && cols % info_tipo(k->tipo_vec).bloque == 0) {
+        // Entrada cuantizada una vez (como ggml) y producto directo con las filas cuantizadas.
+        const size_t qb = bytes_fila(k->tipo_vec, cols);
+        static thread_local std::vector<uint8_t> xq;
+        if (xq.size() < qb * (size_t) n_tok) xq.resize(qb * (size_t) n_tok);
+        uint8_t * xqp = xq.data();
+        if (n_tok > 1) {
+            h.para(n_tok, [&](int64_t a, int64_t b, int) {
+                for (int64_t t = a; t < b; ++t) k->cuantizar(x + t * ld_x, xqp + t * qb, cols);
+            });
+        } else {
+            k->cuantizar(x, xqp, cols);
+        }
+        h.para(filas, [&](int64_t a, int64_t b, int) {
+            for (int64_t r = a; r < b; ++r) {
+                const uint8_t * fr = w.fila(r0 + r, matriz);
+                for (int t = 0; t < n_tok; ++t) {
+                    float s;
+                    k->dot((int) cols, &s, 0, fr, 0, xqp + t * qb, 0, 1);
+                    y[t * ld_y + r0 + r] = s;
+                }
+            }
+        }, minimo);
+        return;
+    }
+    // Resto (F16, BF16...): cada hilo convierte una fila a float una vez y la usa con todos los tokens.
+    static thread_local std::vector<float> buf;
+    h.para(filas, [&](int64_t a, int64_t b, int) {
+        if ((int64_t) buf.size() < cols) buf.resize((size_t) cols);
+        for (int64_t r = a; r < b; ++r) {
+            descuantizar(w.tipo, w.fila(r0 + r, matriz), buf.data(), cols);
+            for (int t = 0; t < n_tok; ++t) y[t * ld_y + r0 + r] = producto(buf.data(), x + t * ld_x, cols);
+        }
+    }, minimo);
+}
+
+namespace {
+// 4 tokens ya cuantizados (Q8_0 o Q8_K, seguidos) -> el formato intercalado de 8 en 8 bytes que leen los núcleos de
+// bloques (block_q8_0x4 / block_q8_Kx4 de ggml-cpu/repack.h, mismo orden que ggml_quantize_mat_*_4x8).
+void intercalar4(Tipo t, const uint8_t * src, size_t qb, int64_t cols, uint8_t * dst) {
+    if (t == Tipo::Q8_K) {
+        constexpr size_t B = 4 + 256 + 32;  // block_q8_K: d, qs[256], bsums[16]
+        const int64_t nb = cols / 256;
+        for (int64_t i = 0; i < nb; ++i) {
+            uint8_t * o = dst + (size_t) i * 4 * B;  // block_q8_Kx4: d[4], qs[1024], bsums[64]
+            for (int r = 0; r < 4; ++r) {
+                const uint8_t * b = src + r * qb + (size_t) i * B;
+                std::memcpy(o + r * 4, b, 4);
+                for (int c = 0; c < 32; ++c) std::memcpy(o + 16 + (size_t) (c * 4 + r) * 8, b + 4 + c * 8, 8);
+                const int16_t * bs = (const int16_t *) (b + 4 + 256);
+                int16_t * obs = (int16_t *) (o + 16 + 1024);
+                for (int g = 0; g < 16; ++g) obs[16 * (g / 4) + 4 * r + (g % 4)] = bs[g];
+            }
+        }
+    } else {  // Q8_0
+        constexpr size_t B = 2 + 32;  // block_q8_0: d (f16), qs[32]
+        const int64_t nb = cols / 32;
+        for (int64_t i = 0; i < nb; ++i) {
+            uint8_t * o = dst + (size_t) i * 4 * B;  // block_q8_0x4: d[4] (f16), qs[128]
+            for (int r = 0; r < 4; ++r) {
+                const uint8_t * b = src + r * qb + (size_t) i * B;
+                std::memcpy(o + r * 2, b, 2);
+                for (int c = 0; c < 4; ++c) std::memcpy(o + 8 + (size_t) (c * 4 + r) * 8, b + 2 + c * 8, 8);
+            }
+        }
+    }
+}
+}  // namespace
+
+void Entrada::preparar(Hilos & h, Tipo tipo_peso, const float * x, int64_t ld, int n, int64_t cols, const int * idx,
+                       bool bloques) {
+    tipo_ = tipo_peso;
+    x_ = x;
+    idx_ = idx;
+    ld_ = ld;
+    cols_ = cols;
+    n_ = n;
+    k_ = nullptr;
+    kb_ = nullptr;
+    if (tipo_peso == Tipo::F32 || !kernels_activos()) return;
+    const KernelTipo * k = kernel_para(tipo_peso);
+    if (!k || cols % info_tipo(k->tipo_vec).bloque != 0) return;
+    k_ = k;
+    qb_ = bytes_fila(k->tipo_vec, cols);
+    if (q_.size() < qb_ * (size_t) n) q_.resize(qb_ * (size_t) n);
+    const KernelBloque * kb = bloques && n >= kTokBloques ? kernel_bloque(tipo_peso) : nullptr;
+    if (kb && (cols % kb->elems != 0 || kb->tipo_vec != k->tipo_vec)) kb = nullptr;
+    kb_ = kb;
+    uint8_t * q = q_.data();
+    const int n4 = kb ? n - n % 4 : 0;  // los grupos de 4 tokens van intercalados; el resto, normales
+    auto hacer = [&](int64_t a, int64_t b) {
+        static thread_local std::vector<uint8_t> cuatro;
+        for (int64_t g = a; g < b; ++g) {
+            if (g < n4 / 4) {
+                // cada token se cuantiza igual que token a token y luego se intercala: mismos números que dot()
+                if (cuatro.size() < 4 * qb_) cuatro.resize(4 * qb_);
+                for (int i = 0; i < 4; ++i) k->cuantizar(fila_x((int) (g * 4 + i)), cuatro.data() + i * qb_, cols);
+                intercalar4(k->tipo_vec, cuatro.data(), qb_, cols, q + (size_t) g * 4 * qb_);
+            } else {
+                const int t = n4 + (int) (g - n4 / 4);
+                k->cuantizar(fila_x(t), q + (size_t) t * qb_, cols);
+            }
+        }
+    };
+    const int64_t unidades = n4 / 4 + (n - n4);
+    if (unidades > 1) h.para(unidades, [&](int64_t a, int64_t b, int) { hacer(a, b); });
+    else hacer(0, unidades);
+}
+
+float Entrada::dot(const Peso & w, const uint8_t * fila, int t) const {
+    if (k_) {
+        float s;
+        k_->dot((int) cols_, &s, 0, fila, 0, q_.data() + (size_t) t * qb_, 0, 1);
+        return s;
+    }
+    if (w.tipo == Tipo::F32) return producto((const float *) fila, fila_x(t), cols_);
+    static thread_local std::vector<float> buf;
+    if ((int64_t) buf.size() < cols_) buf.resize((size_t) cols_);
+    descuantizar(w.tipo, fila, buf.data(), cols_);
+    return producto(buf.data(), fila_x(t), cols_);
+}
+
+void Entrada::bloque(const Peso & w, int64_t matriz, int64_t f0, int64_t nf, float * y, int64_t ld_y) const {
+    if (!kb_ && n_ >= 2 && nf > 0 && tiny_sabe(w.tipo)) {  // tinyBLAS: bloques de filas x tokens en registros
+        const uint8_t * A = w.fila(f0, matriz);
+        if (k_ && k_->tipo_vec == Tipo::Q8_0) {
+            const size_t bb = bytes_fila(w.tipo, info_tipo(w.tipo).bloque);  // bytes de un bloque del peso
+            if (w.nb1 % bb == 0 && producto_tiny(w.tipo, nf, n_, cols_ / 32, A, (int64_t) (w.nb1 / bb), q_.data(), (int64_t) (qb_ / 34), y, ld_y))
+                return;
+        } else if (!k_ && !idx_ && (w.tipo == Tipo::F32 || w.tipo == Tipo::F16)) {
+            const size_t eb = w.tipo == Tipo::F32 ? 4 : 2;
+            if (w.nb1 % eb == 0 && producto_tiny(w.tipo, nf, n_, cols_, A, (int64_t) (w.nb1 / eb), x_, ld_, y, ld_y)) return;
+        }
+    }
+    if (!kb_) {  // fila a fila
+        if (!k_ && w.tipo != Tipo::F32) {  // la fila a float una vez para todos los tokens
+            static thread_local std::vector<float> buf;
+            if ((int64_t) buf.size() < cols_) buf.resize((size_t) cols_);
+            for (int64_t r = 0; r < nf; ++r) {
+                descuantizar(w.tipo, w.fila(f0 + r, matriz), buf.data(), cols_);
+                for (int t = 0; t < n_; ++t) y[t * ld_y + r] = producto(buf.data(), fila_x(t), cols_);
+            }
+            return;
+        }
+        for (int64_t r = 0; r < nf; ++r) {
+            const uint8_t * fila = w.fila(f0 + r, matriz);
+            for (int t = 0; t < n_; ++t) y[t * ld_y + r] = dot(w, fila, t);
+        }
+        return;
+    }
+    // 8 filas x 4 tokens (ggml): se reordenan G grupos de 8 filas y se multiplican por todos los tokens.
+    constexpr int G = 4;
+    const int nb = (int) (cols_ / kb_->elems);
+    const size_t bx8 = kb_->bytes_x8 * (size_t) nb;
+    static thread_local std::vector<uint8_t> buf, ocho;
+    static thread_local std::vector<float> tmp;
+    if (buf.size() < bx8 * G) buf.resize(bx8 * G);
+    const int n4 = n_ - n_ % 4;
+    for (int64_t r = 0; r < nf; r += 8 * G) {
+        const int64_t cuantas = std::min<int64_t>(8 * G, nf - r);
+        const int grupos = (int) ((cuantas + 7) / 8);
+        for (int g = 0; g < grupos; ++g) {
+            const int64_t fr = r + g * 8;
+            const int64_t validas = std::min<int64_t>(8, nf - fr);
+            if (validas == 8) {
+                kb_->reordenar(w.fila(f0 + fr, matriz), w.nb1, nb, buf.data() + g * bx8);
+            } else {  // último grupo incompleto: se repite la última fila
+                if (ocho.size() < 8 * w.nb1) ocho.resize(8 * w.nb1);
+                for (int i = 0; i < 8; ++i) std::memcpy(ocho.data() + i * w.nb1, w.fila(f0 + fr + std::min<int64_t>(i, validas - 1), matriz), w.nb1);
+                kb_->reordenar(ocho.data(), w.nb1, nb, buf.data() + g * bx8);
+            }
+        }
+        const int nc = grupos * 8;
+        const bool justo = cuantas == nc;
+        float * dst = y + r;
+        int64_t ld = ld_y;
+        if (!justo) {
+            if ((int64_t) tmp.size() < (int64_t) n_ * nc) tmp.resize((size_t) n_ * nc);
+            dst = tmp.data();
+            ld = nc;
+        }
+        if (n4 > 0) kb_->gemm((int) cols_, dst, (size_t) ld, buf.data(), q_.data(), n4, nc);
+        for (int t = n4; t < n_; ++t) kb_->gemv((int) cols_, dst + t * ld, (size_t) ld, buf.data(), q_.data() + (size_t) t * qb_, 1, nc);
+        if (!justo)
+            for (int t = 0; t < n_; ++t) std::memcpy(y + t * ld_y + r, dst + t * ld, (size_t) cuantas * 4);
+    }
+}
+
+void rms_norm(const float * x, const float * w, float * y, int64_t n, float eps) {
+    double s = 0;
+    for (int64_t i = 0; i < n; ++i) s += (double) x[i] * x[i];
+    const float escala = 1.0f / std::sqrt((float) (s / (double) n) + eps);
+    if (w) for (int64_t i = 0; i < n; ++i) y[i] = x[i] * escala * w[i];
+    else for (int64_t i = 0; i < n; ++i) y[i] = x[i] * escala;
+}
+
+void softmax(float * x, int64_t n) {
+#if defined(CECE_HAY_SIMD_AVX2)
+    if (usar_avx2()) return avx2::softmax(x, n);
+#endif
+    float m = -INFINITY;
+    for (int64_t i = 0; i < n; ++i) m = std::max(m, x[i]);
+    double s = 0;
+    for (int64_t i = 0; i < n; ++i) {
+        const float e = x[i] == -INFINITY ? 0.0f : std::exp(x[i] - m);
+        x[i] = e;
+        s += e;
+    }
+    const float inv = (float) (1.0 / s);
+    for (int64_t i = 0; i < n; ++i) x[i] *= inv;
+}
+
+// --- RoPE / YaRN (las mismas fórmulas que ggml/src/ggml-cpu/ops.cpp y ggml.c, MIT, The ggml authors) ---
+namespace {
+float yarn_corr_dim(int n_dims, int n_ctx_orig, float n_rot, float base) {
+    const float pi = 3.14159265358979323846f;
+    return n_dims * std::log(n_ctx_orig / (n_rot * 2 * pi)) / (2 * std::log(base));
+}
+float yarn_ramp(float low, float high, int i0) {
+    const float y = (i0 / 2 - low) / std::max(0.001f, high - low);
+    return 1 - std::min(1.0f, std::max(0.0f, y));
+}
+}  // namespace
+
+void Rope::aplicar(float * x, int64_t pos, int desplaza) const {
+    float corr[2];
+    {
+        float ini = yarn_corr_dim(n_dims, ctx_original, beta_rapido, base);
+        float fin = yarn_corr_dim(n_dims, ctx_original, beta_lento, base);
+        ini = std::floor(ini);
+        fin = std::ceil(fin);
+        corr[0] = std::max(0.0f, ini);
+        corr[1] = std::min((float) n_dims - 1, fin);
+    }
+    const float theta_escala = std::pow(base, -2.0f / n_dims);
+    float theta = (float) pos;
+    float * v = x + desplaza;
+    const int sect = secciones[0] + secciones[1] + secciones[2] + secciones[3];
+    for (int i0 = 0; i0 < n_dims; i0 += 2) {
+        const float ff = factores ? factores[i0 / 2] : 1.0f;
+        float th_base = theta;
+        if (imrope && sect > 0) {
+            // ggml_mrope_cache_init: t/h/w llevan la posición; la sección "e" vale 0 en el texto.
+            const int s = (i0 / 2) % sect;
+            const bool usa_pos = (s % 3 == 1 && s < 3 * secciones[1]) || (s % 3 == 2 && s < 3 * secciones[2]) ||
+                                 (s % 3 == 0 && s < 3 * secciones[0]);
+            if (!usa_pos) th_base = 0.0f;
+        }
+        const float theta_extrap = th_base / ff;
+        const float theta_interp = escala_frec * theta_extrap;
+        float th = theta_interp, mscale = atencion;
+        if (ext != 0.0f) {
+            const float mezcla = yarn_ramp(corr[0], corr[1], i0) * ext;
+            th = theta_interp * (1 - mezcla) + theta_extrap * mezcla;
+            mscale *= 1.0f + 0.1f * std::log(1.0f / escala_frec);
+        }
+        const float c = std::cos(th) * mscale, s = std::sin(th) * mscale;
+        // normal: pares (i0, i0+1); neox: (i0/2, i0/2 + n_dims/2)
+        const bool mitades = neox || imrope;
+        const int a = mitades ? i0 / 2 : i0, b = mitades ? i0 / 2 + n_dims / 2 : i0 + 1;
+        const float x0 = v[a], x1 = v[b];
+        v[a] = x0 * c - x1 * s;
+        v[b] = x0 * s + x1 * c;
+        theta *= theta_escala;
+    }
+}
+
+void atencion(const float * q, const float * K, int64_t ld_k, const float * V, int64_t ld_v, int64_t n_pos, int64_t d_k,
+              int64_t d_v, float escala, float * salida, float * p) {
+    for (int64_t j = 0; j < n_pos; ++j) p[j] = producto(q, K + j * ld_k, d_k) * escala;
+    softmax(p, n_pos);
+    std::fill(salida, salida + d_v, 0.0f);
+    for (int64_t j = 0; j < n_pos; ++j) {
+        const float pj = p[j];
+        if (pj == 0.0f) continue;
+        const float * vj = V + j * ld_v;
+        for (int64_t i = 0; i < d_v; ++i) salida[i] += pj * vj[i];
+    }
+}
+
+void atencion_grupo(const float * const * qs, const int64_t * npos, int nq, const float * K, int64_t ld_k, const float * V,
+                    int64_t ld_v, int64_t d_k, int64_t d_v, float escala, float * const * sal, float * p) {
+#if defined(CECE_HAY_SIMD_AVX2)
+    if (usar_avx2()) return avx2::atencion_grupo(qs, npos, nq, K, ld_k, V, ld_v, d_k, d_v, escala, sal, p);
+#endif
+    for (int i = 0; i < nq; ++i) atencion(qs[i], K, ld_k, V, ld_v, npos[i], d_k, d_v, escala, sal[i], p);
+}
+
+}  // namespace cece::nucleo

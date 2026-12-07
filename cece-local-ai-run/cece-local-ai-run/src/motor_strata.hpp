@@ -1,0 +1,205 @@
+// motor_strata.hpp - Strata como motor: llama.cpp pasa a ser solo el respaldo.
+// Strata (https://github.com/Niko1221/Strata, MIT) corre Qwen3.x (qwen35 / qwen35moe / qwen36), Hy4-Flash e Inkling con su propio
+// motor CUDA/HIP.  Aquí se le arranca su servidor (terminal/serve/server.py --engine strata) y se le habla con la API OpenAI
+// (/v1/chat/completions en streaming), así que no hace falta enlazar nada.
+// Hace falta: una copia de Strata (CECE_STRATA_DIR) ya preparada con su ./setup.sh, que escribe strata-<modelo>.json
+// (CECE_STRATA_CONFIG o --strata-config), Python y curl.  Sin eso, o con otra arquitectura, sigue el motor propio / llama.cpp.
+// NO PROBADO con una instalación real de Strata (aquí no hay GPU ni copia compilada): ver README.
+#pragma once
+
+#include "motor.hpp"
+
+#include <chrono>
+#include <cstdio>
+#include <cstdlib>
+#include <string>
+#include <thread>
+#include <vector>
+
+#ifdef _WIN32
+#define popen _popen
+#define pclose _pclose
+#endif
+
+namespace cece {
+
+struct OpcionesStrata {
+    std::string dir, config;   // copia de Strata y su strata-<modelo>.json
+    int puerto = 8765;
+    int espera_s = 600;        // cargar el modelo tarda minutos
+};
+
+inline bool motor_strata_sabe(const InfoModelo & m) {
+    static const char * const a[] = {"qwen35", "qwen35moe", "qwen36", "qwen3next", "hy4", "hy4flash", "hunyuan", "inkling", "inkling2"};
+    for (const char * x : a) if (m.arch == x) return true;
+    return false;
+}
+
+inline OpcionesStrata opciones_strata_entorno() {
+    OpcionesStrata o;
+    if (const char * d = std::getenv("CECE_STRATA_DIR")) o.dir = d;
+    if (const char * c = std::getenv("CECE_STRATA_CONFIG")) o.config = c;
+    if (const char * p = std::getenv("CECE_STRATA_PUERTO")) o.puerto = std::max(1024, std::atoi(p));
+    return o;
+}
+
+// ¿Hay una copia de Strata lista para usar?
+inline bool strata_disponible(const OpcionesStrata & o, std::string * por_que = nullptr) {
+    std::error_code ec;
+    if (o.dir.empty() || !fs::exists(fs::path(o.dir) / "terminal" / "serve" / "server.py", ec)) {
+        if (por_que) *por_que = "no encuentro Strata (CECE_STRATA_DIR o --strata-dir apuntando a su carpeta)";
+        return false;
+    }
+    if (o.config.empty() || !fs::exists(o.config, ec)) {
+        if (por_que) *por_que = "falta el strata-<modelo>.json que escribe su ./setup.sh (CECE_STRATA_CONFIG o --strata-config)";
+        return false;
+    }
+    return true;
+}
+
+class MotorStrata {
+  public:
+    Muestreo muestreo;
+
+    ~MotorStrata() { parar(); }
+
+    uint32_t contexto() const { return ctx_; }
+    bool especulativa() const { return false; }
+    const std::string & aviso_especulativa() const { return aviso_; }
+    std::string descripcion() const { return "Strata (motor CUDA/HIP) en 127.0.0.1:" + std::to_string(o_.puerto); }
+    void rehacer_muestreo() {}
+    bool tiene_expertos() const { return false; }
+    bool usa_cocina() const { return false; }
+    std::string estadisticas() const { return ""; }
+    std::string huella_estado() const { return "strata"; }
+    bool guardar_estado(const fs::path &) { return false; }
+    size_t cargar_estado(const fs::path &) { return 0; }
+
+    bool cargar(const InfoModelo & m, Plan & p, std::string & err, const OpcionesStrata & o) {
+        o_ = o;
+        ctx_ = (uint32_t) std::max(512, p.cp.n_ctx > 0 ? (int) p.cp.n_ctx : 8192);
+        if (!strata_disponible(o_, &err)) return false;
+        (void) m;
+        // El servidor de Strata queda en segundo plano; se para al salir (parar()).
+        const std::string cmd =
+#ifdef _WIN32
+            "cd /d \"" + o_.dir + "\" && start /B \"\" python terminal\\serve\\server.py --engine strata --config \"" + o_.config +
+            "\" --port " + std::to_string(o_.puerto) + " > NUL 2>&1";
+#else
+            "cd '" + o_.dir + "' && (nohup python3 terminal/serve/server.py --engine strata --config '" + o_.config + "' --port " +
+            std::to_string(o_.puerto) + " > /dev/null 2>&1 & echo $! > /tmp/cece-strata.pid)";
+#endif
+        if (std::system(cmd.c_str()) != 0) { err = "no pude arrancar el servidor de Strata"; return false; }
+        arrancado_ = true;
+        const auto t0 = std::chrono::steady_clock::now();
+        while (std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count() < o_.espera_s) {
+            if (g_parar.load()) { parar(); err = "carga interrumpida"; return false; }
+            if (salud()) return true;
+            std::this_thread::sleep_for(std::chrono::seconds(2));
+        }
+        parar();
+        err = "Strata no respondió a tiempo (¿falta memoria, CUDA o el modelo del config?)";
+        return false;
+    }
+
+    Respuesta responder(const std::vector<Mensaje> & mensajes, const std::string & sistema, const NivelPensar & nivel,
+                        int max_tokens, int & olvidados) {
+        Respuesta r;
+        olvidados = 0;
+        std::string msgs;
+        auto esc = [](const std::string & s) {
+            std::string o;
+            for (unsigned char c : s) {
+                switch (c) {
+                    case '"': o += "\\\""; break;
+                    case '\\': o += "\\\\"; break;
+                    case '\n': o += "\\n"; break;
+                    case '\r': o += "\\r"; break;
+                    case '\t': o += "\\t"; break;
+                    default:
+                        if (c < 0x20) { char b[8]; std::snprintf(b, sizeof b, "\\u%04x", c); o += b; }
+                        else o += (char) c;
+                }
+            }
+            return o;
+        };
+        if (!sistema.empty()) msgs += "{\"role\":\"system\",\"content\":\"" + esc(sistema) + "\"}";
+        for (const auto & m : mensajes) {
+            if (!msgs.empty()) msgs += ",";
+            msgs += "{\"role\":\"" + esc(m.rol) + "\",\"content\":\"" + esc(m.texto) + "\"}";
+        }
+        char num[160];
+        std::snprintf(num, sizeof num, "\"temperature\":%.3f,\"top_p\":%.3f,\"max_tokens\":%d,\"stream\":true", muestreo.temp, muestreo.top_p,
+                      max_tokens);
+        const std::string cuerpo = "{\"messages\":[" + msgs + "]," + num + "}";
+        const std::string ruta = (fs::temp_directory_path() / "cece-strata-peticion.json").string();
+        if (FILE * f = std::fopen(ruta.c_str(), "wb")) { std::fwrite(cuerpo.data(), 1, cuerpo.size(), f); std::fclose(f); }
+        else { r.error = "no pude escribir la petición"; return r; }
+        const std::string cmd = "curl -sN -H \"Content-Type: application/json\" --data-binary @\"" + ruta + "\" http://127.0.0.1:" +
+                                std::to_string(o_.puerto) + "/v1/chat/completions";
+        FILE * p = popen(cmd.c_str(), "r");
+        if (!p) { r.error = "no pude hablar con Strata (¿está curl instalado?)"; return r; }
+        (void) nivel;
+        g_parar = false;
+        g_generando = true;
+        const auto t0 = std::chrono::steady_clock::now();
+        std::string linea;
+        char b[4096];
+        while (std::fgets(b, sizeof b, p)) {
+            linea = b;
+            if (g_parar.load()) { r.parada = true; break; }
+            const size_t i = linea.find("\"content\":\"");
+            if (linea.rfind("data:", 0) != 0 || i == std::string::npos) continue;
+            std::string t;
+            for (size_t k = i + 11; k < linea.size() && linea[k] != '"'; ++k) {
+                if (linea[k] == '\\' && k + 1 < linea.size()) {
+                    const char c = linea[++k];
+                    t += c == 'n' ? '\n' : c == 't' ? '\t' : c;
+                } else t += linea[k];
+            }
+            std::printf("%s", t.c_str());
+            std::fflush(stdout);
+            r.texto += t;
+            ++r.tokens;
+        }
+        pclose(p);
+        g_generando = false;
+        r.segundos = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+        r.tok_s = r.segundos > 0 ? r.tokens / r.segundos : 0;
+        if (r.texto.empty() && !r.parada) r.error = "Strata no devolvió texto";
+        return r;
+    }
+
+    Respuesta medir(int, int, bool) {
+        Respuesta r;
+        r.error = "bench con Strata: usa su propia herramienta de medida (terminal/), aquí no está conectado";
+        return r;
+    }
+
+  private:
+    OpcionesStrata o_;
+    uint32_t ctx_ = 0;
+    std::string aviso_;
+    bool arrancado_ = false;
+
+    bool salud() const {
+        const std::string c = "curl -s -o /dev/null -w \"%{http_code}\" http://127.0.0.1:" + std::to_string(o_.puerto) + "/health";
+        FILE * p = popen(c.c_str(), "r");
+        if (!p) return false;
+        char b[16] = {0};
+        const size_t n = std::fread(b, 1, sizeof b - 1, p);
+        pclose(p);
+        return n >= 3 && b[0] == '2';
+    }
+    void parar() {
+        if (!arrancado_) return;
+        arrancado_ = false;
+#ifdef _WIN32
+        std::system(("for /f \"tokens=5\" %a in ('netstat -ano ^| findstr :" + std::to_string(o_.puerto) + "') do taskkill /F /PID %a > NUL 2>&1").c_str());
+#else
+        std::system("kill $(cat /tmp/cece-strata.pid) > /dev/null 2>&1");
+#endif
+    }
+};
+
+}  // namespace cece
