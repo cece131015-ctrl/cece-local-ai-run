@@ -34,6 +34,13 @@ inline json catalogo_de_serie() {
   {"id": "kimi-k3", "nombre": "Kimi K3", "tipo": "MoE 2,8T",
    "repo": "unsloth/Kimi-K3-GGUF", "alternativas": [], "buscar": "Kimi-K3",
    "nota": "Igual que K3.1: enorme, pensado para mucha RAM o mucho SSD y paciencia."},
+  {"id": "gpt-oss-120b", "nombre": "gpt-oss 120B", "tipo": "MoE 117B (5,1B activos)",
+   "repo": "ggml-org/gpt-oss-120b-GGUF", "alternativas": ["unsloth/gpt-oss-120b-GGUF", "bartowski/openai_gpt-oss-120b-GGUF"],
+   "buscar": "gpt-oss-120b",
+   "nota": "Formato original MXFP4 de 62 GB: con 16 GB de VRAM + 32 GB de RAM no cabe y va a ~12 tok/s; a ~3 bits sí (cece-local-ai-run perfil 16-32)."},
+  {"id": "kimi-k2.7-code", "nombre": "Kimi K2.7 Code", "tipo": "MoE 1T (32B activos)",
+   "repo": "", "alternativas": [], "buscar": "Kimi-K2.7-Code",
+   "nota": "Un billón de parámetros: con una RTX 5090 y 128 GB de RAM lo que sobra se lee del SSD (cece-local-ai-run perfil 5090-128)."},
   {"id": "qwen3.6-35b-a3b", "nombre": "Qwen3.6 35B-A3B", "tipo": "MoE 35B (3B activos)",
    "repo": "unsloth/Qwen3.6-35B-A3B-GGUF", "alternativas": [], "buscar": "Qwen3.6-35B-A3B",
    "nota": "MoE pequeño: el que mejor corre en equipos modestos."}

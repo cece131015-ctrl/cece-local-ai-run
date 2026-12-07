@@ -9,6 +9,7 @@
 #include "gguf_info.hpp"
 #include "hardware.hpp"
 #include "memoria.hpp"
+#include "perfiles.hpp"
 #include "motor.hpp"
 #include "motor_cece.hpp"
 #include "controladores.hpp"
@@ -25,7 +26,7 @@ using namespace cece;
 #define CECE_LLAMA_TAG "?"
 #endif
 
-static const char * kVersion = "2.4.0";
+static const char * kVersion = "2.5.0";
 static bool g_verbose = false;
 
 // ------------------------------------------------------------------ argumentos
@@ -67,6 +68,8 @@ static Args leer_args(const std::vector<std::string> & a) {
     return r;
 }
 
+static const PerfilEquipo * g_perfil = nullptr;  // --equipo ID
+
 static void ayuda() {
     std::printf(
         "%s👨‍🍳 cece-local-ai-run %s%s · motor propio (nucleo) + llama.cpp %s de respaldo\n\n"
@@ -86,6 +89,8 @@ static void ayuda() {
         "  %susar%s <modelo>                 modelo por defecto · %sdesinstalar%s <modelo>\n\n"
         "  Gráficas: --backend cuda|rocm|sycl|vulkan|metal · --gpu 0,1 · --cpu (sin GPU) · equipo --medir\n"
         "  Motor: --motor auto|cece|llama (auto: el propio si sabe ese modelo) · --temp 0.7 · --max 4096 · --hilos N\n"
+        "  %sperfil%s [16-32|5090-128]  equipos de referencia: qué modelo, qué cuantización y cuántos tok/s esperar\n"
+        "        --equipo ID  limita VRAM/RAM a las de ese perfil y elige su modelo y cuantización (chat, bench, analizar)\n"
         "  Motor propio: --ram-expertos GB (cocina en RAM) · --vram GB · --gpu N|0,1|todas · --sin-adivino\n"
         "                --adivino-extra N · --sin-perfil (no recordar los expertos más usados) · --sin-revisar (gráficas)\n"
         "  llama.cpp: --kv auto|q8|f16 · --margen-vram 0.6 · --verbose\n"
@@ -94,7 +99,7 @@ static void ayuda() {
         "             xmax = sin límite + razona a fondo + repasa antes de responder + contexto 32768)\n"
         "  Datos en %s (cámbialo con CECE_HOME)\n",
         NEGRITA, kVersion, RESET, CECE_LLAMA_TAG, CIAN, RESET, CIAN, RESET, CIAN, RESET, CIAN, RESET, CIAN, RESET, CIAN,
-        RESET, CIAN, RESET, CIAN, RESET, CIAN, RESET, CIAN, RESET, CIAN, RESET, ruta_txt(carpeta_datos()).c_str());
+        RESET, CIAN, RESET, CIAN, RESET, CIAN, RESET, CIAN, RESET, CIAN, RESET, CIAN, RESET, ruta_txt(carpeta_datos()).c_str());
 }
 
 static bool preguntar(const std::string & q, const Args & a) {
@@ -131,6 +136,8 @@ static OpcionesCece opciones_cece(const Args & a) {
                 if (!recortar(x).empty()) o.gpus.push_back(std::atoi(recortar(x).c_str()));
     }
     o.vram_gb = a.num("--vram", 0);
+    if (g_perfil && !a.tiene("--vram") && g_perfil->vram > 0) o.vram_gb = g_perfil->vram * 0.9;
+    if (g_perfil && !a.tiene("--ram-expertos")) o.ram_expertos_gb = std::max(1.0, g_perfil->ram - 3 - 4);
     o.perfil = !a.tiene("--sin-perfil");
     o.lote = (int) a.num("--lote", 0);
     o.especulativa = !a.tiene("--sin-especulativa");
@@ -892,6 +899,108 @@ static void revisar_al_arrancar() {
     }
 }
 
+// ------------------------------------------------------------------ perfiles de equipo (16-32, 5090-128)
+static std::string tamano_gb(double g) { return g >= 100 ? fmt("%.0f GB", g) : fmt("%.1f GB", g); }
+
+static void imprimir_estimacion(const PerfilEquipo & p, const ModeloPerfil & m, const char * cuant, const Estimacion & e) {
+    std::printf("   %s con %s: ≈ %.0f tok/s escribir · ≈ %.0f tok/s leer el prompt", m.nombre.c_str(), cuant, e.escribir, e.leer);
+    if (p.obj_escribir > 0 || p.obj_leer > 0)
+        std::printf("  %s(objetivo %.0f / %.0f)%s", cumple_objetivo(p, e) ? VERDE : AMARILLO, p.obj_escribir, p.obj_leer, RESET);
+    std::printf("\n");
+}
+
+static int cmd_perfil(const Args & a) {
+    const std::vector<PerfilEquipo> todos = perfiles_de_serie();
+    if (a.sueltos.empty()) {
+        std::printf("\n%s🎯 Perfiles de equipo%s %s(estimaciones; usa «perfil ID» para el detalle y --equipo ID para usarlo)%s\n", NEGRITA, RESET, TENUE, RESET);
+        for (const auto & p : todos) {
+            const ModeloPerfil * m = modelo_perfil(p.modelo);
+            if (!m) continue;
+            Estimacion e;
+            const std::string c = cuant_recomendada(p, *m, &e);
+            std::printf("\n  %s%s%s · %s\n", CIAN, p.id.c_str(), RESET, p.nombre.c_str());
+            imprimir_estimacion(p, *m, c.c_str(), e);
+        }
+        std::printf("\n");
+        return 0;
+    }
+    const PerfilEquipo * p = buscar_perfil(a.sueltos[0]);
+    if (!p) {
+        std::printf("%s✗ No conozco el perfil «%s».%s Perfiles:", ROJO, a.sueltos[0].c_str(), RESET);
+        for (const auto & x : todos) std::printf(" %s", x.id.c_str());
+        std::printf("\n");
+        return 1;
+    }
+    const ModeloPerfil * m = modelo_perfil(p->modelo);
+    if (!m) return 1;
+    std::printf("\n%s🎯 Perfil %s%s · %s\n   %s%s%s\n", NEGRITA, p->id.c_str(), RESET, p->nombre.c_str(), TENUE, p->resumen.c_str(), RESET);
+    std::printf("   Modelo: %s%s%s (%.0fB parámetros, %.1fB activos por token) · contexto %d\n", NEGRITA, m->nombre.c_str(), RESET, m->total, m->activos, p->contexto);
+    if (p->obj_escribir > 0 || p->obj_leer > 0)
+        std::printf("   Objetivo: escribir %.0f tok/s · leer el prompt %.0f tok/s\n", p->obj_escribir, p->obj_leer);
+    std::printf("\n   %-8s %8s %9s %8s %8s %10s %9s\n", "cuant", "tamaño", "gráfica", "RAM", "SSD", "escribir", "leer");
+    const std::string reco = cuant_recomendada(*p, *m);
+    for (const auto & c : cuants_perfil()) {
+        const Estimacion e = estimar_perfil(*p, *m, c.bits, p->contexto);
+        const bool ok = cumple_objetivo(*p, e);
+        std::printf("   %-8s %8s %9s %8s %8s %s%7.1f t/s %6.0f t/s%s%s\n", c.nombre, tamano_gb(e.bytes_total).c_str(), tamano_gb(e.en_gpu).c_str(),
+                    tamano_gb(e.en_ram).c_str(), tamano_gb(e.en_ssd).c_str(),
+                    e.no_cabe ? ROJO : (ok ? VERDE : ""), e.escribir, e.leer, RESET,
+                    reco == c.nombre ? "  ◀ recomendada" : "");
+    }
+    Estimacion er;
+    cuant_recomendada(*p, *m, &er);
+    std::printf("\n");
+    if (p->obj_escribir > 0 || p->obj_leer > 0) {
+        if (cumple_objetivo(*p, er)) std::printf("   %s✓ El objetivo se alcanza con %s%s (la de más calidad que lo cumple).\n", VERDE, reco.c_str(), RESET);
+        else std::printf("   %s✗ Ninguna cuantización alcanza el objetivo con este equipo.%s\n", ROJO, RESET);
+        // ¿cuánta RAM haría falta con el formato original de calidad?
+        const double calidad = std::string(m->id) == "gpt-oss-120b" ? 4.25 : 4.85;
+        if (!cumple_objetivo(*p, estimar_perfil(*p, *m, calidad, p->contexto))) {
+            for (double ram : {48.0, 64.0, 96.0, 128.0, 192.0, 256.0}) {
+                PerfilEquipo q = *p;
+                q.ram = ram;
+                if (cumple_objetivo(q, estimar_perfil(q, *m, calidad, p->contexto))) {
+                    std::printf("   Con el formato de más calidad (%.2f bits) haría falta ≈ %.0f GB de RAM (o una gráfica más grande).\n", calidad, ram);
+                    break;
+                }
+            }
+        }
+    } else {
+        std::printf("   Cuántos tok/s esperar con %s%s%s: ≈ %.1f escribir · ≈ %.0f leer. Cuello de botella: %s.\n", NEGRITA, reco.c_str(), RESET, er.escribir, er.leer, cuello_txt(er.cuello).c_str());
+    }
+    if (!p->nota.empty()) std::printf("   %s%s%s\n", TENUE, p->nota.c_str(), RESET);
+    std::printf("   %sSon estimaciones (±30 %%), no mediciones: dependen de tu gráfica, tu RAM y tu SSD reales.%s\n\n", TENUE, RESET);
+    return 0;
+}
+
+// --equipo ID: el motor ve como mucho la VRAM y la RAM del perfil (en un equipo más pequeño no inventa nada).
+static void limitar_equipo(Equipo & e, const PerfilEquipo & p) {
+    const uint64_t vram = (uint64_t) (p.vram * 0.95 * 1073741824.0), ram = (uint64_t) (std::max(1.0, p.ram - 3) * 1073741824.0);
+    std::vector<Gpu> nuevas;
+    bool primera = true;
+    for (Gpu g : e.gpus) {
+        if (g.integrada) { nuevas.push_back(g); continue; }
+        if (!primera) continue;          // el perfil tiene una sola gráfica
+        g.libre = std::min(g.libre, vram);
+        g.total = std::min(g.total, (uint64_t) (p.vram * 1073741824.0));
+        nuevas.push_back(g);
+        primera = false;
+    }
+    e.gpus = nuevas;
+    e.ram_libre = std::min(e.ram_libre, ram);
+    e.ram_total = std::min(e.ram_total, (uint64_t) (p.ram * 1073741824.0));
+}
+
+static void anunciar_perfil() {
+    if (!g_perfil) return;
+    const ModeloPerfil * m = modelo_perfil(g_perfil->modelo);
+    std::printf("%s🎯 Perfil %s (%s)%s\n", NEGRITA, g_perfil->id.c_str(), g_perfil->nombre.c_str(), RESET);
+    if (!m) return;
+    Estimacion e;
+    const std::string c = cuant_recomendada(*g_perfil, *m, &e);
+    imprimir_estimacion(*g_perfil, *m, c.c_str(), e);
+}
+
 static int cmd_equipo(const Equipo & e) {
     std::printf("\n%s🖥️  Equipo%s\n", NEGRITA, RESET);
     if (e.vistas.empty()) std::printf("  🍳 GPU: ninguna visible\n");
@@ -983,7 +1092,7 @@ static int cmd_desinstalar(const Args & a) {
 }
 
 int main(int argc, char ** argv) {
-    const Args a = leer_args(argumentos(argc, argv));
+    Args a = leer_args(argumentos(argc, argv));
     preparar_consola(a.tiene("--sin-color"));
     g_verbose = a.tiene("--verbose") || std::getenv("CECE_VERBOSE") != nullptr;
     llama_log_set([](ggml_log_level nivel, const char * texto, void *) {
@@ -995,6 +1104,21 @@ int main(int argc, char ** argv) {
         return 0;
     }
 
+    if (a.orden == "perfil" || a.orden == "perfiles") return cmd_perfil(a);
+    if (a.tiene("--equipo")) {
+        g_perfil = buscar_perfil(a.str("--equipo"));
+        if (!g_perfil) {
+            std::printf("%s✗ No conozco el perfil «%s».%s Mira los que hay con: cece-local-ai-run perfil\n", ROJO, a.str("--equipo").c_str(), RESET);
+            return 1;
+        }
+        // Sin modelo ni cuantización pedidos, los del perfil.
+        const bool usa_modelo = a.orden == "chat" || a.orden == "bench" || a.orden == "analizar" || a.orden == "instalar" || a.orden == "install";
+        if (usa_modelo && a.sueltos.empty() && !a.tiene("--continuar")) a.sueltos.push_back(g_perfil->modelo);
+        if (usa_modelo && !a.tiene("--cuant"))
+            if (const ModeloPerfil * m = modelo_perfil(g_perfil->modelo)) a.v["--cuant"] = cuant_recomendada(*g_perfil, *m);
+        if (!a.tiene("--contexto")) a.v["--contexto"] = std::to_string(g_perfil->contexto);
+    }
+
     ggml_backend_load_all();
     llama_backend_init();
     PreferenciasGpu pref;
@@ -1003,6 +1127,10 @@ int main(int argc, char ** argv) {
     for (auto & x : partir(a.str("--gpu"), ',')) if (!recortar(x).empty()) pref.solo.push_back(std::atoi(x.c_str()));
     pref.sin_gpu = a.tiene("--cpu") || minus(bks) == "cpu";
     Equipo e = detectar_equipo(pref);
+    if (g_perfil) {
+        limitar_equipo(e, *g_perfil);
+        if (a.orden == "chat" || a.orden == "bench" || a.orden == "analizar") anunciar_perfil();
+    }
     // Medir la RAM y la conexión con la gráfica (una vez; se guarda en equipo.json).
     if (a.orden == "chat" || a.orden == "analizar" || a.orden == "instalar" || a.orden == "install" || a.orden == "equipo" ||
         a.orden == "bench")

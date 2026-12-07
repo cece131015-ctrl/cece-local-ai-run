@@ -188,6 +188,21 @@ dan los mismos números pero no se puede medir la velocidad ni el reparto de Bas
 gráficas integradas o por software). Basalt usa CUDA y solo funciona con NVIDIA Blackwell; aquí se copió su forma de
 repartir y trocear, y el cálculo va con Vulkan (NVIDIA, AMD e Intel).
 
+## 🎯 Perfiles de equipo (2.5)
+
+```
+cece-local-ai-run perfil            # lista los perfiles
+cece-local-ai-run perfil 16-32      # tabla por cuantización
+cece-local-ai-run chat --equipo 16-32   # limita VRAM/RAM al perfil y usa su modelo y cuantización
+```
+
+| Perfil | Equipo | Modelo | Objetivo | Estimado (cuantización) |
+|---|---|---|---|---|
+| `16-32` | 16 GB VRAM (~900 GB/s) + 32 GB RAM | gpt-oss 120B | leer 100 · escribir 50 tok/s | ≈ 105 leer / 62 escribir con **Q2_K (~3 bits, 44 GB)** |
+| `5090-128` | RTX 5090 32 GB + 128 GB RAM | Kimi K2.7 Code | — | ≈ 13 leer / 4 escribir con IQ1_M; Q2 ≈ 1,4 escribir (limita el SSD) |
+
+Honesto: con el formato original de gpt-oss (MXFP4, 62 GB) el perfil 16-32 da ~12 tok/s; el objetivo solo se alcanza recuantizando a ~3 bits (pierde calidad). Kimi K2.7 Code (1 T de parámetros) no cabe en 160 GB: lo que sobra se lee del SSD. Son estimaciones (±30 %), no mediciones en hardware real. gpt-oss corre por llama.cpp (no es una de las arquitecturas del motor propio).
+
 ## ⚡ Escribir y pensar más deprisa (2.4)
 
 Escribir es leer los pesos activos del modelo una vez por token, así que **tok/s ≈ ancho de banda de memoria ÷ MB
