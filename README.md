@@ -203,6 +203,18 @@ cece-local-ai-run chat --equipo 16-32   # limita VRAM/RAM al perfil y usa su mod
 
 Honesto: con el formato original de gpt-oss (MXFP4, 62 GB) el perfil 16-32 da ~12 tok/s; el objetivo solo se alcanza recuantizando a ~3 bits (pierde calidad). Kimi K2.7 Code (1 T de parámetros) no cabe en 160 GB: lo que sobra se lee del SSD. Son estimaciones (±30 %), no mediciones en hardware real. gpt-oss corre por llama.cpp (no es una de las arquitecturas del motor propio).
 
+## 🪨 Strata como motor (2.6)
+
+Orden de motores: **Strata → motor propio → llama.cpp (solo de respaldo)**. Strata corre Qwen3.5/3.6/3.8, Hy4-Flash e Inkling; el resto (gpt-oss, Kimi K2.x…) sigue por el motor propio o llama.cpp, porque Strata no los tiene.
+
+```
+export CECE_STRATA_DIR=~/Strata                  # tu copia de Strata, ya preparada con ./setup.sh
+export CECE_STRATA_CONFIG=~/Strata/strata-<modelo>.json
+cece-local-ai-run chat <modelo> --motor strata   # o --strata-dir / --strata-config
+```
+
+Arranca el servidor de Strata (`terminal/serve/server.py --engine strata`) y le habla por la API OpenAI con curl. **No probado con un Strata real** (aquí no hay GPU ni Strata compilado): lo comprobado es la elección de motor y el respaldo cuando Strata no está. No se ha borrado llama.cpp: quitarlo dejaría sin funcionar gpt-oss 120B y Kimi K2.7 Code.
+
 ## ⚡ Escribir y pensar más deprisa (2.4)
 
 Escribir es leer los pesos activos del modelo una vez por token, así que **tok/s ≈ ancho de banda de memoria ÷ MB

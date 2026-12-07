@@ -12,6 +12,7 @@
 #include "perfiles.hpp"
 #include "motor.hpp"
 #include "motor_cece.hpp"
+#include "motor_strata.hpp"
 #include "controladores.hpp"
 #include "plan.hpp"
 #include "util.hpp"
@@ -113,7 +114,7 @@ inline int cpu_take(const CpuBusRates& r, double blob, int n, const std::vector<
 }  // namespace cece::basalt
 // ==================================================================================================================================================
 
-static const char * kVersion = "2.5.0";
+static const char * kVersion = "2.6.0";
 static bool g_verbose = false;
 
 // ------------------------------------------------------------------ argumentos
@@ -175,7 +176,7 @@ static void ayuda() {
         "  %sactualizar%s                    pone al día el catálogo (repos y cuantizaciones)\n"
         "  %susar%s <modelo>                 modelo por defecto · %sdesinstalar%s <modelo>\n\n"
         "  Gráficas: --backend cuda|rocm|sycl|vulkan|metal · --gpu 0,1 · --cpu (sin GPU) · equipo --medir\n"
-        "  Motor: --motor auto|cece|llama (auto: el propio si sabe ese modelo) · --temp 0.7 · --max 4096 · --hilos N\n"
+        "  Motor: --motor auto|strata|cece|llama (auto: Strata, si no el propio, llama.cpp de respaldo) · --strata-dir D --strata-config J · --temp 0.7 · --max 4096 · --hilos N\n"
         "  %sperfil%s [16-32|5090-128]  equipos de referencia: qué modelo, qué cuantización y cuántos tok/s esperar\n"
         "        --equipo ID  limita VRAM/RAM a las de ese perfil y elige su modelo y cuantización (chat, bench, analizar)\n"
         "  Motor propio: --ram-expertos GB (cocina en RAM) · --vram GB · --gpu N|0,1|todas · --sin-adivino\n"
@@ -574,6 +575,28 @@ template <class M> static void recuperar_contexto(M & motor, const Chat & chat) 
 template <class M>
 static int conversar(M & motor, const Args & a, const InfoModelo & m, const Equipo & e, Plan & plan, Chat & chat, const std::string & id);
 
+// --motor strata | cece | llama | auto.  Auto: Strata si hay copia lista y sabe el modelo; si no, el propio; llama.cpp de respaldo.
+static OpcionesStrata opciones_strata(const Args & a) {
+    OpcionesStrata o = opciones_strata_entorno();
+    if (a.tiene("--strata-dir")) o.dir = a.str("--strata-dir");
+    if (a.tiene("--strata-config")) o.config = a.str("--strata-config");
+    return o;
+}
+static bool usar_motor_strata(const Args & a, const InfoModelo & m) {
+    const std::string q = a.tiene("--motor") ? minus(a.str("--motor")) : "auto";
+    if (q != "auto" && q != "strata") return false;
+    std::string por_que;
+    if (!motor_strata_sabe(m)) {
+        if (q == "strata") std::printf("%s⚠ Strata no sabe ejecutar «%s»: sigo con otro motor.%s\n", AMARILLO, m.arch.c_str(), RESET);
+        return false;
+    }
+    if (!strata_disponible(opciones_strata(a), &por_que)) {
+        if (q == "strata") std::printf("%s⚠ Strata: %s → sigo con otro motor.%s\n", AMARILLO, por_que.c_str(), RESET);
+        return false;
+    }
+    return true;
+}
+
 // --motor cece | llama | auto (auto: el propio si sabe ejecutar esa arquitectura).
 static bool usar_motor_cece(const Args & a, const InfoModelo & m) {
     const std::string q = a.tiene("--motor") ? minus(a.str("--motor")) : "auto";
@@ -626,6 +649,17 @@ static int cmd_chat(const Args & a, const Equipo & e) {
     if (minus(a.str("--pensar")) == "xmax" && !a.tiene("--contexto")) opc.contexto = 32768;
     Plan plan = planificar(m, e, opc);
     instalar_ctrl_c();
+    if (usar_motor_strata(a, m)) {
+        MotorStrata motor;
+        std::string err;
+        std::printf("\n%s🪨 Strata:%s arrancando su servidor y cargando el modelo (tarda minutos)…\n", NEGRITA, RESET);
+        if (motor.cargar(m, plan, err, opciones_strata(a))) {
+            std::printf("   %s%s%s\n", TENUE, motor.descripcion().c_str(), RESET);
+            if (a.tiene("--temp")) motor.muestreo.temp = (float) a.num("--temp", 0.7);
+            return conversar(motor, a, m, e, plan, chat, id);
+        }
+        std::printf("%s⚠ %s → sigo con otro motor%s\n", AMARILLO, err.c_str(), RESET);
+    }
     if (usar_motor_cece(a, m)) {
         MotorCece motor;
         std::string err;
