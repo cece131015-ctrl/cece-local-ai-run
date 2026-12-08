@@ -16,6 +16,16 @@ llama.cpp sigue dentro solo como respaldo para los modelos que el motor propio a
 | 🏃 **Pasaplatos** | CPU | Calcula en la RAM parte de los fallos de la caché, a la vez que la GPU |
 | 🥫 **Despensa** | SSD | El modelo mapeado en memoria y las tablas n-grama/Engram, que se leen por filas |
 
+## ⚡ Instalar en Windows con una línea
+
+En PowerShell:
+
+```powershell
+irm https://raw.githubusercontent.com/cece131015-ctrl/cece-local-ai-run/main/instalar-web.ps1 | iex
+```
+
+Descarga el código, te ofrece instalar con winget lo que falte (Git, CMake, Visual Studio Build Tools), lo compila y lo deja en `%LOCALAPPDATA%\cece-local-ai\bin`. Antes de lanzarlo puedes poner `$env:CECE_BACKENDS = "vulkan"` (o `cuda,vulkan`) y `$env:CECE_NATIVO = "1"`. Tarda varios minutos porque compila. Léelo antes si quieres: es `instalar-web.ps1`.
+
 ## Funciona con cualquier equipo
 
 Un solo programa sirve para cualquier procesador y cualquier gráfica. Cada backend de GPU y cada variante de CPU es una
