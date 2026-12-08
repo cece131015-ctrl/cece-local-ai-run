@@ -1,0 +1,294 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Calculadora de tokens por segundo (IA local)</title>
+<style>
+:root{--bg:#f6f7f9;--card:#fff;--fg:#14171c;--mut:#5d6675;--line:#e1e5eb;--acc:#2f6bff;--g:#4f8cff;--r:#2fb67c;--s:#e8a33d;--o:#a7afbd;--ok:#1f9d63;--bad:#d64545}
+@media(prefers-color-scheme:dark){:root{--bg:#0f1217;--card:#171b22;--fg:#e8ebf0;--mut:#98a2b3;--line:#262c36;--acc:#6b94ff;--g:#6b9bff;--r:#3fcf92;--s:#f0b455;--o:#6b7585}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--fg);font:15px/1.5 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
+main{max-width:1120px;margin:0 auto;padding:20px 16px 48px}
+h1{font-size:24px;margin:0 0 4px}h2{font-size:16px;margin:0 0 12px}
+.mut{color:var(--mut)}.card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:16px}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+</style>
+</head>
+<body>
+<main>
+<header>
+<h1>⚡ Calculadora de tokens por segundo</h1>
+<p class="mut" style="margin:0 0 16px">Elige las piezas de tu PC (o un mini PC / portátil) y un modelo de IA, y te dice cuánto escribirá y leerá. Es una estimación (±30 %), no una medición.</p>
+</header>
+
+<section class="card" id="equipo" style="margin-bottom:16px">
+<style>
+.tabs{display:inline-flex;border:1px solid var(--line);border-radius:10px;overflow:hidden;margin-bottom:14px}
+.tabs button{border:0;background:transparent;color:var(--fg);padding:8px 14px;font:inherit;cursor:pointer}
+.tabs button[aria-pressed=true]{background:var(--acc);color:#fff}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(230px,1fr));gap:12px}
+label{display:flex;flex-direction:column;gap:4px;font-size:13px;color:var(--mut)}
+select,input[type=number]{font:inherit;color:var(--fg);background:var(--bg);border:1px solid var(--line);border-radius:8px;padding:7px 8px;min-width:0}
+.warn{margin-top:10px;padding:8px 10px;border-radius:8px;background:color-mix(in srgb,var(--s) 18%,transparent);font-size:13px}
+.hide{display:none!important}
+</style>
+<h2>1 · Tu equipo</h2>
+<div class="tabs" role="group" aria-label="Tipo de equipo">
+<button id="tabA" aria-pressed="true" type="button">Armar un PC</button>
+<button id="tabB" aria-pressed="false" type="button">Mini PC / portátil / Mac</button>
+</div>
+<div id="modoA" class="grid">
+<label>Placa base<select id="placa"></select></label>
+<label>Procesador<select id="cpu"></select></label>
+<label>Gráfica<select id="gpu"></select></label>
+<label>RAM: velocidad<select id="ramvel"></select></label>
+<label>RAM: cantidad (GB)<select id="ramgb"></select></label>
+<label>Disco (SSD)<select id="ssd"></select></label>
+</div>
+<div id="gpuCustom" class="grid hide" style="margin-top:12px">
+<label>VRAM (GB)<input type="number" id="cvram" value="12" min="1" max="192"></label>
+<label>Ancho de banda de la gráfica (GB/s)<input type="number" id="cbw" value="400" min="20" max="4000"></label>
+<label>Potencia (TFLOPS FP16)<input type="number" id="ctf" value="25" min="1" max="500"></label>
+</div>
+<div id="modoB" class="grid hide">
+<label>Equipo<select id="preset"></select></label>
+<label>RAM (GB)<select id="ramgbB"></select></label>
+<label>Disco (SSD)<select id="ssdB"></select></label>
+</div>
+<div class="grid" style="margin-top:12px"><label>Tamaño del SSD (donde caben los modelos grandes)<select id="ssdgb"></select></label></div>
+<div id="aviso" class="warn hide"></div>
+</section>
+
+<section class="card" id="modelo" style="margin-bottom:16px">
+<h2>2 · Modelo de IA</h2>
+<div class="grid">
+<label>Modelo<select id="mod"></select></label>
+<label>Cuantización<select id="quant"></select></label>
+<label>Contexto (tokens)<select id="ctx"></select></label>
+<label>Caché de contexto (KV)<select id="kvq"><option value="0">F16 (normal)</option><option value="1">Q8_0 (ocupa casi la mitad)</option></select></label>
+<label>Objetivo (tok/s)<input type="number" id="obj" value="300" min="1" max="5000"></label>
+<label>Expertos más usados en memoria rápida<select id="skew"><option value="1">Sí (caché de expertos, como cece)</option><option value="0">No (reparto fijo por capas)</option></select></label>
+</div>
+<div id="modCustom" class="grid hide" style="margin-top:12px">
+<label>Parámetros totales (miles de millones)<input type="number" id="mt" value="30" min="0.1" step="0.1"></label>
+<label>Parámetros activos por token (miles de millones)<input type="number" id="ma" value="3" min="0.1" step="0.1"></label>
+<label>Parte fija de los activos (atención, miles de millones)<input type="number" id="mf" value="1.5" min="0.05" step="0.05"></label>
+<label>Contexto en la caché (KB por token)<input type="number" id="mkv" value="96" min="1"></label>
+</div>
+</section>
+
+<section class="card" id="resultado" style="margin-bottom:16px" aria-live="polite">
+<style>
+.big{display:flex;flex-wrap:wrap;gap:24px;align-items:flex-end;margin-bottom:6px}
+.num{font-size:54px;font-weight:700;line-height:1;letter-spacing:-1px}.num small{font-size:18px;font-weight:500;color:var(--mut);letter-spacing:0}
+.lab{font-size:13px;color:var(--mut)}
+.bar{display:flex;height:14px;border-radius:7px;overflow:hidden;background:var(--line);margin:6px 0}
+.bar span{display:block;height:100%}
+.leg{display:flex;flex-wrap:wrap;gap:4px 14px;font-size:12px;color:var(--mut)}.leg i{display:inline-block;width:10px;height:10px;border-radius:3px;margin-right:5px;vertical-align:-1px}
+.cols{display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:20px;margin-top:14px}
+.badge{display:inline-block;padding:2px 9px;border-radius:99px;font-size:12px;font-weight:600}
+.verd{margin-top:12px;padding:10px 12px;border-radius:10px;background:var(--bg);border:1px solid var(--line)}
+</style>
+<h2>3 · Resultado</h2>
+<div class="big">
+<div><div class="lab">Escribir / pensar</div><div class="num" id="rTps">–<small> tok/s</small></div></div>
+<div><div class="lab">Leer el prompt</div><div class="num" id="rPp" style="font-size:36px">–<small> tok/s</small></div></div>
+<div><span class="badge" id="rBadge"></span></div>
+</div>
+<div class="lab" id="rTiempos"></div>
+<div class="cols">
+<div><div class="lab">Dónde vive el modelo</div><div class="bar" id="bPlace"></div><div class="leg" id="lPlace"></div></div>
+<div><div class="lab">Dónde se va el tiempo de cada token</div><div class="bar" id="bTime"></div><div class="leg" id="lTime"></div></div>
+</div>
+<div class="verd" id="rVerd"></div>
+</section>
+
+<section class="card" id="tabla" style="margin-bottom:16px">
+<style>
+table{width:100%;border-collapse:collapse;font-size:14px}
+th,td{padding:7px 8px;border-bottom:1px solid var(--line);text-align:right;white-space:nowrap}
+th:first-child,td:first-child{text-align:left}
+th{font-size:12px;color:var(--mut);font-weight:600}
+tr.fila{cursor:pointer}tr.fila:hover{background:var(--bg)}tr.sel{background:color-mix(in srgb,var(--acc) 12%,transparent)}
+.mini{display:flex;width:90px;height:8px;border-radius:4px;overflow:hidden;background:var(--line);margin-left:auto}
+.sc{overflow-x:auto}
+</style>
+<h2>Con este equipo, ¿qué modelos van bien?</h2>
+<div class="sc"><table><thead><tr><th>Modelo</th><th>Tamaño</th><th>Dónde vive</th><th>Escribir</th><th>Leer prompt</th></tr></thead><tbody id="tbody"></tbody></table></div>
+<p class="lab" style="margin:8px 0 0">Pulsa una fila para elegir ese modelo. Cuantización y contexto son los de arriba.</p>
+</section>
+
+<section class="card" id="notas">
+<h2>Cómo se calcula</h2>
+<div class="lab" style="font-size:13.5px;line-height:1.6">
+<p style="margin:0 0 8px"><b>Escribir</b> es leer los pesos activos del modelo una vez por token, así que <b>tok/s ≈ ancho de banda ÷ GB activos por token</b>. Las capas se reparten por velocidad: primero la VRAM, luego la RAM (calculada por la CPU, limitada por sus núcleos) y por último el SSD. Los tiempos de cada nivel se suman.</p>
+<p style="margin:0 0 8px"><b>Leer el prompt</b> depende de la potencia de cálculo (TFLOPS de la gráfica o GFLOPS de la CPU), no del ancho de banda; con pesos en el SSD se añade el tiempo de leerlos.</p>
+<p style="margin:0 0 8px">Rendimientos reales usados: gráfica 72 %, RAM 70 %, SSD 60 % del valor teórico. Los modelos MoE solo leen sus expertos activos. Las cifras de las piezas y de los modelos son aproximadas y de tabla (la parte fija de los MoE grandes es una estimación).</p>
+<p style="margin:0 0 8px">Kimi K3 y K3.1 Pro: 2,8 billones de parámetros, 104 mil millones activos, 93 capas (69 de atención lineal, por eso su caché de contexto es pequeña), 1 millón de contexto. Su formato original (MXFP4) ocupa ~1,5 TB. DeepSeek V4: Pro 1,6 billones con 49 mil millones activos; Flash 284 mil millones con 13 mil millones activos.</p>
+<p style="margin:0 0 8px">La caché de contexto se reserva entera, pero al escribir se lee de media la mitad (el contexto se va llenando).</p>
+<p style="margin:0">Referencia medida: un banco de pruebas con 2 núcleos y 344 MB activos por token dio ~37 tok/s; esta calculadora estima ~35 para ese caso (con contexto corto).</p>
+</div>
+</section>
+</main>
+<script>
+const $=id=>document.getElementById(id);
+const fmt=(x,d=1)=>x.toLocaleString('es-ES',{maximumFractionDigits:d,minimumFractionDigits:0});
+const GPUS=[
+{n:'Sin gráfica dedicada',v:0,bw:0,tf:0},
+{n:'GeForce RTX 3050 6 GB',v:6,bw:168,tf:9},{n:'GeForce RTX 3060 12 GB',v:12,bw:360,tf:13},{n:'GeForce RTX 3090 24 GB',v:24,bw:936,tf:35},
+{n:'GeForce RTX 4060 8 GB',v:8,bw:272,tf:15},{n:'GeForce RTX 4060 Ti 16 GB',v:16,bw:288,tf:22},{n:'GeForce RTX 4070 12 GB',v:12,bw:504,tf:29},{n:'GeForce RTX 4070 Super 12 GB',v:12,bw:504,tf:35},{n:'GeForce RTX 4080 16 GB',v:16,bw:717,tf:49},{n:'GeForce RTX 4090 24 GB',v:24,bw:1008,tf:82},
+{n:'GeForce RTX 5060 8 GB',v:8,bw:448,tf:19},{n:'GeForce RTX 5060 Ti 16 GB',v:16,bw:448,tf:24},{n:'GeForce RTX 5070 12 GB',v:12,bw:672,tf:31},{n:'GeForce RTX 5070 Ti 16 GB',v:16,bw:896,tf:44},{n:'GeForce RTX 5080 16 GB',v:16,bw:960,tf:56},{n:'GeForce RTX 5090 32 GB',v:32,bw:1792,tf:105},
+{n:'Radeon RX 7600 8 GB',v:8,bw:288,tf:22},{n:'Radeon RX 7700 XT 12 GB',v:12,bw:432,tf:35},{n:'Radeon RX 7800 XT 16 GB',v:16,bw:624,tf:37},{n:'Radeon RX 7900 XTX 24 GB',v:24,bw:960,tf:61},{n:'Radeon RX 9060 XT 16 GB',v:16,bw:322,tf:26},{n:'Radeon RX 9070 XT 16 GB',v:16,bw:640,tf:49},
+{n:'Intel Arc B580 12 GB',v:12,bw:456,tf:14},{n:'Intel Arc A770 16 GB',v:16,bw:560,tf:20},
+{n:'Otra (la escribo yo)',v:-1}];
+// c = núcleos equivalentes, a = GB/s de pesos Q4 que procesa cada núcleo al escribir, f = GFLOPS por núcleo
+const CPUS=[
+{n:'Ryzen 5 5600 (AM4)',s:'AM4',c:6,a:7,f:90},{n:'Ryzen 7 5700X3D (AM4)',s:'AM4',c:8,a:7,f:90},
+{n:'Ryzen 5 7600 (AM5)',s:'AM5',c:6,a:9,f:130},{n:'Ryzen 7 7700 (AM5)',s:'AM5',c:8,a:9,f:130},{n:'Ryzen 7 7800X3D (AM5)',s:'AM5',c:8,a:9.5,f:135},{n:'Ryzen 7 9700X (AM5)',s:'AM5',c:8,a:10,f:150},{n:'Ryzen 9 7950X (AM5)',s:'AM5',c:16,a:9,f:130},{n:'Ryzen 9 9950X (AM5)',s:'AM5',c:16,a:10,f:150},
+{n:'Core i3-12100F (LGA1700)',s:'LGA1700',c:4,a:8.5,f:120},{n:'Core i5-12400F (LGA1700)',s:'LGA1700',c:6,a:8.5,f:120},{n:'Core i5-13600K (LGA1700)',s:'LGA1700',c:10,a:8.5,f:120},{n:'Core i7-14700K (LGA1700)',s:'LGA1700',c:14,a:8.5,f:120},
+{n:'Core Ultra 7 265K (LGA1851)',s:'LGA1851',c:14,a:9,f:130},
+{n:'Intel N100 / N150 (placa con CPU)',s:'N',c:4,a:3.5,f:55},
+{n:'Threadripper 7960X (sTR5)',s:'sTR5',c:24,a:9.5,f:130}];
+const PLACAS=[
+{n:'AM4 · B550 (DDR4, 2 canales)',s:'AM4',t:'DDR4',ch:2,max:3600},
+{n:'AM5 · B650 (DDR5, 2 canales)',s:'AM5',t:'DDR5',ch:2,max:6400},
+{n:'AM5 · X870E (DDR5, 2 canales)',s:'AM5',t:'DDR5',ch:2,max:8000},
+{n:'LGA1700 · B660 (DDR4, 2 canales)',s:'LGA1700',t:'DDR4',ch:2,max:3200},
+{n:'LGA1700 · B760 (DDR5, 2 canales)',s:'LGA1700',t:'DDR5',ch:2,max:6000},
+{n:'LGA1851 · Z890 (DDR5, 2 canales)',s:'LGA1851',t:'DDR5',ch:2,max:8000},
+{n:'Mini-ITX con N100/N150 (DDR4, 1 canal)',s:'N',t:'DDR4',ch:1,max:3200},
+{n:'sTR5 · TRX50 (DDR5, 4 canales)',s:'sTR5',t:'DDR5',ch:4,max:5200}];
+const VEL={DDR4:[2666,3200,3600],DDR5:[4800,5200,5600,6000,6400,7200,8000]};
+const SSDS=[{n:'NVMe PCIe 5.0 (~12 GB/s)',bw:12},{n:'NVMe PCIe 4.0 (~6,5 GB/s)',bw:6.5},{n:'NVMe PCIe 3.0 (~3 GB/s)',bw:3},{n:'SATA (~0,5 GB/s)',bw:0.5},{n:'Disco duro (~0,15 GB/s)',bw:0.15}];
+const SSDGB=[256,512,1000,2000,4000];
+// uni = memoria unificada (la gráfica comparte la RAM): share = parte que puede usar, tf = TFLOPS, eff = rendimiento
+const PRESETS=[
+{n:'Mini PC Intel N150 (Peladn) · DDR4',ram:16,bw:25.6,c:4,a:3.5,f:55},
+{n:'Mini PC Intel N305 · DDR5',ram:16,bw:38.4,c:4,a:4,f:60},
+{n:'Mini PC Ryzen 7 8845HS · DDR5-5600',ram:32,bw:89.6,c:8,a:9,f:120,uni:{share:.5,tf:8,eff:.55}},
+{n:'Mini PC Intel Core Ultra 7 155H · LPDDR5X',ram:32,bw:120,c:10,a:8,f:110,uni:{share:.5,tf:8,eff:.5}},
+{n:'Mini PC Ryzen AI Max+ 395 · LPDDR5X-8000',ram:128,bw:256,c:16,a:10,f:140,uni:{share:.75,tf:30,eff:.7}},
+{n:'Portátil Ryzen 7 + RTX 4060 8 GB · DDR5',ram:16,bw:89.6,c:8,a:9,f:120,gpu:{v:8,bw:256,tf:15}},
+{n:'Portátil Core i7 + RTX 4070 8 GB · DDR5',ram:32,bw:89.6,c:10,a:8.5,f:120,gpu:{v:8,bw:256,tf:23}},
+{n:'Portátil Core Ultra 9 + RTX 5070 Ti 12 GB',ram:32,bw:89.6,c:14,a:8.5,f:120,gpu:{v:12,bw:672,tf:36}},
+{n:'Portátil Core Ultra 9 + RTX 5090 24 GB',ram:64,bw:89.6,c:14,a:8.5,f:120,gpu:{v:24,bw:896,tf:70}},
+{n:'MacBook Air M3 · 16 GB',ram:16,bw:100,c:0,a:0,f:0,uni:{share:.67,tf:4,eff:.75}},
+{n:'Mac mini M4 · 16 GB',ram:16,bw:120,c:0,a:0,f:0,uni:{share:.67,tf:4.6,eff:.75}},
+{n:'MacBook Pro M4 Pro · 48 GB',ram:48,bw:273,c:0,a:0,f:0,uni:{share:.75,tf:9.2,eff:.75}},
+{n:'MacBook Pro M4 Max · 64 GB',ram:64,bw:546,c:0,a:0,f:0,uni:{share:.75,tf:18,eff:.75}},
+{n:'Mac Studio M3 Ultra · 192 GB',ram:192,bw:819,c:0,a:0,f:0,uni:{share:.75,tf:28,eff:.75}},
+{n:'Raspberry Pi 5 · 8 GB',ram:8,bw:17,c:4,a:2.5,f:30}];
+const RAMGB=[8,16,24,32,48,64,96,128,192,256];
+// t,a,f = miles de millones de parámetros (totales, activos, parte fija); kv = KB de caché por token (F16)
+const MODELOS=[
+{n:'Qwen3 1.7B',t:1.7,a:1.7,kv:112},{n:'Llama 3.2 3B',t:3.2,a:3.2,kv:112},{n:'Qwen3 4B',t:4,a:4,kv:144},{n:'Qwen3 8B',t:8.2,a:8.2,kv:144},{n:'Llama 3.1 8B',t:8,a:8,kv:128},
+{n:'Qwen3 14B',t:14.8,a:14.8,kv:160},{n:'Phi-4 14B',t:14.7,a:14.7,kv:200},{n:'gpt-oss 20B (MoE)',t:21,a:3.6,f:1.9,kv:48},{n:'Mistral Small 24B',t:23.6,a:23.6,kv:160},
+{n:'Gemma 3 27B',t:27,a:27,kv:100},{n:'Qwen3 30B-A3B (MoE)',t:30.5,a:3.3,f:1.6,kv:96},{n:'Qwen3.6 35B-A3B (MoE)',t:35,a:3,f:1.7,kv:20},{n:'Qwen4 35B-A3B (MoE, 1M ctx)',t:35,a:3,f:1.7,kv:20},{n:'Qwen3.5 122B-A10B (MoE)',t:122,a:10,f:4,kv:48},{n:'Qwen3.5 397B-A17B (MoE)',t:397,a:17,f:6,kv:70},{n:'Qwen3 32B',t:32.8,a:32.8,kv:256},{n:'Llama 3.3 70B',t:70.6,a:70.6,kv:320},
+{n:'gpt-oss 120B (MoE)',t:117,a:5.1,f:3,kv:72},{n:'Qwen3 235B-A22B (MoE)',t:235,a:22,f:8.5,kv:188},{n:'DeepSeek V3 / R1 (MoE)',t:671,a:37,f:17,kv:69},{n:'DeepSeek V4 Flash (MoE)',t:284,a:13,f:4,kv:8},{n:'DeepSeek V4 Pro (MoE)',t:1600,a:49,f:12,kv:8},{n:'Kimi K2 (MoE)',t:1040,a:32,f:15,kv:69},{n:'Kimi K2.6 / K2.7 Code (MoE)',t:1000,a:32,f:15,kv:69},{n:'Kimi K3 (MoE)',t:2800,a:104,f:55,kv:28},{n:'Kimi K3.1 Pro (MoE)',t:2800,a:104,f:55,kv:28},
+{n:'Otro (lo escribo yo)',custom:true}];
+const QUANTS=[{n:'Q2_K (~3 bits)',b:3.0},{n:'Q3_K_M (~3,9 bits)',b:3.9},{n:'MXFP4 (~4,25 bits)',b:4.25},{n:'Q4_K_M (~4,85 bits)',b:4.85},{n:'Q5_K_M (~5,7 bits)',b:5.7},{n:'Q6_K (~6,6 bits)',b:6.56},{n:'Q8_0 (8,5 bits)',b:8.5},{n:'F16 (16 bits)',b:16}];
+const CTXS=[2048,4096,8192,16384,32768,65536,131072];
+let modo='A';
+function llenar(sel,items,fn,def){sel.innerHTML='';items.forEach((x,i)=>{const o=document.createElement('option');o.value=i;o.textContent=fn(x,i);sel.appendChild(o)});if(def!=null)sel.value=def}
+function iniciar(){
+llenar($('placa'),PLACAS,x=>x.n,1);llenar($('cpu'),CPUS,x=>x.n,3);llenar($('gpu'),GPUS,x=>x.n,10);
+llenar($('ssdgb'),SSDGB,x=>x>=1000?(x/1000)+' TB':x+' GB',2);llenar($('ssd'),SSDS,x=>x.n,1);llenar($('ssdB'),SSDS,x=>x.n,1);
+llenar($('ramgb'),RAMGB,x=>x+' GB',1);llenar($('preset'),PRESETS,x=>x.n,0);llenar($('ramgbB'),RAMGB,x=>x+' GB',1);
+llenar($('mod'),MODELOS,x=>x.n,10);llenar($('quant'),QUANTS,x=>x.n,3);llenar($('ctx'),CTXS,x=>fmt(x,0),2);
+velocidades();ponerPreset();
+document.querySelectorAll('select,input').forEach(e=>e.addEventListener('input',()=>{if(e.id==='placa')velocidades();if(e.id==='preset')ponerPreset();calcular()}));
+$('tabA').onclick=()=>cambiarModo('A');$('tabB').onclick=()=>cambiarModo('B');
+calcular();}
+function cambiarModo(m){modo=m;$('tabA').setAttribute('aria-pressed',m==='A');$('tabB').setAttribute('aria-pressed',m==='B');$('modoA').classList.toggle('hide',m!=='A');$('modoB').classList.toggle('hide',m!=='B');calcular()}
+function velocidades(){const p=PLACAS[+$('placa').value];const v=VEL[p.t];llenar($('ramvel'),v,x=>p.t+'-'+x+(x>p.max?' (la placa llega a '+p.max+')':''),Math.max(0,v.findIndex(x=>x>=Math.min(6000,p.max))))}
+function ponerPreset(){const p=PRESETS[+$('preset').value];const i=RAMGB.indexOf(p.ram);$('ramgbB').value=i>=0?i:1}
+// ---- equipo normalizado
+function equipo(){
+const os=3;let h={};
+if(modo==='A'){
+ const p=PLACAS[+$('placa').value],c=CPUS[+$('cpu').value];let g=GPUS[+$('gpu').value];
+ const custom=g.v===-1;$('gpuCustom').classList.toggle('hide',!custom);
+ if(custom)g={v:+$('cvram').value||0,bw:+$('cbw').value||0,tf:+$('ctf').value||0};
+ const mts=Math.min(VEL[p.t][+$('ramvel').value],p.max),ram=RAMGB[+$('ramgb').value];
+ const bw=mts*8/1000*p.ch;
+ h={fast:g.v>0?Math.max(0,g.v*0.92-0.8):0,fastBW:g.bw*0.72,fastTF:g.tf,ram:Math.max(0,ram-os),ramBW:bw*0.7,cpuGBs:c.c*c.a,cpuGF:c.c*c.f,ssd:SSDS[+$('ssd').value].bw,ssdGB:SSDGB[2],raw:ram,ramTeor:bw,
+  fastTxt:g.v>0?fmt(g.v,0)+' GB VRAM':'sin gráfica dedicada'};
+ const av=[];if(c.s!==p.s)av.push('El procesador ('+c.s+') y la placa ('+p.s+') no son compatibles: cambia uno de los dos.');
+ if(VEL[p.t][+$('ramvel')?.value|0]>p.max)av.push('La placa no llega a esa velocidad de RAM: se usan '+p.max+' MT/s.');
+ const a=$('aviso');a.textContent=av.join(' ');a.classList.toggle('hide',!av.length);
+}else{
+ const p=PRESETS[+$('preset').value],ram=RAMGB[+$('ramgbB').value];$('gpuCustom').classList.add('hide');
+ $('aviso').classList.add('hide');
+ const ssd=SSDS[+$('ssdB').value].bw;
+ if(p.uni){const wired=ram*p.uni.share;h={fast:Math.max(0,wired-1),fastBW:p.bw*p.uni.eff,fastTF:p.uni.tf,ram:Math.max(0,ram-wired-2),ramBW:p.bw*0.7,cpuGBs:p.c?p.c*p.a:1e9,cpuGF:p.c?p.c*p.f:p.uni.tf*1000,ssd,raw:ram,ramTeor:p.bw,fastTxt:fmt(wired,0)+' GB de memoria unificada para la gráfica'};}
+ else{const g=p.gpu;h={fast:g?Math.max(0,g.v*0.92-0.8):0,fastBW:g?g.bw*0.72:0,fastTF:g?g.tf:0,ram:Math.max(0,ram-os),ramBW:p.bw*0.7,cpuGBs:p.c*p.a,cpuGF:p.c*p.f,ssd,raw:ram,ramTeor:p.bw,fastTxt:g?fmt(g.v,0)+' GB VRAM':'sin gráfica (va todo por CPU)'};}
+}
+h.ssdGB=SSDGB[+$('ssdgb').value];return h}
+function modeloSel(){const m=MODELOS[+$('mod').value];$('modCustom').classList.toggle('hide',!m.custom);
+if(m.custom){const t=+$('mt').value||1,a=Math.min(t,+$('ma').value||1);const moe=a<t*0.97;return{n:'Tu modelo',t,a,f:moe?Math.min(a*0.95,+$('mf').value||1):t,kv:+$('mkv').value||100,moe}}
+const moe=m.f!=null;return{n:m.n,t:m.t,a:m.a,f:moe?m.f:m.t,kv:m.kv,moe}}
+// ---- el cálculo
+function calc(h,m,bpw,ctx,kvq,skewOn){
+ const Wt=m.t*bpw/8,Wf=m.moe?m.f*bpw/8:Wt,We=Math.max(0,Wt-Wf),Aa=m.a*bpw/8,Ae=m.moe?Math.max(0,Aa-Wf):0;
+ const kv=m.kv*ctx/1e6*(kvq?0.53:1);
+ let fast=h.fast,ram=h.ram,kvF=0,kvR=0;
+ if(fast>kv+1){kvF=kv;fast-=kv}else{kvR=kv;ram-=kv}
+ ram=Math.max(0,ram);
+ const fF=Math.min(Wf,fast);fast-=fF;const fR=Math.min(Wf-fF,ram);ram-=fR;const fS=Wf-fF-fR;
+ const eF=Math.min(We,fast);fast-=eF;const eR=Math.min(We-eF,ram);const eS=We-eF-eR;
+ let pF=0,pR=0,pS=0;
+ if(We>0){const sk=skewOn?0.75:1;pF=Math.pow(eF/We,sk);const pFR=Math.pow((eF+eR)/We,sk);pR=pFR-pF;pS=1-pFR}
+ const ramRate=Math.max(0.1,Math.min(h.ramBW,h.cpuGBs)),ssdRate=h.ssd*0.6;
+ const t=(b,r)=>b>1e-9?b/Math.max(r,1e-6):0;
+ const kr=0.5; // al escribir se lee la caché de lo ya escrito: de media, la mitad del contexto lleno
+ const tF=t(fF+pF*Ae+kvF*kr,h.fastBW),tR=t(fR+pR*Ae+kvR*kr,ramRate),tS=t(fS+pS*Ae,ssdRate);
+ const ovh=h.fast>0?0.0012:0.0006,tot=tF+tR+tS+ovh;
+ const inF=fF+eF+kvF,inR=fR+eR+kvR,inS=fS+eS;
+ const noFit=inS>h.ssdGB*0.9;
+ // leer el prompt (cálculo): FLOPs por token = 2 × activos
+ const fl=2*m.a*1e9,eff=0.33,share=x=>Wt>0?x/Wt:0;
+ const gfF=h.fastTF*1000*eff*1e9,gfR=Math.max(1,h.cpuGF)*eff*1e9;
+ const tp1=share(fF+eF)*fl/Math.max(gfF,1)+share(fR+eR)*fl/gfR+(inS>0?(inS/512)/Math.max(ssdRate,1e-6):0);
+ const need=(Aa+kv*kr);
+ const mx=Math.max(tF,tR,tS);const cuello=mx===tS&&tS>0?'s':(mx===tF?'g':'r');
+ return{tps:noFit?0:1/tot,pp:noFit?0:1/tp1,tF,tR,tS,ovh,tot,inF,inR,inS,Wt,Aa,kv,need,noFit,cuello,moe:m.moe}}
+function nivel(x){return x<=0?['No cabe','var(--bad)']:x<2?['Muy lento','var(--bad)']:x<8?['Lento','var(--s)']:x<20?['Usable','var(--s)']:x<60?['Fluido','var(--ok)']:x<150?['Muy fluido','var(--ok)']:['Ultrarrápido','var(--ok)']}
+function barra(el,leg,partes){const tot=partes.reduce((a,p)=>a+p.v,0)||1;el.innerHTML=partes.filter(p=>p.v>0).map(p=>'<span style="width:'+(p.v/tot*100)+'%;background:'+p.c+'" title="'+p.n+'"></span>').join('');
+ leg.innerHTML=partes.filter(p=>p.v>0).map(p=>'<span><i style="background:'+p.c+'"></i>'+p.n+' '+p.t+'</span>').join('')}
+function seg(s){return s>=1?fmt(s,1)+' s':fmt(s*1000,0)+' ms'}
+function calcular(){
+ const h=equipo(),m=modeloSel(),q=QUANTS[+$('quant').value].b,ctx=CTXS[+$('ctx').value],kvq=+$('kvq').value,sk=+$('skew').value;
+ const r=calc(h,m,q,ctx,kvq,sk);
+ $('rTps').innerHTML=(r.noFit?'–':fmt(r.tps,r.tps<10?1:0))+'<small> tok/s</small>';
+ $('rPp').innerHTML=(r.noFit?'–':fmt(r.pp,r.pp<10?1:0))+'<small> tok/s</small>';
+ const nv=nivel(r.noFit?0:r.tps);const b=$('rBadge');b.textContent=nv[0];b.style.background='color-mix(in srgb,'+nv[1]+' 20%,transparent)';b.style.color=nv[1];
+ $('rTiempos').textContent=r.noFit?'':'Una respuesta de 500 tokens: '+seg(500/r.tps)+' · un razonamiento de 2 000 tokens: '+seg(2000/r.tps)+' · un prompt de 4 000 tokens: '+seg(4000/r.pp);
+ barra($('bPlace'),$('lPlace'),[{n:'Gráfica',v:r.inF,c:'var(--g)',t:fmt(r.inF)+' GB'},{n:'RAM',v:r.inR,c:'var(--r)',t:fmt(r.inR)+' GB'},{n:'SSD',v:r.inS,c:'var(--s)',t:fmt(r.inS)+' GB'}]);
+ barra($('bTime'),$('lTime'),[{n:'Gráfica',v:r.tF,c:'var(--g)',t:seg(r.tF)},{n:'RAM/CPU',v:r.tR,c:'var(--r)',t:seg(r.tR)},{n:'SSD',v:r.tS,c:'var(--s)',t:seg(r.tS)},{n:'Otros',v:r.ovh,c:'var(--o)',t:seg(r.ovh)}]);
+ const obj=+$('obj').value||300;let v='';
+ const lee=fmt(r.Aa+r.kv,2);
+ if(r.noFit){v='<b>No cabe:</b> el modelo ocupa '+fmt(r.Wt,0)+' GB y tu equipo (gráfica + RAM + disco) no llega. Elige una cuantización menor, un modelo más pequeño o más RAM.'}
+ else{
+  const mejor=Math.max(h.fastBW,Math.min(h.ramBW,h.cpuGBs));
+  const necesito=r.need*obj;
+  v='Cada token lee ≈ <b>'+lee+' GB</b> (pesos activos + caché). Para <b>'+fmt(obj,0)+' tok/s</b> hacen falta ≈ <b>'+fmt(necesito,0)+' GB/s</b> efectivos en la memoria donde vive el modelo. ';
+  if(r.tps>=obj)v+='<span style="color:var(--ok)"><b>Tu equipo lo consigue</b> (≈ '+fmt(r.tps,0)+' tok/s).</span>';
+  else{v+='Tu equipo da ≈ '+fmt(r.tps,r.tps<10?1:0)+' tok/s. ';
+   const c=r.cuello;
+   if(c==='s')v+='<b>Cuello de botella: el SSD.</b> El modelo no cabe en RAM y gráfica; un MoE más pequeño, una cuantización menor o más RAM lo mejoran mucho.';
+   else if(c==='r')v+='<b>Cuello de botella: la RAM y la CPU</b> ('+fmt(Math.min(h.ramBW,h.cpuGBs),0)+' GB/s efectivos'+(h.cpuGBs<h.ramBW?', limitados por los núcleos de la CPU':'')+'). Más VRAM (o un modelo que quepa en ella) sube la velocidad.';
+   else v+='<b>Cuello de botella: el ancho de banda de la gráfica</b> ('+fmt(h.fastBW,0)+' GB/s efectivos). Una gráfica más rápida o una cuantización menor lo mejoran.';
+  }
+ }
+ $('rVerd').innerHTML=v;
+ // tabla
+ const filas=MODELOS.filter(x=>!x.custom).map(x=>{const mm={n:x.n,t:x.t,a:x.a,f:x.f!=null?x.f:x.t,kv:x.kv,moe:x.f!=null};return{n:x.n,r:calc(h,mm,q,ctx,kvq,sk),i:MODELOS.indexOf(x)}});
+ $('tbody').innerHTML=filas.map(f=>{const e=f.r,n=nivel(e.noFit?0:e.tps);
+  return '<tr class="fila'+(f.i===+$('mod').value?' sel':'')+'" data-i="'+f.i+'"><td>'+f.n+'</td><td>'+fmt(e.Wt,e.Wt<10?1:0)+' GB</td><td><div class="mini"><span style="width:'+(e.inF/(e.inF+e.inR+e.inS||1)*100)+'%;background:var(--g)"></span><span style="width:'+(e.inR/(e.inF+e.inR+e.inS||1)*100)+'%;background:var(--r)"></span><span style="width:'+(e.inS/(e.inF+e.inR+e.inS||1)*100)+'%;background:var(--s)"></span></div></td><td style="color:'+n[1]+'"><b>'+(e.noFit?'No cabe':fmt(e.tps,e.tps<10?1:0)+' tok/s')+'</b></td><td>'+(e.noFit?'–':fmt(e.pp,e.pp<10?1:0)+' tok/s')+'</td></tr>'}).join('');
+ document.querySelectorAll('tr.fila').forEach(tr=>tr.onclick=()=>{$('mod').value=tr.dataset.i;calcular()});
+}
+iniciar();
+</script>
+</body>
+</html>

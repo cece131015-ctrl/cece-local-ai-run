@@ -198,6 +198,10 @@ dan los mismos números pero no se puede medir la velocidad ni el reparto de Bas
 gráficas integradas o por software). Basalt usa CUDA y solo funciona con NVIDIA Blackwell; aquí se copió su forma de
 repartir y trocear, y el cálculo va con Vulkan (NVIDIA, AMD e Intel).
 
+## 🧮 Calculadora de tokens por segundo
+
+`herramientas/calculadora-tokens.html` (un solo archivo, ábrelo en el navegador): eliges placa, CPU, gráfica, RAM, SSD y modelo y estima los tok/s al escribir y leer. Es una estimación, no una medida.
+
 ## 🎯 Perfiles de equipo (2.5)
 
 ```
