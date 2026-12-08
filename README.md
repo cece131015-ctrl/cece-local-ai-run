@@ -215,6 +215,20 @@ cece-local-ai-run chat <modelo> --motor strata   # o --strata-dir / --strata-con
 
 Arranca el servidor de Strata (`terminal/serve/server.py --engine strata`) y le habla por la API OpenAI con curl. **No probado con un Strata real** (aquí no hay GPU ni Strata compilado): lo comprobado es la elección de motor y el respaldo cuando Strata no está. No se ha borrado llama.cpp: quitarlo dejaría sin funcionar gpt-oss 120B y Kimi K2.7 Code.
 
+## 🔌 Plugins para las IAs (2.7)
+
+La IA puede usar herramientas durante el chat, con cualquier motor. Se guardan en `<datos>/plugins/<nombre>/plugin.json` (copia `plugins-ejemplo/hora` para empezar):
+
+```json
+{"nombre": "hora", "descripcion": "...",
+ "herramientas": [{"nombre": "hora_actual", "descripcion": "Fecha y hora del equipo",
+                   "parametros": {}, "comando": "python3 hora.py"}]}
+```
+
+El comando recibe los argumentos como JSON por la entrada estándar y escribe el resultado por la salida (máx. 6000 letras). La IA pide una herramienta con `<herramienta>{"nombre":"…","args":{…}}</herramienta>`; **siempre se te pregunta antes** (`s` una vez · `t` todas en esta sesión · `N` no) y hasta 5 veces seguidas. Integrados: `leer_archivo` y `listar_carpeta`. En el chat: `/plugins`; `--sin-plugins` los quita.
+
+Un plugin «IA en Chrome» (abrir páginas, leer texto, hacer clic) se puede escribir así, por ejemplo con el puerto de depuración de Chrome; no viene incluido. Un plugin ejecuta lo que su comando diga: instala solo los de confianza. Que la IA sepa usar las herramientas depende del modelo: los pequeños fallan a menudo con el formato.
+
 ## ⚡ Escribir y pensar más deprisa (2.4)
 
 Escribir es leer los pesos activos del modelo una vez por token, así que **tok/s ≈ ancho de banda de memoria ÷ MB

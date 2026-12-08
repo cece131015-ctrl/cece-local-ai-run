@@ -10,6 +10,7 @@
 #include "hardware.hpp"
 #include "memoria.hpp"
 #include "perfiles.hpp"
+#include "plugins.hpp"
 #include "motor.hpp"
 #include "motor_cece.hpp"
 #include "motor_strata.hpp"
@@ -114,7 +115,7 @@ inline int cpu_take(const CpuBusRates& r, double blob, int n, const std::vector<
 }  // namespace cece::basalt
 // ==================================================================================================================================================
 
-static const char * kVersion = "2.6.0";
+static const char * kVersion = "2.7.0";
 static bool g_verbose = false;
 
 // ------------------------------------------------------------------ argumentos
@@ -136,7 +137,7 @@ struct Args {
 static Args leer_args(const std::vector<std::string> & a) {
     static const char * banderas[] = {"--si", "--verbose", "--sin-color", "--sin-pensar", "--cpu", "--kv-f16", "--elegir",
                                       "--ayuda", "-h", "--help", "--version", "--medir", "--sin-especulativa",
-                                      "--repetitivo", "--sin-mtp", "--sin-adivino", "--sin-revisar", "--sin-perfil", "--sin-memoria"};
+                                      "--repetitivo", "--sin-mtp", "--sin-adivino", "--sin-revisar", "--sin-perfil", "--sin-memoria", "--sin-plugins"};
     Args r;
     for (size_t i = 1; i < a.size(); ++i) {
         const std::string & x = a[i];
@@ -531,6 +532,7 @@ static void mostrar_historial(const Chat & c, size_t ultimos = 6) {
 
 static void ayuda_chat() {
     std::printf("%s  /nuevo · /chats · /abrir N · /borrar N · /sistema TEXTO · /pensar no|bajo|medio|alto|xmax · /temp X · /plan · /salir\n"
+                "  🔌 /plugins (herramientas que la IA puede usar; --sin-plugins las quita)\n"
                 "  🧠 /recordar TEXTO · /memoria · /olvidar N|todo  (o escribe «recuerda que…» / «olvida que…»)\n"
                 "  Termina una línea con \\ para escribir varias líneas. Ctrl+C corta una respuesta; sin respuesta en\n"
                 "  marcha, sale guardando el chat y su contexto.%s\n",
@@ -701,6 +703,15 @@ static int conversar(M & motor, const Args & a, const InfoModelo & m, const Equi
     std::printf("\n%s💬 %s%s · contexto %u · %s/ayuda%s para los comandos\n", NEGRITA,
                 m.nombre.empty() ? ruta_txt(m.archivos.at(0).filename()).c_str() : m.nombre.c_str(),
                 RESET, motor.contexto(), CIAN, RESET);
+    // 🔌 Plugins: herramientas que la IA puede pedir (siempre te pregunta antes de ejecutarlas).
+    const std::vector<HerramientaPlugin> plugins = a.tiene("--sin-plugins") ? std::vector<HerramientaPlugin>{} : cargar_plugins();
+    bool plugins_todo = false;
+    auto sistema_actual = [&]() {
+        const std::string b = plugins_bloque(plugins);
+        const std::string s0 = sistema_con_memoria(chat.sistema, memoria);
+        return b.empty() ? s0 : (s0.empty() ? b : s0 + "\n\n" + b);
+    };
+    if (!plugins.empty()) std::printf("%s🔌 Plugins: %zu herramienta%s (/plugins para verlas)%s\n", TENUE, plugins.size(), plugins.size() == 1 ? "" : "s", RESET);
     if (!memoria.empty()) std::printf("%s🧠 Memoria: %zu dato%s (/memoria para verlos)%s\n", TENUE, memoria.size(), memoria.size() == 1 ? "" : "s", RESET);
     if (!chat.mensajes.empty()) {
         mostrar_historial(chat);
@@ -741,6 +752,11 @@ static int conversar(M & motor, const Args & a, const InfoModelo & m, const Equi
                 if (!con_memoria) std::printf("%sLa memoria está desactivada (--sin-memoria).%s\n", AMARILLO, RESET);
                 else if (memoria_anadir(memoria, arg) && guardar_memoria(memoria)) std::printf("%s🧠 Anotado (%zu en la memoria).%s\n", VERDE, memoria.size(), RESET);
                 else std::printf("%sUsa /recordar TEXTO (si ya estaba apuntado no se repite).%s\n", AMARILLO, RESET);
+            }
+            else if (cmd == "/plugins") {
+                for (const auto & h : plugins)
+                    std::printf("  %s🔌 %s%s (%s) %s%s %s\n", CIAN, h.nombre.c_str(), RESET, h.plugin.c_str(), TENUE, h.parametros.dump().c_str(), (RESET + h.descripcion).c_str());
+                std::printf("%sTus plugins van en %s (mira plugins-ejemplo/ y el README).%s\n", TENUE, ruta_txt(carpeta_plugins()).c_str(), RESET);
             }
             else if (cmd == "/memoria") {
                 if (memoria.empty()) std::printf("%sLa memoria está vacía. Usa /recordar TEXTO o escribe «recuerda que…».%s\n", TENUE, RESET);
@@ -833,7 +849,7 @@ static int conversar(M & motor, const Args & a, const InfoModelo & m, const Equi
         std::printf("%sIA ›%s ", MAGENTA, RESET);
         std::fflush(stdout);
         const int olvidados_antes = chat.olvidados;
-        const Respuesta r = motor.responder(chat.mensajes, sistema_con_memoria(chat.sistema, memoria), nivel, max_tokens, chat.olvidados);
+        const Respuesta r = motor.responder(chat.mensajes, sistema_actual(), nivel, max_tokens, chat.olvidados);
         std::printf("\n");
         if (!r.error.empty() && r.texto.empty() && r.razonamiento.empty()) {
             std::printf("%s✗ %s%s\n", ROJO, r.error.c_str(), RESET);
@@ -857,6 +873,42 @@ static int conversar(M & motor, const Args & a, const InfoModelo & m, const Equi
         std::printf("%s   %.1f tok/s · %d tokens%s%s%s%s%s%s\n", TENUE, r.tok_s, r.tokens, extra.c_str(), r.parada ? " · cortada" : "",
                     r.olvidados > olvidados_antes ? fmt(" · se olvidaron %d mensajes antiguos (no caben en el contexto)", r.olvidados).c_str() : "",
                     !r.error.empty() ? (" · " + r.error).c_str() : "", guardado ? " · guardado" : " · ⚠ no se pudo guardar", RESET);
+        // 🔌 La IA pide una herramienta: se te pregunta, se ejecuta y ella sigue con el resultado (hasta 5 veces seguidas).
+        for (int ronda = 0; !plugins.empty() && ronda < 5; ++ronda) {
+            LlamadaPlugin ll;
+            if (!plugins_buscar_llamada(chat.mensajes.back().texto, ll)) break;
+            std::printf("\n%s🔌 La IA quiere usar %s%s%s con %s\n", AMARILLO, NEGRITA, ll.nombre.c_str(), RESET, ll.args.dump().c_str());
+            std::string res;
+            if (!plugins_todo) {
+                std::printf("   ¿Ejecutarla? [s/N/t = sí a todas en esta sesión] ");
+                std::fflush(stdout);
+                std::string rr;
+                leer_linea(rr);
+                rr = minus(recortar(rr));
+                if (rr == "t") plugins_todo = true;
+                else if (rr != "s" && rr != "si" && rr != "sí") res = "El usuario no permitió ejecutar la herramienta.";
+            }
+            if (res.empty()) res = plugins_ejecutar(plugins, ll);
+            std::printf("%s   → %s%s\n", TENUE, res.substr(0, 300).c_str(), RESET);
+            Mensaje rm;
+            rm.rol = "user";
+            rm.texto = "[resultado de " + ll.nombre + "]\n" + res;
+            rm.hora = ahora();
+            chat.mensajes.push_back(rm);
+            std::printf("%sIA ›%s ", MAGENTA, RESET);
+            std::fflush(stdout);
+            const Respuesta r2 = motor.responder(chat.mensajes, sistema_actual(), nivel, max_tokens, chat.olvidados);
+            std::printf("\n");
+            if (!r2.error.empty() && r2.texto.empty()) { std::printf("%s✗ %s%s\n", ROJO, r2.error.c_str(), RESET); break; }
+            Mensaje ia2;
+            ia2.rol = "assistant";
+            ia2.texto = r2.texto;
+            ia2.razonamiento = r2.razonamiento;
+            ia2.hora = ahora();
+            ia2.tok_s = r2.tok_s;
+            chat.mensajes.push_back(ia2);
+            guardar_chat(chat);
+        }
     }
     guardar_chat(chat);
     if (!chat.mensajes.empty()) {
