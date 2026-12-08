@@ -215,6 +215,10 @@ cece-local-ai-run chat <modelo> --motor strata   # o --strata-dir / --strata-con
 
 Arranca el servidor de Strata (`terminal/serve/server.py --engine strata`) y le habla por la API OpenAI con curl. **No probado con un Strata real** (aquí no hay GPU ni Strata compilado): lo comprobado es la elección de motor y el respaldo cuando Strata no está. No se ha borrado llama.cpp: quitarlo dejaría sin funcionar gpt-oss 120B y Kimi K2.7 Code.
 
+## 📚 Todos los DeepSeek, Qwen y Kimi
+
+`cece-local-ai-run actualizar --todos` pregunta a Hugging Face por todos los GGUF de DeepSeek, Qwen y Kimi de cuantizadores de confianza (unsloth, bartowski, ggml-org, lmstudio-community, ISTA-DASLab y los oficiales), añade al catálogo uno por modelo y comprueba sus cuantizaciones. Hace falta internet; la lista cambia sola cuando salen modelos nuevos. El catálogo de serie ya trae los más importantes.
+
 ## 🔌 Plugins para las IAs (2.7)
 
 La IA puede usar herramientas durante el chat, con cualquier motor. Se guardan en `<datos>/plugins/<nombre>/plugin.json` (copia `plugins-ejemplo/hora` para empezar):

@@ -137,7 +137,7 @@ struct Args {
 static Args leer_args(const std::vector<std::string> & a) {
     static const char * banderas[] = {"--si", "--verbose", "--sin-color", "--sin-pensar", "--cpu", "--kv-f16", "--elegir",
                                       "--ayuda", "-h", "--help", "--version", "--medir", "--sin-especulativa",
-                                      "--repetitivo", "--sin-mtp", "--sin-adivino", "--sin-revisar", "--sin-perfil", "--sin-memoria", "--sin-plugins"};
+                                      "--repetitivo", "--sin-mtp", "--sin-adivino", "--sin-revisar", "--sin-perfil", "--sin-memoria", "--sin-plugins", "--todos"};
     Args r;
     for (size_t i = 1; i < a.size(); ++i) {
         const std::string & x = a[i];
@@ -174,7 +174,7 @@ static void ayuda() {
         "  %sequipo%s                        GPU, RAM y CPU que ve el motor\n"
         "  graficas                      revisa las gráficas y ofrece el controlador recomendado para IA\n"
         "  %sbench%s [modelo] [--prompt 512] [--gen 128] [--rep 3] [--repetitivo]   mide tok/s de verdad\n"
-        "  %sactualizar%s                    pone al día el catálogo (repos y cuantizaciones)\n"
+        "  %sactualizar%s [--todos]          pone al día el catálogo; --todos añade todos los DeepSeek, Qwen y Kimi con GGUF\n"
         "  %susar%s <modelo>                 modelo por defecto · %sdesinstalar%s <modelo>\n\n"
         "  Gráficas: --backend cuda|rocm|sycl|vulkan|metal · --gpu 0,1 · --cpu (sin GPU) · equipo --medir\n"
         "  Motor: --motor auto|strata|cece|llama (auto: Strata, si no el propio, llama.cpp de respaldo) · --strata-dir D --strata-config J · --temp 0.7 · --max 4096 · --hilos N\n"
@@ -1216,7 +1216,63 @@ static int cmd_equipo(const Equipo & e) {
     return 0;
 }
 
-static int cmd_actualizar() {
+// ------------------------------------------------------------------ todos los modelos de una familia (actualizar --todos)
+// De los repos GGUF de cuantizadores de confianza, un modelo por nombre base (sin «-GGUF» ni el autor).
+static std::string slug_modelo(std::string n) {
+    n = minus(n);
+    for (const char * suf : {"-gguf", "_gguf", ".gguf", "-guf"}) {
+        const size_t k = n.rfind(suf);
+        if (k != std::string::npos && k + std::strlen(suf) == n.size()) n.resize(k);
+    }
+    for (const char * pre : {"qwen_", "deepseek-ai_", "moonshotai_", "openai_"})
+        if (empieza(n, pre)) n = n.substr(std::strlen(pre));
+    for (char & c : n) if (c == '_' || c == ' ') c = '-';
+    return n;
+}
+
+static bool repo_de_confianza(const std::string & id) {
+    static const char * ok[] = {"unsloth/", "bartowski/", "ggml-org/", "lmstudio-community/", "ista-daslab/", "qwen/", "deepseek-ai/", "moonshotai/"};
+    for (const char * c : ok) if (empieza(minus(id), c)) return true;
+    return false;
+}
+
+// Añade al catálogo lo que falte; devuelve cuántos modelos nuevos.
+static int anadir_familia(json & cat, const std::string & familia, const std::vector<RepoEncontrado> & repos) {
+    int nuevos = 0;
+    for (const auto & r : repos) {
+        if (!repo_de_confianza(r.id)) continue;
+        const std::string nombre = r.id.substr(r.id.find('/') + 1);
+        const std::string id = slug_modelo(nombre);
+        if (id.empty() || !contiene(id, minus(familia))) continue;
+        if (id.find("-bnb") != std::string::npos || id.find("-mlx") != std::string::npos || id.find("-awq") != std::string::npos) continue;
+        bool existe = false;
+        for (const auto & m : cat["modelos"])
+            if (m.value("id", "") == id || minus(m.value("repo", "")) == minus(r.id)) { existe = true; break; }
+        if (existe) continue;
+        cat["modelos"].push_back({{"id", id}, {"nombre", nombre}, {"tipo", "(familia " + familia + ")"}, {"repo", r.id},
+                                  {"alternativas", json::array()}, {"buscar", nombre}, {"nota", "Añadido por «actualizar --todos»."}});
+        ++nuevos;
+    }
+    return nuevos;
+}
+
+static int descubrir_familias(json & cat) {
+    int total = 0;
+    for (const char * fam : {"deepseek", "qwen", "kimi"}) {
+        std::string err;
+        const auto repos = hf_buscar(fam, err, 200);
+        if (repos.empty()) {
+            std::printf("  %s·%s %-9s %sHugging Face no respondió (%s)%s\n", AMARILLO, RESET, fam, TENUE, err.c_str(), RESET);
+            continue;
+        }
+        const int n = anadir_familia(cat, fam, repos);
+        std::printf("  %s✓%s %-9s %d modelo%s nuevo%s\n", VERDE, RESET, fam, n, n == 1 ? "" : "s", n == 1 ? "" : "s");
+        total += n;
+    }
+    return total;
+}
+
+static int cmd_actualizar(const Args & a) {
     json cat = cargar_catalogo();
     std::string err;
     // Catálogo remoto opcional (por ejemplo uno tuyo en GitHub): CECE_CATALOGO_URL.
@@ -1228,6 +1284,11 @@ static int cmd_actualizar() {
                 if (r.contains("id") && buscar_entrada(cat, r["id"]) == nullptr) { cat["modelos"].push_back(r); ++nuevos; }
             std::printf("🌐 Catálogo remoto: %d modelos nuevos\n", nuevos);
         } else std::printf("%s⚠ Catálogo remoto: %s%s\n", AMARILLO, err.c_str(), RESET);
+    }
+    if (a.tiene("--todos")) {
+        std::printf("%s🔎 Buscando todos los modelos de DeepSeek, Qwen y Kimi con GGUF…%s\n", NEGRITA, RESET);
+        const int n = descubrir_familias(cat);
+        std::printf("   %d modelos nuevos en el catálogo.\n", n);
     }
     for (auto & m : cat["modelos"]) {
         std::string repo = m.value("repo", "");
@@ -1340,7 +1401,7 @@ int main(int argc, char ** argv) {
         }
     } else if (a.orden == "equipo") rc = cmd_equipo(e);
     else if (a.orden == "graficas" || a.orden == "gráficas" || a.orden == "controladores") rc = cmd_graficas();
-    else if (a.orden == "actualizar" || a.orden == "update") rc = cmd_actualizar();
+    else if (a.orden == "actualizar" || a.orden == "update") rc = cmd_actualizar(a);
     else if (a.orden == "usar") {
         fs::path f;
         std::string id;
