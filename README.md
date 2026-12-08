@@ -199,7 +199,7 @@ repartir y trocear, y el cálculo va con Vulkan (NVIDIA, AMD e Intel).
 
 ## 🧮 Calculadora de tokens por segundo
 
-`herramientas/calculadora-tokens.html` (un solo archivo, ábrelo en el navegador): eliges placa, CPU, gráfica, RAM, SSD y modelo y estima los tok/s al escribir y leer. Es una estimación, no una medida.
+En la web: https://cece131015-ctrl.github.io/cece-local-ai-run/ (se publica sola desde `web/index.html`; `herramientas/calculadora-tokens.html` es la misma, para abrirla sin internet): eliges placa, CPU, gráfica, RAM, SSD y modelo y estima los tok/s al escribir y leer. Es una estimación, no una medida.
 
 ## 🎯 Perfiles de equipo (2.5)
 
