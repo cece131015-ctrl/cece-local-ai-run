@@ -20,9 +20,6 @@ jobs:
     steps:
       # actions/checkout no sabe leer repositorios con hash SHA-256 (este lo es): se clona con git
       - run: git clone --depth 1 "https://github.com/${{ github.repository }}" repo
-      - uses: actions/configure-pages@v5
-        with:
-          enablement: true
       - uses: actions/upload-pages-artifact@v3
         with:
           path: repo/web
