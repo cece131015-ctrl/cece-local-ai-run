@@ -5,7 +5,7 @@
 #include "modelo.hpp"
 
 #include "../kernels/vulkan/cocinero.hpp"
-#include "../cocina/strata/router_lookahead_v2.hpp"
+#include "../cocina/adivino/router_lookahead_v2.hpp"
 
 #include <algorithm>
 #include <chrono>
@@ -53,7 +53,7 @@ class FuenteDirecta : public FuenteExpertos {
 }  // namespace
 
 struct Modelo::HiloAdivino {
-    strata::core::LatestLookaheadMailbox<TrabajoAdivino> buzon;
+    cece::adivino::LatestLookaheadMailbox<TrabajoAdivino> buzon;
     std::mutex mu;
     std::condition_variable cv;
     bool salir = false;
@@ -907,7 +907,7 @@ void Modelo::enrutar(int il, const float * hn, int n, std::vector<int> & sel, st
     }
 }
 
-// 🔮 Adivino (RouterLookahead v2 de Strata): con el residuo tras la atención (+ el experto compartido), normalizado
+// 🔮 Adivino (RouterLookahead v2 externo): con el residuo tras la atención (+ el experto compartido), normalizado
 // con la ganancia de la capa objetivo, se prueba el enrutador de las capas L+1 y L+2.  Lo de L+2 solo si confía.
 void Modelo::encargar_adivino(int il, const float * residuo, const float * compartido, int n) {
     if (!hilo_adivino_) {
@@ -944,7 +944,7 @@ void Modelo::adivinar(int il, const float * residuo, const float * compartido, i
     const int64_t E = h.n_embd;
     std::vector<float> xp((size_t) n * E), xn((size_t) n * E);
     for (int t = 0; t < n; ++t)
-        strata::core::build_lookahead_residual_input(residuo + (size_t) t * E, compartido ? compartido + (size_t) t * E : nullptr,
+        cece::adivino::build_lookahead_residual_input(residuo + (size_t) t * E, compartido ? compartido + (size_t) t * E : nullptr,
                                                      xp.data() + (size_t) t * E, E, 1.0f);
     int objetivo = il;
     for (int lejos = 1; lejos <= 2; ++lejos) {
@@ -958,7 +958,7 @@ void Modelo::adivinar(int il, const float * residuo, const float * compartido, i
                               (h.puerta == Puerta::Softmax || h.puerta == Puerta::Sigmoide);
         if (sencillo) {
             for (int t = 0; t < n; ++t) {
-                const strata::core::LookaheadPrediction pr = strata::core::predict_router_topk_f32(
+                const cece::adivino::LookaheadPrediction pr = cece::adivino::predict_router_topk_f32(
                     objetivo, lejos, xn.data() + (size_t) t * E, (const float *) co.router.datos,
                     co.router_b.empty() ? nullptr : co.router_b.data(), E, co.router.ne[1], k, h.puerta == Puerta::Sigmoide);
                 for (size_t i = 0; i < pr.experts.size(); ++i)
@@ -990,13 +990,13 @@ void Modelo::moe(int il, const float * hn, int n, float * sal, const float * res
     std::vector<int> usados;
     for (int e = 0; e < (int) por_exp.size(); ++e) if (!por_exp[e].empty()) usados.push_back(e);
     fuente_->elegidos(il, usados);  // los que falten se piden ya (urgentes)
-    if (gpu_ && n > 1) {  // leer el prompt: reparto CPU/gráfica de Basalt según las filas de cada experto
+    if (gpu_ && n > 1) {  // leer el prompt: reparto CPU/gráfica según las filas de cada experto
         std::vector<int> filas(usados.size());
         for (size_t i = 0; i < usados.size(); ++i) filas[i] = (int) por_exp[usados[i]].size();
         fuente_->plan_prompt(il, usados, filas, hilos_.n());
     }
 
-    // Experto(s) compartido(s): primero, porque el adivino los usa (como Strata).
+    // Experto(s) compartido(s): primero, porque el adivino los usa (como la cocina).
     std::vector<float> compartido;
     if (!c.gate_sh.vacio()) {
         compartido.resize((size_t) n * E);
@@ -1040,7 +1040,7 @@ void Modelo::moe(int il, const float * hn, int n, float * sal, const float * res
         std::vector<VistaExperto> ve(tanda.size());
         for (size_t j = 0; j < tanda.size(); ++j) ve[j] = fuente_->pedir(il, tanda[j]);
 
-        // 👨‍🍳 Reparto en tres (Strata): los expertos que ya están en la gráfica (o que la cocina decide subir) los
+        // 👨‍🍳 Reparto en tres (reparto en tres): los expertos que ya están en la gráfica (o que la cocina decide subir) los
         // calcula la GPU en otro hilo; los demás, la CPU a la vez.
         std::vector<int> g_ids;
         std::vector<VistaExperto> g_ve;

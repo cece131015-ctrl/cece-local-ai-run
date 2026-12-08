@@ -1,9 +1,9 @@
 // nucleo/src/cocina/cocina.cpp
 #include "cocina.hpp"
-#include "basalt/cpu_split.hpp"
+#include "prefill/cpu_split.hpp"
 
 #include "../kernels/vulkan/cocinero.hpp"
-#include "strata/page_cache_drop.hpp"
+#include "adivino/page_cache_drop.hpp"
 
 #include <fstream>
 
@@ -83,7 +83,7 @@ std::string EstadisticasCocina::resumen() const {
                       (unsigned long long) gpu_a_cpu);
         r += b;
         if (prompt_gpu + prompt_cpu) {
-            std::snprintf(b, sizeof b, " · prompt (reparto de Basalt): %llu a la gráfica, %llu a la CPU",
+            std::snprintf(b, sizeof b, " · prompt (reparto del prompt): %llu a la gráfica, %llu a la CPU",
                           (unsigned long long) prompt_gpu, (unsigned long long) prompt_cpu);
             r += b;
         }
@@ -145,8 +145,8 @@ Cocina::Cocina(Modelo & m, uint64_t presupuesto, int hilos) : m_(m) {
     }
     if (bytes_hueco_ == 0) throw std::runtime_error("este modelo no tiene expertos");
     // Si los expertos no caben en la RAM, la copia que guarda la caché de archivos del sistema sobra (ya están en
-    // la del ayudante) y solo empuja a otros fuera: se devuelve según se lee (page_cache_drop de Strata).
-    if ((double) bytes_total_ > 0.8 * (double) ram_libre_bytes()) strata::core::arena_cache_drop_flag().store(true);
+    // la del ayudante) y solo empuja a otros fuera: se devuelve según se lee (page_cache_drop externo).
+    if ((double) bytes_total_ > 0.8 * (double) ram_libre_bytes()) cece::adivino::arena_cache_drop_flag().store(true);
     // Presupuesto del ayudante: lo pedido, o la mitad de la RAM libre (sin pasar del total de expertos).
     if (presupuesto == 0) presupuesto = ram_libre_bytes() / 2;
     uint64_t n = std::min<uint64_t>(presupuesto / bytes_hueco_, bytes_total_ / bytes_hueco_ + 1);
@@ -173,7 +173,7 @@ int Cocina::usar_gpu(Cocinero * c, uint64_t bytes) {
         h.b = b;
         gpu_.push_back(h);
     }
-    // Pocas plazas para muchos expertos: pocas subidas por token, para no saturar el PCIe (low_vram_rules de Strata).
+    // Pocas plazas para muchos expertos: pocas subidas por token, para no saturar el PCIe (low_vram_rules externo).
     const double fraccion = (double) gpu_.size() * (double) bytes_hueco_ / (double) std::max<uint64_t>(1, bytes_total_);
     presupuesto_subidas_ = fraccion >= 1.0 ? (1 << 30) : fraccion < 0.125 ? 2 : fraccion < 0.25 ? 4 : 8;
     if (const char * v = std::getenv("CECE_SUBIDAS_POR_TOKEN")) presupuesto_subidas_ = std::max(0, std::atoi(v));
@@ -208,7 +208,7 @@ bool Cocina::en_gpu(int capa, int e, VistaExperto & v) {
         apuntar(h);
         return true;
     }
-    // No está en la VRAM.  Reparto en tres (Strata): si hay un hueco libre se sube; si no, solo se cambia por el
+    // No está en la VRAM.  Reparto en tres (reparto en tres): si hay un hueco libre se sube; si no, solo se cambia por el
     // más frío si este está más caliente y queda presupuesto de subidas en este token.  Si no, lo calcula la CPU a
     // la vez que la GPU calcula los demás (subirlo todo por PCIe en cada token es más lento que eso).
     int mejor = -1;
@@ -257,20 +257,20 @@ bool Cocina::en_gpu(int capa, int e, VistaExperto & v) {
     return true;
 }
 
-// 🪨 Leer el prompt con la idea de Basalt (prefill::cpu_take): de los expertos de la capa que están en la RAM pero no
+// 🪨 Leer el prompt con el reparto (prefill::cpu_take): de los expertos de la capa que están en la RAM pero no
 // en la VRAM, la CPU se queda los de menos filas (como mucho 8 filas cada uno y 1024 en total) mientras la gráfica sube
 // y calcula el resto; cuántos se queda la CPU sale de que los dos terminen a la vez con unos precios fijos.
 void Cocina::plan_prompt(int capa, const std::vector<int> & exps, const std::vector<int> & filas, int hilos) {
     if (!cocinero_ || gpu_.empty()) return;
     // Los precios suponen una gráfica dedicada, que calcula mucho más rápido de lo que le llega por el bus (como
-    // las de Basalt).  Con una integrada o por software se queda el reparto normal.  CECE_REPARTO_BASALT=1/0 lo fuerza.
+    // las del reparto).  Con una integrada o por software se queda el reparto normal.  CECE_REPARTO_PROMPT=1/0 lo fuerza.
     static const int forzado = [] {
-        const char * v = std::getenv("CECE_REPARTO_BASALT");
+        const char * v = std::getenv("CECE_REPARTO_PROMPT");
         return v && *v ? (*v != '0' ? 1 : 0) : -1;
     }();
     if (forzado == 0 || (forzado < 0 && !cocinero_->gpu().discreta)) return;
-    constexpr int kCpuFilas = 8, kCpuMaxFilas = 1024;  // los mismos topes que Basalt
-    // Precios de Basalt (hy4flash/session.cpp): lectura de expertos por hilo de CPU, trabajo por fila y la parte del
+    constexpr int kCpuFilas = 8, kCpuMaxFilas = 1024;  // los mismos topes
+    // Precios del reparto (hy4flash/session.cpp): lectura de expertos por hilo de CPU, trabajo por fila y la parte del
     // bus que se aprovecha.  El bus se midió al crear el cocinero.
     constexpr double kCpuBytesMsHilo = 2.67e6, kCpuMsFila = 0.006, kParteBus = 0.85;
     std::lock_guard<std::mutex> l(mu_);
@@ -292,11 +292,11 @@ void Cocina::plan_prompt(int capa, const std::vector<int> & exps, const std::vec
         cand_filas.push_back(c.first);
         total += c.first;
     }
-    basalt::prefill::CpuBusRates r;
+    cece::prefill::CpuBusRates r;
     r.cpu_bytes_per_ms = kCpuBytesMsHilo * std::max(1, hilos);
     r.cpu_ms_per_row = kCpuMsFila;
     r.card_bytes_per_ms = cocinero_->bus_bytes_ms() * kParteBus;
-    const int toma = basalt::prefill::cpu_take(r, (double) bytes_hueco_, bus, cand_filas);
+    const int toma = cece::prefill::cpu_take(r, (double) bytes_hueco_, bus, cand_filas);
     for (size_t i = 0; i < exps.size(); ++i) {
         const uint64_t k = clave(capa, exps[i]);
         if (!donde_gpu_.count(k)) plan_[k] = 1;
@@ -410,14 +410,14 @@ void Cocina::traer(int ih) {
         const Trozo & t = r.t[i];
         Archivo & ar = m_.gguf().archivo(t.archivo);
         if (!ar.leer(t.desplazamiento, p, t.bytes)) throw std::runtime_error("no se pudo leer un experto del disco");
-        if (strata::core::page_cache_drop::enabled()) strata::core::page_cache_drop::drop_range(ar.fd(), t.desplazamiento, t.bytes);
+        if (cece::adivino::page_cache_drop::enabled()) cece::adivino::page_cache_drop::drop_range(ar.fd(), t.desplazamiento, t.bytes);
         p += (t.bytes + 63) / 64 * 64;
     }
     const double ms = ms_desde(t0);
     std::lock_guard<std::mutex> l(mu_);
     est_.ms_leyendo += ms;
     est_.bytes_traidos += r.bytes;
-    est_.devuelto_al_sistema = strata::core::page_cache_drop::advised_bytes().load();
+    est_.devuelto_al_sistema = cece::adivino::page_cache_drop::advised_bytes().load();
     ++est_.traidos;
 }
 

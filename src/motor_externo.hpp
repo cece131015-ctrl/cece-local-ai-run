@@ -1,10 +1,10 @@
-// motor_strata.hpp - Strata como motor: llama.cpp pasa a ser solo el respaldo.
-// Strata (https://github.com/Niko1221/Strata, MIT) corre Qwen3.x (qwen35 / qwen35moe / qwen36), Hy4-Flash e Inkling con su propio
-// motor CUDA/HIP.  Aquí se le arranca su servidor (terminal/serve/server.py --engine strata) y se le habla con la API OpenAI
+// motor_externo.hpp - motor externo: llama.cpp pasa a ser solo el respaldo.
+// Un motor CUDA/HIP externo (MIT; créditos en nucleo/AVISOS.md) corre Qwen3.x (qwen35 / qwen35moe / qwen36), Hy4-Flash e Inkling.
+//   Aquí se le arranca su servidor (terminal/serve/server.py --engine strata) y se le habla con la API OpenAI
 // (/v1/chat/completions en streaming), así que no hace falta enlazar nada.
-// Hace falta: una copia de Strata (CECE_STRATA_DIR) ya preparada con su ./setup.sh, que escribe strata-<modelo>.json
-// (CECE_STRATA_CONFIG o --strata-config), Python y curl.  Sin eso, o con otra arquitectura, sigue el motor propio / llama.cpp.
-// NO PROBADO con una instalación real de Strata (aquí no hay GPU ni copia compilada): ver README.
+// Hace falta: una copia de ese motor (CECE_EXTERNO_DIR) ya preparada con su ./setup.sh, que escribe su .json de configuración
+// (CECE_EXTERNO_CONFIG o --externo-config), Python y curl.  Sin eso, o con otra arquitectura, sigue el motor propio / llama.cpp.
+// NO PROBADO con una instalación real del motor externo (aquí no hay GPU ni copia compilada): ver README.
 #pragma once
 
 #include "motor.hpp"
@@ -23,73 +23,73 @@
 
 namespace cece {
 
-struct OpcionesStrata {
-    std::string dir, config;   // copia de Strata y su strata-<modelo>.json
+struct OpcionesExterno {
+    std::string dir, config;   // carpeta del motor externo y su .json de configuración
     int puerto = 8765;
     int espera_s = 600;        // cargar el modelo tarda minutos
 };
 
-inline bool motor_strata_sabe(const InfoModelo & m) {
+inline bool motor_externo_sabe(const InfoModelo & m) {
     static const char * const a[] = {"qwen35", "qwen35moe", "qwen36", "qwen3next", "hy4", "hy4flash", "hunyuan", "inkling", "inkling2"};
     for (const char * x : a) if (m.arch == x) return true;
     return false;
 }
 
-inline OpcionesStrata opciones_strata_entorno() {
-    OpcionesStrata o;
-    if (const char * d = std::getenv("CECE_STRATA_DIR")) o.dir = d;
-    if (const char * c = std::getenv("CECE_STRATA_CONFIG")) o.config = c;
-    if (const char * p = std::getenv("CECE_STRATA_PUERTO")) o.puerto = std::max(1024, std::atoi(p));
+inline OpcionesExterno opciones_externo_entorno() {
+    OpcionesExterno o;
+    if (const char * d = std::getenv("CECE_EXTERNO_DIR")) o.dir = d;
+    if (const char * c = std::getenv("CECE_EXTERNO_CONFIG")) o.config = c;
+    if (const char * p = std::getenv("CECE_EXTERNO_PUERTO")) o.puerto = std::max(1024, std::atoi(p));
     return o;
 }
 
-// ¿Hay una copia de Strata lista para usar?
-inline bool strata_disponible(const OpcionesStrata & o, std::string * por_que = nullptr) {
+// ¿Hay una copia del motor externo lista para usar?
+inline bool externo_disponible(const OpcionesExterno & o, std::string * por_que = nullptr) {
     std::error_code ec;
     if (o.dir.empty() || !fs::exists(fs::path(o.dir) / "terminal" / "serve" / "server.py", ec)) {
-        if (por_que) *por_que = "no encuentro Strata (CECE_STRATA_DIR o --strata-dir apuntando a su carpeta)";
+        if (por_que) *por_que = "no encuentro el motor externo (CECE_EXTERNO_DIR o --externo-dir apuntando a su carpeta)";
         return false;
     }
     if (o.config.empty() || !fs::exists(o.config, ec)) {
-        if (por_que) *por_que = "falta el strata-<modelo>.json que escribe su ./setup.sh (CECE_STRATA_CONFIG o --strata-config)";
+        if (por_que) *por_que = "falta el .json de configuración que escribe su ./setup.sh (CECE_EXTERNO_CONFIG o --externo-config)";
         return false;
     }
     return true;
 }
 
-class MotorStrata {
+class MotorExterno {
   public:
     Muestreo muestreo;
 
-    ~MotorStrata() { parar(); }
+    ~MotorExterno() { parar(); }
 
     uint32_t contexto() const { return ctx_; }
     bool especulativa() const { return false; }
     const std::string & aviso_especulativa() const { return aviso_; }
-    std::string descripcion() const { return "Strata (motor CUDA/HIP) en 127.0.0.1:" + std::to_string(o_.puerto); }
+    std::string descripcion() const { return "Motor externo en 127.0.0.1:" + std::to_string(o_.puerto); }
     void rehacer_muestreo() {}
     bool tiene_expertos() const { return false; }
     bool usa_cocina() const { return false; }
     std::string estadisticas() const { return ""; }
-    std::string huella_estado() const { return "strata"; }
+    std::string huella_estado() const { return "externo"; }
     bool guardar_estado(const fs::path &) { return false; }
     size_t cargar_estado(const fs::path &) { return 0; }
 
-    bool cargar(const InfoModelo & m, Plan & p, std::string & err, const OpcionesStrata & o) {
+    bool cargar(const InfoModelo & m, Plan & p, std::string & err, const OpcionesExterno & o) {
         o_ = o;
         ctx_ = (uint32_t) std::max(512, p.cp.n_ctx > 0 ? (int) p.cp.n_ctx : 8192);
-        if (!strata_disponible(o_, &err)) return false;
+        if (!externo_disponible(o_, &err)) return false;
         (void) m;
-        // El servidor de Strata queda en segundo plano; se para al salir (parar()).
+        // El servidor queda en segundo plano; se para al salir (parar()).
         const std::string cmd =
 #ifdef _WIN32
             "cd /d \"" + o_.dir + "\" && start /B \"\" python terminal\\serve\\server.py --engine strata --config \"" + o_.config +
             "\" --port " + std::to_string(o_.puerto) + " > NUL 2>&1";
 #else
             "cd '" + o_.dir + "' && (nohup python3 terminal/serve/server.py --engine strata --config '" + o_.config + "' --port " +
-            std::to_string(o_.puerto) + " > /dev/null 2>&1 & echo $! > /tmp/cece-strata.pid)";
+            std::to_string(o_.puerto) + " > /dev/null 2>&1 & echo $! > /tmp/cece-externo.pid)";
 #endif
-        if (std::system(cmd.c_str()) != 0) { err = "no pude arrancar el servidor de Strata"; return false; }
+        if (std::system(cmd.c_str()) != 0) { err = "no pude arrancar el servidor del motor externo"; return false; }
         arrancado_ = true;
         const auto t0 = std::chrono::steady_clock::now();
         while (std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count() < o_.espera_s) {
@@ -98,7 +98,7 @@ class MotorStrata {
             std::this_thread::sleep_for(std::chrono::seconds(2));
         }
         parar();
-        err = "Strata no respondió a tiempo (¿falta memoria, CUDA o el modelo del config?)";
+        err = "El motor externo no respondió a tiempo (¿falta memoria, CUDA o el modelo del config?)";
         return false;
     }
 
@@ -132,13 +132,13 @@ class MotorStrata {
         std::snprintf(num, sizeof num, "\"temperature\":%.3f,\"top_p\":%.3f,\"max_tokens\":%d,\"stream\":true", muestreo.temp, muestreo.top_p,
                       max_tokens);
         const std::string cuerpo = "{\"messages\":[" + msgs + "]," + num + "}";
-        const std::string ruta = (fs::temp_directory_path() / "cece-strata-peticion.json").string();
+        const std::string ruta = (fs::temp_directory_path() / "cece-externo-peticion.json").string();
         if (FILE * f = std::fopen(ruta.c_str(), "wb")) { std::fwrite(cuerpo.data(), 1, cuerpo.size(), f); std::fclose(f); }
         else { r.error = "no pude escribir la petición"; return r; }
         const std::string cmd = "curl -sN -H \"Content-Type: application/json\" --data-binary @\"" + ruta + "\" http://127.0.0.1:" +
                                 std::to_string(o_.puerto) + "/v1/chat/completions";
         FILE * p = popen(cmd.c_str(), "r");
-        if (!p) { r.error = "no pude hablar con Strata (¿está curl instalado?)"; return r; }
+        if (!p) { r.error = "no pude hablar con el motor externo (¿está curl instalado?)"; return r; }
         (void) nivel;
         g_parar = false;
         g_generando = true;
@@ -166,18 +166,18 @@ class MotorStrata {
         g_generando = false;
         r.segundos = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
         r.tok_s = r.segundos > 0 ? r.tokens / r.segundos : 0;
-        if (r.texto.empty() && !r.parada) r.error = "Strata no devolvió texto";
+        if (r.texto.empty() && !r.parada) r.error = "El motor externo no devolvió texto";
         return r;
     }
 
     Respuesta medir(int, int, bool) {
         Respuesta r;
-        r.error = "bench con Strata: usa su propia herramienta de medida (terminal/), aquí no está conectado";
+        r.error = "bench con el motor externo: usa su propia herramienta de medida (terminal/), aquí no está conectado";
         return r;
     }
 
   private:
-    OpcionesStrata o_;
+    OpcionesExterno o_;
     uint32_t ctx_ = 0;
     std::string aviso_;
     bool arrancado_ = false;
@@ -197,7 +197,7 @@ class MotorStrata {
 #ifdef _WIN32
         std::system(("for /f \"tokens=5\" %a in ('netstat -ano ^| findstr :" + std::to_string(o_.puerto) + "') do taskkill /F /PID %a > NUL 2>&1").c_str());
 #else
-        std::system("kill $(cat /tmp/cece-strata.pid) > /dev/null 2>&1");
+        std::system("kill $(cat /tmp/cece-externo.pid) > /dev/null 2>&1");
 #endif
     }
 };

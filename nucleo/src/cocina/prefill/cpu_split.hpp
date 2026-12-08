@@ -5,7 +5,7 @@
 #include <algorithm>
 #include <vector>
 
-namespace basalt::prefill {
+namespace cece::prefill {
 
 /// The prices of the split, fixed for a run (no timing during a request, so the same request takes the same split every
 /// run). Both sides read the same pinned memory: each rate is the one measured with the other side running.
@@ -35,4 +35,4 @@ inline int cpu_take(const CpuBusRates& r, double blob, int n, const std::vector<
     return best;
 }
 
-}  // namespace basalt::prefill
+}  // namespace cece::prefill

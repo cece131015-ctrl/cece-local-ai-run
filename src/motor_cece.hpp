@@ -23,7 +23,7 @@ struct OpcionesCece {
     std::vector<int> gpus;       // una lista concreta (--gpu 0,1)
     double vram_gb = 0;          // 0 = automático
     bool perfil = true;          // recordar los expertos más usados de cada modelo
-    int lote = 0;                // tokens por trozo al leer el prompt (0 = plan de Basalt automático)
+    int lote = 0;                // tokens por trozo al leer el prompt (0 = plan automático)
     bool especulativa = true;    // comprobar de golpe lo que ya se escribió antes (n-gramas)
     int borrador = 6;
 };
@@ -52,7 +52,7 @@ class MotorCece {
             o.especulativa = oc.especulativa;
             o.borrador = oc.borrador;
             espec_ = oc.especulativa;
-            // Perfil de expertos de este modelo (Strata #477): qué expertos usa más, para tenerlos listos la próxima vez.
+            // Perfil de expertos de este modelo (#477): qué expertos usa más, para tenerlos listos la próxima vez.
             if (oc.perfil) o.perfil = carpeta_datos() / "perfiles" / (m.archivos.at(0).stem().string() + ".perfil");
             ch_ = std::make_unique<nucleo::Charla>(m.archivos.at(0), o);
             if (!ch_->aviso_gpu().empty()) aviso_ = "gráfica: " + ch_->aviso_gpu() + " (sigo en la CPU)";

@@ -1,4 +1,4 @@
-// nucleo/src/cocina/cocina.hpp - la cocina de expertos del motor propio (idea de Cece, estructura de Strata).
+// nucleo/src/cocina/cocina.hpp - la cocina de expertos del motor propio (idea de Cece, estructura externo).
 //
 //   🥫 Despensa (SSD)      cada experto se lee suelto del GGUF (sus filas de gate/up/down están seguidas).
 //   🧑‍🍳 Ayudante (RAM)      caché de expertos con presupuesto fijo; saca el que lleva más tiempo sin usarse.
@@ -31,13 +31,13 @@ struct EstadisticasCocina {
     // pasaplatos
     uint64_t traidos = 0, bytes_traidos = 0, desalojados = 0;
     double ms_esperando = 0, ms_leyendo = 0;
-    // gráfica (reparto en tres de Strata: en la VRAM → GPU, si no → CPU, y solo unos pocos se suben por token)
+    // gráfica (reparto en tres: en la VRAM → GPU, si no → CPU, y solo unos pocos se suben por token)
     uint64_t gpu_pedidos = 0, gpu_ya = 0, gpu_subidos = 0, bytes_a_gpu = 0, gpu_a_cpu = 0;
-    uint64_t prompt_gpu = 0, prompt_cpu = 0;  // leyendo el prompt: los que el reparto de Basalt mandó a cada lado
+    uint64_t prompt_gpu = 0, prompt_cpu = 0;  // leyendo el prompt: los que el reparto del prompt mandó a cada lado
     double ms_subiendo = 0;
     // adivino
     uint64_t adivinados = 0, adivinados_bien = 0, elegidos = 0, elegidos_adivinados = 0, adivinados_lejos = 0;
-    uint64_t devuelto_al_sistema = 0;  // bytes de caché de archivos devueltos (page_cache_drop de Strata)
+    uint64_t devuelto_al_sistema = 0;  // bytes de caché de archivos devueltos (page_cache_drop externo)
 
     double acierto_ram() const { return pedidos ? 100.0 * en_ram / pedidos : 0; }
     double precision_adivino() const { return adivinados ? 100.0 * adivinados_bien / adivinados : 0; }
@@ -55,7 +55,7 @@ class Cocina : public FuenteExpertos {
     void soltar(int capa, int e) override;
     void anticipar(int capa, const std::vector<int> & expertos, int lejania = 1) override;
     void nuevo_paso() override;
-    // Perfil de expertos (idea #477 de Strata): el "calor" de cada experto se guarda al salir y, al volver a
+    // Perfil de expertos (#477): el "calor" de cada experto se guarda al salir y, al volver a
     // cargar el modelo, los más usados se traen a la RAM antes de que se pidan.
     bool guardar_perfil(const fs::path & ruta);
     int cargar_perfil(const fs::path & ruta);  // devuelve cuántos expertos pidió por adelantado (-1: no había)
@@ -117,7 +117,7 @@ class Cocina : public FuenteExpertos {
     std::unordered_map<uint64_t, int> donde_gpu_;
     uint64_t reloj_gpu_ = 0, ronda_gpu_ = 0;
     int subidas_paso_ = 0, presupuesto_subidas_ = 1 << 30;
-    // Plan para leer el prompt (Basalt): +1 = a la gráfica aunque no quede presupuesto, -1 = lo hace la CPU.
+    // Plan para leer el prompt (plan del prompt): +1 = a la gráfica aunque no quede presupuesto, -1 = lo hace la CPU.
     std::unordered_map<uint64_t, int8_t> plan_;
     int cargando_ = 0;  // huecos que están trayendo los pasaplatos
     // Platos aparte: si no queda ningún hueco libre (todo fijado o trayéndose), el experto se lee en uno temporal.

@@ -129,7 +129,7 @@ inline Estimacion estimar_perfil(const PerfilEquipo & p, const ModeloPerfil & m,
     const double gfF = p.gpu_tflops * 1000 * eff * 1e9, gfR = std::max(1.0, p.cpu_gflops) * eff * 1e9;
     auto cuota = [&](double x) { return Wt > 0 ? x / Wt : 0.0; };
     const double tp = cuota(fF + eF) * fl / std::max(gfF, 1.0) + cuota(fR + eR) * fl / gfR + (r.en_ssd > 0 ? (r.en_ssd / 512) / std::max(ssd_rate, 1e-6) : 0.0);
-    // Leer con el puente de la CPU a la gráfica (lo que hacen llama.cpp y Basalt con lotes grandes): en cada lote de `u` tokens casi
+    // Leer con el puente de la CPU a la gráfica (lo que hace llama.cpp con lotes grandes): en cada lote de `u` tokens casi
     // todos los expertos se usan, así que lo que no cabe en la gráfica viaja por PCIe y se calcula en la GPU, tapando el viaje con el
     // cálculo.  Lo que está en el SSD se lee antes.  Eficiencia del viaje 0,7.
     double leer_puente = 0;

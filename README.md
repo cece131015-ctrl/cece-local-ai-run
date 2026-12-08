@@ -1,7 +1,7 @@
 # 👨‍🍳 cece-local-ai-run
 
 Motor de IA local para la terminal de **Windows, macOS y Linux**. Desde la 2.0 trae **su propio motor** (`nucleo/`), que
-no depende de llama.cpp ni de Strata: lee el GGUF, calcula en la CPU y en la gráfica (Vulkan) y guarda los expertos en
+no depende de llama.cpp: lee el GGUF, calcula en la CPU y en la gráfica (Vulkan) y guarda los expertos en
 una "cocina" que **adivina qué expertos hará falta** y los sube a la RAM y a la gráfica antes de que se pidan.
 llama.cpp sigue dentro solo como respaldo para los modelos que el motor propio aún no sabe ejecutar. Además:
 
@@ -101,7 +101,7 @@ Formatos de peso: F32, F16, BF16, Q4_0, Q4_1, Q5_0, Q5_1, Q8_0, Q2_K…Q6_K, IQ1
 gráfica **F32, F16, BF16, Q4_0, Q4_1, Q5_0, Q5_1, Q8_0, Q2_K, Q3_K, Q4_K, Q5_K, Q6_K, IQ4_NL, IQ4_XS y MXFP4** (los
 IQ1/IQ2/IQ3 van a la CPU).
 
-**Cómo trabaja la cocina** (la estructura de Strata, con tu idea de adivinar):
+**Cómo trabaja la cocina** (con la idea de adivinar):
 
 | Rol | Pieza | Qué hace |
 | --- | --- | --- |
@@ -109,19 +109,19 @@ IQ1/IQ2/IQ3 van a la CPU).
 | 🧑‍🍳 Ayudante | RAM | Caché de expertos con un tamaño fijo (`--ram-expertos GB`); saca el que lleva más tiempo sin usarse |
 | 🏃 Pasaplatos | CPU | Hilos que traen del SSD a la RAM: primero los que hacen falta ya, luego los adivinados. El procesador copia los de la RAM a la gráfica |
 | 👨‍🍳 Cocinero | GPU | Pesos densos en la VRAM y huecos para expertos; calcula con Vulkan (NVIDIA, AMD, Intel) |
-| 🔮 Adivino | — | **RouterLookahead v2 de Strata**: con el residuo tras la atención más el experto compartido, normalizado con la ganancia de la capa objetivo, prueba el enrutador de las capas **L+1 y L+2** y pide esos expertos por adelantado (L+2 solo los que tienen confianza) |
+| 🔮 Adivino | — | **RouterLookahead v2**: con el residuo tras la atención más el experto compartido, normalizado con la ganancia de la capa objetivo, prueba el enrutador de las capas **L+1 y L+2** y pide esos expertos por adelantado (L+2 solo los que tienen confianza) |
 
-Código copiado de Strata (MIT, en `nucleo/src/cocina/strata/`) y sus ideas:
+Código de terceros con licencia MIT (en `nucleo/src/cocina/adivino/`; créditos en `nucleo/AVISOS.md`) y sus ideas:
 
-- **RouterLookahead v2** (`router_lookahead_v2.hpp`): el adivino de arriba, en **su propio hilo** con el buzón de
-  Strata (`LatestLookaheadMailbox`: nunca bloquea y siempre trabaja con lo más nuevo). En el MoE de 1 GB adivina el
+- **RouterLookahead v2** (`router_lookahead_v2.hpp`): el adivino de arriba, en **su propio hilo** con un buzón
+  (`LatestLookaheadMailbox`: nunca bloquea y siempre trabaja con lo más nuevo). En el MoE de 1 GB adivina el
   76 % de los expertos elegidos sin margen (antes 71 %) y el 86 % con `--adivino-extra 4` (antes 84,5 %).
 - **Devolver la caché de archivos** (`page_cache_drop.hpp`): si los expertos no caben en la RAM, cada experto leído se
   devuelve de la caché del sistema (ya está en la del ayudante), para no tenerlo dos veces.
 - **Reparto en tres**: los expertos que están en la VRAM los calcula la GPU; los demás, la CPU **a la vez** (en otro
   hilo). Solo se suben a la VRAM unos pocos por token, y solo si están más "calientes" que el que sale (con poca VRAM,
-  2-8 por token, como las reglas de poca VRAM de Strata). `CECE_SUBIDAS_POR_TOKEN` lo cambia.
-- **Perfil de expertos** (idea #477 de Strata): cuenta cuánto se usa cada experto, lo guarda al salir y, la próxima
+  2-8 por token, según las reglas de poca VRAM). `CECE_SUBIDAS_POR_TOKEN` lo cambia.
+- **Perfil de expertos** (#477): cuenta cuánto se usa cada experto, lo guarda al salir y, la próxima
   vez que abres el modelo, los más usados empiezan a subir a la RAM desde el principio. `--sin-perfil` lo apaga.
 
 La cocina solo se pone en marcha cuando hace falta: si hay gráfica (los huecos de la VRAM se llenan desde la RAM) o
@@ -160,11 +160,10 @@ App y AMD Adrenalin no están en winget); en Linux, `ubuntu-drivers` para NVIDIA
 **Aún no:** DeepSeek V3.2 / V4 / V4.1, Kimi Linear / K3 / K3.1, Qwen4-exp, Gemma y Phi (van por llama.cpp) y
 la cabeza MTP con el motor propio (los n-gramas sí, desde la 2.4).
 
-## 🪨 Leer el prompt rápido (2.2, con la tecnología de Basalt)
+## 🪨 Leer el prompt rápido (2.2)
 
 Pensado para un PC de unos 700 € (por ejemplo una RTX 5060 de 8 GB, 16 GB de DDR5 y un Ryzen 7) con un modelo MoE
-grande: los expertos que no caben en la VRAM viven en la RAM (y si tampoco caben, en el SSD), como en
-[Basalt](https://github.com/jesdga95/basalt). La 2.2 se centra en la **lectura del prompt** (lo que tarda antes de
+grande: los expertos que no caben en la VRAM viven en la RAM (y si tampoco caben, en el SSD), como en los motores de lectura rápida. La 2.2 se centra en la **lectura del prompt** (lo que tarda antes de
 empezar a contestar):
 
 | Qué | De dónde | Qué cambia |
@@ -173,8 +172,8 @@ empezar a contestar):
 | tinyBLAS (Q8_0, Q5_0, Q4_0, IQ4_NL, F16, F32) | llamafile, copiado | Bloques de filas x tokens en registros, para los formatos que no tienen núcleo de 8x4 |
 | Atención por grupos | propio | Las cabezas que comparten K/V (GQA) y 4 tokens leen cada fila de la caché una sola vez; exp y softmax con AVX2 (de ggml) |
 | Matmul por bloques en la gráfica (`matmul.comp`) | propio | Con 16 tokens o más, cada grupo descomprime 32 filas una vez y las usa con 32 tokens (antes, otra vez cada 8 tokens). Los 16 formatos |
-| Reparto CPU/gráfica de los expertos | Basalt (`prefill::cpu_take`), copiado | Al leer el prompt, de los expertos que están en la RAM y no en la VRAM, la CPU se queda los de menos tokens (hasta 8) mientras la gráfica sube y calcula el resto; cuántos, sale de que terminen a la vez (velocidad del bus medida al arrancar, precios de Basalt). Solo con gráfica dedicada; `CECE_REPARTO_BASALT=1/0` lo fuerza |
-| Trozos del prompt | Basalt (`prefill::chunk_plan`), copiado | Trozos iguales en la rejilla de 256 tokens. Si los expertos vienen del SSD, trozos de hasta 2048 (cada trozo vuelve a traer casi todos los expertos, así se traen menos veces). `--lote N` lo fija |
+| Reparto CPU/gráfica de los expertos | `prefill::cpu_take`, de terceros | Al leer el prompt, de los expertos que están en la RAM y no en la VRAM, la CPU se queda los de menos tokens (hasta 8) mientras la gráfica sube y calcula el resto; cuántos, sale de que terminen a la vez (velocidad del bus medida al arrancar, precios del reparto). Solo con gráfica dedicada; `CECE_REPARTO_PROMPT=1/0` lo fuerza |
+| Trozos del prompt | `prefill::chunk_plan`, de terceros | Trozos iguales en la rejilla de 256 tokens. Si los expertos vienen del SSD, trozos de hasta 2048 (cada trozo vuelve a traer casi todos los expertos, así se traen menos veces). `--lote N` lo fija |
 | Cuantizar la entrada (Q8_K) con AVX2 | propio | Los mismos bytes que la versión de referencia de ggml, más rápido (también al escribir) |
 
 Las partes con AVX2 se compilan aparte y se eligen al arrancar: el programa sigue funcionando en cualquier x86-64 (y
@@ -194,8 +193,8 @@ de 8x4 suma en otro orden y un valor cae justo en el límite de redondeo de la s
 el mismo efecto entre sus núcleos); el token elegido es el mismo.
 
 **Sin medir aquí:** la gráfica de verdad. En esta máquina solo hay Vulkan por software (llvmpipe), donde los shaders
-dan los mismos números pero no se puede medir la velocidad ni el reparto de Basalt (por eso el reparto está apagado con
-gráficas integradas o por software). Basalt usa CUDA y solo funciona con NVIDIA Blackwell; aquí se copió su forma de
+dan los mismos números pero no se puede medir la velocidad ni el reparto (por eso el reparto está apagado con
+gráficas integradas o por software). El reparto original usa CUDA y solo funciona con NVIDIA Blackwell; aquí se copió su forma de
 repartir y trocear, y el cálculo va con Vulkan (NVIDIA, AMD e Intel).
 
 ## 🧮 Calculadora de tokens por segundo
@@ -215,23 +214,23 @@ cece-local-ai-run chat --equipo 16-32   # limita VRAM/RAM al perfil y usa su mod
 | `16-32` | 16 GB VRAM (~900 GB/s) + 32 GB RAM | gpt-oss 120B | leer 300 (llama.cpp: 210-231) · escribir 50 tok/s | ≈ 60 escribir con **Q2_K (~3 bits, 44 GB)**; leer ≈ 1000 en teoría (lotes de 2048 por el puente PCIe) |
 | `5090-128` | RTX 5090 32 GB + 128 GB RAM | Kimi K2.7 Code | — | ≈ 13 leer / 4 escribir con IQ1_M; Q2 ≈ 1,4 escribir (limita el SSD) |
 
-Leer no es el problema: con lotes grandes los expertos viajan por PCIe y se calculan en la gráfica (lo que hace llama.cpp y lo que Basalt reparte); el límite está en escribir, que depende del ancho de banda de la memoria. Honesto: con el formato original de gpt-oss (MXFP4, 62 GB) el perfil 16-32 da ~12 tok/s; el objetivo solo se alcanza recuantizando a ~3 bits (pierde calidad). Kimi K2.7 Code (1 T de parámetros) no cabe en 160 GB: lo que sobra se lee del SSD. Son estimaciones (±30 %), no mediciones en hardware real. gpt-oss corre por llama.cpp (no es una de las arquitecturas del motor propio).
+Leer no es el problema: con lotes grandes los expertos viajan por PCIe y se calculan en la gráfica (lo que hace llama.cpp); el límite está en escribir, que depende del ancho de banda de la memoria. Honesto: con el formato original de gpt-oss (MXFP4, 62 GB) el perfil 16-32 da ~12 tok/s; el objetivo solo se alcanza recuantizando a ~3 bits (pierde calidad). Kimi K2.7 Code (1 T de parámetros) no cabe en 160 GB: lo que sobra se lee del SSD. Son estimaciones (±30 %), no mediciones en hardware real. gpt-oss corre por llama.cpp (no es una de las arquitecturas del motor propio).
 
 ## 📁 Carpeta de modelos
 
 Todos los modelos descargados van a una sola carpeta: `%LOCALAPPDATA%\cece-local-ai\modelos` (Windows), `~/.local/share/cece-local-ai/modelos` (Linux) o `~/Library/Application Support/cece-local-ai/modelos` (macOS); el instalador la crea. Con `CECE_MODELOS=otra/carpeta` eliges otra (por ejemplo un disco grande). En el repositorio, `modelos/` solo explica esto: los `.gguf` no se suben.
 
-## 🪨 Strata como motor (2.6)
+## 🔌 Motor externo (2.6)
 
-Orden de motores: **Strata → motor propio → llama.cpp (solo de respaldo)**. Strata corre Qwen3.5/3.6/3.8, Hy4-Flash e Inkling; el resto (gpt-oss, Kimi K2.x…) sigue por el motor propio o llama.cpp, porque Strata no los tiene.
+Orden de motores: **externo → motor propio → llama.cpp (solo de respaldo)**. El motor externo corre Qwen3.5/3.6/3.8, Hy4-Flash e Inkling; el resto (gpt-oss, Kimi K2.x…) sigue por el motor propio o llama.cpp, porque Strata no los tiene.
 
 ```
-export CECE_STRATA_DIR=~/Strata                  # tu copia de Strata, ya preparada con ./setup.sh
-export CECE_STRATA_CONFIG=~/Strata/strata-<modelo>.json
-cece-local-ai-run chat <modelo> --motor strata   # o --strata-dir / --strata-config
+export CECE_EXTERNO_DIR=~/motor-externo                  # la carpeta del motor externo, ya preparada con su ./setup.sh
+export CECE_EXTERNO_CONFIG=~/motor-externo/<modelo>.json
+cece-local-ai-run chat <modelo> --motor externo   # o --externo-dir / --externo-config
 ```
 
-Arranca el servidor de Strata (`terminal/serve/server.py --engine strata`) y le habla por la API OpenAI con curl. **No probado con un Strata real** (aquí no hay GPU ni Strata compilado): lo comprobado es la elección de motor y el respaldo cuando Strata no está. No se ha borrado llama.cpp: quitarlo dejaría sin funcionar gpt-oss 120B y Kimi K2.7 Code.
+Arranca el servidor del motor externo (su `server.py`) y le habla por la API OpenAI con curl. **No probado con un motor externo real** (aquí no hay GPU ni el motor externo compilado): lo comprobado es la elección de motor y el respaldo cuando Strata no está. No se ha borrado llama.cpp: quitarlo dejaría sin funcionar gpt-oss 120B y Kimi K2.7 Code.
 
 ## 📚 Todos los DeepSeek, Qwen y Kimi
 
@@ -419,12 +418,12 @@ Si escribes un nombre que no está en el catálogo, `instalar`:
 Si un repo deja de existir, el motor prueba las alternativas y la búsqueda, y guarda la fuente que funciona.
 `CECE_CATALOGO_URL` puede apuntar a un catálogo tuyo en JSON (por ejemplo, en GitHub), y `actualizar` lo mezcla.
 
-## Cómo reparte la memoria (la parte Strata)
+## Cómo reparte la memoria
 
 Las cifras no se adivinan: el motor **mide** cada plan con llama.cpp sin reservar memoria.
 
 - **MoE:** el tronco va a la GPU y todos los expertos a la RAM. La VRAM que sobra se convierte en una caché de expertos
-  (`moe_cache`) que se va llenando con los más usados, igual que el nivel de VRAM de Strata. Los expertos que no están
+  (`moe_cache`) que se va llenando con los más usados, como nivel de VRAM. Los expertos que no están
   en la caché se reparten entre la CPU y la GPU según quién los mueva más rápido: la RAM o la conexión RAM→GPU, las
   dos medidas en tu equipo.
 - **Gráficas integradas y Macs:** como la VRAM es la misma RAM, no se duplica nada en una caché; el modelo va entero a
@@ -479,8 +478,8 @@ nucleo/                     🧠 el motor propio (biblioteca cece-nucleo)
   src/kernels/vulkan/       👨‍🍳 el cocinero: shaders (matvec.comp y matmul.comp → spirv.h), Vulkan cargado al arrancar
   src/modelos/modelo.*      Qwen2/3, Qwen3 MoE, Qwen3.5 (DeltaNet), DeepSeek/Kimi (MLA)
   src/cocina/cocina.*       🥫🧑‍🍳🏃🔮 despensa, ayudante, pasaplatos y adivino; huecos de expertos en la VRAM
-  src/cocina/strata/        código copiado de Strata: RouterLookahead v2 y page_cache_drop
-  src/cocina/basalt/        código copiado de Basalt: reparto CPU/gráfica del prompt y trozos del prompt
+  src/cocina/adivino/        código de terceros (ver AVISOS.md): RouterLookahead v2 y page_cache_drop
+  src/cocina/prefill/        código de terceros (ver AVISOS.md): reparto CPU/gráfica del prompt y trozos del prompt
   src/tokenizador/          BPE propio + Unicode de llama.cpp
   src/charla/               conversación: plantilla Jinja del modelo, memoria entre turnos, muestreo, <think>
   herramientas/             pruebas: nucleo-prueba, tok-prueba, charla-prueba, gpu-prueba, gguf-ver
@@ -503,7 +502,7 @@ arquitecturas qwen3moe, qwen35moe (híbrida, con cabeza MTP dentro y aparte), de
   50, RX 5000 a 9000, Arc A/B y Apple;
 - las medidas de la RAM y de la conexión RAM→GPU, y `--backend`, `--gpu` y `--cpu`;
 - instalar un archivo propio, y buscar un modelo que no está, añadirlo al catálogo y descargarlo por partes;
-- analizar el GGUF, el plan Strata y el reparto automático;
+- analizar el GGUF, el plan de memoria y el reparto automático;
 - chatear, guardar y continuar chats (también los abiertos con la ruta de un `.gguf`);
 - la decodificación especulativa (MTP dentro y aparte, n-gramas, el control automático) y los checkpoints de los
   modelos híbridos, también por el camino de la GPU (Vulkan por software);

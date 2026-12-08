@@ -7,7 +7,7 @@
 #include <utility>
 #include <vector>
 
-namespace basalt::prefill {
+namespace cece::prefill {
 
 /// The rows of the last card's output a split read can hold for the draft layer before the kept last chunk: the last
 /// two chunks handed on stay in the two hand-off buffers they came in, and earlier ones go past `chunk` rows in either
@@ -56,4 +56,4 @@ inline std::vector<int64_t> chunk_list(int64_t tokens, int64_t chunk, int64_t he
     return v;
 }
 
-}  // namespace basalt::prefill
+}  // namespace cece::prefill

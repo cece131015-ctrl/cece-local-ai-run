@@ -1,7 +1,7 @@
-# nucleo: el motor de IA propio de cece-local-ai-run (sin depender de llama.cpp ni de Strata).
+# nucleo: el motor de IA propio de cece-local-ai-run (sin depender de llama.cpp).
 #
 # Partes copiadas (MIT/Apache, ver AVISOS.md): kernels de cuantización de ggml (también los "repack" de 8x4 y
-# tinyBLAS de llamafile), Unicode y Jinja de llama.cpp, el reparto del prompt de Basalt, la caché de Strata,
+# tinyBLAS de llamafile), Unicode y Jinja de llama.cpp, el reparto del prompt, la caché de expertos,
 # cabeceras de Vulkan (Khronos) y nlohmann/json.  Todo con nombres propios para poder convivir con la ggml de
 # llama.cpp en el mismo programa.
 cmake_minimum_required(VERSION 3.18)

@@ -410,7 +410,7 @@ std::unique_ptr<Cocinero> Cocinero::crear(int indice, uint64_t limite_vram, std:
     uint64_t vram = c->info_.vram;
     c->limite_ = limite_vram ? std::min(limite_vram, vram)
                              : (vram > (600ull << 20) ? (uint64_t) (vram * 0.85) - (512ull << 20) : vram / 2);
-    // Velocidad del bus (PCIe): se sube una vez un bloque de 16 MB y se mide (Basalt reparte el prompt con ella).
+    // Velocidad del bus (PCIe): se sube una vez un bloque de 16 MB y se mide (el reparto del prompt la usa).
     if (BuferGpu * b = c->reservar(16ull << 20)) {
         std::vector<uint8_t> datos(16ull << 20, 1);
         c->subir(b, 0, datos.data(), datos.size());  // la primera vez también calienta

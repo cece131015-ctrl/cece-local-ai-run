@@ -1,6 +1,6 @@
 // cece-local-ai-run - motor de IA local de Cece.
 //
-// Inferencia con llama.cpp y reparto de memoria al estilo Strata para correr modelos enormes con poca RAM y VRAM:
+// Inferencia con llama.cpp y reparto de memoria para correr modelos enormes con poca RAM y VRAM:
 //   🍳 GPU = cocinero · 🧑‍🍳 RAM = ayudante · 🏃 CPU = pasaplatos · 🥫 SSD = despensa
 // Guarda los chats, instala modelos de Hugging Face y, si un modelo no está en el catálogo, lo busca, lo añade,
 // lee su GGUF y deduce qué necesita.  Windows, macOS y Linux, en la terminal.
@@ -13,7 +13,7 @@
 #include "plugins.hpp"
 #include "motor.hpp"
 #include "motor_cece.hpp"
-#include "motor_strata.hpp"
+#include "motor_externo.hpp"
 #include "controladores.hpp"
 #include "plan.hpp"
 #include "util.hpp"
@@ -28,10 +28,10 @@ using namespace cece;
 #define CECE_LLAMA_TAG "?"
 #endif
 
-// ================================================================== Basalt (copiado del nucleo) ==================================================================
+// ================================================================== Plan de lectura del prompt ==================================================================
 // Plan de lectura del prompt: trozos iguales en la rejilla de 256 tokens (menos trozos = menos pasadas) y reparto de los expertos
-// de RAM entre la CPU y el puente de la gráfica.  Es el mismo código de nucleo/src/cocina/basalt/, aquí dentro del archivo.
-namespace cece::basalt {
+// de RAM entre la CPU y el puente de la gráfica.  Es el mismo código de nucleo/src/cocina/prefill/, aquí dentro del archivo.
+namespace cece::prefill {
 
 /// The rows of the last card's output a split read can hold for the draft layer before the kept last chunk: the last
 /// two chunks handed on stay in the two hand-off buffers they came in, and earlier ones go past `chunk` rows in either
@@ -80,9 +80,9 @@ inline std::vector<int64_t> chunk_list(int64_t tokens, int64_t chunk, int64_t he
     return v;
 }
 
-}  // namespace cece::basalt
+}  // namespace cece::prefill
 
-namespace cece::basalt {
+namespace cece::prefill {
 
 /// The prices of the split, fixed for a run (no timing during a request, so the same request takes the same split every
 /// run). Both sides read the same pinned memory: each rate is the one measured with the other side running.
@@ -112,7 +112,7 @@ inline int cpu_take(const CpuBusRates& r, double blob, int n, const std::vector<
     return best;
 }
 
-}  // namespace cece::basalt
+}  // namespace cece::prefill
 // ==================================================================================================================================================
 
 static const char * kVersion = "2.8.0";
@@ -177,7 +177,7 @@ static void ayuda() {
         "  %sactualizar%s [--todos]          pone al día el catálogo; --todos añade todos los DeepSeek, Qwen y Kimi con GGUF\n"
         "  %susar%s <modelo>                 modelo por defecto · %sdesinstalar%s <modelo>\n\n"
         "  Gráficas: --backend cuda|rocm|sycl|vulkan|metal · --gpu 0,1 · --cpu (sin GPU) · equipo --medir\n"
-        "  Motor: --motor auto|strata|cece|llama (auto: Strata, si no el propio, llama.cpp de respaldo) · --strata-dir D --strata-config J · --temp 0.7 · --max 4096 · --hilos N\n"
+        "  Motor: --motor auto|externo|cece|llama (auto: externo, si no el propio, llama.cpp de respaldo) · --externo-dir D --externo-config J · --temp 0.7 · --max 4096 · --hilos N\n"
         "  %sperfil%s [16-32|5090-128]  equipos de referencia: qué modelo, qué cuantización y cuántos tok/s esperar\n"
         "        --equipo ID  limita VRAM/RAM a las de ese perfil y elige su modelo y cuantización (chat, bench, analizar)\n"
         "  Motor propio: --ram-expertos GB (cocina en RAM) · --vram GB · --gpu N|0,1|todas · --sin-adivino\n"
@@ -577,23 +577,23 @@ template <class M> static void recuperar_contexto(M & motor, const Chat & chat) 
 template <class M>
 static int conversar(M & motor, const Args & a, const InfoModelo & m, const Equipo & e, Plan & plan, Chat & chat, const std::string & id);
 
-// --motor strata | cece | llama | auto.  Auto: Strata si hay copia lista y sabe el modelo; si no, el propio; llama.cpp de respaldo.
-static OpcionesStrata opciones_strata(const Args & a) {
-    OpcionesStrata o = opciones_strata_entorno();
-    if (a.tiene("--strata-dir")) o.dir = a.str("--strata-dir");
-    if (a.tiene("--strata-config")) o.config = a.str("--strata-config");
+// --motor externo | cece | llama | auto.  Auto: externo si hay copia lista y sabe el modelo; si no, el propio; llama.cpp de respaldo.
+static OpcionesExterno opciones_externo(const Args & a) {
+    OpcionesExterno o = opciones_externo_entorno();
+    if (a.tiene("--externo-dir")) o.dir = a.str("--externo-dir");
+    if (a.tiene("--externo-config")) o.config = a.str("--externo-config");
     return o;
 }
-static bool usar_motor_strata(const Args & a, const InfoModelo & m) {
+static bool usar_motor_externo(const Args & a, const InfoModelo & m) {
     const std::string q = a.tiene("--motor") ? minus(a.str("--motor")) : "auto";
-    if (q != "auto" && q != "strata") return false;
+    if (q != "auto" && q != "externo") return false;
     std::string por_que;
-    if (!motor_strata_sabe(m)) {
-        if (q == "strata") std::printf("%s⚠ Strata no sabe ejecutar «%s»: sigo con otro motor.%s\n", AMARILLO, m.arch.c_str(), RESET);
+    if (!motor_externo_sabe(m)) {
+        if (q == "externo") std::printf("%s⚠ El motor externo no sabe ejecutar «%s»: sigo con otro motor.%s\n", AMARILLO, m.arch.c_str(), RESET);
         return false;
     }
-    if (!strata_disponible(opciones_strata(a), &por_que)) {
-        if (q == "strata") std::printf("%s⚠ Strata: %s → sigo con otro motor.%s\n", AMARILLO, por_que.c_str(), RESET);
+    if (!externo_disponible(opciones_externo(a), &por_que)) {
+        if (q == "externo") std::printf("%s⚠ Motor externo: %s → sigo con otro motor.%s\n", AMARILLO, por_que.c_str(), RESET);
         return false;
     }
     return true;
@@ -651,11 +651,11 @@ static int cmd_chat(const Args & a, const Equipo & e) {
     if (minus(a.str("--pensar")) == "xmax" && !a.tiene("--contexto")) opc.contexto = 32768;
     Plan plan = planificar(m, e, opc);
     instalar_ctrl_c();
-    if (usar_motor_strata(a, m)) {
-        MotorStrata motor;
+    if (usar_motor_externo(a, m)) {
+        MotorExterno motor;
         std::string err;
-        std::printf("\n%s🪨 Strata:%s arrancando su servidor y cargando el modelo (tarda minutos)…\n", NEGRITA, RESET);
-        if (motor.cargar(m, plan, err, opciones_strata(a))) {
+        std::printf("\n%s🔌 Motor externo:%s arrancando su servidor y cargando el modelo (tarda minutos)…\n", NEGRITA, RESET);
+        if (motor.cargar(m, plan, err, opciones_externo(a))) {
             std::printf("   %s%s%s\n", TENUE, motor.descripcion().c_str(), RESET);
             if (a.tiene("--temp")) motor.muestreo.temp = (float) a.num("--temp", 0.7);
             return conversar(motor, a, m, e, plan, chat, id);
@@ -1141,11 +1141,11 @@ static int cmd_perfil(const Args & a) {
     } else {
         std::printf("   Cuántos tok/s esperar con %s%s%s: ≈ %.1f escribir · ≈ %.0f leer. Cuello de botella: %s.\n", NEGRITA, reco.c_str(), RESET, er.escribir, er.leer, cuello_txt(er.cuello).c_str());
     }
-    if (a.tiene("--prompt")) {   // plan de trozos de Basalt para un prompt de N tokens
+    if (a.tiene("--prompt")) {   // plan de trozos para un prompt de N tokens
         const int64_t n = (int64_t) a.num("--prompt", 4096), cap = a.tiene("--lote") ? (int64_t) a.num("--lote", 2048) : 2048;
-        const auto pc = basalt::one_card_chunks(n, cap, true, 512);
-        const auto lista = basalt::chunk_list(n, pc.first, pc.second);
-        std::printf("   Basalt: prompt de %lld tokens → %zu trozos (trozo %lld%s):", (long long) n, lista.size(), (long long) pc.first,
+        const auto pc = prefill::one_card_chunks(n, cap, true, 512);
+        const auto lista = prefill::chunk_list(n, pc.first, pc.second);
+        std::printf("   Plan: prompt de %lld tokens → %zu trozos (trozo %lld%s):", (long long) n, lista.size(), (long long) pc.first,
                     pc.second ? fmt(", primero de %lld", (long long) pc.second).c_str() : "");
         for (size_t i = 0; i < lista.size() && i < 12; ++i) std::printf(" %lld", (long long) lista[i]);
         std::printf("%s\n", lista.size() > 12 ? " …" : "");

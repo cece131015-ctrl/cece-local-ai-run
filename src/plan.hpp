@@ -1,4 +1,4 @@
-// plan.hpp - el jefe de cocina (la idea de Strata sobre las piezas de llama.cpp):
+// plan.hpp - el jefe de cocina (el reparto de memoria sobre las piezas de llama.cpp):
 //
 //   🍳 cocinero   (GPU)  el tronco denso, el KV y una caché de los expertos más usados (moe_cache)
 //   🧑‍🍳 ayudante   (RAM)  los expertos y las capas que no caben en la GPU
@@ -235,7 +235,7 @@ inline Plan planificar(const InfoModelo & m, const Equipo & e, const Opciones & 
         p.ram_kv = md.host_kv;
     } else {
         bool hecho = false;
-        // MoE al estilo Strata: todos los expertos en la RAM y la VRAM sobrante como caché de los más usados.
+        // MoE: todos los expertos en la RAM y la VRAM sobrante como caché de los más usados.
         // (En un Mac la VRAM es la misma RAM: una caché de expertos duplicaría memoria, así que allí no se usa.)
         if (m.es_moe() && !e.memoria_unificada) {
             p.overrides.push_back(llm_ffn_exps_cpu_override());
@@ -251,7 +251,7 @@ inline Plan planificar(const InfoModelo & m, const Equipo & e, const Opciones & 
                 // si no lo duplicaría en la RAM) y va a la velocidad del SSD.
                 if (!p.mapeado && carga == "auto")
                     p.mp.load_mode = (double) a_cargar > (double) e.ram_total * 0.5 ? LLAMA_LOAD_MODE_DIRECT_IO : LLAMA_LOAD_MODE_NONE;
-                p.modo = "Strata: tronco en GPU, expertos en RAM, caché de expertos en VRAM";
+                p.modo = "Tronco en GPU, expertos en RAM, caché de expertos en VRAM";
                 // 📖 Leer el prompt: la caché de expertos solo trabaja con lotes de hasta 32 tokens; con más, llama.cpp
                 // sube a la GPU los expertos de cada capa en cada pasada.  Con lotes de 2048 tokens en vez de 512 eso
                 // pasa 4 veces menos (llama.cpp recomienda -ub 2048 para MoE con expertos en la RAM).  Se usa si el

@@ -1,6 +1,6 @@
 // nucleo/src/charla/charla.cpp
 #include "charla.hpp"
-#include "../cocina/basalt/chunk_plan.hpp"
+#include "../cocina/prefill/chunk_plan.hpp"
 
 #include "jinja/caps.h"
 #include "jinja/lexer.h"
@@ -655,7 +655,7 @@ ResultadoCharla Charla::responder(const std::vector<MensajeCharla> & historial, 
     return r;
 }
 
-// 🪨 Trozos en que se lee el prompt (Basalt, prefill::one_card_chunks): iguales y en la rejilla de 256 tokens, los
+// 🪨 Trozos en que se lee el prompt (prefill::one_card_chunks): iguales y en la rejilla de 256 tokens, los
 // menos posibles.  Si los expertos no caben en la RAM y vienen del disco, los trozos son más grandes: cada trozo
 // vuelve a traer casi todos los expertos, así se traen menos veces.  El tope también mira la memoria que piden.
 std::vector<int64_t> Charla::trozos_prompt(int64_t tokens) const {
@@ -671,8 +671,8 @@ std::vector<int64_t> Charla::trozos_prompt(int64_t tokens) const {
     }
     if (trozo_ > 0) cap = std::max<int64_t>(16, trozo_);
     if (const char * v = std::getenv("CECE_TROZO_PROMPT")) cap = std::max<int64_t>(16, std::atoll(v));
-    const auto [trozo, cabeza] = basalt::prefill::one_card_chunks(tokens, cap, false, 0);
-    return basalt::prefill::chunk_list(tokens, trozo, cabeza);
+    const auto [trozo, cabeza] = cece::prefill::one_card_chunks(tokens, cap, false, 0);
+    return cece::prefill::chunk_list(tokens, trozo, cabeza);
 }
 
 ResultadoCharla Charla::medir(int n_prompt, int n_gen) {
