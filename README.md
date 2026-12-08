@@ -208,10 +208,10 @@ cece-local-ai-run chat --equipo 16-32   # limita VRAM/RAM al perfil y usa su mod
 
 | Perfil | Equipo | Modelo | Objetivo | Estimado (cuantización) |
 |---|---|---|---|---|
-| `16-32` | 16 GB VRAM (~900 GB/s) + 32 GB RAM | gpt-oss 120B | leer 100 · escribir 50 tok/s | ≈ 105 leer / 62 escribir con **Q2_K (~3 bits, 44 GB)** |
+| `16-32` | 16 GB VRAM (~900 GB/s) + 32 GB RAM | gpt-oss 120B | leer 220 (como llama.cpp: 210-231) · escribir 50 tok/s | ≈ 60 escribir con **Q2_K (~3 bits, 44 GB)**; leer ≈ 1000 en teoría (lotes de 2048 por el puente PCIe), 220 solo es el suelo |
 | `5090-128` | RTX 5090 32 GB + 128 GB RAM | Kimi K2.7 Code | — | ≈ 13 leer / 4 escribir con IQ1_M; Q2 ≈ 1,4 escribir (limita el SSD) |
 
-Honesto: con el formato original de gpt-oss (MXFP4, 62 GB) el perfil 16-32 da ~12 tok/s; el objetivo solo se alcanza recuantizando a ~3 bits (pierde calidad). Kimi K2.7 Code (1 T de parámetros) no cabe en 160 GB: lo que sobra se lee del SSD. Son estimaciones (±30 %), no mediciones en hardware real. gpt-oss corre por llama.cpp (no es una de las arquitecturas del motor propio).
+Leer no es el problema: con lotes grandes los expertos viajan por PCIe y se calculan en la gráfica (lo que hace llama.cpp y lo que Basalt reparte); el límite está en escribir, que depende del ancho de banda de la memoria. Honesto: con el formato original de gpt-oss (MXFP4, 62 GB) el perfil 16-32 da ~12 tok/s; el objetivo solo se alcanza recuantizando a ~3 bits (pierde calidad). Kimi K2.7 Code (1 T de parámetros) no cabe en 160 GB: lo que sobra se lee del SSD. Son estimaciones (±30 %), no mediciones en hardware real. gpt-oss corre por llama.cpp (no es una de las arquitecturas del motor propio).
 
 ## 🪨 Strata como motor (2.6)
 

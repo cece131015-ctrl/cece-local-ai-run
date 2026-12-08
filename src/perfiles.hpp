@@ -26,6 +26,7 @@ struct PerfilEquipo {
     std::string id, nombre, resumen;
     double vram = 0, gpu_gbs = 0, gpu_tflops = 0;          // GB · GB/s · TFLOPS FP16
     double ram = 0, ram_gbs = 0, cpu_gbs = 0, cpu_gflops = 0;
+    double pcie_gbs = 25;                                    // GB/s reales del puerto de la gráfica (PCIe 4.0 x16 ≈ 25)
     double ssd_gbs = 6.5, ssd_gb = 1000;
     std::string modelo;                                      // id del catálogo
     double obj_leer = 0, obj_escribir = 0;                   // tok/s (0 = sin objetivo)
@@ -61,7 +62,7 @@ inline std::vector<PerfilEquipo> perfiles_de_serie() {
         p.vram = 16; p.gpu_gbs = 896; p.gpu_tflops = 44;
         p.ram = 32; p.ram_gbs = 96; p.cpu_gbs = 72; p.cpu_gflops = 2400;
         p.modelo = "gpt-oss-120b";
-        p.obj_leer = 100; p.obj_escribir = 50;
+        p.obj_leer = 220; p.obj_escribir = 50;   // leer como llama.cpp (210-231 tok/s), escribir a 50
         p.nota = "El formato original (MXFP4, 62 GB) no cabe en 16+32 GB: sale a ~12 tok/s. Con ~3 bits (44 GB) sí llega.";
         v.push_back(p);
     }
@@ -72,7 +73,7 @@ inline std::vector<PerfilEquipo> perfiles_de_serie() {
         p.resumen = "RTX 5090 de 32 GB (1 792 GB/s), 128 GB DDR5-6000, Ryzen 9 de 16 núcleos, NVMe PCIe 4 de 4 TB";
         p.vram = 32; p.gpu_gbs = 1792; p.gpu_tflops = 105;
         p.ram = 128; p.ram_gbs = 96; p.cpu_gbs = 160; p.cpu_gflops = 2400;
-        p.ssd_gb = 4000;
+        p.ssd_gb = 4000; p.pcie_gbs = 50;
         p.modelo = "kimi-k2.7-code";
         p.obj_leer = 0; p.obj_escribir = 0;
         p.nota = "Un billón de parámetros no cabe en 160 GB: lo que sobra se lee del SSD, y eso manda en la velocidad.";
@@ -128,8 +129,17 @@ inline Estimacion estimar_perfil(const PerfilEquipo & p, const ModeloPerfil & m,
     const double gfF = p.gpu_tflops * 1000 * eff * 1e9, gfR = std::max(1.0, p.cpu_gflops) * eff * 1e9;
     auto cuota = [&](double x) { return Wt > 0 ? x / Wt : 0.0; };
     const double tp = cuota(fF + eF) * fl / std::max(gfF, 1.0) + cuota(fR + eR) * fl / gfR + (r.en_ssd > 0 ? (r.en_ssd / 512) / std::max(ssd_rate, 1e-6) : 0.0);
+    // Leer con el puente de la CPU a la gráfica (lo que hacen llama.cpp y Basalt con lotes grandes): en cada lote de `u` tokens casi
+    // todos los expertos se usan, así que lo que no cabe en la gráfica viaja por PCIe y se calcula en la GPU, tapando el viaje con el
+    // cálculo.  Lo que está en el SSD se lee antes.  Eficiencia del viaje 0,7.
+    double leer_puente = 0;
+    if (p.vram > 0 && p.pcie_gbs > 0) {
+        const double u = 2048, viaje = (r.en_ram) / std::max(1e-6, p.pcie_gbs * 0.7), ssd = r.en_ssd / std::max(1e-6, ssd_rate);
+        const double calc = u * fl / std::max(gfF, 1.0);
+        leer_puente = u / (std::max(viaje, calc) + ssd + 0.02);
+    }
     r.escribir = r.no_cabe ? 0 : 1 / tot;
-    r.leer = r.no_cabe ? 0 : 1 / tp;
+    r.leer = r.no_cabe ? 0 : std::max(1 / tp, leer_puente);
     const double mx = std::max({tF, tR, tS});
     r.cuello = (mx == tS && tS > 0) ? 's' : (mx == tF ? 'g' : 'r');
     return r;
