@@ -208,10 +208,14 @@ cece-local-ai-run chat --equipo 16-32   # limita VRAM/RAM al perfil y usa su mod
 
 | Perfil | Equipo | Modelo | Objetivo | Estimado (cuantización) |
 |---|---|---|---|---|
-| `16-32` | 16 GB VRAM (~900 GB/s) + 32 GB RAM | gpt-oss 120B | leer 220 (como llama.cpp: 210-231) · escribir 50 tok/s | ≈ 60 escribir con **Q2_K (~3 bits, 44 GB)**; leer ≈ 1000 en teoría (lotes de 2048 por el puente PCIe), 220 solo es el suelo |
+| `16-32` | 16 GB VRAM (~900 GB/s) + 32 GB RAM | gpt-oss 120B | leer 300 (llama.cpp: 210-231) · escribir 50 tok/s | ≈ 60 escribir con **Q2_K (~3 bits, 44 GB)**; leer ≈ 1000 en teoría (lotes de 2048 por el puente PCIe) |
 | `5090-128` | RTX 5090 32 GB + 128 GB RAM | Kimi K2.7 Code | — | ≈ 13 leer / 4 escribir con IQ1_M; Q2 ≈ 1,4 escribir (limita el SSD) |
 
 Leer no es el problema: con lotes grandes los expertos viajan por PCIe y se calculan en la gráfica (lo que hace llama.cpp y lo que Basalt reparte); el límite está en escribir, que depende del ancho de banda de la memoria. Honesto: con el formato original de gpt-oss (MXFP4, 62 GB) el perfil 16-32 da ~12 tok/s; el objetivo solo se alcanza recuantizando a ~3 bits (pierde calidad). Kimi K2.7 Code (1 T de parámetros) no cabe en 160 GB: lo que sobra se lee del SSD. Son estimaciones (±30 %), no mediciones en hardware real. gpt-oss corre por llama.cpp (no es una de las arquitecturas del motor propio).
+
+## 📁 Carpeta de modelos
+
+Todos los modelos descargados van a una sola carpeta: `%LOCALAPPDATA%\cece-local-ai\modelos` (Windows), `~/.local/share/cece-local-ai/modelos` (Linux) o `~/Library/Application Support/cece-local-ai/modelos` (macOS); el instalador la crea. Con `CECE_MODELOS=otra/carpeta` eliges otra (por ejemplo un disco grande). En el repositorio, `modelos/` solo explica esto: los `.gguf` no se suben.
 
 ## 🪨 Strata como motor (2.6)
 
@@ -231,7 +235,7 @@ Arranca el servidor de Strata (`terminal/serve/server.py --engine strata`) y le 
 
 ## 🔌 Plugins para las IAs (2.7)
 
-La IA puede usar herramientas durante el chat, con cualquier motor. Se guardan en `<datos>/plugins/<nombre>/plugin.json` (copia `plugins-ejemplo/hora` para empezar):
+La IA puede usar herramientas durante el chat, con cualquier motor. Se guardan en `<datos>/plugins/<nombre>/plugin.json` (en el repositorio, la carpeta `plugins/` trae `chrome`, `web` y `hora`; el instalador la copia ahí):
 
 ```json
 {"nombre": "hora", "descripcion": "...",
@@ -241,7 +245,7 @@ La IA puede usar herramientas durante el chat, con cualquier motor. Se guardan e
 
 El comando recibe los argumentos como JSON por la entrada estándar y escribe el resultado por la salida (máx. 6000 letras). La IA pide una herramienta con `<herramienta>{"nombre":"…","args":{…}}</herramienta>`; **siempre se te pregunta antes** (`s` una vez · `t` todas en esta sesión · `N` no) y hasta 5 veces seguidas. Integrados: `leer_archivo` y `listar_carpeta`. En el chat: `/plugins`; `--sin-plugins` los quita.
 
-Un plugin «IA en Chrome» (abrir páginas, leer texto, hacer clic) se puede escribir así, por ejemplo con el puerto de depuración de Chrome; no viene incluido. Un plugin ejecuta lo que su comando diga: instala solo los de confianza. Que la IA sepa usar las herramientas depende del modelo: los pequeños fallan a menudo con el formato.
+**IA en Chrome** viene incluido (`plugins/chrome`): abre un Chrome propio con perfil aparte (sin tus sesiones) por el puerto de depuración 9222 y la IA puede abrir páginas, leer su texto, hacer clic y escribir; necesita Python 3 y Chrome. `web_leer` lee una página sin navegador. Probado con Chrome oculto y una página local. Un plugin ejecuta lo que su comando diga: instala solo los de confianza. Que la IA sepa usar las herramientas depende del modelo: los pequeños fallan a menudo con el formato.
 
 ## ⚡ Escribir y pensar más deprisa (2.4)
 

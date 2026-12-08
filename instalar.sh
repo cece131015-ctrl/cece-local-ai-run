@@ -90,7 +90,11 @@ destino="${HOME}/.local/share/cece-local-ai/bin"
 mkdir -p "$destino" "${HOME}/.local/bin"
 cp -a build/bin/. "$destino/"
 ln -sf "$destino/cece-local-ai-run" "${HOME}/.local/bin/cece-local-ai-run"
-echo "✓ Instalado en $destino (enlace en ~/.local/bin/cece-local-ai-run)"
+# Plugins para las IAs y carpeta de modelos (todos los modelos se guardan ahí)
+datos="${CECE_HOME:-$([ "$(uname)" = Darwin ] && echo "$HOME/Library/Application Support/cece-local-ai" || echo "${XDG_DATA_HOME:-$HOME/.local/share}/cece-local-ai")}"
+mkdir -p "$datos/modelos"
+[ -d plugins ] && cp -a plugins "$datos/"
+echo "✓ Instalado en $destino (enlace en ~/.local/bin/cece-local-ai-run) · plugins: $datos/plugins · modelos: $datos/modelos"
 case ":$PATH:" in
   *":${HOME}/.local/bin:"*) ;;
   *) echo "  Añade esto a tu ~/.zshrc o ~/.bashrc:  export PATH=\"\$HOME/.local/bin:\$PATH\"" ;;

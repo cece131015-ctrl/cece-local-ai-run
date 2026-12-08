@@ -62,7 +62,7 @@ inline std::vector<PerfilEquipo> perfiles_de_serie() {
         p.vram = 16; p.gpu_gbs = 896; p.gpu_tflops = 44;
         p.ram = 32; p.ram_gbs = 96; p.cpu_gbs = 72; p.cpu_gflops = 2400;
         p.modelo = "gpt-oss-120b";
-        p.obj_leer = 220; p.obj_escribir = 50;   // leer como llama.cpp (210-231 tok/s), escribir a 50
+        p.obj_leer = 300; p.obj_escribir = 50;   // leer más rápido que llama.cpp (210-231 tok/s), escribir a 50
         p.nota = "El formato original (MXFP4, 62 GB) no cabe en 16+32 GB: sale a ~12 tok/s. Con ~3 bits (44 GB) sí llega.";
         v.push_back(p);
     }

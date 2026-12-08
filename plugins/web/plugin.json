@@ -1,0 +1,2 @@
+{"nombre": "web", "descripcion": "Lee páginas web.",
+ "herramientas": [{"nombre": "web_leer", "descripcion": "Descarga una página web y devuelve su texto", "parametros": {"url": "dirección https://…"}, "comando": "python3 web.py"}]}

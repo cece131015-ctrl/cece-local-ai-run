@@ -1,5 +1,5 @@
 // plugins.hpp - plugins para las IAs: herramientas que el modelo puede llamar durante el chat (con cualquier motor).
-//   <datos>/plugins/<nombre>/plugin.json  +  los scripts que use.  Mira plugins-ejemplo/ y el README.
+//   <datos>/plugins/<nombre>/plugin.json  +  los scripts que use.  Mira plugins/ y el README.
 //   {"nombre":"hora","descripcion":"...","herramientas":[{"nombre":"hora_actual","descripcion":"...",
 //     "parametros":{"zona":"texto opcional"},"comando":"python3 hora.py"}]}
 // El comando recibe los argumentos como JSON por la entrada estándar y escribe el resultado por la salida (se corta a 6000 letras).
@@ -31,8 +31,13 @@ inline std::vector<HerramientaPlugin> cargar_plugins() {
     v.push_back({"archivos", "leer_archivo", "Lee un archivo de texto del equipo", "", {{"ruta", "ruta del archivo"}}, {}, true});
     v.push_back({"archivos", "listar_carpeta", "Lista los archivos de una carpeta", "", {{"ruta", "ruta de la carpeta"}}, {}, true});
     std::error_code ec;
-    if (!fs::is_directory(carpeta_plugins(), ec)) return v;
-    for (const auto & d : fs::directory_iterator(carpeta_plugins(), ec)) {
+    // <datos>/plugins y, si existe, ./plugins (la carpeta desde la que lanzas el programa, por ejemplo el repositorio)
+    std::vector<fs::path> carpetas = {carpeta_plugins()};
+    const fs::path aqui = fs::current_path(ec) / "plugins";
+    if (fs::is_directory(aqui, ec) && fs::weakly_canonical(aqui, ec) != fs::weakly_canonical(carpeta_plugins(), ec)) carpetas.push_back(aqui);
+    for (const fs::path & carpeta : carpetas) {
+    if (!fs::is_directory(carpeta, ec)) continue;
+    for (const auto & d : fs::directory_iterator(carpeta, ec)) {
         const fs::path pj = d.path() / "plugin.json";
         if (!fs::exists(pj, ec)) continue;
         try {
@@ -52,6 +57,7 @@ inline std::vector<HerramientaPlugin> cargar_plugins() {
         } catch (const std::exception &) {
             // plugin roto: se ignora
         }
+    }
     }
     return v;
 }
@@ -112,13 +118,17 @@ inline std::string plugins_ejecutar(const std::vector<HerramientaPlugin> & v, co
         std::string s((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
         return plugins_cortar(s);
     }
+    std::string comando = h->comando;
+#ifdef _WIN32
+    if (comando.rfind("python3 ", 0) == 0) comando = "python " + comando.substr(8);   // en Windows Python se llama «python»
+#endif
     const fs::path tmp = fs::temp_directory_path() / "cece-plugin-args.json";
     if (!escribir_archivo(tmp, ll.args.dump())) return "error: no pude escribir los argumentos";
 #ifdef _WIN32
-    const std::string cmd = "cd /d \"" + h->carpeta.string() + "\" && " + h->comando + " < \"" + tmp.string() + "\" 2>&1";
+    const std::string cmd = "cd /d \"" + h->carpeta.string() + "\" && " + comando + " < \"" + tmp.string() + "\" 2>&1";
     FILE * p = _popen(cmd.c_str(), "r");
 #else
-    const std::string cmd = "cd '" + h->carpeta.string() + "' && timeout 60 " + h->comando + " < '" + tmp.string() + "' 2>&1";
+    const std::string cmd = "cd '" + h->carpeta.string() + "' && timeout 60 " + comando + " < '" + tmp.string() + "' 2>&1";
     FILE * p = popen(cmd.c_str(), "r");
 #endif
     if (!p) return "error: no pude ejecutar el plugin";

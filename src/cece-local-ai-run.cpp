@@ -115,7 +115,7 @@ inline int cpu_take(const CpuBusRates& r, double blob, int n, const std::vector<
 }  // namespace cece::basalt
 // ==================================================================================================================================================
 
-static const char * kVersion = "2.7.0";
+static const char * kVersion = "2.8.0";
 static bool g_verbose = false;
 
 // ------------------------------------------------------------------ argumentos
@@ -756,7 +756,7 @@ static int conversar(M & motor, const Args & a, const InfoModelo & m, const Equi
             else if (cmd == "/plugins") {
                 for (const auto & h : plugins)
                     std::printf("  %s🔌 %s%s (%s) %s%s %s\n", CIAN, h.nombre.c_str(), RESET, h.plugin.c_str(), TENUE, h.parametros.dump().c_str(), (RESET + h.descripcion).c_str());
-                std::printf("%sTus plugins van en %s (mira plugins-ejemplo/ y el README).%s\n", TENUE, ruta_txt(carpeta_plugins()).c_str(), RESET);
+                std::printf("%sTus plugins van en %s (mira plugins/ y el README).%s\n", TENUE, ruta_txt(carpeta_plugins()).c_str(), RESET);
             }
             else if (cmd == "/memoria") {
                 if (memoria.empty()) std::printf("%sLa memoria está vacía. Usa /recordar TEXTO o escribe «recuerda que…».%s\n", TENUE, RESET);
