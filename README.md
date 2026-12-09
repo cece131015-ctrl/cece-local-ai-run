@@ -53,9 +53,9 @@ biblioteca aparte, y al arrancar se cargan las que tu equipo puede usar.
 
 | Sistema | Orden | Necesita |
 | --- | --- | --- |
-| **Windows** | `instalar.bat` (o `.\instalar.ps1`) | Visual Studio 2022 Build Tools (C++) y Git (CMake se instala solo al empezar si falta). Para NVIDIA, el **CUDA Toolkit**; para AMD e Intel, el **Vulkan SDK** (el script se ofrece a instalarlo con winget) |
-| **Linux** | `./instalar.sh` | `build-essential`, `git` y `curl` (CMake se instala solo al empezar si falta). Si faltan los paquetes de Vulkan, el script se ofrece a instalarlos |
-| **macOS** | `./instalar.sh` | Xcode Command Line Tools (CMake se instala solo al empezar si falta). Usa Metal |
+| **Windows** | `instalar.bat` (o `.\instalar.ps1`) | Visual Studio 2022 Build Tools (C++) y Git (CMake se descarga solo si falta). Para NVIDIA, el **CUDA Toolkit**; para AMD e Intel, el **Vulkan SDK** (el script se ofrece a instalarlo con winget) |
+| **Linux** | `./instalar.sh` | `build-essential`, `git` y `curl` (CMake se descarga solo si falta). Si faltan los paquetes de Vulkan, el script se ofrece a instalarlos |
+| **macOS** | `./instalar.sh` | Xcode Command Line Tools (CMake se descarga solo si falta). Usa Metal |
 
 El script ve qué gráficas y herramientas hay y compila los backends que correspondan. La primera vez descarga y compila
 llama.cpp, y tarda bastante. Otras opciones:

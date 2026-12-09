@@ -16,36 +16,35 @@ function Falta($que, $como) { Write-Host "✗ Falta $que. $como" -ForegroundColo
 function Pregunta($q) { $r = Read-Host "$q [S/n]"; return ($r -eq "" -or $r -match "^[sSyY]") }
 
 function ConseguirCMake {
-    if (Get-Command cmake -ErrorAction SilentlyContinue) { return }
-    # 1) Instalarlo con winget (si hay)
-    if (Get-Command winget -ErrorAction SilentlyContinue) {
-        Write-Host "⬇  Instalando CMake…" -ForegroundColor Cyan
-        winget install --id Kitware.CMake -e --silent --accept-package-agreements --accept-source-agreements | Out-Null
-        $env:Path = [Environment]::GetEnvironmentVariable("Path", "Machine") + ";" + [Environment]::GetEnvironmentVariable("Path", "User")
-        if (Get-Command cmake -ErrorAction SilentlyContinue) { return }
-        $c = Join-Path $env:ProgramFiles "CMake\bin"
-        if (Test-Path (Join-Path $c "cmake.exe")) { $env:Path = "$c;$env:Path"; return }
-    }
-    # 2) El CMake que trae Visual Studio (Build Tools lo incluye)
+    # 1) ¿Ya hay CMake? Entonces se salta todo este paso.
+    if (Get-Command cmake -ErrorAction SilentlyContinue) { Write-Host "✓ CMake ya instalado: se usa ese." -ForegroundColor Green; return }
+    $c = Join-Path $env:ProgramFiles "CMake\bin"
+    if (Test-Path (Join-Path $c "cmake.exe")) { $env:Path = "$c;$env:Path"; Write-Host "✓ CMake encontrado." -ForegroundColor Green; return }
     $vsw = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
     if (Test-Path $vsw) {
         $vs = & $vsw -latest -products * -property installationPath
         $cm = if ($vs) { Join-Path $vs "Common7\IDE\CommonExtensions\Microsoft\CMake\CMake\bin" }
-        if ($cm -and (Test-Path (Join-Path $cm "cmake.exe"))) { $env:Path = "$cm;$env:Path"; return }
+        if ($cm -and (Test-Path (Join-Path $cm "cmake.exe"))) { $env:Path = "$cm;$env:Path"; Write-Host "✓ CMake de Visual Studio." -ForegroundColor Green; return }
     }
-    # 3) CMake portátil: se descarga y se descomprime (no hace falta administrador ni winget)
+    # 2) No hay: se descarga lo necesario (CMake portátil, sin administrador ni winget) y se usa en esta instalación.
     $dir = Join-Path $env:LOCALAPPDATA "cece-local-ai\herramientas"
     $bin = Join-Path $dir "cmake-3.31.6-windows-x86_64\bin"
     if (-not (Test-Path (Join-Path $bin "cmake.exe"))) {
-        Write-Host "⬇  No hay CMake: descargo uno portátil (~40 MB)…" -ForegroundColor Yellow
+        Write-Host "⬇  No hay CMake: descargando lo necesario (~40 MB)…" -ForegroundColor Yellow
         New-Item -ItemType Directory -Force -Path $dir | Out-Null
         $zip = Join-Path $dir "cmake.zip"
-        curl.exe -L --fail -o $zip "https://github.com/Kitware/CMake/releases/download/v3.31.6/cmake-3.31.6-windows-x86_64.zip"
-        if ($LASTEXITCODE -ne 0) { Falta "CMake" "No pude descargarlo. Instálalo a mano: winget install Kitware.CMake" }
-        Expand-Archive -Force -Path $zip -DestinationPath $dir
+        $url = "https://github.com/Kitware/CMake/releases/download/v3.31.6/cmake-3.31.6-windows-x86_64.zip"
+        try {
+            [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+            $ProgressPreference = "SilentlyContinue"
+            Invoke-WebRequest -UseBasicParsing -Uri $url -OutFile $zip
+            Expand-Archive -Force -Path $zip -DestinationPath $dir
+        } catch { Falta "CMake" "No pude descargarlo ($($_.Exception.Message)). Instálalo a mano: winget install Kitware.CMake" }
         Remove-Item $zip -ErrorAction SilentlyContinue
     }
+    if (-not (Test-Path (Join-Path $bin "cmake.exe"))) { Falta "CMake" "La descarga no dejó cmake.exe en $bin" }
     $env:Path = "$bin;$env:Path"
+    Write-Host "✓ CMake listo en $bin" -ForegroundColor Green
 }
 ConseguirCMake
 if (-not (Get-Command cmake -ErrorAction SilentlyContinue)) { Falta "CMake" "winget install Kitware.CMake" }
