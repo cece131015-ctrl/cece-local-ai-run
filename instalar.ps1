@@ -27,6 +27,30 @@ function RecargarPath {
     $env:Path = [Environment]::GetEnvironmentVariable("Path", "Machine") + ";" + [Environment]::GetEnvironmentVariable("Path", "User") + ";" + $env:Path
 }
 $herramientas = Join-Path $env:LOCALAPPDATA "cece-local-ai\herramientas"
+
+# ---------------------------------------------------------------- Smart App Control
+# Windows 11 puede traer activado "Control inteligente de aplicaciones" (Smart App Control).  En modo activado bloquea
+# todo programa sin firmar que no conozca, y eso incluye cualquier programa compilado en este PC: la compilación falla
+# con "MSB8066 ... código 4551" y cece-local-ai-run.exe no podría abrirse.  El instalador no lo toca: solo avisa.
+function EstadoSmartAppControl {   # 0 desactivado · 1 activado (bloquea) · 2 evaluación (no bloquea) · -1 no existe
+    try {
+        $v = Get-ItemPropertyValue -Path "HKLM:\SYSTEM\CurrentControlSet\Control\CI\Policy" -Name "VerifiedAndReputablePolicyState" -ErrorAction Stop
+        return [int]$v
+    } catch { return -1 }
+}
+function ExplicarSmartAppControl {
+    Write-Host ""
+    Write-Host "✗ Smart App Control (Control inteligente de aplicaciones) de Windows está ACTIVADO." -ForegroundColor Red
+    Write-Host "  Bloquea cualquier programa compilado en este PC (error 4551 / MSB8066), así que cece-local-ai-run no se puede"
+    Write-Host "  compilar ni abrir mientras esté activado. Esto no lo arregla ningún instalador: es una protección de Windows."
+    Write-Host "  Si decides desactivarlo: menú Inicio → busca «Control inteligente de aplicaciones» → Desactivado, y vuelve a lanzar"
+    Write-Host "  el instalador. En Windows 11 recientes (24H2 compilación 26100.8116 o posterior) se puede volver a activar después;"
+    Write-Host "  en los anteriores, volver a activarlo exige restablecer Windows."
+    Write-Host ""
+}
+$sac = EstadoSmartAppControl
+if ($sac -eq 1) { ExplicarSmartAppControl; exit 1 }
+if ($sac -eq 2) { Write-Host "Smart App Control está en evaluación (no bloquea). Si Windows lo activa más adelante, bloqueará el programa." -ForegroundColor Yellow }
 $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
 
 # ---------------------------------------------------------------- Git
@@ -91,11 +115,30 @@ function ConseguirVs {
 }
 
 # ---------------------------------------------------------------- CMake (el proyecto pide 3.18 o más nuevo)
-function CMakeValido {
+function GeneradoresVs {   # generadores de CMake de los Visual Studio con C++ instalados, del más nuevo al más viejo
+    $nombres = @{ 18 = "Visual Studio 18 2026"; 17 = "Visual Studio 17 2022"; 16 = "Visual Studio 16 2019" }
+    $r = @()
+    if (Test-Path $vswhere) {
+        $vers = @(& $vswhere -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationVersion)
+        foreach ($m in @($vers | ForEach-Object { [int](("$_" -split "\.")[0]) } | Sort-Object -Descending -Unique)) {
+            if ($nombres.ContainsKey($m)) { $r += $nombres[$m] }
+        }
+    }
+    return $r
+}
+function GeneradorConocido {   # el Visual Studio más nuevo que conoce el CMake de ahora (o nada)
+    if (-not (Existe cmake)) { return $null }
+    $ayuda = (& cmake --help) -join "`n"
+    foreach ($g in (GeneradoresVs)) { if ($ayuda -match [regex]::Escape($g)) { return $g } }
+    return $null
+}
+function CMakeValido {   # versión 3.18 o más nueva y que conozca el Visual Studio instalado
     if (-not (Existe cmake)) { return $false }
     $t = (& cmake --version | Select-Object -First 1)
-    if ($t -match "(\d+)\.(\d+)") { return ([int]$Matches[1] -gt 3 -or ([int]$Matches[1] -eq 3 -and [int]$Matches[2] -ge 18)) }
-    return $true
+    if ($t -match "(\d+)\.(\d+)") {
+        if (-not ([int]$Matches[1] -gt 3 -or ([int]$Matches[1] -eq 3 -and [int]$Matches[2] -ge 18))) { return $false }
+    }
+    return [bool](GeneradorConocido)
 }
 function ConseguirCMake {
     # 1) ¿Ya hay uno válido? Entonces se salta todo este paso.
@@ -111,19 +154,20 @@ function ConseguirCMake {
     }
     # 2) No hay: se descarga lo necesario (CMake portátil, sin administrador ni winget) y se usa en esta instalación.
     $dir = $herramientas
-    $bin = Join-Path $dir "cmake-3.31.6-windows-x86_64\bin"
+    $bin = Join-Path $dir "cmake-4.2.1-windows-x86_64\bin"   # 4.2 ya conoce Visual Studio 2026
     if (-not (Test-Path (Join-Path $bin "cmake.exe"))) {
         Paso "No hay CMake: descargando lo necesario (~40 MB)…"
         New-Item -ItemType Directory -Force -Path $dir | Out-Null
         $zip = Join-Path $dir "cmake.zip"
         try {
-            Invoke-WebRequest -UseBasicParsing -Uri "https://github.com/Kitware/CMake/releases/download/v3.31.6/cmake-3.31.6-windows-x86_64.zip" -OutFile $zip
+            Invoke-WebRequest -UseBasicParsing -Uri "https://github.com/Kitware/CMake/releases/download/v4.2.1/cmake-4.2.1-windows-x86_64.zip" -OutFile $zip
             Expand-Archive -Force -Path $zip -DestinationPath $dir
         } catch { Falta "CMake" "No pude descargarlo ($($_.Exception.Message)). Instálalo a mano: winget install Kitware.CMake" }
         Remove-Item $zip -ErrorAction SilentlyContinue
     }
     if (-not (Test-Path (Join-Path $bin "cmake.exe"))) { Falta "CMake" "La descarga no dejó cmake.exe en $bin" }
     $env:Path = "$bin;$env:Path"
+    if (-not (CMakeValido)) { Falta "un CMake que conozca tu Visual Studio" "Instala uno nuevo: winget install Kitware.CMake" }
     Bien "CMake listo en $bin"
 }
 
@@ -132,13 +176,10 @@ ConseguirVs
 ConseguirCMake
 if (-not (Existe curl.exe)) { Falta "curl" "Viene con Windows 10/11; actualiza Windows." }
 
-# Generador de CMake según el Visual Studio que haya (el último que tenga C++)
-$vsMayor = 0
-$vsv = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationVersion
-if ($vsv) { $partes = @($vsv)[0] -split "\."; $vsMayor = [int]$partes[0] }
-$generador = switch ($vsMayor) { 18 { "Visual Studio 18 2026" } 17 { "Visual Studio 17 2022" } 16 { "Visual Studio 16 2019" } default { "Visual Studio 17 2022" } }
-$conocidos = (& cmake --help) -join "`n"
-if ($conocidos -notmatch [regex]::Escape($generador)) { Falta "un CMake que conozca '$generador'" "Actualízalo: winget upgrade Kitware.CMake" }
+# Generador de CMake: el Visual Studio con C++ más nuevo que conozca este CMake
+$generador = GeneradorConocido
+if (-not $generador) { Falta "un CMake que conozca tu Visual Studio" "Actualízalo: winget upgrade Kitware.CMake" }
+Bien "Compilador: $generador"
 
 # ¿Qué gráficas hay?
 $gpus = @()
@@ -222,6 +263,10 @@ function Compilar {
     $ErrorActionPreference = $antes
     return $codigo
 }
+function BloqueoDeWindows {   # ¿una política de control de aplicaciones bloqueó un programa recién compilado?
+    if (-not (Test-Path $registro)) { return $false }
+    return [bool](Select-String -Path $registro -Pattern '\b4551\b|0x800711C7|Application Control|Control de aplicaciones' -Quiet)
+}
 function MostrarErrores {
     if (-not (Test-Path $registro)) { return }
     $lineas = @(Select-String -Path $registro -Pattern '\berror\b|FAILED|fatal' | ForEach-Object { $_.Line.Trim() } |
@@ -237,10 +282,17 @@ if ($codigo -ne 0) {
     Write-Host "⚠ La compilación falló. Reintento una vez (continúa por donde iba)…" -ForegroundColor Yellow
     $codigo = Compilar
 }
+if ($codigo -ne 0 -and (BloqueoDeWindows)) {
+    # Sin Vulkan tampoco serviría: Windows bloquearía igual el programa al abrirlo.
+    if ((EstadoSmartAppControl) -eq 1) { ExplicarSmartAppControl }
+    else { Write-Host "✗ Una política de control de aplicaciones de Windows (Smart App Control o la de tu empresa) bloqueó un programa recién compilado (error 4551)." -ForegroundColor Red }
+    Write-Host "Registro completo: $registro" -ForegroundColor Yellow
+    exit 1
+}
 if ($codigo -ne 0 -and $Backends -eq "auto" -and ($lista -contains "vulkan")) {
     MostrarErrores
     Write-Host "⚠ No se pudo compilar la parte de Vulkan. Termino la instalación sin Vulkan (solo CPU)." -ForegroundColor Yellow
-    Write-Host "  Para usar la gráfica: añade %LOCALAPPDATA%\cece-local-ai a las exclusiones de tu antivirus (si el registro habla de que un programa se cerró o se bloqueó)," -ForegroundColor Yellow
+    Write-Host "  Para usar la gráfica: si el registro dice que un programa se cerró o se bloqueó, añade %LOCALAPPDATA%\cece-local-ai a las exclusiones de tu antivirus," -ForegroundColor Yellow
     Write-Host "  o con una NVIDIA instala el CUDA Toolkit (winget install Nvidia.CUDA) y vuelve a lanzar el instalador." -ForegroundColor Yellow
     $lista = @($lista | Where-Object { $_ -ne "vulkan" })
     $flags = @($flags | Where-Object { $_ -ne "-DGGML_VULKAN=ON" }) + "-DGGML_VULKAN=OFF"
@@ -307,5 +359,9 @@ if (-not (($path -split ";") | Where-Object { $_ -eq $destino })) {
         Write-Host "  Listo. Abre una terminal nueva."
     }
 }
-& "$destino\cece-local-ai-run.exe" equipo
+try { & "$destino\cece-local-ai-run.exe" equipo }
+catch {
+    if ("$($_.Exception.Message)" -match "4551|Application Control|control de aplicaciones") { ExplicarSmartAppControl }
+    else { Write-Host "⚠ No pude abrir cece-local-ai-run.exe: $($_.Exception.Message)" -ForegroundColor Yellow }
+}
 Write-Host "`n  Siguiente:  cece-local-ai-run instalar qwen3.6-35b-a3b   y luego   cece-local-ai-run chat"

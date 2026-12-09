@@ -214,7 +214,7 @@ static json cargar_config() {
 }
 static void guardar_config(const json & c) { escribir_archivo(carpeta_usuario() / "config.json", c.dump(2)); }
 
-static OpcionesCece opciones_cece(const Args & a, const InfoModelo * m = nullptr) {
+static OpcionesCece opciones_cece(const Args & a, const InfoModelo * m = nullptr, const Equipo * e = nullptr) {
     OpcionesCece o;
     o.ram_expertos_gb = a.num("--ram-expertos", 0);
     o.adivino = !a.tiene("--sin-adivino");
@@ -230,21 +230,45 @@ static OpcionesCece opciones_cece(const Args & a, const InfoModelo * m = nullptr
     o.vram_gb = a.num("--vram", 0);
     if (g_perfil && !a.tiene("--vram") && g_perfil->vram > 0) o.vram_gb = g_perfil->vram * 0.9;
     if (g_perfil && !a.tiene("--ram-expertos")) o.ram_expertos_gb = std::max(1.0, g_perfil->ram - 3 - 4);
-    // Reparto de expertos: todos se llevan a la RAM y a la gráfica, por partes iguales salvo que se indique otra cosa.
+    // Reparto de expertos entre la gráfica y la RAM: por partes iguales salvo que se indique otra cosa.
     //   --expertos-gpu N  → N por capa en la gráfica y el resto en la RAM
     //   --expertos-ram N  → N por capa en la RAM y el resto en la gráfica
-    // Se traducen a GB con el tamaño real de los expertos de este modelo.
-    if (m && m->es_moe() && !a.tiene("--ram-expertos") && !a.tiene("--vram")) {
+    // Se traduce a GB con el tamaño real de los expertos de este modelo y se ajusta a la VRAM y la RAM libres de verdad
+    // (el núcleo cuenta en GiB).  Sin gráfica, todos van a la RAM.
+    if (m && m->es_moe() && m->expertos > 0 && !a.tiene("--ram-expertos") && !a.tiene("--vram")) {
+        constexpr double GiB = 1073741824.0;
         const int total = m->expertos;
-        const double por_experto = (double) m->bytes_expertos / total / 1e9;  // GB de un experto en todas las capas
+        const double por_experto = (double) m->bytes_expertos / total;  // bytes de un experto en todas las capas
+        const double densos = (double) m->bytes_densos(), margen = 1.5 * GiB;    // KV, cálculo y búferes
+        const double vram = (e && !a.tiene("--cpu")) ? (double) e->vram_libre() * 0.9 : 0;
+        const double ram = e ? (double) e->ram_libre * 0.85 : 0;
+        std::string notas;
         int en_gpu = total / 2;
         if (a.tiene("--expertos-gpu")) en_gpu = std::clamp((int) a.num("--expertos-gpu", 0), 0, total);
         else if (a.tiene("--expertos-ram")) en_gpu = total - std::clamp((int) a.num("--expertos-ram", 0), 0, total);
+        if (e && vram <= 0) {
+            if (en_gpu > 0 && (a.tiene("--expertos-gpu") || a.tiene("--expertos-ram"))) notas += " · no hay gráfica: van todos a la RAM";
+            en_gpu = 0;
+        } else if (e && en_gpu > 0 && densos + en_gpu * por_experto + margen > vram) {
+            const int caben = std::clamp((int) ((vram - densos - margen) / por_experto), 0, total);
+            notas += fmt(" · en la gráfica solo caben %d", caben);
+            en_gpu = caben;
+        }
         const int en_ram = total - en_gpu;
-        o.ram_expertos_gb = std::max(0.5, en_ram * por_experto);
-        o.vram_gb = (double) m->bytes_densos() / 1e9 + en_gpu * por_experto + 1.5;  // lo denso + esos expertos + KV y cálculo
-        std::printf("%sExpertos por capa: %d en la gráfica (≈ %.1f GB de VRAM) · %d en la RAM (≈ %.1f GB)%s\n", TENUE, en_gpu,
-                    o.vram_gb, en_ram, en_ram * por_experto, RESET);
+        double bytes_ram = en_ram * por_experto;
+        if (e && ram > 0 && bytes_ram > ram) {
+            notas += fmt(" · en la RAM caben %d: el resto se leerá del SSD", std::clamp((int) (ram / por_experto), 0, en_ram));
+            bytes_ram = ram;
+        }
+        o.ram_expertos_gb = std::max(0.25, bytes_ram / GiB);
+        if (en_gpu > 0) o.vram_gb = (densos + en_gpu * por_experto + margen) / GiB;
+        // Sin gráfica dedicada no se apaga la GPU del núcleo: puede usar una integrada o su propio Vulkan para lo denso.
+        if (en_gpu > 0)
+            std::printf("%sExpertos por capa: %d en la gráfica (%s de VRAM con lo denso) · %d en la RAM (%s)%s%s\n", TENUE, en_gpu,
+                        gb((uint64_t) (o.vram_gb * GiB)).c_str(), en_ram, gb((uint64_t) bytes_ram).c_str(), notas.c_str(), RESET);
+        else
+            std::printf("%sExpertos por capa: los %d en la RAM (%s)%s%s\n", TENUE, en_ram, gb((uint64_t) bytes_ram).c_str(),
+                        notas.c_str(), RESET);
     }
     o.perfil = !a.tiene("--sin-perfil");
     o.lote = (int) a.num("--lote", 0);
@@ -694,7 +718,7 @@ static int cmd_chat(const Args & a, const Equipo & e) {
         MotorCece motor;
         std::string err;
         std::printf("\n%s🧠 Motor propio de cece (nucleo):%s cargando…\n", NEGRITA, RESET);
-        if (motor.cargar(m, plan, err, opciones_cece(a, &m))) {
+        if (motor.cargar(m, plan, err, opciones_cece(a, &m, &e))) {
             std::printf("   %s%s%s\n", TENUE, motor.descripcion().c_str(), RESET);
             if (!motor.aviso_especulativa().empty()) std::printf("   %s⚠ %s%s\n", AMARILLO, motor.aviso_especulativa().c_str(), RESET);
             if (a.tiene("--temp")) { motor.muestreo.temp = (float) a.num("--temp", 0.7); motor.rehacer_muestreo(); }
@@ -1030,7 +1054,7 @@ static int cmd_bench(const Args & a, const Equipo & e) {
     instalar_ctrl_c();
     if (usar_motor_cece(a, m)) {
         MotorCece motor;
-        if (motor.cargar(m, plan, err, opciones_cece(a, &m))) {
+        if (motor.cargar(m, plan, err, opciones_cece(a, &m, &e))) {
             std::printf("\n%s🧠 Motor propio:%s %s\n", NEGRITA, RESET, motor.descripcion().c_str());
             const int r = medir_con(motor, a, n_prompt, n_gen, reps);
             if (!motor.estadisticas().empty()) std::printf("   %s%s%s\n", TENUE, motor.estadisticas().c_str(), RESET);
@@ -1383,6 +1407,18 @@ int main(int argc, char ** argv) {
     if (a.orden.empty() || a.orden == "ayuda" || a.tiene("--ayuda") || a.tiene("-h") || a.tiene("--help")) {
         ayuda();
         return 0;
+    }
+    {
+        static const char * kOrdenes[] = {"chat", "chats", "bench", "analizar", "instalar", "install", "buscar", "modelos", "equipo",
+                                          "graficas", "gráficas", "controladores", "actualizar", "update", "usar", "desinstalar",
+                                          "perfil", "perfiles"};
+        bool conocida = false;
+        for (const char * o : kOrdenes) conocida |= a.orden == o;
+        if (!conocida) {
+            std::printf("%s✗ No conozco la orden «%s».%s Mira las que hay con: %scece-local-ai-run ayuda%s\n", ROJO, a.orden.c_str(), RESET,
+                        CIAN, RESET);
+            return 1;
+        }
     }
 
     if (a.orden == "perfil" || a.orden == "perfiles") return cmd_perfil(a);

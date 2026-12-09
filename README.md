@@ -24,7 +24,7 @@ En PowerShell:
 irm https://raw.githubusercontent.com/cece131015-ctrl/cece-local-ai-run/main/instalar-web.ps1 | iex
 ```
 
-Descarga el código, instala solo lo que falte sin preguntar (Git, Visual Studio Build Tools con C++, CMake y el Vulkan SDK; piden permiso de administrador), lo compila y lo deja en `%LOCALAPPDATA%\cece-local-ai\bin`. Antes de lanzarlo puedes poner `$env:CECE_BACKENDS = "vulkan"` (o `cuda,vulkan`) y `$env:CECE_NATIVO = "1"`. Tarda varios minutos porque compila. Si falla la compilación guarda el registro en `%LOCALAPPDATA%\cece-local-ai\compilacion.log`, reintenta una vez y, si es la parte de Vulkan, termina la instalación sin ella (solo CPU); un antivirus que bloquee programas recién compilados suele ser la causa (excluye `%LOCALAPPDATA%\cece-local-ai`). Léelo antes si quieres: es `instalar-web.ps1`.
+Descarga el código, instala solo lo que falte sin preguntar (Git, Visual Studio Build Tools con C++, CMake y el Vulkan SDK; piden permiso de administrador), lo compila y lo deja en `%LOCALAPPDATA%\cece-local-ai\bin`. Antes de lanzarlo puedes poner `$env:CECE_BACKENDS = "vulkan"` (o `cuda,vulkan`) y `$env:CECE_NATIVO = "1"`. Tarda varios minutos porque compila. **Smart App Control:** si Windows tiene activado el «Control inteligente de aplicaciones», bloquea todo programa compilado en el PC (la compilación falla con `MSB8066 … código 4551`); el instalador lo detecta al empezar y explica cómo desactivarlo (no lo cambia por ti). Si falla la compilación guarda el registro en `%LOCALAPPDATA%\cece-local-ai\compilacion.log`, reintenta una vez y, si es la parte de Vulkan, termina la instalación sin ella (solo CPU); un antivirus que bloquee programas recién compilados suele ser la causa (excluye `%LOCALAPPDATA%\cece-local-ai`). Léelo antes si quieres: es `instalar-web.ps1`.
 
 ## Funciona con cualquier equipo
 
@@ -203,7 +203,7 @@ repartir y trocear, y el cálculo va con Vulkan (NVIDIA, AMD e Intel).
 
 ## 🧮 Calculadora de tokens por segundo
 
-En la web: https://cece131015-ctrl.github.io/cece-local-ai-run/ (se publica sola desde `web/index.html`; `herramientas/calculadora-tokens.html` es la misma, para abrirla sin internet): eliges placa, CPU, gráfica, RAM, SSD y modelo y estima los tok/s al escribir y leer. Es una estimación, no una medida.
+En la web: https://cece131015-ctrl.github.io/cece-local-ai-run/ (se publica sola desde `web/index.html` una vez activado GitHub Pages: Settings → Pages → Source «GitHub Actions»; `herramientas/calculadora-tokens.html` es la misma, para abrirla sin internet): eliges placa, CPU, gráfica, RAM, SSD y modelo y estima los tok/s al escribir y leer. Es una estimación, no una medida.
 
 ## 🎯 Perfiles de equipo (2.5)
 

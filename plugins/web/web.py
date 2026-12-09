@@ -1,6 +1,9 @@
 #!/usr/bin/env python3
 """Lee una página web (sin navegador) y devuelve su texto."""
 import html, json, re, sys, urllib.request
+for _f in (sys.stdin, sys.stdout, sys.stderr):  # UTF-8 también en Windows
+    try: _f.reconfigure(encoding="utf-8", errors="replace")
+    except Exception: pass
 
 try:
     url = json.loads(sys.stdin.read() or "{}").get("url", "")

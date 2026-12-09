@@ -53,6 +53,19 @@
     try {
         Write-Host "`ncece-local-ai-run · instalador" -ForegroundColor Cyan
 
+        # 0) Smart App Control activado bloquea todo lo que se compila en el PC: se avisa antes de descargar nada.
+        $sac = -1
+        try { $sac = [int](Get-ItemPropertyValue -Path "HKLM:\SYSTEM\CurrentControlSet\Control\CI\Policy" -Name "VerifiedAndReputablePolicyState" -ErrorAction Stop) } catch {}
+        if ($sac -eq 1) {
+            Write-Host "✗ Smart App Control (Control inteligente de aplicaciones) de Windows está ACTIVADO." -ForegroundColor Red
+            Write-Host "  Bloquea cualquier programa compilado en este PC (error 4551 / MSB8066), así que cece-local-ai-run no se puede"
+            Write-Host "  compilar ni abrir mientras esté activado. Esto no lo arregla ningún instalador: es una protección de Windows."
+            Write-Host "  Si decides desactivarlo: menú Inicio → busca «Control inteligente de aplicaciones» → Desactivado, y vuelve a lanzar"
+            Write-Host "  este comando. En Windows 11 recientes (24H2 compilación 26100.8116 o posterior) se puede volver a activar después;"
+            Write-Host "  en los anteriores, volver a activarlo exige restablecer Windows."
+            return
+        }
+
         # 1) Git (hace falta para bajar el código); lo demás lo instala instalar.ps1
         ConseguirGit
 

@@ -2,6 +2,9 @@
 """IA en Chrome: la IA controla un Chrome propio (perfil aparte) por el puerto de depuración 9222. Solo biblioteca estándar.
 Uso: python3 chrome.py <iniciar|abrir|leer|pestanas|clic|escribir>   (los argumentos llegan como JSON por la entrada estándar)"""
 import base64, json, os, platform, shutil, socket, struct, subprocess, sys, tempfile, time, urllib.request
+for _f in (sys.stdin, sys.stdout, sys.stderr):  # UTF-8 también en Windows
+    try: _f.reconfigure(encoding="utf-8", errors="replace")
+    except Exception: pass
 
 PUERTO = int(os.environ.get("CECE_CHROME_PUERTO", "9222"))
 BASE = f"http://127.0.0.1:{PUERTO}"
@@ -138,6 +141,8 @@ def main():
         args = json.loads(sys.stdin.read() or "{}")
     except Exception:
         args = {}
+    if accion not in ("iniciar", "abrir", "leer", "pestanas", "clic", "escribir"):
+        return "error: acción desconocida «%s» (usa iniciar, abrir, leer, pestanas, clic o escribir)" % accion
     if accion == "iniciar":
         return iniciar()
     if not hay_chrome():
@@ -165,7 +170,7 @@ def main():
     if accion == "escribir":
         sel, txt = json.dumps(args.get("selector", "")), json.dumps(args.get("texto", ""))
         return str(evaluar(ws, "(() => { const e = document.querySelector(%s); if (!e) return 'error: no encuentro ' + %s; e.focus(); e.value = %s; e.dispatchEvent(new Event('input', {bubbles: true})); return 'texto escrito'; })()" % (sel, sel, txt)))
-    return "error: acción desconocida «%s»" % accion
+    return "error: acción desconocida «%s»" % accion  # no se llega: se comprobó al principio
 
 
 if __name__ == "__main__":

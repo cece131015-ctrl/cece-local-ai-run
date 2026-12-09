@@ -124,11 +124,19 @@ inline std::string plugins_ejecutar(const std::vector<HerramientaPlugin> & v, co
 #endif
     const fs::path tmp = fs::temp_directory_path() / "cece-plugin-args.json";
     if (!escribir_archivo(tmp, ll.args.dump())) return "error: no pude escribir los argumentos";
+    // Los plugins en Python leen y escriben UTF-8 (en Windows usarían la página de códigos del sistema y romperían los
+    // acentos y cualquier carácter que no sea latino).
 #ifdef _WIN32
+    _putenv_s("PYTHONUTF8", "1");
+    _putenv_s("PYTHONIOENCODING", "utf-8");
     const std::string cmd = "cd /d \"" + h->carpeta.string() + "\" && " + comando + " < \"" + tmp.string() + "\" 2>&1";
     FILE * p = _popen(cmd.c_str(), "r");
 #else
-    const std::string cmd = "cd '" + h->carpeta.string() + "' && timeout 60 " + comando + " < '" + tmp.string() + "' 2>&1";
+    setenv("PYTHONUTF8", "1", 1);
+    setenv("PYTHONIOENCODING", "utf-8", 1);
+    // Como mucho 60 s; macOS no trae la orden «timeout», así que solo se usa si existe.
+    const std::string cmd = "cd '" + h->carpeta.string() + "' && if command -v timeout >/dev/null 2>&1; then timeout 60 " + comando +
+                            "; else " + comando + "; fi < '" + tmp.string() + "' 2>&1";
     FILE * p = popen(cmd.c_str(), "r");
 #endif
     if (!p) return "error: no pude ejecutar el plugin";

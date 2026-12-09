@@ -150,13 +150,7 @@ class MotorExterno {
             if (g_parar.load()) { r.parada = true; break; }
             const size_t i = linea.find("\"content\":\"");
             if (linea.rfind("data:", 0) != 0 || i == std::string::npos) continue;
-            std::string t;
-            for (size_t k = i + 11; k < linea.size() && linea[k] != '"'; ++k) {
-                if (linea[k] == '\\' && k + 1 < linea.size()) {
-                    const char c = linea[++k];
-                    t += c == 'n' ? '\n' : c == 't' ? '\t' : c;
-                } else t += linea[k];
-            }
+            const std::string t = cadena_json(linea, i + 11);
             std::printf("%s", t.c_str());
             std::fflush(stdout);
             r.texto += t;
@@ -177,13 +171,65 @@ class MotorExterno {
     }
 
   private:
+    // Lee una cadena JSON desde `i` (justo después de la comilla de apertura) hasta su comilla de cierre, con todos los
+    // escapes: \uXXXX (también los pares sustitutos de los emojis), \n, \t, \r, \b, \f, \/, \" y \\.
+    // Los servidores en Python suelen mandar los acentos así (ensure_ascii), y sin esto saldrían como «u00e1».
+    static std::string cadena_json(const std::string & s, size_t i) {
+        std::string t;
+        auto hex4 = [&](size_t k, uint32_t & v) {
+            if (k + 4 > s.size()) return false;
+            v = 0;
+            for (size_t j = k; j < k + 4; ++j) {
+                const char c = s[j];
+                v = v * 16 + (uint32_t) (c >= '0' && c <= '9' ? c - '0' : c >= 'a' && c <= 'f' ? c - 'a' + 10 : c >= 'A' && c <= 'F' ? c - 'A' + 10 : 99);
+                if (v > 0xFFFF) return false;
+            }
+            return true;
+        };
+        auto utf8 = [&](uint32_t c) {
+            if (c < 0x80) t += (char) c;
+            else if (c < 0x800) { t += (char) (0xC0 | (c >> 6)); t += (char) (0x80 | (c & 0x3F)); }
+            else if (c < 0x10000) { t += (char) (0xE0 | (c >> 12)); t += (char) (0x80 | ((c >> 6) & 0x3F)); t += (char) (0x80 | (c & 0x3F)); }
+            else { t += (char) (0xF0 | (c >> 18)); t += (char) (0x80 | ((c >> 12) & 0x3F)); t += (char) (0x80 | ((c >> 6) & 0x3F)); t += (char) (0x80 | (c & 0x3F)); }
+        };
+        for (size_t k = i; k < s.size() && s[k] != '"'; ++k) {
+            if (s[k] != '\\' || k + 1 >= s.size()) { t += s[k]; continue; }
+            const char c = s[++k];
+            switch (c) {
+                case 'n': t += '\n'; break;
+                case 't': t += '\t'; break;
+                case 'r': t += '\r'; break;
+                case 'b': t += '\b'; break;
+                case 'f': t += '\f'; break;
+                case 'u': {
+                    uint32_t v = 0;
+                    if (!hex4(k + 1, v)) { t += 'u'; break; }
+                    k += 4;
+                    if (v >= 0xD800 && v <= 0xDBFF && k + 6 < s.size() && s[k + 1] == '\\' && s[k + 2] == 'u') {
+                        uint32_t w = 0;
+                        if (hex4(k + 3, w) && w >= 0xDC00 && w <= 0xDFFF) { v = 0x10000 + ((v - 0xD800) << 10) + (w - 0xDC00); k += 6; }
+                    }
+                    utf8(v);
+                    break;
+                }
+                default: t += c;  // \" \\ \/
+            }
+        }
+        return t;
+    }
+
     OpcionesExterno o_;
     uint32_t ctx_ = 0;
     std::string aviso_;
     bool arrancado_ = false;
 
     bool salud() const {
-        const std::string c = "curl -s -o /dev/null -w \"%{http_code}\" http://127.0.0.1:" + std::to_string(o_.puerto) + "/health";
+#ifdef _WIN32
+        const char * nulo = "NUL";
+#else
+        const char * nulo = "/dev/null";
+#endif
+        const std::string c = std::string("curl -s -o ") + nulo + " -w \"%{http_code}\" http://127.0.0.1:" + std::to_string(o_.puerto) + "/health";
         FILE * p = popen(c.c_str(), "r");
         if (!p) return false;
         char b[16] = {0};
@@ -194,11 +240,13 @@ class MotorExterno {
     void parar() {
         if (!arrancado_) return;
         arrancado_ = false;
+        int rc = 0;
 #ifdef _WIN32
-        std::system(("for /f \"tokens=5\" %a in ('netstat -ano ^| findstr :" + std::to_string(o_.puerto) + "') do taskkill /F /PID %a > NUL 2>&1").c_str());
+        rc = std::system(("for /f \"tokens=5\" %a in ('netstat -ano ^| findstr :" + std::to_string(o_.puerto) + "') do taskkill /F /PID %a > NUL 2>&1").c_str());
 #else
-        std::system("kill $(cat /tmp/cece-externo.pid) > /dev/null 2>&1");
+        rc = std::system("kill $(cat /tmp/cece-externo.pid) > /dev/null 2>&1");
 #endif
+        (void) rc;  // si ya no estaba en marcha, no pasa nada
     }
 };
 
