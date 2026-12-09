@@ -6,6 +6,6 @@ public class Herramienta {
         java.util.regex.Matcher m = java.util.regex.Pattern.compile("\"texto\"\\s*:\\s*\"([^\"]*)\"").matcher(e);
         String texto = m.find() ? m.group(1) : e.trim();
         java.io.PrintStream out = new java.io.PrintStream(System.out, true, "UTF-8");
-        out.println("Java recibió: " + texto);
+        out.println("Java recibi\u00f3: " + texto);  // \u00f3 = ó: Java 17 en Windows lee el código en cp1252
     }
 }
