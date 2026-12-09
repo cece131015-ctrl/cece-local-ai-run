@@ -181,7 +181,7 @@ static void ayuda() {
         "  %sperfil%s [16-32|5090-128]  equipos de referencia: qué modelo, qué cuantización y cuántos tok/s esperar\n"
         "        --equipo ID  limita VRAM/RAM a las de ese perfil y elige su modelo y cuantización (chat, bench, analizar)\n"
         "  Motor propio: --ram-expertos GB (cocina en RAM) · --vram GB · --gpu N|0,1|todas · --sin-adivino\n"
-        "                --expertos-ram N · --expertos-gpu N (cuántos expertos por capa se cargan en la RAM / en la gráfica)\n"
+        "                --expertos-gpu N · --expertos-ram N (expertos por capa en la gráfica / en la RAM; sin indicar: mitad y mitad)\n"
         "                --adivino-extra N · --sin-perfil (no recordar los expertos más usados) · --sin-revisar (gráficas)\n"
         "  llama.cpp: --kv auto|q8|f16 · --margen-vram 0.6 · --verbose\n"
         "  Velocidad: --especulativa auto|mtp|ngram|no (o --sin-especulativa) · --borrador N · --lote N (prompt)\n"
@@ -228,21 +228,21 @@ static OpcionesCece opciones_cece(const Args & a, const InfoModelo * m = nullptr
     o.vram_gb = a.num("--vram", 0);
     if (g_perfil && !a.tiene("--vram") && g_perfil->vram > 0) o.vram_gb = g_perfil->vram * 0.9;
     if (g_perfil && !a.tiene("--ram-expertos")) o.ram_expertos_gb = std::max(1.0, g_perfil->ram - 3 - 4);
-    // Cuántos expertos por capa se cargan: --expertos-ram N (en la RAM) y --expertos-gpu N (en la gráfica).
+    // Reparto de expertos: todos se llevan a la RAM y a la gráfica, por partes iguales salvo que se indique otra cosa.
+    //   --expertos-gpu N  → N por capa en la gráfica y el resto en la RAM
+    //   --expertos-ram N  → N por capa en la RAM y el resto en la gráfica
     // Se traducen a GB con el tamaño real de los expertos de este modelo.
-    if (m && m->es_moe() && (a.tiene("--expertos-ram") || a.tiene("--expertos-gpu"))) {
-        const double por_experto = (double) m->bytes_expertos / m->expertos / 1e9;  // GB de un experto en todas las capas
-        if (a.tiene("--expertos-ram")) {
-            const int n = std::clamp((int) a.num("--expertos-ram", 0), 0, m->expertos);
-            o.ram_expertos_gb = std::max(0.5, n * por_experto);
-            std::printf("%sExpertos en RAM: %d de %d por capa (≈ %.1f GB)%s\n", TENUE, n, m->expertos, n * por_experto, RESET);
-        }
-        if (a.tiene("--expertos-gpu")) {
-            const int n = std::clamp((int) a.num("--expertos-gpu", 0), 0, m->expertos);
-            o.vram_gb = (double) m->bytes_densos() / 1e9 + n * por_experto + 1.5;  // lo denso + esos expertos + KV y cálculo
-            std::printf("%sExpertos en la gráfica: %d de %d por capa (≈ %.1f GB de VRAM)%s\n", TENUE, n, m->expertos,
-                        o.vram_gb, RESET);
-        }
+    if (m && m->es_moe() && !a.tiene("--ram-expertos") && !a.tiene("--vram")) {
+        const int total = m->expertos;
+        const double por_experto = (double) m->bytes_expertos / total / 1e9;  // GB de un experto en todas las capas
+        int en_gpu = total / 2;
+        if (a.tiene("--expertos-gpu")) en_gpu = std::clamp((int) a.num("--expertos-gpu", 0), 0, total);
+        else if (a.tiene("--expertos-ram")) en_gpu = total - std::clamp((int) a.num("--expertos-ram", 0), 0, total);
+        const int en_ram = total - en_gpu;
+        o.ram_expertos_gb = std::max(0.5, en_ram * por_experto);
+        o.vram_gb = (double) m->bytes_densos() / 1e9 + en_gpu * por_experto + 1.5;  // lo denso + esos expertos + KV y cálculo
+        std::printf("%sExpertos por capa: %d en la gráfica (≈ %.1f GB de VRAM) · %d en la RAM (≈ %.1f GB)%s\n", TENUE, en_gpu,
+                    o.vram_gb, en_ram, en_ram * por_experto, RESET);
     }
     o.perfil = !a.tiene("--sin-perfil");
     o.lote = (int) a.num("--lote", 0);

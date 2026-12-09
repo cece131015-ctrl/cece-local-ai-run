@@ -128,9 +128,9 @@ La cocina solo se pone en marcha cuando hace falta: si hay gráfica (los huecos 
 si los expertos no caben holgados en la RAM. Si caben, se leen directamente del archivo, que es más rápido.
 `--ram-expertos GB` la activa siempre.
 
-**Elegir cuántos expertos se cargan** (modelos MoE, motor propio): `--expertos-ram N` pone N expertos por capa en la RAM y
-`--expertos-gpu N` pone N expertos por capa en la gráfica; el resto se lee del SSD. Se pueden combinar, y también valen
-`--ram-expertos GB` / `--vram GB` si prefieres indicar gigas. Ejemplo: `cece-local-ai-run chat gpt-oss-120b --expertos-gpu 12 --expertos-ram 24`.
+**Reparto de expertos entre RAM y gráfica** (modelos MoE, motor propio): todos los expertos se llevan a la RAM y a la
+VRAM, por partes iguales por defecto. `--expertos-gpu N` pone N expertos por capa en la gráfica y el resto en la RAM;
+`--expertos-ram N` hace lo contrario. También valen `--ram-expertos GB` / `--vram GB` si prefieres indicar gigas. Ejemplo: `cece-local-ai-run chat gpt-oss-120b --expertos-gpu 40`.
 
 `/cocina` en el chat enseña cuántos expertos ya estaban en la RAM y en la VRAM, cuántos calculó la CPU a la vez, cuánto
 se leyó del SSD y cuánto acierta el adivino.
