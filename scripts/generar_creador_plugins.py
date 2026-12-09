@@ -14,7 +14,10 @@ plant = raiz / "plantillas"
 datos = {"lenguajes": json.loads((plant / "lenguajes.json").read_text(encoding="utf-8")), "archivos": {}}
 for f in sorted(plant.iterdir()):
     if f.is_file() and f.name != "lenguajes.json":
-        datos["archivos"][f.name] = f.read_text(encoding="utf-8")
+        texto = f.read_text(encoding="utf-8").replace("\r\n", "\n")
+        if f.suffix.lower() in (".bat", ".cmd", ".ps1"):  # formato de Windows, como los deja git en Windows
+            texto = texto.replace("\n", "\r\n")
+        datos["archivos"][f.name] = texto
 bloque = json.dumps(datos, ensure_ascii=False, indent=None).replace("</", "<\\/")
 
 web = raiz / "web" / "plugins.html"
