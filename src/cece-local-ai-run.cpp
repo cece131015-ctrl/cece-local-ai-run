@@ -181,6 +181,7 @@ static void ayuda() {
         "  %sperfil%s [16-32|5090-128]  equipos de referencia: qué modelo, qué cuantización y cuántos tok/s esperar\n"
         "        --equipo ID  limita VRAM/RAM a las de ese perfil y elige su modelo y cuantización (chat, bench, analizar)\n"
         "  Motor propio: --ram-expertos GB (cocina en RAM) · --vram GB · --gpu N|0,1|todas · --sin-adivino\n"
+        "                --expertos-ram N · --expertos-gpu N (cuántos expertos por capa se cargan en la RAM / en la gráfica)\n"
         "                --adivino-extra N · --sin-perfil (no recordar los expertos más usados) · --sin-revisar (gráficas)\n"
         "  llama.cpp: --kv auto|q8|f16 · --margen-vram 0.6 · --verbose\n"
         "  Velocidad: --especulativa auto|mtp|ngram|no (o --sin-especulativa) · --borrador N · --lote N (prompt)\n"
@@ -211,7 +212,7 @@ static json cargar_config() {
 }
 static void guardar_config(const json & c) { escribir_archivo(carpeta_datos() / "config.json", c.dump(2)); }
 
-static OpcionesCece opciones_cece(const Args & a) {
+static OpcionesCece opciones_cece(const Args & a, const InfoModelo * m = nullptr) {
     OpcionesCece o;
     o.ram_expertos_gb = a.num("--ram-expertos", 0);
     o.adivino = !a.tiene("--sin-adivino");
@@ -227,6 +228,22 @@ static OpcionesCece opciones_cece(const Args & a) {
     o.vram_gb = a.num("--vram", 0);
     if (g_perfil && !a.tiene("--vram") && g_perfil->vram > 0) o.vram_gb = g_perfil->vram * 0.9;
     if (g_perfil && !a.tiene("--ram-expertos")) o.ram_expertos_gb = std::max(1.0, g_perfil->ram - 3 - 4);
+    // Cuántos expertos por capa se cargan: --expertos-ram N (en la RAM) y --expertos-gpu N (en la gráfica).
+    // Se traducen a GB con el tamaño real de los expertos de este modelo.
+    if (m && m->es_moe() && (a.tiene("--expertos-ram") || a.tiene("--expertos-gpu"))) {
+        const double por_experto = (double) m->bytes_expertos / m->expertos / 1e9;  // GB de un experto en todas las capas
+        if (a.tiene("--expertos-ram")) {
+            const int n = std::clamp((int) a.num("--expertos-ram", 0), 0, m->expertos);
+            o.ram_expertos_gb = std::max(0.5, n * por_experto);
+            std::printf("%sExpertos en RAM: %d de %d por capa (≈ %.1f GB)%s\n", TENUE, n, m->expertos, n * por_experto, RESET);
+        }
+        if (a.tiene("--expertos-gpu")) {
+            const int n = std::clamp((int) a.num("--expertos-gpu", 0), 0, m->expertos);
+            o.vram_gb = (double) m->bytes_densos() / 1e9 + n * por_experto + 1.5;  // lo denso + esos expertos + KV y cálculo
+            std::printf("%sExpertos en la gráfica: %d de %d por capa (≈ %.1f GB de VRAM)%s\n", TENUE, n, m->expertos,
+                        o.vram_gb, RESET);
+        }
+    }
     o.perfil = !a.tiene("--sin-perfil");
     o.lote = (int) a.num("--lote", 0);
     o.especulativa = !a.tiene("--sin-especulativa");
@@ -666,7 +683,7 @@ static int cmd_chat(const Args & a, const Equipo & e) {
         MotorCece motor;
         std::string err;
         std::printf("\n%s🧠 Motor propio de cece (nucleo):%s cargando…\n", NEGRITA, RESET);
-        if (motor.cargar(m, plan, err, opciones_cece(a))) {
+        if (motor.cargar(m, plan, err, opciones_cece(a, &m))) {
             std::printf("   %s%s%s\n", TENUE, motor.descripcion().c_str(), RESET);
             if (!motor.aviso_especulativa().empty()) std::printf("   %s⚠ %s%s\n", AMARILLO, motor.aviso_especulativa().c_str(), RESET);
             if (a.tiene("--temp")) { motor.muestreo.temp = (float) a.num("--temp", 0.7); motor.rehacer_muestreo(); }
@@ -993,7 +1010,7 @@ static int cmd_bench(const Args & a, const Equipo & e) {
     instalar_ctrl_c();
     if (usar_motor_cece(a, m)) {
         MotorCece motor;
-        if (motor.cargar(m, plan, err, opciones_cece(a))) {
+        if (motor.cargar(m, plan, err, opciones_cece(a, &m))) {
             std::printf("\n%s🧠 Motor propio:%s %s\n", NEGRITA, RESET, motor.descripcion().c_str());
             const int r = medir_con(motor, a, n_prompt, n_gen, reps);
             if (!motor.estadisticas().empty()) std::printf("   %s%s%s\n", TENUE, motor.estadisticas().c_str(), RESET);
