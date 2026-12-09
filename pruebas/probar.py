@@ -9,6 +9,12 @@ compilaron las herramientas del núcleo (cmake -S nucleo -DCECE_NUCLEO_HERRAMIEN
 """
 import argparse, functools, http.server, json, os, pathlib, platform, re, shutil, subprocess, sys, tempfile, threading, time
 
+for _f in (sys.stdout, sys.stderr):  # en Windows la consola de Python va en cp1252 y no sabe escribir ✓, ñ...
+    try:
+        _f.reconfigure(encoding="utf-8", errors="replace")
+    except Exception:
+        pass
+
 WIN = os.name == "nt"
 MAC = sys.platform == "darwin"
 CI = bool(os.environ.get("GITHUB_ACTIONS"))
