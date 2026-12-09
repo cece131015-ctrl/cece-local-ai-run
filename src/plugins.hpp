@@ -1,63 +1,360 @@
 // plugins.hpp - plugins para las IAs: herramientas que el modelo puede llamar durante el chat (con cualquier motor).
-//   <datos>/plugins/<nombre>/plugin.json  +  los scripts que use.  Mira plugins/ y el README.
+//
+//   <datos>/plugins/<nombre>/plugin.json  +  los archivos que use, en CUALQUIER lenguaje.
 //   {"nombre":"hora","descripcion":"...","herramientas":[{"nombre":"hora_actual","descripcion":"...",
-//     "parametros":{"zona":"texto opcional"},"comando":"python3 hora.py"}]}
-// El comando recibe los argumentos como JSON por la entrada estándar y escribe el resultado por la salida (se corta a 6000 letras).
-// El modelo pide una herramienta escribiendo  <herramienta>{"nombre":"...","args":{...}}</herramienta>  y SIEMPRE se te pregunta antes
-// de ejecutarla [s/N/t = sí a todas las de esta sesión].  Integrados: leer_archivo y listar_carpeta (plugin «archivos»).
+//     "parametros":{"zona":"texto opcional"},  <cómo se ejecuta>}]}
+//
+// Cómo se ejecuta una herramienta (un «paso»):
+//   "archivo": "x.py"                 el intérprete se elige por la extensión (py, js, ts, ps1, sh, bat, rb, php, pl, lua,
+//                                     go, java, r, jl, swift, dart, exe...).  Puede ser una lista: se usa el primero
+//                                     cuyo lenguaje esté instalado (["x.js", "x.py", "x.ps1"]).
+//   "comando": "node x.js --rapido"   una orden completa, si prefieres escribirla tú.
+//   "argumentos": "guardar"           se añade detrás del archivo o del comando.
+//   "compilar": "rustc x.rs -o x" + "crea": "x"   para lenguajes compilados: se compila la primera vez (si «crea» no existe).
+//   Cualquier campo admite variantes por sistema, que mandan sobre el general: _windows, _unix (Linux y macOS), _linux, _mac.
+// Varios lenguajes en una misma herramienta: "pasos": [ {paso}, {paso}, ... ].  El primer paso recibe los argumentos
+// (JSON) por la entrada estándar; cada paso siguiente recibe la salida del anterior.  Lo que escribe el último es lo que lee
+// la IA (se corta a 6000 letras).  Todos los pasos tienen además estas variables: CECE_ARGS (los argumentos en JSON),
+// CECE_PASO, CECE_PASOS, CECE_PLUGIN (su carpeta), CECE_DATOS y CECE_CARPETA_USUARIO (UserAndChats).
+//
+// El modelo pide una herramienta escribiendo  <herramienta>{"nombre":"...","args":{...}}</herramienta>  y SIEMPRE se te
+// pregunta antes de ejecutarla [s/N/t = sí a todas las de esta sesión].  Integrados: leer_archivo y listar_carpeta.
+// Los plugins de serie (carpeta plugins/ del repositorio) van dentro del programa y se instalan solos; las plantillas para
+// crear plugins nuevos (carpeta plantillas/) también:  cece-local-ai-run plugins nuevo <nombre> --lenguajes python,javascript
 #pragma once
 
 #include "util.hpp"
 
 #include <nlohmann/json.hpp>
 
+#include <chrono>
 #include <cstdio>
+
+#if __has_include("plugins_de_serie.hpp") && __has_include("plantillas_plugins.hpp")
+#include "plantillas_plugins.hpp"
+#include "plugins_de_serie.hpp"
+#define CECE_HAY_INCRUSTADOS 1
+#endif
 
 namespace cece {
 
-constexpr size_t kPluginMaxSalida = 6000;
+constexpr size_t kPluginMaxSalida = 6000;       // lo que lee la IA
+constexpr size_t kPluginMaxPaso = 1u << 20;     // lo que pasa de un paso al siguiente
+
+// Un paso ya resuelto para este equipo: la orden que se ejecuta y, si falta algo, qué.
+struct PasoPlugin {
+    std::string comando, compilar, crea, lenguaje, falta;
+};
 
 struct HerramientaPlugin {
-    std::string plugin, nombre, descripcion, comando;
+    std::string plugin, nombre, descripcion;
     nlohmann::json parametros = nlohmann::json::object();
-    fs::path carpeta;          // dónde se ejecuta el comando
+    fs::path carpeta;          // dónde se ejecuta
     bool integrada = false;
+    std::vector<PasoPlugin> pasos;
+    std::string falta;         // vacío = se puede usar en este equipo
+
+    std::string lenguajes() const {
+        if (integrada) return "integrada";
+        std::string s;
+        for (const auto & p : pasos) s += (s.empty() ? "" : " → ") + (p.lenguaje.empty() ? std::string("?") : p.lenguaje);
+        return s;
+    }
 };
 
 inline fs::path carpeta_plugins() { return carpeta_datos() / "plugins"; }
 
-inline std::vector<HerramientaPlugin> cargar_plugins() {
+// ------------------------------------------------------------------ sistema: variantes, programas instalados
+inline const std::vector<std::string> & sufijos_sistema() {
+#if defined(_WIN32)
+    static const std::vector<std::string> s = {"_windows", ""};
+#elif defined(__APPLE__)
+    static const std::vector<std::string> s = {"_mac", "_unix", ""};
+#else
+    static const std::vector<std::string> s = {"_linux", "_unix", ""};
+#endif
+    return s;
+}
+
+// El campo `k` con la variante más concreta para este sistema (k_windows, k_mac, k_linux, k_unix o k).
+inline const nlohmann::json * campo_sistema(const nlohmann::json & j, const std::string & k) {
+    for (const auto & s : sufijos_sistema()) {
+        const auto it = j.find(k + s);
+        if (it != j.end() && !it->is_null()) return &*it;
+    }
+    return nullptr;
+}
+inline std::string texto_sistema(const nlohmann::json & j, const std::string & k) {
+    const nlohmann::json * v = campo_sistema(j, k);
+    return v && v->is_string() ? v->get<std::string>() : "";
+}
+
+// Primera palabra de una orden (respetando comillas).
+inline std::string primer_token(const std::string & c) {
+    size_t i = 0;
+    while (i < c.size() && c[i] == ' ') ++i;
+    if (i < c.size() && c[i] == '"') {
+        const size_t f = c.find('"', i + 1);
+        return c.substr(i + 1, f == std::string::npos ? std::string::npos : f - i - 1);
+    }
+    const size_t f = c.find(' ', i);
+    return c.substr(i, f == std::string::npos ? std::string::npos : f - i);
+}
+
+// ¿Se puede ejecutar `prog` (en el PATH, o una ruta relativa a la carpeta del plugin)?
+inline bool hay_programa(const std::string & prog, const fs::path & carpeta) {
+    if (prog.empty()) return false;
+    std::error_code ec;
+    auto vale = [&](const fs::path & p) { return fs::exists(p, ec) && !fs::is_directory(p, ec); };
+#ifdef _WIN32
+    std::vector<std::string> exts = {""};
+    if (fs::path(prog).extension().empty()) {
+        const char * pe = std::getenv("PATHEXT");
+        for (const auto & e : partir(pe && *pe ? pe : ".COM;.EXE;.BAT;.CMD", ';')) if (!e.empty()) exts.push_back(e);
+    }
+    const char sep = ';';
+#else
+    const std::vector<std::string> exts = {""};
+    const char sep = ':';
+#endif
+    if (prog.find('/') != std::string::npos || prog.find('\\') != std::string::npos) {
+        fs::path p = ruta(prog);
+        if (p.is_relative()) p = carpeta / p;
+        for (const auto & e : exts) if (vale(fs::path(p.string() + e))) return true;
+        return false;
+    }
+#ifdef _WIN32
+    for (const auto & e : exts) if (vale(carpeta / (prog + e))) return true;  // cmd mira primero en la carpeta actual
+#endif
+    const char * path = std::getenv("PATH");
+    for (const auto & d : partir(path ? path : "", sep)) {
+        if (d.empty()) continue;
+        for (const auto & e : exts) if (vale(ruta(d) / (prog + e))) return true;
+    }
+    return false;
+}
+
+// Intérpretes posibles para cada extensión, en orden de preferencia.
+inline std::vector<std::string> interpretes_de(const std::string & ext) {
+#ifdef _WIN32
+    if (ext == "py") return {"py -3", "python", "python3"};
+    if (ext == "ps1") return {"powershell -NoProfile -ExecutionPolicy Bypass -File", "pwsh -NoProfile -ExecutionPolicy Bypass -File"};
+    if (ext == "bat" || ext == "cmd") return {"cmd /d /c"};
+    if (ext == "sh" || ext == "bash") {
+        // El bash de Git para Windows (el «bash» del PATH puede ser el de WSL, que no ve las rutas de Windows).
+        std::vector<std::string> r;
+        for (const char * v : {"ProgramFiles", "ProgramW6432", "LOCALAPPDATA"}) {
+            const char * b = std::getenv(v);
+            if (!b || !*b) continue;
+            const fs::path g = std::string(v) == "LOCALAPPDATA" ? ruta(b) / "Programs" / "Git" / "bin" / "bash.exe"
+                                                                : ruta(b) / "Git" / "bin" / "bash.exe";
+            std::error_code ec;
+            if (fs::exists(g, ec)) r.push_back("\"" + g.string() + "\"");
+        }
+        r.push_back("bash");
+        return r;
+    }
+#else
+    if (ext == "py") return {"python3", "python"};
+    if (ext == "ps1") return {"pwsh -NoProfile -File"};
+    if (ext == "sh" || ext == "bash") return {"bash", "sh"};
+    if (ext == "bat" || ext == "cmd") return {};
+#endif
+    if (ext == "js" || ext == "mjs" || ext == "cjs") return {"node", "bun", "deno run -A"};
+    if (ext == "ts" || ext == "mts") return {"deno run -A", "bun", "node"};
+    if (ext == "rb") return {"ruby"};
+    if (ext == "php") return {"php"};
+    if (ext == "pl") return {"perl"};
+    if (ext == "lua") return {"lua", "lua5.4", "luajit"};
+    if (ext == "go") return {"go run"};
+    if (ext == "java") return {"java"};
+    if (ext == "r") return {"Rscript"};
+    if (ext == "jl") return {"julia"};
+    if (ext == "swift") return {"swift"};
+    if (ext == "dart") return {"dart run"};
+    if (ext == "exs") return {"elixir"};
+    if (ext == "kts") return {"kotlin"};
+    if (ext == "hs") return {"runghc"};
+    if (ext == "fsx") return {"dotnet fsi"};
+    return {};
+}
+
+inline std::string nombre_lenguaje(const std::string & ext) {
+    static const std::pair<const char *, const char *> t[] = {
+        {"py", "Python"}, {"js", "JavaScript"}, {"mjs", "JavaScript"}, {"cjs", "JavaScript"}, {"ts", "TypeScript"},
+        {"mts", "TypeScript"}, {"ps1", "PowerShell"}, {"sh", "Bash"}, {"bash", "Bash"}, {"bat", "CMD"}, {"cmd", "CMD"},
+        {"rb", "Ruby"}, {"php", "PHP"}, {"pl", "Perl"}, {"lua", "Lua"}, {"go", "Go"}, {"java", "Java"}, {"rs", "Rust"},
+        {"c", "C"}, {"cpp", "C++"}, {"cc", "C++"}, {"cxx", "C++"}, {"r", "R"}, {"jl", "Julia"}, {"swift", "Swift"},
+        {"dart", "Dart"}, {"exs", "Elixir"}, {"kts", "Kotlin"}, {"hs", "Haskell"}, {"fsx", "F#"}, {"exe", "programa"}};
+    for (const auto & x : t) if (ext == x.first) return x.second;
+    return ext.empty() ? "programa" : ext;
+}
+
+inline std::string extension_de(const std::string & archivo) {
+    std::string e = fs::path(archivo).extension().string();
+    if (!e.empty() && e[0] == '.') e = e.substr(1);
+    return minus(e);
+}
+
+// El lenguaje de una orden: la extensión de alguno de sus archivos o el nombre del programa.
+inline std::string lenguaje_de_orden(const std::string & orden) {
+    for (const auto & t : partir(orden, ' ')) {
+        std::string x = t;
+        x.erase(std::remove(x.begin(), x.end(), '"'), x.end());
+        const std::string e = extension_de(x);
+        if (!e.empty() && e != "exe" && nombre_lenguaje(e) != e) return nombre_lenguaje(e);
+    }
+    std::string p = minus(fs::path(primer_token(orden)).filename().string());
+    if (termina(p, ".exe")) p.resize(p.size() - 4);
+    static const std::pair<const char *, const char *> t[] = {
+        {"python3", "Python"}, {"python", "Python"}, {"py", "Python"}, {"node", "JavaScript"}, {"bun", "JavaScript"},
+        {"deno", "TypeScript"}, {"powershell", "PowerShell"}, {"pwsh", "PowerShell"}, {"bash", "Bash"}, {"sh", "Bash"},
+        {"cmd", "CMD"}, {"ruby", "Ruby"}, {"php", "PHP"}, {"perl", "Perl"}, {"lua", "Lua"}, {"go", "Go"}, {"java", "Java"},
+        {"rustc", "Rust"}, {"cargo", "Rust"}, {"cc", "C"}, {"gcc", "C"}, {"clang", "C"}, {"c++", "C++"}, {"g++", "C++"},
+        {"clang++", "C++"}, {"dotnet", ".NET"}};
+    for (const auto & x : t) if (p == x.first) return x.second;
+    return p.empty() ? "?" : p;
+}
+
+// La orden para ejecutar un archivo del plugin según su extensión (o "" y en `falta` lo que haría falta instalar).
+inline std::string orden_de_archivo(const std::string & archivo, const fs::path & carpeta, std::string & falta, std::string & lenguaje) {
+    const std::string ext = extension_de(archivo);
+    lenguaje = nombre_lenguaje(ext);
+    std::error_code ec;
+    if (!fs::exists(carpeta / ruta(archivo), ec)) { falta = "el archivo " + archivo; return ""; }
+    if (ext == "exe" || ext.empty()) {  // un programa ya compilado
+#ifdef _WIN32
+        return "\"" + archivo + "\"";
+#else
+        return "\"./" + archivo + "\"";
+#endif
+    }
+    const auto cands = interpretes_de(ext);
+    if (cands.empty()) { falta = "un programa para abrir archivos ." + ext; return ""; }
+    std::string nombres;
+    for (const auto & c : cands) {
+        if (hay_programa(primer_token(c), carpeta)) return c + " \"" + archivo + "\"";
+        std::string n = fs::path(primer_token(c)).filename().string();
+        if (nombres.find(n) == std::string::npos) nombres += (nombres.empty() ? "" : " o ") + n;
+    }
+    falta = nombres + " (" + lenguaje + ")";
+    return "";
+}
+
+// En Windows Python se llama «py» o «python», casi nunca «python3».
+inline std::string arreglar_python(const std::string & orden, const fs::path & carpeta) {
+#ifdef _WIN32
+    if (orden.rfind("python3 ", 0) == 0 && !hay_programa("python3", carpeta)) {
+        if (hay_programa("py", carpeta)) return "py -3 " + orden.substr(8);
+        return "python " + orden.substr(8);
+    }
+#else
+    (void) carpeta;
+#endif
+    return orden;
+}
+
+inline PasoPlugin resolver_paso(const nlohmann::json & p, const fs::path & carpeta) {
+    PasoPlugin r;
+    const std::string args = texto_sistema(p, "argumentos");
+    r.compilar = texto_sistema(p, "compilar");
+    r.crea = texto_sistema(p, "crea");
+    std::error_code ec;
+    const bool compilar_antes = !r.compilar.empty() && !r.crea.empty() && !fs::exists(carpeta / ruta(r.crea), ec);
+    const std::string orden = texto_sistema(p, "comando");
+    if (!orden.empty()) {
+        r.comando = arreglar_python(orden, carpeta) + (args.empty() ? "" : " " + args);
+        r.lenguaje = lenguaje_de_orden(r.compilar.empty() ? r.comando : r.compilar);
+        const std::string necesita = primer_token(compilar_antes ? r.compilar : r.comando);
+        if (!hay_programa(necesita, carpeta)) r.falta = fs::path(necesita).filename().string() + " (" + r.lenguaje + ")";
+        return r;
+    }
+    std::vector<std::string> archivos;
+    if (const nlohmann::json * a = campo_sistema(p, "archivo")) {
+        if (a->is_string()) archivos.push_back(a->get<std::string>());
+        else if (a->is_array())
+            for (const auto & x : *a) if (x.is_string()) archivos.push_back(x.get<std::string>());
+    }
+    if (archivos.empty()) { r.falta = "«archivo» o «comando» en plugin.json"; return r; }
+    std::string faltas;
+    for (const auto & f : archivos) {
+        std::string falta, leng;
+        const std::string c = orden_de_archivo(f, carpeta, falta, leng);
+        if (r.lenguaje.empty()) r.lenguaje = leng;
+        if (!c.empty()) {
+            r.comando = c + (args.empty() ? "" : " " + args);
+            r.lenguaje = leng;
+            r.falta.clear();
+            return r;
+        }
+        faltas += (faltas.empty() ? "" : " o ") + falta;
+    }
+    if (archivos.size() > 1) {
+        r.lenguaje.clear();
+        for (const auto & f : archivos) r.lenguaje += (r.lenguaje.empty() ? "" : "/") + nombre_lenguaje(extension_de(f));
+    }
+    r.falta = faltas;
+    return r;
+}
+
+// ------------------------------------------------------------------ cargar
+// Con `todas`, también las que no se pueden usar en este equipo (para listarlas y decir qué falta).
+inline std::vector<HerramientaPlugin> cargar_plugins(bool todas = false) {
     std::vector<HerramientaPlugin> v;
-    v.push_back({"archivos", "leer_archivo", "Lee un archivo de texto del equipo", "", {{"ruta", "ruta del archivo"}}, {}, true});
-    v.push_back({"archivos", "listar_carpeta", "Lista los archivos de una carpeta", "", {{"ruta", "ruta de la carpeta"}}, {}, true});
+    auto integrada = [](const char * n, const char * d, const char * p) {
+        HerramientaPlugin h;
+        h.plugin = "archivos";
+        h.nombre = n;
+        h.descripcion = d;
+        h.parametros = {{"ruta", p}};
+        h.integrada = true;
+        return h;
+    };
+    v.push_back(integrada("leer_archivo", "Lee un archivo de texto del equipo", "ruta del archivo"));
+    v.push_back(integrada("listar_carpeta", "Lista los archivos de una carpeta", "ruta de la carpeta"));
     std::error_code ec;
     // <datos>/plugins y, si existe, ./plugins (la carpeta desde la que lanzas el programa, por ejemplo el repositorio)
     std::vector<fs::path> carpetas = {carpeta_plugins()};
     const fs::path aqui = fs::current_path(ec) / "plugins";
     if (fs::is_directory(aqui, ec) && fs::weakly_canonical(aqui, ec) != fs::weakly_canonical(carpeta_plugins(), ec)) carpetas.push_back(aqui);
     for (const fs::path & carpeta : carpetas) {
-    if (!fs::is_directory(carpeta, ec)) continue;
-    for (const auto & d : fs::directory_iterator(carpeta, ec)) {
-        const fs::path pj = d.path() / "plugin.json";
-        if (!fs::exists(pj, ec)) continue;
-        try {
-            std::ifstream f(pj, std::ios::binary);
-            const nlohmann::json j = nlohmann::json::parse(f);
-            const std::string nom = j.value("nombre", d.path().filename().string());
-            for (const auto & h : j.value("herramientas", nlohmann::json::array())) {
-                HerramientaPlugin x;
-                x.plugin = nom;
-                x.nombre = h.value("nombre", "");
-                x.descripcion = h.value("descripcion", "");
-                x.comando = h.value("comando", "");
-                if (h.contains("parametros") && h["parametros"].is_object()) x.parametros = h["parametros"];
-                x.carpeta = d.path();
-                if (!x.nombre.empty() && !x.comando.empty()) v.push_back(x);
+        if (!fs::is_directory(carpeta, ec)) continue;
+        std::vector<fs::path> dirs;
+        for (const auto & d : fs::directory_iterator(carpeta, ec)) dirs.push_back(d.path());
+        std::sort(dirs.begin(), dirs.end());
+        for (const fs::path & dir : dirs) {
+            const fs::path pj = dir / "plugin.json";
+            if (!fs::exists(pj, ec)) continue;
+            try {
+                std::ifstream f(pj, std::ios::binary);
+                const nlohmann::json j = nlohmann::json::parse(f);
+                const std::string nom = j.value("nombre", dir.filename().string());
+                for (const auto & h : j.value("herramientas", nlohmann::json::array())) {
+                    HerramientaPlugin x;
+                    x.plugin = nom;
+                    x.nombre = h.value("nombre", "");
+                    x.descripcion = h.value("descripcion", "");
+                    if (h.contains("parametros") && h["parametros"].is_object()) x.parametros = h["parametros"];
+                    x.carpeta = dir;
+                    if (x.nombre.empty()) continue;
+                    bool repetida = false;  // la primera que aparece manda (la de <datos> sobre la de ./plugins)
+                    for (const auto & y : v) repetida |= y.nombre == x.nombre;
+                    if (repetida) continue;
+                    if (h.contains("pasos") && h["pasos"].is_array()) {
+                        for (const auto & p : h["pasos"]) if (p.is_object()) x.pasos.push_back(resolver_paso(p, dir));
+                    } else {
+                        x.pasos.push_back(resolver_paso(h, dir));
+                    }
+                    if (x.pasos.empty()) x.falta = "«pasos» vacío en plugin.json";
+                    for (size_t i = 0; i < x.pasos.size() && x.falta.empty(); ++i)
+                        if (!x.pasos[i].falta.empty())
+                            x.falta = (x.pasos.size() > 1 ? "paso " + std::to_string(i + 1) + ": " : "") + x.pasos[i].falta;
+                    if (x.falta.empty() || todas) v.push_back(x);
+                }
+            } catch (const std::exception &) {
+                // plugin roto: se ignora (cece-local-ai-run plugins lo enseña)
             }
-        } catch (const std::exception &) {
-            // plugin roto: se ignora
         }
-    }
     }
     return v;
 }
@@ -68,7 +365,8 @@ inline std::string plugins_bloque(const std::vector<HerramientaPlugin> & v) {
     std::string s = "Tienes herramientas. Para usar una, responde SOLO con una línea\n"
                     "<herramienta>{\"nombre\":\"NOMBRE\",\"args\":{...}}</herramienta>\n"
                     "y espera el resultado antes de seguir. Herramientas:\n";
-    for (const auto & h : v) s += "- " + h.nombre + " " + h.parametros.dump() + ": " + h.descripcion + "\n";
+    for (const auto & h : v)
+        if (h.falta.empty()) s += "- " + h.nombre + " " + h.parametros.dump() + ": " + h.descripcion + "\n";
     return s;
 }
 
@@ -93,14 +391,64 @@ inline bool plugins_buscar_llamada(const std::string & texto, LlamadaPlugin & ll
     }
 }
 
-inline std::string plugins_cortar(std::string s) {
-    if (s.size() > kPluginMaxSalida) { s.resize(kPluginMaxSalida); s += "\n[…cortado]"; }
+inline std::string plugins_cortar(std::string s, size_t max = kPluginMaxSalida) {
+    if (s.size() > max) { s.resize(max); s += "\n[…cortado]"; }
     return s;
 }
 
+// ------------------------------------------------------------------ ejecutar
+inline void poner_variable(const char * k, const std::string & v) {
+#ifdef _WIN32
+    _putenv_s(k, v.c_str());
+#else
+    setenv(k, v.c_str(), 1);
+#endif
+}
+
+inline std::string comillas_sh(const std::string & s) {
+    std::string r = "'";
+    for (char c : s) r += c == '\'' ? std::string("'\\''") : std::string(1, c);
+    return r + "'";
+}
+
+// Ejecuta `orden` en `carpeta` con `entrada` como entrada estándar y deja en `salida` lo que escribe.  Los errores (stderr)
+// van a `errores` si se indica (así no se mezclan con los datos que pasan al paso siguiente); si no, junto a la salida.
+// Devuelve el código de salida (124 = se pasó de tiempo, solo en Linux/macOS).
+inline int ejecutar_orden_plugin(const fs::path & carpeta, const std::string & orden, const fs::path & entrada, std::string & salida,
+                                 size_t max = kPluginMaxPaso, const fs::path & errores = {}) {
+#ifdef _WIN32
+    const std::string err = errores.empty() ? std::string(" 2>&1") : " 2> \"" + errores.string() + "\"";
+    const std::string cmd = "cd /d \"" + carpeta.string() + "\" && " + orden + " < " +
+                            (entrada.empty() ? std::string("NUL") : "\"" + entrada.string() + "\"") + err;
+    FILE * p = _popen(cmd.c_str(), "rb");
+#else
+    const std::string err = errores.empty() ? std::string(" 2>&1") : " 2> " + comillas_sh(errores.string());
+    const std::string cmd = "cd " + comillas_sh(carpeta.string()) + " && if command -v timeout >/dev/null 2>&1; then timeout 120 " +
+                            orden + "; else " + orden + "; fi < " + (entrada.empty() ? std::string("/dev/null") : comillas_sh(entrada.string())) +
+                            err;
+    FILE * p = popen(cmd.c_str(), "r");
+#endif
+    if (!p) return -1;
+    char b[4096];
+    size_t n;
+    while ((n = std::fread(b, 1, sizeof b, p)) > 0)
+        if (salida.size() < max) salida.append(b, std::min(n, max - salida.size()));  // se sigue leyendo para no bloquearlo
+#ifdef _WIN32
+    return _pclose(p);
+#else
+    const int st = pclose(p);
+    if (st == -1) return -1;
+    return WIFEXITED(st) ? WEXITSTATUS(st) : 128 + (WIFSIGNALED(st) ? WTERMSIG(st) : 0);
+#endif
+}
+
+inline const HerramientaPlugin * plugins_buscar(const std::vector<HerramientaPlugin> & v, const std::string & nombre) {
+    for (const auto & x : v) if (x.nombre == nombre) return &x;
+    return nullptr;
+}
+
 inline std::string plugins_ejecutar(const std::vector<HerramientaPlugin> & v, const LlamadaPlugin & ll) {
-    const HerramientaPlugin * h = nullptr;
-    for (const auto & x : v) if (x.nombre == ll.nombre) { h = &x; break; }
+    const HerramientaPlugin * h = plugins_buscar(v, ll.nombre);
     if (!h) return "error: no existe la herramienta «" + ll.nombre + "»";
     if (h->integrada) {
         const std::string r = ll.args.value("ruta", "");
@@ -118,37 +466,206 @@ inline std::string plugins_ejecutar(const std::vector<HerramientaPlugin> & v, co
         std::string s((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
         return plugins_cortar(s);
     }
-    std::string comando = h->comando;
-#ifdef _WIN32
-    if (comando.rfind("python3 ", 0) == 0) comando = "python " + comando.substr(8);   // en Windows Python se llama «python»
-#endif
-    const fs::path tmp = fs::temp_directory_path() / "cece-plugin-args.json";
-    if (!escribir_archivo(tmp, ll.args.dump())) return "error: no pude escribir los argumentos";
-    // Los plugins en Python leen y escriben UTF-8 (en Windows usarían la página de códigos del sistema y romperían los
-    // acentos y cualquier carácter que no sea latino).
-#ifdef _WIN32
-    _putenv_s("PYTHONUTF8", "1");
-    _putenv_s("PYTHONIOENCODING", "utf-8");
-    const std::string cmd = "cd /d \"" + h->carpeta.string() + "\" && " + comando + " < \"" + tmp.string() + "\" 2>&1";
-    FILE * p = _popen(cmd.c_str(), "r");
+    if (!h->falta.empty()) return "error: para usar «" + h->nombre + "» falta instalar " + h->falta;
+    // Lo que verán todos los pasos.  Python lee y escribe UTF-8 (en Windows usaría la página de códigos del sistema).
+    poner_variable("PYTHONUTF8", "1");
+    poner_variable("PYTHONIOENCODING", "utf-8");
+    poner_variable("CECE_ARGS", ll.args.dump());
+    poner_variable("CECE_PLUGIN", h->carpeta.string());
+    poner_variable("CECE_DATOS", carpeta_datos().string());
+    poner_variable("CECE_CARPETA_USUARIO", ruta_usuario().string());
+    poner_variable("CECE_PASOS", std::to_string(h->pasos.size()));
+    static unsigned contador = 0;
+    std::string entrada = ll.args.dump();
+    std::error_code ec;
+    for (size_t i = 0; i < h->pasos.size(); ++i) {
+        const PasoPlugin & p = h->pasos[i];
+        const std::string que = h->pasos.size() > 1 ? fmt("el paso %zu (%s)", i + 1, p.lenguaje.c_str()) : p.lenguaje;
+        poner_variable("CECE_PASO", std::to_string(i + 1));
+        if (!p.compilar.empty() && !p.crea.empty() && !fs::exists(h->carpeta / ruta(p.crea), ec)) {
+            std::string s;
+            const int rc = ejecutar_orden_plugin(h->carpeta, p.compilar, {}, s, kPluginMaxSalida);
+            if (rc != 0 || !fs::exists(h->carpeta / ruta(p.crea), ec))
+                return "error al compilar " + que + ":\n" + plugins_cortar(s);
+        }
+        const std::string id = fmt("cece-plugin-%llu-%u", (unsigned long long) std::chrono::steady_clock::now().time_since_epoch().count(), ++contador);
+        const fs::path tmp = fs::temp_directory_path(ec) / (id + ".txt"), tmp_err = fs::temp_directory_path(ec) / (id + ".err");
+        if (!escribir_archivo(tmp, entrada)) return "error: no pude escribir la entrada de " + que;
+        std::string salida, errores;
+        const int rc = ejecutar_orden_plugin(h->carpeta, p.comando, tmp, salida, kPluginMaxPaso, tmp_err);
+        leer_archivo(tmp_err, errores);
+        fs::remove(tmp, ec);
+        fs::remove(tmp_err, ec);
+        if (rc != 0) {
+            const std::string motivo = rc == 124 ? " (tardó más de 120 s)" : fmt(" (código %d)", rc);
+            return "error en " + que + motivo + ":\n" + plugins_cortar(recortar(salida + "\n" + errores));
+        }
+        // Sin salida pero con errores (un fallo que no cambió el código de salida): se enseñan los errores.
+        if (recortar(salida).empty() && !recortar(errores).empty()) return "error en " + que + ":\n" + plugins_cortar(recortar(errores));
+        entrada = salida;
+    }
+    return plugins_cortar(entrada);
+}
+
+// ------------------------------------------------------------------ plugins de serie (dentro del programa)
+inline std::string huella_texto(const std::string & s) {
+    uint64_t x = 1469598103934665603ull;
+    for (unsigned char c : s) x = (x ^ c) * 1099511628211ull;
+    return fmt("%016llx", (unsigned long long) x);
+}
+
+// Instala en <datos>/plugins los plugins que trae el programa.  Sin `forzar`: los que faltan y las versiones nuevas de los
+// archivos que no has tocado; si borras o cambias uno de serie, se respeta.  Con `forzar`: los deja como vienen de serie.
+// Devuelve cuántos archivos escribió.
+inline int instalar_plugins_de_serie(bool forzar = false) {
+#ifndef CECE_HAY_INCRUSTADOS
+    (void) forzar;
+    return 0;
 #else
-    setenv("PYTHONUTF8", "1", 1);
-    setenv("PYTHONIOENCODING", "utf-8", 1);
-    // Como mucho 60 s; macOS no trae la orden «timeout», así que solo se usa si existe.
-    const std::string cmd = "cd '" + h->carpeta.string() + "' && if command -v timeout >/dev/null 2>&1; then timeout 60 " + comando +
-                            "; else " + comando + "; fi < '" + tmp.string() + "' 2>&1";
-    FILE * p = popen(cmd.c_str(), "r");
+    const fs::path base = carpeta_plugins();
+    const fs::path marca = base / ".de_serie.json";
+    nlohmann::json m = nlohmann::json::object();
+    std::string t;
+    if (leer_archivo(marca, t)) {
+        try { m = nlohmann::json::parse(t); } catch (...) { m = nlohmann::json::object(); }
+    }
+    if (!m.is_object()) m = nlohmann::json::object();
+    if (!m.contains("archivos") || !m["archivos"].is_object()) m["archivos"] = nlohmann::json::object();
+    nlohmann::json & arch = m["archivos"];
+    int escritos = 0;
+    bool cambiado = false;
+    std::error_code ec;
+    for (const ArchivoIncrustado * a = kPluginsDeSerie; a->ruta; ++a) {
+        const fs::path dest = base / ruta(a->ruta);
+        const std::string nuevo((const char *) a->datos, a->bytes);
+        const std::string h_nuevo = huella_texto(nuevo);
+        const bool existe = fs::exists(dest, ec);
+        std::string actual;
+        if (existe) leer_archivo(dest, actual);
+        const bool conocido = arch.contains(a->ruta);
+        bool escribir = false;
+        if (forzar || !conocido) escribir = !existe || actual != nuevo;
+        else if (existe) escribir = actual != nuevo && huella_texto(actual) == arch[a->ruta].get<std::string>();
+        if (escribir) {
+            if (!escribir_archivo(dest, nuevo)) continue;
+#ifndef _WIN32
+            if (termina(a->ruta, ".sh")) fs::permissions(dest, fs::perms::owner_exec | fs::perms::group_exec | fs::perms::others_exec, fs::perm_options::add, ec);
 #endif
-    if (!p) return "error: no pude ejecutar el plugin";
-    std::string s;
-    char b[2048];
-    while (std::fgets(b, sizeof b, p) && s.size() <= kPluginMaxSalida) s += b;
-#ifdef _WIN32
-    _pclose(p);
+            ++escritos;
+        }
+        if (escribir || (existe && actual == nuevo) || !conocido) {
+            if (!conocido || arch[a->ruta] != h_nuevo) { arch[a->ruta] = h_nuevo; cambiado = true; }
+        }
+    }
+    if (cambiado || escritos > 0) escribir_archivo(marca, m.dump(1));
+    return escritos;
+#endif
+}
+
+// ------------------------------------------------------------------ crear plugins desde plantillas
+inline nlohmann::json lenguajes_plugins() {
+#ifdef CECE_HAY_INCRUSTADOS
+    for (const ArchivoIncrustado * a = kPlantillasPlugins; a->ruta; ++a)
+        if (std::string(a->ruta) == "lenguajes.json") {
+            try {
+                const nlohmann::json j = nlohmann::json::parse(std::string((const char *) a->datos, a->bytes));
+                if (j.contains("lenguajes") && j["lenguajes"].is_object()) return j["lenguajes"];
+            } catch (...) {}
+        }
+#endif
+    return nlohmann::json::object();
+}
+
+inline std::string plantilla_plugin(const std::string & archivo) {
+#ifdef CECE_HAY_INCRUSTADOS
+    for (const ArchivoIncrustado * a = kPlantillasPlugins; a->ruta; ++a)
+        if (archivo == a->ruta) return std::string((const char *) a->datos, a->bytes);
 #else
-    pclose(p);
+    (void) archivo;
 #endif
-    return plugins_cortar(s);
+    return "";
+}
+
+inline std::string reemplazar_todo(std::string s, const std::string & de, const std::string & a) {
+    if (de.empty()) return s;
+    for (size_t i = s.find(de); i != std::string::npos; i = s.find(de, i + a.size())) s.replace(i, de.size(), a);
+    return s;
+}
+
+// ¿Está instalado lo que hace falta para este lenguaje (según lenguajes.json)?
+inline bool lenguaje_disponible(const nlohmann::json & L, std::string & necesita) {
+    const fs::path aqui = fs::current_path();
+    if (L.contains("paso")) {
+        const std::string c = texto_sistema(L["paso"], "compilar");
+        necesita = fs::path(primer_token(c)).filename().string();
+        return hay_programa(primer_token(c), aqui);
+    }
+    const auto cands = interpretes_de(L.value("extension", ""));
+    necesita.clear();
+    for (const auto & c : cands) {
+        if (hay_programa(primer_token(c), aqui)) { necesita = fs::path(primer_token(c)).filename().string(); return true; }
+        const std::string n = fs::path(primer_token(c)).filename().string();
+        if (necesita.find(n) == std::string::npos) necesita += (necesita.empty() ? "" : " o ") + n;
+    }
+    return false;
+}
+
+// Crea <datos>/plugins/<nombre> con un plugin.json y un archivo por lenguaje (varios lenguajes = una cadena de pasos).
+inline bool crear_plugin(const std::string & nombre, const std::vector<std::string> & lenguajes, const std::string & descripcion,
+                         std::vector<fs::path> & creados, std::string & err) {
+    const nlohmann::json L = lenguajes_plugins();
+    if (L.empty()) { err = "este programa se compiló sin las plantillas de plugins"; return false; }
+    if (nombre.empty() || nombre.size() > 40 || nombre.find_first_not_of("abcdefghijklmnopqrstuvwxyz0123456789_-") != std::string::npos) {
+        err = "el nombre solo puede llevar minúsculas, números, - y _ (hasta 40)";
+        return false;
+    }
+    if (lenguajes.empty()) { err = "elige al menos un lenguaje"; return false; }
+    for (const auto & l : lenguajes)
+        if (!L.contains(l)) {
+            std::string v;
+            for (const auto & [k, x] : L.items()) v += (v.empty() ? "" : ", ") + k;
+            err = "no conozco el lenguaje «" + l + "». Puedes usar: " + v;
+            return false;
+        }
+    const fs::path dir = carpeta_plugins() / nombre;
+    std::error_code ec;
+    if (fs::exists(dir, ec)) { err = "ya existe " + ruta_txt(dir); return false; }
+    std::string herramienta = nombre;
+    std::replace(herramienta.begin(), herramienta.end(), '-', '_');
+    nlohmann::ordered_json h;
+    h["nombre"] = herramienta;
+    h["descripcion"] = "Describe aquí qué hace " + herramienta + " (la IA lo lee para decidir cuándo usarla)";
+    h["parametros"] = {{"texto", "texto de entrada"}};
+    nlohmann::ordered_json pasos = nlohmann::ordered_json::array();
+    for (size_t i = 0; i < lenguajes.size(); ++i) {
+        const nlohmann::json & x = L[lenguajes[i]];
+        const bool cadena = lenguajes.size() > 1;
+        const std::string base = cadena ? "paso" + std::to_string(i + 1) : "herramienta";
+        const std::string Base = cadena ? "Paso" + std::to_string(i + 1) : "Herramienta";
+        auto cambiar = [&](std::string s) { return reemplazar_todo(reemplazar_todo(s, "Herramienta", Base), "herramienta", base); };
+        const std::string plantilla = x.value("archivo", "");
+        std::string contenido = cambiar(plantilla_plugin(plantilla));
+        contenido = reemplazar_todo(reemplazar_todo(contenido, "{{NOMBRE}}", nombre), "{{HERRAMIENTA}}", herramienta);
+        const std::string archivo = cambiar(plantilla);
+        if (!escribir_archivo(dir / archivo, contenido)) { err = "no pude escribir " + ruta_txt(dir / archivo); return false; }
+        creados.push_back(dir / archivo);
+        nlohmann::ordered_json paso = nlohmann::ordered_json::object();
+        if (x.contains("paso") && x["paso"].is_object()) {
+            for (const auto & [k, v] : x["paso"].items()) paso[k] = v.is_string() ? nlohmann::ordered_json(cambiar(v.get<std::string>())) : nlohmann::ordered_json(v);
+        } else {
+            paso["archivo"] = archivo;
+        }
+        pasos.push_back(paso);
+    }
+    if (pasos.size() == 1) for (const auto & [k, v] : pasos[0].items()) h[k] = v;
+    else h["pasos"] = pasos;
+    nlohmann::ordered_json pj;
+    pj["nombre"] = nombre;
+    pj["descripcion"] = descripcion.empty() ? "Plugin creado con «cece-local-ai-run plugins nuevo»" : descripcion;
+    pj["herramientas"] = nlohmann::ordered_json::array({h});
+    if (!escribir_archivo(dir / "plugin.json", pj.dump(1) + "\n")) { err = "no pude escribir plugin.json"; return false; }
+    creados.insert(creados.begin(), dir / "plugin.json");
+    return true;
 }
 
 }  // namespace cece

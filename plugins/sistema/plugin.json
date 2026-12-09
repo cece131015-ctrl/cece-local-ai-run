@@ -1,0 +1,13 @@
+{
+ "nombre": "sistema",
+ "descripcion": "Información del equipo: sistema, CPU, RAM libre y disco. PowerShell en Windows, sh en Linux/macOS.",
+ "herramientas": [
+  {
+   "nombre": "sistema_info",
+   "descripcion": "Dice el sistema operativo, la CPU, la RAM libre y el espacio libre en disco",
+   "parametros": {},
+   "archivo_windows": "sistema.ps1",
+   "archivo_unix": "sistema.sh"
+  }
+ ]
+}

@@ -1,0 +1,284 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Creador de plugins · cece-local-ai-run</title>
+<style>
+:root{--bg:#f6f7f9;--card:#fff;--fg:#14171c;--mut:#5d6675;--line:#e1e5eb;--acc:#2f6bff;--ok:#1f9d63;--bad:#d64545;--code:#f0f2f5}
+@media(prefers-color-scheme:dark){:root{--bg:#0f1217;--card:#171b22;--fg:#e8ebf0;--mut:#98a2b3;--line:#262c36;--acc:#6b94ff;--ok:#3fcf92;--bad:#ff7a7a;--code:#11151b}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--fg);font:15px/1.5 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
+main{max-width:1120px;margin:0 auto;padding:20px 16px 48px}
+h1{font-size:24px;margin:0 0 4px}h2{font-size:16px;margin:0 0 12px}h3{font-size:14px;margin:0}
+.mut{color:var(--mut)}.card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:16px;margin-bottom:16px}
+nav{display:flex;gap:6px;margin-bottom:14px;flex-wrap:wrap}
+nav a{padding:6px 12px;border:1px solid var(--line);border-radius:999px;color:var(--fg);text-decoration:none;font-size:14px}
+nav a[aria-current=page]{background:var(--acc);border-color:var(--acc);color:#fff}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(230px,1fr));gap:12px}
+label{display:flex;flex-direction:column;gap:4px;font-size:13px;color:var(--mut)}
+input,select,textarea{font:inherit;font-size:14px;color:var(--fg);background:var(--bg);border:1px solid var(--line);border-radius:8px;padding:7px 8px;min-width:0}
+input:focus-visible,select:focus-visible,button:focus-visible,a:focus-visible{outline:2px solid var(--acc);outline-offset:2px}
+button{font:inherit;cursor:pointer;border-radius:8px;border:1px solid var(--line);background:var(--card);color:var(--fg);padding:6px 12px}
+button.pri{background:var(--acc);border-color:var(--acc);color:#fff;font-weight:600}
+button.mini{padding:2px 8px;font-size:13px}
+.herr{border:1px solid var(--line);border-radius:12px;padding:12px;margin-top:12px}
+.fila{display:flex;gap:8px;align-items:center;margin-top:6px;flex-wrap:wrap}
+.fila input{flex:1;min-width:140px}
+.paso{display:flex;gap:8px;align-items:center;margin-top:6px;flex-wrap:wrap}
+.paso .n{width:22px;height:22px;border-radius:50%;background:var(--acc);color:#fff;font-size:12px;display:grid;place-items:center;flex:none}
+.paso select{flex:1;min-width:180px}
+.nota{font-size:13px;color:var(--mut);margin:6px 0 0}
+.err{color:var(--bad);font-size:13px;margin-top:6px}
+.tabs{display:flex;gap:4px;flex-wrap:wrap;margin-bottom:8px}
+.tabs button[aria-selected=true]{background:var(--acc);border-color:var(--acc);color:#fff}
+pre{background:var(--code);border:1px solid var(--line);border-radius:10px;padding:12px;overflow:auto;max-height:460px;font:13px/1.45 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;margin:0}
+code{font:13px ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;background:var(--code);padding:1px 5px;border-radius:5px}
+.acciones{display:flex;gap:8px;flex-wrap:wrap;margin-top:10px}
+table{border-collapse:collapse;width:100%;font-size:14px}td{border-top:1px solid var(--line);padding:6px 8px;vertical-align:top}td:first-child{white-space:nowrap}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+</style>
+</head>
+<body>
+<main>
+<nav aria-label="Herramientas"><a href="index.html">⚡ Calculadora de tokens</a><a href="plugins.html" aria-current="page">🔌 Creador de plugins</a></nav>
+<header>
+<h1>🔌 Creador de plugins</h1>
+<p class="mut" style="margin:0 0 16px">Los plugins son herramientas que la IA de cece-local-ai-run puede usar en el chat (siempre te pregunta antes). Se escriben en <b>cualquier lenguaje</b> y una misma herramienta puede <b>encadenar varios</b>: la salida de un paso entra en el siguiente. Rellena esto y descarga el plugin listo.</p>
+</header>
+
+<section class="card" aria-labelledby="t1">
+<h2 id="t1">1 · El plugin</h2>
+<div class="grid">
+<label>Nombre (minúsculas, números, - y _)<input id="pnombre" value="mi-plugin" maxlength="40" autocomplete="off"></label>
+<label>Descripción<input id="pdesc" value="Mi primer plugin" autocomplete="off"></label>
+</div>
+<div id="perr" class="err" role="alert"></div>
+</section>
+
+<section class="card" aria-labelledby="t2">
+<h2 id="t2">2 · Herramientas</h2>
+<p class="nota" style="margin-top:0">Cada herramienta es algo que la IA puede pedir. Con un paso, es un archivo en ese lenguaje; con varios, una cadena: el primero recibe los argumentos (JSON) y cada uno recibe lo que escribió el anterior.</p>
+<div id="herrs"></div>
+<div class="acciones"><button type="button" id="mas">+ Añadir herramienta</button></div>
+</section>
+
+<section class="card" aria-labelledby="t3">
+<h2 id="t3">3 · Tu plugin</h2>
+<div class="tabs" role="tablist" id="tabs" aria-label="Archivos del plugin"></div>
+<pre id="ver" role="tabpanel" tabindex="0"></pre>
+<div class="acciones">
+<button type="button" class="pri" id="zip">⬇ Descargar .zip</button>
+<button type="button" id="copiar">Copiar este archivo</button>
+<span id="estado" class="mut" aria-live="polite" style="align-self:center;font-size:13px"></span>
+</div>
+<p class="nota">Descomprímelo dentro de la carpeta de plugins y pruébalo:</p>
+<table>
+<tr><td>Windows</td><td><code>%LOCALAPPDATA%\cece-local-ai\plugins\</code></td></tr>
+<tr><td>Linux</td><td><code>~/.local/share/cece-local-ai/plugins/</code></td></tr>
+<tr><td>macOS</td><td><code>~/Library/Application Support/cece-local-ai/plugins/</code></td></tr>
+<tr><td>Probar</td><td><code id="probar"></code></td></tr>
+</table>
+<p class="nota">También puedes crearlo sin la web: <code>cece-local-ai-run plugins nuevo mi-plugin --lenguajes python,javascript</code> · ver los tuyos: <code>cece-local-ai-run plugins</code> · qué lenguajes tienes: <code>cece-local-ai-run plugins lenguajes</code></p>
+</section>
+
+<section class="card" aria-labelledby="t4">
+<h2 id="t4">Cómo es un plugin por dentro</h2>
+<table>
+<tr><td><code>"archivo": "x.py"</code></td><td>El lenguaje se elige por la extensión: py, js, ts, ps1, sh, bat, rb, php, pl, lua, go, java, r, jl, swift, dart, exe… Una lista (<code>["x.js","x.py"]</code>) usa el primero que esté instalado.</td></tr>
+<tr><td><code>"comando": "node x.js"</code></td><td>Una orden completa, para cualquier otro lenguaje o programa.</td></tr>
+<tr><td><code>"argumentos": "guardar"</code></td><td>Se añade detrás del archivo o del comando.</td></tr>
+<tr><td><code>"compilar"</code> + <code>"crea"</code></td><td>Lenguajes compilados: se compila la primera vez (si el archivo de <code>crea</code> no existe).</td></tr>
+<tr><td><code>_windows</code> · <code>_unix</code> · <code>_linux</code> · <code>_mac</code></td><td>Cualquier campo con esa terminación manda en ese sistema (por ejemplo <code>"archivo_windows": "x.ps1"</code>, <code>"archivo_unix": "x.sh"</code>).</td></tr>
+<tr><td><code>"pasos": [ … ]</code></td><td>Varios lenguajes en cadena. Todos los pasos tienen las variables <code>CECE_ARGS</code> (los argumentos en JSON), <code>CECE_PASO</code>, <code>CECE_PLUGIN</code>, <code>CECE_DATOS</code> y <code>CECE_CARPETA_USUARIO</code>.</td></tr>
+<tr><td>Entrada y salida</td><td>Se lee por la entrada estándar y se escribe por la salida estándar (UTF-8). Lo que escriba el último paso es lo que lee la IA (hasta 6000 letras). Los errores van aparte y solo se enseñan si el paso falla.</td></tr>
+</table>
+</section>
+</main>
+
+<script id="plantillas" type="application/json">
+{"lenguajes": {"_nota": "Plantillas de plugins: «herramienta»/«Herramienta» se cambia por el nombre del paso (paso1, Paso1…), {{NOMBRE}} por el plugin y {{HERRAMIENTA}} por la herramienta. Sin «paso», el archivo se ejecuta con el intérprete de su extensión.", "lenguajes": {"python": {"nombre": "Python", "extension": "py", "archivo": "herramienta.py", "necesita": "Python 3"}, "javascript": {"nombre": "JavaScript (Node)", "extension": "js", "archivo": "herramienta.js", "necesita": "Node.js, Bun o Deno"}, "typescript": {"nombre": "TypeScript", "extension": "ts", "archivo": "herramienta.ts", "necesita": "Deno, Bun o Node 23.6+"}, "powershell": {"nombre": "PowerShell", "extension": "ps1", "archivo": "herramienta.ps1", "necesita": "PowerShell (ya viene con Windows; en Linux/macOS, pwsh)"}, "bash": {"nombre": "Bash", "extension": "sh", "archivo": "herramienta.sh", "necesita": "Bash (ya viene con Linux y macOS; en Windows, Git Bash)"}, "cmd": {"nombre": "CMD (Windows)", "extension": "bat", "archivo": "herramienta.bat", "necesita": "Windows (CMD ya viene con él)"}, "ruby": {"nombre": "Ruby", "extension": "rb", "archivo": "herramienta.rb", "necesita": "Ruby"}, "php": {"nombre": "PHP", "extension": "php", "archivo": "herramienta.php", "necesita": "PHP"}, "perl": {"nombre": "Perl", "extension": "pl", "archivo": "herramienta.pl", "necesita": "Perl"}, "lua": {"nombre": "Lua", "extension": "lua", "archivo": "herramienta.lua", "necesita": "Lua"}, "go": {"nombre": "Go", "extension": "go", "archivo": "herramienta.go", "necesita": "Go (se ejecuta con go run)"}, "java": {"nombre": "Java", "extension": "java", "archivo": "Herramienta.java", "necesita": "Java 11 o más nuevo"}, "rust": {"nombre": "Rust", "extension": "rs", "paso": {"compilar_unix": "rustc -O herramienta.rs -o herramienta", "compilar_windows": "rustc -O herramienta.rs -o herramienta.exe", "crea_unix": "herramienta", "crea_windows": "herramienta.exe", "comando_unix": "./herramienta", "comando_windows": "herramienta.exe"}, "archivo": "herramienta.rs", "necesita": "Rust (rustc; se compila la primera vez)"}, "c": {"nombre": "C", "extension": "c", "paso": {"compilar_unix": "cc -O2 herramienta.c -o herramienta", "compilar_windows": "gcc -O2 herramienta.c -o herramienta.exe", "crea_unix": "herramienta", "crea_windows": "herramienta.exe", "comando_unix": "./herramienta", "comando_windows": "herramienta.exe"}, "archivo": "herramienta.c", "necesita": "un compilador de C (cc o gcc; se compila la primera vez)"}, "cpp": {"nombre": "C++", "extension": "cpp", "paso": {"compilar_unix": "c++ -O2 -std=c++17 herramienta.cpp -o herramienta", "compilar_windows": "g++ -O2 -std=c++17 herramienta.cpp -o herramienta.exe", "crea_unix": "herramienta", "crea_windows": "herramienta.exe", "comando_unix": "./herramienta", "comando_windows": "herramienta.exe"}, "archivo": "herramienta.cpp", "necesita": "un compilador de C++ (c++ o g++; se compila la primera vez)"}}}, "archivos": {"Herramienta.java": "// {{NOMBRE}} · {{HERRAMIENTA}} (Java 11+: se ejecuta con «java Herramienta.java») - plugin de cece-local-ai-run\n// Entrada (stdin): JSON con los argumentos; en una cadena de pasos, la salida del paso anterior.  Salida: stdout.\npublic class Herramienta {\n    public static void main(String[] a) throws Exception {\n        String e = new String(System.in.readAllBytes(), java.nio.charset.StandardCharsets.UTF_8);\n        java.util.regex.Matcher m = java.util.regex.Pattern.compile(\"\\\"texto\\\"\\\\s*:\\\\s*\\\"([^\\\"]*)\\\"\").matcher(e);\n        String texto = m.find() ? m.group(1) : e.trim();\n        java.io.PrintStream out = new java.io.PrintStream(System.out, true, \"UTF-8\");\n        out.println(\"Java recibió: \" + texto);\n    }\n}\n", "herramienta.bat": "@echo off\nrem {{NOMBRE}} · {{HERRAMIENTA}} (CMD de Windows) - plugin de cece-local-ai-run\nrem Entrada: la primera línea de stdin (JSON o la salida del paso anterior).  Salida: lo que escribas con echo.\nrem La expansión retardada (!entrada!) evita que &, | o > del texto se ejecuten como órdenes.\nchcp 65001 >nul\nsetlocal EnableDelayedExpansion\nset \"entrada=\"\nset /p entrada=\necho(CMD recibió: !entrada!\n", "herramienta.c": "/* {{NOMBRE}} · {{HERRAMIENTA}} (C: se compila solo la primera vez con cc/gcc) - plugin de cece-local-ai-run\n   Entrada (stdin): JSON con los argumentos; en una cadena de pasos, la salida del paso anterior.  Salida: stdout. */\n#include <stdio.h>\n#include <string.h>\n\nint main(void) {\n    static char e[65536];\n    size_t n = fread(e, 1, sizeof e - 1, stdin);\n    e[n] = 0;\n    char * t = strstr(e, \"\\\"texto\\\"\");\n    if (t && (t = strchr(t + 7, '\"')) != NULL) {\n        char * fin = strchr(++t, '\"');\n        if (fin) *fin = 0;\n    } else {\n        t = e;\n    }\n    printf(\"C recibió: %s\\n\", t);\n    return 0;\n}\n", "herramienta.cpp": "// {{NOMBRE}} · {{HERRAMIENTA}} (C++: se compila solo la primera vez con c++/g++) - plugin de cece-local-ai-run\n// Entrada (stdin): JSON con los argumentos; en una cadena de pasos, la salida del paso anterior.  Salida: stdout.\n#include <iostream>\n#include <iterator>\n#include <regex>\n#include <string>\n\nint main() {\n    std::string e((std::istreambuf_iterator<char>(std::cin)), std::istreambuf_iterator<char>());\n    std::smatch m;\n    std::string texto = std::regex_search(e, m, std::regex(\"\\\"texto\\\"\\\\s*:\\\\s*\\\"([^\\\"]*)\\\"\")) ? m[1].str() : e;\n    std::cout << \"C++ recibió: \" << texto << \"\\n\";\n}\n", "herramienta.go": "// {{NOMBRE}} · {{HERRAMIENTA}} (Go: se ejecuta con «go run») - plugin de cece-local-ai-run\n// Entrada (stdin): JSON con los argumentos; en una cadena de pasos, la salida del paso anterior.  Salida: stdout.\npackage main\n\nimport (\n\t\"encoding/json\"\n\t\"fmt\"\n\t\"io\"\n\t\"os\"\n\t\"strings\"\n)\n\nfunc main() {\n\tb, _ := io.ReadAll(os.Stdin)\n\ttexto := string(b)\n\tvar datos map[string]interface{}\n\tif json.Unmarshal(b, &datos) == nil {\n\t\tif t, ok := datos[\"texto\"].(string); ok {\n\t\t\ttexto = t\n\t\t}\n\t}\n\tfmt.Println(\"Go recibió:\", strings.TrimSpace(texto))\n}\n", "herramienta.js": "// {{NOMBRE}} · {{HERRAMIENTA}} (JavaScript / Node) - plugin de cece-local-ai-run\n// Entrada (stdin): JSON con los argumentos; en una cadena de pasos, la salida del paso anterior.  Salida: stdout.\nlet entrada = \"\";\nprocess.stdin.setEncoding(\"utf8\");\nprocess.stdin.on(\"data\", (d) => (entrada += d)).on(\"end\", () => {\n  let datos;\n  try { datos = JSON.parse(entrada); } catch { datos = { texto: entrada }; }\n  const texto = datos && typeof datos === \"object\" ? (datos.texto ?? \"\") : String(datos);\n  console.log(`JavaScript recibió: ${String(texto).trim()}`);\n});\n", "herramienta.lua": "-- {{NOMBRE}} · {{HERRAMIENTA}} (Lua) - plugin de cece-local-ai-run\n-- Entrada (stdin): JSON con los argumentos; en una cadena de pasos, la salida del paso anterior.  Salida: stdout.\nlocal entrada = io.read(\"*a\") or \"\"\nlocal texto = entrada:match('\"texto\"%s*:%s*\"([^\"]*)\"') or entrada\ntexto = texto:gsub(\"^%s+\", \"\"):gsub(\"%s+$\", \"\")\nprint(\"Lua recibió: \" .. texto)\n", "herramienta.php": "<?php\n// {{NOMBRE}} · {{HERRAMIENTA}} (PHP) - plugin de cece-local-ai-run\n// Entrada (stdin): JSON con los argumentos; en una cadena de pasos, la salida del paso anterior.  Salida: stdout.\n$entrada = stream_get_contents(STDIN);\n$datos = json_decode($entrada, true);\n$texto = is_array($datos) ? ($datos[\"texto\"] ?? \"\") : $entrada;\necho \"PHP recibió: \" . trim((string) $texto) . \"\\n\";\n", "herramienta.pl": "# {{NOMBRE}} · {{HERRAMIENTA}} (Perl) - plugin de cece-local-ai-run\n# Entrada (stdin): JSON con los argumentos; en una cadena de pasos, la salida del paso anterior.  Salida: stdout.\nuse strict; use warnings; use utf8;\nbinmode STDIN, \":utf8\"; binmode STDOUT, \":utf8\";\nlocal $/; my $entrada = <STDIN> // \"\";\nmy ($texto) = $entrada =~ /\"texto\"\\s*:\\s*\"([^\"]*)\"/;\n$texto //= $entrada;\n$texto =~ s/^\\s+|\\s+$//g;\nprint \"Perl recibió: $texto\\n\";\n", "herramienta.ps1": "# {{NOMBRE}} · {{HERRAMIENTA}} (PowerShell: viene con Windows; en Linux/macOS, pwsh) - plugin de cece-local-ai-run\n# Entrada (stdin): JSON con los argumentos; en una cadena de pasos, la salida del paso anterior.  Salida: lo que escribas.\n[Console]::InputEncoding = [Text.Encoding]::UTF8\n[Console]::OutputEncoding = [Text.Encoding]::UTF8\n$entrada = [Console]::In.ReadToEnd()\n$texto = $entrada\ntry {\n    $datos = $entrada | ConvertFrom-Json -ErrorAction Stop\n    if ($datos -is [pscustomobject] -and $datos.PSObject.Properties[\"texto\"]) { $texto = \"$($datos.texto)\" }\n} catch {}\nWrite-Output \"PowerShell recibió: $($texto.Trim())\"\n", "herramienta.py": "#!/usr/bin/env python3\n# {{NOMBRE}} · {{HERRAMIENTA}} (Python) - plugin de cece-local-ai-run\n# Entrada (stdin): JSON con los argumentos que pide la IA; en una cadena de pasos, la salida del paso anterior.\n# Salida (stdout): lo que escribas es lo que lee la IA.  También tienes CECE_ARGS (JSON), CECE_PLUGIN y CECE_DATOS.\nimport json, sys\nfor f in (sys.stdin, sys.stdout):\n    try: f.reconfigure(encoding=\"utf-8\")\n    except Exception: pass\nentrada = sys.stdin.read()\ntry:\n    datos = json.loads(entrada)\nexcept Exception:\n    datos = {\"texto\": entrada}\ntexto = datos.get(\"texto\", \"\") if isinstance(datos, dict) else str(datos)\nprint(f\"Python recibió: {str(texto).strip()}\")\n", "herramienta.rb": "# {{NOMBRE}} · {{HERRAMIENTA}} (Ruby) - plugin de cece-local-ai-run\n# Entrada (stdin): JSON con los argumentos; en una cadena de pasos, la salida del paso anterior.  Salida: stdout.\nrequire \"json\"\n$stdout.set_encoding(\"UTF-8\")\nentrada = $stdin.read.to_s.force_encoding(\"UTF-8\")\ndatos = (JSON.parse(entrada) rescue { \"texto\" => entrada })\ntexto = datos.is_a?(Hash) ? datos[\"texto\"].to_s : entrada\nputs \"Ruby recibió: #{texto.strip}\"\n", "herramienta.rs": "// {{NOMBRE}} · {{HERRAMIENTA}} (Rust: se compila solo la primera vez con rustc) - plugin de cece-local-ai-run\n// Entrada (stdin): JSON con los argumentos; en una cadena de pasos, la salida del paso anterior.  Salida: stdout.\nuse std::io::Read;\n\nfn main() {\n    let mut e = String::new();\n    std::io::stdin().read_to_string(&mut e).ok();\n    let texto = e.split(\"\\\"texto\\\"\").nth(1).and_then(|r| r.split('\"').nth(1)).unwrap_or(e.trim());\n    println!(\"Rust recibió: {}\", texto);\n}\n", "herramienta.sh": "#!/usr/bin/env bash\n# {{NOMBRE}} · {{HERRAMIENTA}} (Bash: Linux, macOS o Git Bash en Windows) - plugin de cece-local-ai-run\n# Entrada (stdin): JSON con los argumentos; en una cadena de pasos, la salida del paso anterior.  Salida: stdout.\nentrada=\"$(cat)\"\ntexto=\"$(printf '%s' \"$entrada\" | sed -n 's/.*\"texto\"[[:space:]]*:[[:space:]]*\"\\([^\"]*\\)\".*/\\1/p')\"\n[ -z \"$texto\" ] && texto=\"$entrada\"\nprintf 'Bash recibió: %s\\n' \"$texto\"\n", "herramienta.ts": "// {{NOMBRE}} · {{HERRAMIENTA}} (TypeScript: Deno, Bun o Node 23.6+) - plugin de cece-local-ai-run\n// Entrada (stdin): JSON con los argumentos; en una cadena de pasos, la salida del paso anterior.  Salida: stdout.\ndeclare const process: any;\nlet entrada = \"\";\nprocess.stdin.setEncoding(\"utf8\");\nprocess.stdin.on(\"data\", (d: string) => (entrada += d)).on(\"end\", () => {\n  let datos: any;\n  try { datos = JSON.parse(entrada); } catch { datos = { texto: entrada }; }\n  const texto: string = datos && typeof datos === \"object\" ? String(datos.texto ?? \"\") : String(datos);\n  console.log(`TypeScript recibió: ${texto.trim()}`);\n});\n"}}
+</script>
+<script>
+"use strict";
+const P = JSON.parse(document.getElementById("plantillas").textContent || "{}");
+const L = (P.lenguajes && P.lenguajes.lenguajes) || {};
+const ARCH = P.archivos || {};
+const $ = (id) => document.getElementById(id);
+const el = (tag, props = {}, ...hijos) => { const e = Object.assign(document.createElement(tag), props); for (const h of hijos) e.append(h); return e; };
+const limpio = (s) => String(s || "").toLowerCase().replace(/[^a-z0-9_-]/g, "");
+const ident = (s) => String(s || "").replace(/[^A-Za-z0-9_]/g, "_").replace(/^([0-9])/, "_$1");
+const pascal = (s) => String(s).split(/[_-]+/).filter(Boolean).map((w) => w[0].toUpperCase() + w.slice(1)).join("");
+const remplazar = (s, de, a) => String(s).split(de).join(a);
+
+let estado = {
+  herramientas: [{ nombre: "saludo", descripcion: "Saluda y repite el texto que le pasen", params: [["texto", "texto de entrada"]], pasos: ["python"] }],
+};
+
+function opcionesLenguaje(sel, valor) {
+  for (const [k, x] of Object.entries(L)) sel.append(el("option", { value: k, textContent: x.nombre + " (." + x.extension + ")", selected: k === valor }));
+}
+
+function pintar() {
+  const cont = $("herrs");
+  cont.replaceChildren();
+  estado.herramientas.forEach((h, ih) => {
+    const caja = el("div", { className: "herr" });
+    const cab = el("div", { className: "fila" });
+    cab.append(el("h3", { textContent: "Herramienta " + (ih + 1) }));
+    if (estado.herramientas.length > 1) {
+      const quitar = el("button", { type: "button", className: "mini", textContent: "Quitar", ariaLabel: "Quitar la herramienta " + (ih + 1) });
+      quitar.onclick = () => { estado.herramientas.splice(ih, 1); pintar(); };
+      cab.append(quitar);
+    }
+    caja.append(cab);
+    const g = el("div", { className: "grid", style: "margin-top:8px" });
+    const nom = el("input", { value: h.nombre, maxLength: 40, autocomplete: "off" });
+    nom.oninput = () => { h.nombre = nom.value; generar(); };
+    const des = el("input", { value: h.descripcion, autocomplete: "off" });
+    des.oninput = () => { h.descripcion = des.value; generar(); };
+    g.append(el("label", { textContent: "Nombre (lo usa la IA)" }, nom), el("label", { textContent: "Qué hace (la IA lo lee para decidir cuándo usarla)" }, des));
+    caja.append(g);
+
+    caja.append(el("p", { className: "nota", textContent: "Parámetros que la IA le pasa (en JSON):" }));
+    h.params.forEach((p, ip) => {
+      const f = el("div", { className: "fila" });
+      const k = el("input", { value: p[0], placeholder: "nombre", ariaLabel: "Nombre del parámetro" });
+      const v = el("input", { value: p[1], placeholder: "qué es", ariaLabel: "Descripción del parámetro" });
+      k.oninput = () => { p[0] = k.value; generar(); };
+      v.oninput = () => { p[1] = v.value; generar(); };
+      const x = el("button", { type: "button", className: "mini", textContent: "✕", ariaLabel: "Quitar parámetro" });
+      x.onclick = () => { h.params.splice(ip, 1); pintar(); };
+      f.append(k, v, x);
+      caja.append(f);
+    });
+    const masP = el("button", { type: "button", className: "mini", textContent: "+ Parámetro" });
+    masP.onclick = () => { h.params.push(["", ""]); pintar(); };
+    caja.append(el("div", { className: "fila" }, masP));
+
+    caja.append(el("p", { className: "nota", textContent: h.pasos.length > 1 ? "Cadena de lenguajes (en orden):" : "Lenguaje:" }));
+    h.pasos.forEach((leng, ip) => {
+      const f = el("div", { className: "paso" });
+      const sel = el("select", { ariaLabel: "Lenguaje del paso " + (ip + 1) });
+      opcionesLenguaje(sel, leng);
+      sel.onchange = () => { h.pasos[ip] = sel.value; pintar(); };
+      f.append(el("span", { className: "n", textContent: String(ip + 1), ariaHidden: "true" }), sel);
+      const nec = el("span", { className: "mut", style: "font-size:12px", textContent: "necesita " + ((L[leng] && L[leng].necesita) || "?") });
+      if (ip > 0) { const b = el("button", { type: "button", className: "mini", textContent: "↑", ariaLabel: "Subir paso" }); b.onclick = () => { [h.pasos[ip - 1], h.pasos[ip]] = [h.pasos[ip], h.pasos[ip - 1]]; pintar(); }; f.append(b); }
+      if (h.pasos.length > 1) { const b = el("button", { type: "button", className: "mini", textContent: "✕", ariaLabel: "Quitar paso" }); b.onclick = () => { h.pasos.splice(ip, 1); pintar(); }; f.append(b); }
+      f.append(nec);
+      caja.append(f);
+    });
+    const masL = el("button", { type: "button", className: "mini", textContent: "+ Otro lenguaje en la cadena" });
+    masL.onclick = () => { h.pasos.push(h.pasos[h.pasos.length - 1] === "javascript" ? "python" : "javascript"); pintar(); };
+    caja.append(el("div", { className: "fila" }, masL));
+    cont.append(caja);
+  });
+  generar();
+}
+
+// ---------------- generar los archivos (igual que «cece-local-ai-run plugins nuevo»)
+let archivos = [], elegido = 0;
+function generar() {
+  const nombre = limpio($("pnombre").value);
+  const errs = [];
+  if (!nombre) errs.push("Pon un nombre al plugin (minúsculas, números, - y _).");
+  if ($("pnombre").value !== nombre && nombre) errs.push("El nombre se usará así: " + nombre);
+  const vistos = new Set();
+  const out = [];
+  const herramientasJson = [];
+  for (const h of estado.herramientas) {
+    const herr = ident(h.nombre || "herramienta").toLowerCase() || "herramienta";
+    if (vistos.has(herr)) errs.push("Hay dos herramientas llamadas «" + herr + "».");
+    vistos.add(herr);
+    const parametros = {};
+    for (const [k, v] of h.params) if (k.trim()) parametros[k.trim()] = v.trim();
+    const pasos = [];
+    h.pasos.forEach((leng, i) => {
+      const x = L[leng];
+      if (!x) return;
+      const cadena = h.pasos.length > 1;
+      const base = cadena ? herr + "_paso" + (i + 1) : herr;
+      const Base = pascal(base);
+      const cambiar = (s) => remplazar(remplazar(s, "Herramienta", Base), "herramienta", base);
+      let contenido = cambiar(ARCH[x.archivo] || "");
+      contenido = remplazar(remplazar(contenido, "{{NOMBRE}}", nombre || "mi-plugin"), "{{HERRAMIENTA}}", herr);
+      const archivo = cambiar(x.archivo);
+      out.push({ ruta: archivo, texto: contenido });
+      if (x.paso) { const p = {}; for (const [k, v] of Object.entries(x.paso)) p[k] = typeof v === "string" ? cambiar(v) : v; pasos.push(p); }
+      else pasos.push({ archivo });
+    });
+    const hj = { nombre: herr, descripcion: h.descripcion || "", parametros };
+    if (pasos.length === 1) Object.assign(hj, pasos[0]); else hj.pasos = pasos;
+    herramientasJson.push(hj);
+  }
+  const pj = { nombre: nombre || "mi-plugin", descripcion: $("pdesc").value, herramientas: herramientasJson };
+  archivos = [{ ruta: "plugin.json", texto: JSON.stringify(pj, null, 1) + "\n" }, ...out];
+  $("perr").textContent = errs.join(" ");
+  const h0 = herramientasJson[0];
+  const ej = h0 ? Object.keys(h0.parametros).map((k) => k + "=hola").join(" ") : "";
+  $("probar").textContent = "cece-local-ai-run plugins probar " + (h0 ? h0.nombre : "") + (ej ? " " + ej : "");
+  if (elegido >= archivos.length) elegido = 0;
+  pintarArchivos();
+}
+
+function pintarArchivos() {
+  const t = $("tabs");
+  t.replaceChildren();
+  archivos.forEach((a, i) => {
+    const b = el("button", { type: "button", role: "tab", textContent: a.ruta, ariaSelected: String(i === elegido) });
+    b.setAttribute("aria-selected", String(i === elegido));
+    b.onclick = () => { elegido = i; pintarArchivos(); };
+    t.append(b);
+  });
+  $("ver").textContent = archivos[elegido] ? archivos[elegido].texto : "";
+}
+
+// ---------------- .zip sin librerías (método «store», nombres en UTF-8)
+const CRC = (() => { const t = new Uint32Array(256); for (let n = 0; n < 256; n++) { let c = n; for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1; t[n] = c >>> 0; } return t; })();
+const crc32 = (b) => { let c = 0xffffffff; for (let i = 0; i < b.length; i++) c = CRC[(c ^ b[i]) & 0xff] ^ (c >>> 8); return (c ^ 0xffffffff) >>> 0; };
+function zip(lista) {
+  const enc = new TextEncoder(), partes = [], central = [];
+  let off = 0;
+  const d = new Date(), hora = (d.getHours() << 11) | (d.getMinutes() << 5) | (d.getSeconds() >> 1), dia = ((d.getFullYear() - 1980) << 9) | ((d.getMonth() + 1) << 5) | d.getDate();
+  for (const f of lista) {
+    const nom = enc.encode(f.ruta), datos = enc.encode(f.texto), crc = crc32(datos);
+    const lh = new DataView(new ArrayBuffer(30));
+    lh.setUint32(0, 0x04034b50, true); lh.setUint16(4, 20, true); lh.setUint16(6, 0x0800, true); lh.setUint16(8, 0, true);
+    lh.setUint16(10, hora, true); lh.setUint16(12, dia, true); lh.setUint32(14, crc, true); lh.setUint32(18, datos.length, true);
+    lh.setUint32(22, datos.length, true); lh.setUint16(26, nom.length, true); lh.setUint16(28, 0, true);
+    partes.push(new Uint8Array(lh.buffer), nom, datos);
+    const ch = new DataView(new ArrayBuffer(46));
+    ch.setUint32(0, 0x02014b50, true); ch.setUint16(4, 20, true); ch.setUint16(6, 20, true); ch.setUint16(8, 0x0800, true); ch.setUint16(10, 0, true);
+    ch.setUint16(12, hora, true); ch.setUint16(14, dia, true); ch.setUint32(16, crc, true); ch.setUint32(20, datos.length, true);
+    ch.setUint32(24, datos.length, true); ch.setUint16(28, nom.length, true); ch.setUint32(42, off, true);
+    central.push(new Uint8Array(ch.buffer), nom);
+    off += 30 + nom.length + datos.length;
+  }
+  const tam = central.reduce((s, x) => s + x.length, 0);
+  const fin = new DataView(new ArrayBuffer(22));
+  fin.setUint32(0, 0x06054b50, true); fin.setUint16(8, lista.length, true); fin.setUint16(10, lista.length, true);
+  fin.setUint32(12, tam, true); fin.setUint32(16, off, true);
+  return new Blob([...partes, ...central, new Uint8Array(fin.buffer)], { type: "application/zip" });
+}
+
+$("zip").onclick = () => {
+  const nombre = limpio($("pnombre").value) || "mi-plugin";
+  const blob = zip(archivos.map((a) => ({ ruta: nombre + "/" + a.ruta, texto: a.texto })));
+  const a = el("a", { href: URL.createObjectURL(blob), download: nombre + ".zip" });
+  document.body.append(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+  $("estado").textContent = "Descargado " + nombre + ".zip";
+};
+$("copiar").onclick = async () => {
+  try { await navigator.clipboard.writeText(archivos[elegido].texto); $("estado").textContent = "Copiado " + archivos[elegido].ruta; }
+  catch { $("estado").textContent = "No se pudo copiar: selecciona el texto a mano"; }
+};
+$("mas").onclick = () => { estado.herramientas.push({ nombre: "herramienta" + (estado.herramientas.length + 1), descripcion: "", params: [["texto", "texto de entrada"]], pasos: ["javascript"] }); pintar(); };
+$("pnombre").oninput = generar;
+$("pdesc").oninput = generar;
+if (!Object.keys(L).length) $("perr").textContent = "Faltan las plantillas: genera la página con scripts/generar_creador_plugins.py";
+pintar();
+</script>
+</body>
+</html>

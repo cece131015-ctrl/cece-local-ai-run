@@ -348,7 +348,7 @@ if ($lista -contains "cuda") {
 $datos = Join-Path $env:LOCALAPPDATA "cece-local-ai"
 New-Item -ItemType Directory -Force -Path (Join-Path $datos "Modelos") | Out-Null          # todos los modelos
 New-Item -ItemType Directory -Force -Path (Join-Path $datos "UserAndChats") | Out-Null     # chats, recuerdos y datos del usuario
-if (Test-Path "$PSScriptRoot\plugins") { Copy-Item "$PSScriptRoot\plugins" $datos -Recurse -Force }
+# Los plugins de serie van dentro del programa: se instalan solos al abrirlo (sin pisar los que hayas cambiado).
 Write-Host "✓ Instalado en $destino  ·  plugins: $datos\plugins  ·  modelos: $datos\Modelos  ·  usuario y chats: $datos\UserAndChats" -ForegroundColor Green
 
 $path = [Environment]::GetEnvironmentVariable("Path", "User")

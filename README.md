@@ -245,19 +245,77 @@ Arranca el servidor del motor externo (su `server.py`) y le habla por la API Ope
 
 `cece-local-ai-run actualizar --todos` pregunta a Hugging Face por todos los GGUF de DeepSeek, Qwen y Kimi de cuantizadores de confianza (unsloth, bartowski, ggml-org, lmstudio-community, ISTA-DASLab y los oficiales), añade al catálogo uno por modelo y comprueba sus cuantizaciones. Hace falta internet; la lista cambia sola cuando salen modelos nuevos. El catálogo de serie ya trae los más importantes.
 
-## 🔌 Plugins para las IAs (2.7)
+## 🔌 Plugins para las IAs, en cualquier lenguaje (2.9)
 
-La IA puede usar herramientas durante el chat, con cualquier motor. Se guardan en `<datos>/plugins/<nombre>/plugin.json` (en el repositorio, la carpeta `plugins/` trae `chrome`, `web` y `hora`; el instalador la copia ahí):
+La IA puede usar herramientas durante el chat, con cualquier motor, y **siempre te pregunta antes** de ejecutar una
+(`s` / `N` / `t` = sí a todas en esta sesión). Se guardan en `<datos>/plugins/<nombre>/` (en Windows
+`%LOCALAPPDATA%\cece-local-ai\plugins`).
+
+**Preinstalados.** Van dentro del programa y se instalan solos la primera vez que lo abres. Si cambias o borras uno, se
+respeta; `plugins restaurar` los deja como de serie. La mayoría funcionan sin instalar nada (PowerShell en Windows, sh en
+Linux/macOS):
+
+| Plugin | Herramientas | Lenguajes |
+| --- | --- | --- |
+| hora | `hora_actual` | PowerShell (Windows) · sh (Linux/macOS) |
+| sistema | `sistema_info`: sistema, CPU, RAM libre y disco | PowerShell · sh |
+| notas | `nota_guardar`, `notas_leer` (en `UserAndChats/notas.txt`) | PowerShell · sh |
+| calcular | `calcular`: cuentas exactas, sin ejecutar nada más | el primero que haya: JavaScript, Python, PowerShell o awk |
+| web | `web_leer`; `web_resumen` es una **cadena**: baja la página y luego la recorta | Python o PowerShell → PowerShell o sh |
+| chrome | IA en Chrome: abrir, leer, clic, escribir (perfil aparte, sin tus sesiones) | Python |
+
+**Cualquier lenguaje, y varios a la vez.** El lenguaje se elige por la extensión del archivo (py, js, ts, ps1, sh, bat,
+rb, php, pl, lua, go, java, r, jl, swift, dart, exe…), y los compilados (Rust, C, C++…) se compilan solos la primera vez.
+Una herramienta puede encadenar lenguajes: el primer paso recibe los argumentos en JSON y cada paso recibe lo que
+escribió el anterior.
 
 ```json
-{"nombre": "hora", "descripcion": "...",
- "herramientas": [{"nombre": "hora_actual", "descripcion": "Fecha y hora del equipo",
-                   "parametros": {}, "comando": "python3 hora.py"}]}
+{"nombre": "web", "descripcion": "...",
+ "herramientas": [
+  {"nombre": "web_leer", "descripcion": "Devuelve el texto de una página", "parametros": {"url": "dirección"},
+   "archivo": ["web.py", "web.ps1"]},
+  {"nombre": "web_resumen", "descripcion": "...", "parametros": {"url": "dirección", "palabras": "cuántas"},
+   "pasos": [{"archivo": ["web.py", "web.ps1"]},
+             {"archivo_windows": "recortar.ps1", "archivo_unix": "recortar.sh"}]}]}
 ```
 
-El comando recibe los argumentos como JSON por la entrada estándar y escribe el resultado por la salida (máx. 6000 letras). La IA pide una herramienta con `<herramienta>{"nombre":"…","args":{…}}</herramienta>`; **siempre se te pregunta antes** (`s` una vez · `t` todas en esta sesión · `N` no) y hasta 5 veces seguidas. Integrados: `leer_archivo` y `listar_carpeta`. En el chat: `/plugins`; `--sin-plugins` los quita.
+| Campo | Qué hace |
+| --- | --- |
+| `archivo` | El archivo que se ejecuta; una lista usa el primero cuyo lenguaje esté instalado |
+| `comando` | Una orden completa (para cualquier otro lenguaje o programa) |
+| `argumentos` | Se añade detrás del archivo o del comando |
+| `compilar` + `crea` | Para lenguajes compilados: se compila la primera vez |
+| `_windows`, `_unix`, `_linux`, `_mac` | Variante de cualquier campo para ese sistema |
+| `pasos` | Lista de pasos (cada uno con los campos de arriba), en cadena |
 
-**IA en Chrome** viene incluido (`plugins/chrome`): abre un Chrome propio con perfil aparte (sin tus sesiones) por el puerto de depuración 9222 y la IA puede abrir páginas, leer su texto, hacer clic y escribir; necesita Python 3 y Chrome. `web_leer` lee una página sin navegador. Probado con Chrome oculto y una página local. Un plugin ejecuta lo que su comando diga: instala solo los de confianza. Que la IA sepa usar las herramientas depende del modelo: los pequeños fallan a menudo con el formato.
+Entrada y salida en UTF-8; lo que escribe el último paso es lo que lee la IA (hasta 6000 letras). Los errores van aparte
+y solo se enseñan si un paso falla. Todos los pasos tienen `CECE_ARGS` (los argumentos en JSON), `CECE_PASO`,
+`CECE_PASOS`, `CECE_PLUGIN`, `CECE_DATOS` y `CECE_CARPETA_USUARIO`. Si a una herramienta le falta su lenguaje, no se le
+ofrece a la IA y `plugins` dice qué instalar.
+
+**Dónde crearlos:**
+
+- En la web: **[Creador de plugins](https://cece131015-ctrl.github.io/cece-local-ai-run/plugins.html)** (sin internet:
+  `herramientas/creador-plugins.html`). Eliges lenguajes y parámetros y descargas el `.zip` listo para descomprimir en
+  la carpeta de plugins.
+- En la terminal:
+
+```
+cece-local-ai-run plugins                                  los que hay, y qué falta para los que no se pueden usar
+cece-local-ai-run plugins lenguajes                        qué lenguajes tienes instalados
+cece-local-ai-run plugins nuevo traductor                  uno nuevo con el primer lenguaje que tengas
+cece-local-ai-run plugins nuevo mezcla --lenguajes python,javascript,rust   una cadena de tres lenguajes
+cece-local-ai-run plugins probar mezcla texto=hola         ejecutarlo sin la IA (también '{"texto":"hola"}')
+cece-local-ai-run plugins carpeta | restaurar
+```
+
+Las plantillas están en `plantillas/` (las mismas para la web y para el programa; tras cambiarlas,
+`python3 scripts/generar_creador_plugins.py` actualiza la página).
+
+**Probado aquí** (Linux): los plugins de serie; cadenas de hasta 12 lenguajes (Python, JavaScript, Ruby, Go, Bash, Rust,
+C, C++, Java, PHP, Perl, TypeScript); las alternativas (sin Node usa Python, sin Python usa awk); compilar la primera vez;
+un plugin hecho en la web, descargado e instalado; respetar tus cambios y actualizar los que no has tocado. **No probado:**
+Windows (PowerShell, CMD, Git Bash) ni Lua; la parte de Windows compila con MinGW.
 
 ## ⚡ Escribir y pensar más deprisa (2.4)
 
@@ -458,7 +516,7 @@ UserAndChats/contexto/*.kv                  lo que el modelo ya leyó de cada ch
 UserAndChats/memoria.json                   la memoria a largo plazo (/recordar)
 UserAndChats/config.json                    el modelo por defecto
 catalogo.json                               el catálogo, con lo que va descubriendo
-plugins/                                    los plugins de las IAs
+plugins/                                    los plugins de las IAs (los de serie se instalan solos)
 ```
 
 Para modelos privados o con licencia aceptada en Hugging Face: `HF_TOKEN=…`.
@@ -473,6 +531,8 @@ src/gguf_info.hpp           lee el GGUF y entiende qué necesita
 src/catalogo.hpp            catálogo, búsqueda en Hugging Face, elección de cuantización y descargas (curl)
 src/chats.hpp               guardar, listar, abrir y borrar chats
 src/memoria.hpp             memoria a largo plazo (/recordar, /memoria, /olvidar)
+src/plugins.hpp             plugins en cualquier lenguaje: cadenas de pasos, de serie, crear y probar
+plugins/                    los plugins de serie (van dentro del programa) · plantillas/: las de «plugins nuevo» y la web
 src/hardware.hpp            gráficas de todas las marcas (fichas, deduplicado, mejor backend), CPU, RAM y medidas
 src/util.hpp                consola, procesos y rutas para los tres sistemas
 src/motor_cece.hpp          el motor propio con la misma forma que el de llama.cpp (chat y banco)
@@ -495,6 +555,8 @@ nucleo/                     🧠 el motor propio (biblioteca cece-nucleo)
   herramientas/             pruebas: nucleo-prueba, tok-prueba, charla-prueba, gpu-prueba, gguf-ver
   AVISOS.md                 de dónde viene lo copiado y sus licencias
 scripts/extraer_repack.py   vuelve a copiar los núcleos "repack" de una versión nueva de ggml
+scripts/generar_creador_plugins.py   mete plantillas/ en web/plugins.html y saca las copias de herramientas/
+cmake/incrustar.cmake       mete plugins/ y plantillas/ dentro del programa
 
 ## Probado y no probado
 

@@ -1,8 +1,55 @@
-{"nombre": "chrome", "descripcion": "IA en Chrome: la IA abre páginas, lee su texto y hace clic en un Chrome propio (perfil aparte).",
+{
+ "nombre": "chrome",
+ "descripcion": "IA en Chrome: la IA abre páginas, lee su texto y hace clic en un Chrome propio (perfil aparte). Necesita Python.",
  "herramientas": [
-  {"nombre": "chrome_iniciar", "descripcion": "Abre Chrome con el control de la IA activado (perfil aparte, sin tus sesiones)", "parametros": {}, "comando": "python3 chrome.py iniciar"},
-  {"nombre": "chrome_abrir", "descripcion": "Abre una dirección web en Chrome", "parametros": {"url": "dirección https://…"}, "comando": "python3 chrome.py abrir"},
-  {"nombre": "chrome_leer", "descripcion": "Devuelve el texto de la página abierta en Chrome", "parametros": {}, "comando": "python3 chrome.py leer"},
-  {"nombre": "chrome_pestanas", "descripcion": "Lista las pestañas abiertas", "parametros": {}, "comando": "python3 chrome.py pestanas"},
-  {"nombre": "chrome_clic", "descripcion": "Hace clic en un elemento de la página", "parametros": {"selector": "selector CSS"}, "comando": "python3 chrome.py clic"},
-  {"nombre": "chrome_escribir", "descripcion": "Escribe texto en un campo de la página", "parametros": {"selector": "selector CSS", "texto": "texto a escribir"}, "comando": "python3 chrome.py escribir"}]}
+  {
+   "nombre": "chrome_iniciar",
+   "descripcion": "Abre Chrome con el control de la IA activado (perfil aparte, sin tus sesiones)",
+   "parametros": {},
+   "archivo": "chrome.py",
+   "argumentos": "iniciar"
+  },
+  {
+   "nombre": "chrome_abrir",
+   "descripcion": "Abre una dirección web en Chrome",
+   "parametros": {
+    "url": "dirección https://…"
+   },
+   "archivo": "chrome.py",
+   "argumentos": "abrir"
+  },
+  {
+   "nombre": "chrome_leer",
+   "descripcion": "Devuelve el texto de la página abierta en Chrome",
+   "parametros": {},
+   "archivo": "chrome.py",
+   "argumentos": "leer"
+  },
+  {
+   "nombre": "chrome_pestanas",
+   "descripcion": "Lista las pestañas abiertas",
+   "parametros": {},
+   "archivo": "chrome.py",
+   "argumentos": "pestanas"
+  },
+  {
+   "nombre": "chrome_clic",
+   "descripcion": "Hace clic en un elemento de la página",
+   "parametros": {
+    "selector": "selector CSS"
+   },
+   "archivo": "chrome.py",
+   "argumentos": "clic"
+  },
+  {
+   "nombre": "chrome_escribir",
+   "descripcion": "Escribe texto en un campo de la página",
+   "parametros": {
+    "selector": "selector CSS",
+    "texto": "texto a escribir"
+   },
+   "archivo": "chrome.py",
+   "argumentos": "escribir"
+  }
+ ]
+}

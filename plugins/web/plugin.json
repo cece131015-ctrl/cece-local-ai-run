@@ -1,2 +1,37 @@
-{"nombre": "web", "descripcion": "Lee páginas web.",
- "herramientas": [{"nombre": "web_leer", "descripcion": "Descarga una página web y devuelve su texto", "parametros": {"url": "dirección https://…"}, "comando": "python3 web.py"}]}
+{
+ "nombre": "web",
+ "descripcion": "Lee páginas web sin navegador. web_resumen es una cadena: un paso en Python (o PowerShell) baja la página y otro en PowerShell (o sh) la recorta.",
+ "herramientas": [
+  {
+   "nombre": "web_leer",
+   "descripcion": "Devuelve el texto de una página web",
+   "parametros": {
+    "url": "dirección https://…"
+   },
+   "archivo": [
+    "web.py",
+    "web.ps1"
+   ]
+  },
+  {
+   "nombre": "web_resumen",
+   "descripcion": "Cuenta las palabras de una página web y devuelve las primeras (por defecto 120)",
+   "parametros": {
+    "url": "dirección https://…",
+    "palabras": "cuántas palabras devolver (opcional)"
+   },
+   "pasos": [
+    {
+     "archivo": [
+      "web.py",
+      "web.ps1"
+     ]
+    },
+    {
+     "archivo_windows": "recortar.ps1",
+     "archivo_unix": "recortar.sh"
+    }
+   ]
+  }
+ ]
+}

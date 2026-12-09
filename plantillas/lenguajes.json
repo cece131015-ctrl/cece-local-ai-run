@@ -1,0 +1,119 @@
+{
+ "_nota": "Plantillas de plugins: «herramienta»/«Herramienta» se cambia por el nombre del paso (paso1, Paso1…), {{NOMBRE}} por el plugin y {{HERRAMIENTA}} por la herramienta. Sin «paso», el archivo se ejecuta con el intérprete de su extensión.",
+ "lenguajes": {
+  "python": {
+   "nombre": "Python",
+   "extension": "py",
+   "archivo": "herramienta.py",
+   "necesita": "Python 3"
+  },
+  "javascript": {
+   "nombre": "JavaScript (Node)",
+   "extension": "js",
+   "archivo": "herramienta.js",
+   "necesita": "Node.js, Bun o Deno"
+  },
+  "typescript": {
+   "nombre": "TypeScript",
+   "extension": "ts",
+   "archivo": "herramienta.ts",
+   "necesita": "Deno, Bun o Node 23.6+"
+  },
+  "powershell": {
+   "nombre": "PowerShell",
+   "extension": "ps1",
+   "archivo": "herramienta.ps1",
+   "necesita": "PowerShell (ya viene con Windows; en Linux/macOS, pwsh)"
+  },
+  "bash": {
+   "nombre": "Bash",
+   "extension": "sh",
+   "archivo": "herramienta.sh",
+   "necesita": "Bash (ya viene con Linux y macOS; en Windows, Git Bash)"
+  },
+  "cmd": {
+   "nombre": "CMD (Windows)",
+   "extension": "bat",
+   "archivo": "herramienta.bat",
+   "necesita": "Windows (CMD ya viene con él)"
+  },
+  "ruby": {
+   "nombre": "Ruby",
+   "extension": "rb",
+   "archivo": "herramienta.rb",
+   "necesita": "Ruby"
+  },
+  "php": {
+   "nombre": "PHP",
+   "extension": "php",
+   "archivo": "herramienta.php",
+   "necesita": "PHP"
+  },
+  "perl": {
+   "nombre": "Perl",
+   "extension": "pl",
+   "archivo": "herramienta.pl",
+   "necesita": "Perl"
+  },
+  "lua": {
+   "nombre": "Lua",
+   "extension": "lua",
+   "archivo": "herramienta.lua",
+   "necesita": "Lua"
+  },
+  "go": {
+   "nombre": "Go",
+   "extension": "go",
+   "archivo": "herramienta.go",
+   "necesita": "Go (se ejecuta con go run)"
+  },
+  "java": {
+   "nombre": "Java",
+   "extension": "java",
+   "archivo": "Herramienta.java",
+   "necesita": "Java 11 o más nuevo"
+  },
+  "rust": {
+   "nombre": "Rust",
+   "extension": "rs",
+   "paso": {
+    "compilar_unix": "rustc -O herramienta.rs -o herramienta",
+    "compilar_windows": "rustc -O herramienta.rs -o herramienta.exe",
+    "crea_unix": "herramienta",
+    "crea_windows": "herramienta.exe",
+    "comando_unix": "./herramienta",
+    "comando_windows": "herramienta.exe"
+   },
+   "archivo": "herramienta.rs",
+   "necesita": "Rust (rustc; se compila la primera vez)"
+  },
+  "c": {
+   "nombre": "C",
+   "extension": "c",
+   "paso": {
+    "compilar_unix": "cc -O2 herramienta.c -o herramienta",
+    "compilar_windows": "gcc -O2 herramienta.c -o herramienta.exe",
+    "crea_unix": "herramienta",
+    "crea_windows": "herramienta.exe",
+    "comando_unix": "./herramienta",
+    "comando_windows": "herramienta.exe"
+   },
+   "archivo": "herramienta.c",
+   "necesita": "un compilador de C (cc o gcc; se compila la primera vez)"
+  },
+  "cpp": {
+   "nombre": "C++",
+   "extension": "cpp",
+   "paso": {
+    "compilar_unix": "c++ -O2 -std=c++17 herramienta.cpp -o herramienta",
+    "compilar_windows": "g++ -O2 -std=c++17 herramienta.cpp -o herramienta.exe",
+    "crea_unix": "herramienta",
+    "crea_windows": "herramienta.exe",
+    "comando_unix": "./herramienta",
+    "comando_windows": "herramienta.exe"
+   },
+   "archivo": "herramienta.cpp",
+   "necesita": "un compilador de C++ (c++ o g++; se compila la primera vez)"
+  }
+ }
+}

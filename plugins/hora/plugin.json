@@ -1,3 +1,13 @@
-{"nombre": "hora", "descripcion": "Ejemplo: dice la fecha y hora del equipo.",
- "herramientas": [{"nombre": "hora_actual", "descripcion": "Devuelve la fecha y la hora actuales del equipo",
-                   "parametros": {}, "comando": "python3 hora.py"}]}
+{
+ "nombre": "hora",
+ "descripcion": "Fecha y hora del equipo. PowerShell en Windows y sh en Linux/macOS: no hace falta instalar nada.",
+ "herramientas": [
+  {
+   "nombre": "hora_actual",
+   "descripcion": "Devuelve la fecha, la hora y el día de la semana del equipo",
+   "parametros": {},
+   "archivo_windows": "hora.ps1",
+   "archivo_unix": "hora.sh"
+  }
+ ]
+}

@@ -196,7 +196,7 @@ mkdir -p "$datos"
 # La carpeta de modelos de versiones anteriores se llamaba "modelos"
 if [ -d "$datos/modelos" ] && [ ! -e "$datos/Modelos" ]; then mv "$datos/modelos" "$datos/Modelos"; fi
 mkdir -p "$datos/Modelos" "$datos/UserAndChats"
-[ -d plugins ] && cp -a plugins "$datos/"
+# Los plugins de serie van dentro del programa: se instalan solos al abrirlo (sin pisar los que hayas cambiado).
 echo "✓ Instalado en $destino (enlace en ~/.local/bin/cece-local-ai-run) · plugins: $datos/plugins · modelos: $datos/Modelos · usuario y chats: $datos/UserAndChats"
 case ":$PATH:" in
   *":${HOME}/.local/bin:"*) ;;

@@ -1,0 +1,24 @@
+{
+ "nombre": "notas",
+ "descripcion": "Notas del usuario guardadas en UserAndChats/notas.txt. PowerShell en Windows, sh en Linux/macOS.",
+ "herramientas": [
+  {
+   "nombre": "nota_guardar",
+   "descripcion": "Guarda una nota corta del usuario (con fecha)",
+   "parametros": {
+    "texto": "la nota"
+   },
+   "archivo_windows": "notas.ps1",
+   "archivo_unix": "notas.sh",
+   "argumentos": "guardar"
+  },
+  {
+   "nombre": "notas_leer",
+   "descripcion": "Devuelve las últimas notas guardadas",
+   "parametros": {},
+   "archivo_windows": "notas.ps1",
+   "archivo_unix": "notas.sh",
+   "argumentos": "leer"
+  }
+ ]
+}

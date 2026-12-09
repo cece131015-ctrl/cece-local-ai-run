@@ -115,7 +115,7 @@ inline int cpu_take(const CpuBusRates& r, double blob, int n, const std::vector<
 }  // namespace cece::prefill
 // ==================================================================================================================================================
 
-static const char * kVersion = "2.8.0";
+static const char * kVersion = "2.9.0";
 static bool g_verbose = false;
 
 // ------------------------------------------------------------------ argumentos
@@ -175,7 +175,9 @@ static void ayuda() {
         "  graficas                      revisa las gráficas y ofrece el controlador recomendado para IA\n"
         "  %sbench%s [modelo] [--prompt 512] [--gen 128] [--rep 3] [--repetitivo]   mide tok/s de verdad\n"
         "  %sactualizar%s [--todos]          pone al día el catálogo; --todos añade todos los DeepSeek, Qwen y Kimi con GGUF\n"
-        "  %susar%s <modelo>                 modelo por defecto · %sdesinstalar%s <modelo>\n\n"
+        "  %susar%s <modelo>                 modelo por defecto · %sdesinstalar%s <modelo>\n"
+        "  %splugins%s                       herramientas de la IA, en cualquier lenguaje: plugins nuevo <nombre> [--lenguajes python,javascript]\n"
+        "        · plugins probar <herramienta> [texto=hola | '{json}'] · plugins lenguajes · plugins carpeta · plugins restaurar\n\n"
         "  Gráficas: --backend cuda|rocm|sycl|vulkan|metal · --gpu 0,1 · --cpu (sin GPU) · equipo --medir\n"
         "  Motor: --motor auto|externo|cece|llama (auto: externo, si no el propio, llama.cpp de respaldo) · --externo-dir D --externo-config J · --temp 0.7 · --max 4096 · --hilos N\n"
         "  %sperfil%s [16-32|5090-128]  equipos de referencia: qué modelo, qué cuantización y cuántos tok/s esperar\n"
@@ -191,7 +193,7 @@ static void ayuda() {
         "     Modelos/       todos los modelos (también los .gguf que dejes ahí)  · CECE_MODELOS\n"
         "     UserAndChats/  chats, recuerdos (memoria) y datos del usuario        · CECE_USUARIO\n",
         NEGRITA, kVersion, RESET, CECE_LLAMA_TAG, CIAN, RESET, CIAN, RESET, CIAN, RESET, CIAN, RESET, CIAN, RESET, CIAN,
-        RESET, CIAN, RESET, CIAN, RESET, CIAN, RESET, CIAN, RESET, CIAN, RESET, CIAN, RESET, ruta_txt(carpeta_datos()).c_str());
+        RESET, CIAN, RESET, CIAN, RESET, CIAN, RESET, CIAN, RESET, CIAN, RESET, CIAN, RESET, CIAN, RESET, ruta_txt(carpeta_datos()).c_str());
 }
 
 static bool preguntar(const std::string & q, const Args & a) {
@@ -807,8 +809,10 @@ static int conversar(M & motor, const Args & a, const InfoModelo & m, const Equi
             }
             else if (cmd == "/plugins") {
                 for (const auto & h : plugins)
-                    std::printf("  %s🔌 %s%s (%s) %s%s %s\n", CIAN, h.nombre.c_str(), RESET, h.plugin.c_str(), TENUE, h.parametros.dump().c_str(), (RESET + h.descripcion).c_str());
-                std::printf("%sTus plugins van en %s (mira plugins/ y el README).%s\n", TENUE, ruta_txt(carpeta_plugins()).c_str(), RESET);
+                    std::printf("  %s🔌 %s%s (%s · %s) %s%s %s\n", CIAN, h.nombre.c_str(), RESET, h.plugin.c_str(), h.lenguajes().c_str(), TENUE,
+                                h.parametros.dump().c_str(), (RESET + h.descripcion).c_str());
+                std::printf("%sTus plugins van en %s · crea uno con «cece-local-ai-run plugins nuevo NOMBRE» · los que no se pueden usar: «cece-local-ai-run plugins»%s\n",
+                            TENUE, ruta_txt(carpeta_plugins()).c_str(), RESET);
             }
             else if (cmd == "/memoria") {
                 if (memoria.empty()) std::printf("%sLa memoria está vacía. Usa /recordar TEXTO o escribe «recuerda que…».%s\n", TENUE, RESET);
@@ -1143,6 +1147,113 @@ static void imprimir_estimacion(const PerfilEquipo & p, const ModeloPerfil & m, 
     std::printf("\n");
 }
 
+// ------------------------------------------------------------------ plugins (herramientas de la IA, en cualquier lenguaje)
+static int cmd_plugins(const Args & a) {
+    const std::string sub = a.sueltos.empty() ? "lista" : minus(a.sueltos[0]);
+    if (sub == "lista" || sub == "ver" || sub == "todos") {
+        const auto v = cargar_plugins(true);
+        std::printf("\n%s🔌 Plugins de la IA%s %s(%s)%s\n", NEGRITA, RESET, TENUE, ruta_txt(carpeta_plugins()).c_str(), RESET);
+        std::string ultimo;
+        int no = 0;
+        for (const auto & h : v) {
+            if (h.plugin != ultimo) { std::printf("\n  %s%s%s\n", NEGRITA, h.plugin.c_str(), RESET); ultimo = h.plugin; }
+            if (h.falta.empty())
+                std::printf("   %s✓ %-16s%s %s%s%s · %s\n", VERDE, h.nombre.c_str(), RESET, TENUE, h.lenguajes().c_str(), RESET, h.descripcion.c_str());
+            else {
+                ++no;
+                std::printf("   %s✗ %-16s%s %s%s%s · falta %s\n", AMARILLO, h.nombre.c_str(), RESET, TENUE, h.lenguajes().c_str(), RESET, h.falta.c_str());
+            }
+        }
+        std::printf("\n   %d herramientas listas%s. Crea la tuya: %scece-local-ai-run plugins nuevo NOMBRE --lenguajes python,javascript%s\n",
+                    (int) v.size() - no, no ? fmt(", %d sin su lenguaje instalado", no).c_str() : "", CIAN, RESET);
+        std::printf("   o en la web: %shttps://cece131015-ctrl.github.io/cece-local-ai-run/plugins.html%s\n", CIAN, RESET);
+        return 0;
+    }
+    if (sub == "lenguajes") {
+        const nlohmann::json L = lenguajes_plugins();
+        std::printf("\n%s🧩 Lenguajes para plugins%s (se pueden mezclar en una cadena de pasos)\n\n", NEGRITA, RESET);
+        for (const auto & [k, x] : L.items()) {
+            std::string necesita;
+            const bool ok = lenguaje_disponible(x, necesita);
+            std::printf("   %s%s %-11s%s %-20s %s%s%s\n", ok ? VERDE : TENUE, ok ? "✓" : "·", k.c_str(), RESET, x.value("nombre", "").c_str(), TENUE,
+                        ok ? ("con " + necesita).c_str() : ("falta " + (necesita.empty() ? std::string("Windows") : necesita)).c_str(), RESET);
+        }
+        std::printf("\n   Cualquier otro también vale: pon su orden en «comando» del plugin.json.\n");
+        return 0;
+    }
+    if (sub == "carpeta") {
+        std::error_code ec;
+        fs::create_directories(carpeta_plugins(), ec);
+        std::printf("%s\n", ruta_txt(carpeta_plugins()).c_str());
+        return 0;
+    }
+    if (sub == "restaurar") {
+        const int n = instalar_plugins_de_serie(true);
+        std::printf("%s✓ Plugins de serie como nuevos%s (%d archivo%s escrito%s).\n", VERDE, RESET, n, n == 1 ? "" : "s", n == 1 ? "" : "s");
+        return 0;
+    }
+    if (sub == "nuevo" || sub == "crear") {
+        if (a.sueltos.size() < 2) {
+            std::printf("Uso: cece-local-ai-run plugins nuevo <nombre> [--lenguajes python,javascript,...] [--descripcion \"...\"]\n"
+                        "     (mira los lenguajes con: cece-local-ai-run plugins lenguajes)\n");
+            return 1;
+        }
+        std::vector<std::string> ls;
+        for (const auto & x : partir(minus(a.str("--lenguajes", a.str("--lenguaje", ""))), ',')) if (!recortar(x).empty()) ls.push_back(recortar(x));
+        if (ls.empty()) {  // el primero que haya en este equipo
+            const nlohmann::json L = lenguajes_plugins();
+            for (const char * c : {"python", "javascript", "powershell", "bash"}) {
+                std::string n;
+                if (L.contains(c) && lenguaje_disponible(L[c], n)) { ls.push_back(c); break; }
+            }
+            if (ls.empty()) ls.push_back("python");
+        }
+        std::vector<fs::path> creados;
+        std::string err;
+        if (!crear_plugin(minus(a.sueltos[1]), ls, a.str("--descripcion", ""), creados, err)) {
+            std::printf("%s✗ %s%s\n", ROJO, err.c_str(), RESET);
+            return 1;
+        }
+        std::printf("%s✓ Plugin creado%s en %s\n", VERDE, RESET, ruta_txt(creados.front().parent_path()).c_str());
+        for (const auto & f : creados) std::printf("   %s\n", f.filename().string().c_str());
+        std::string herramienta = minus(a.sueltos[1]);
+        std::replace(herramienta.begin(), herramienta.end(), '-', '_');
+        std::printf("\n   1. Edita los archivos (y la descripción en plugin.json: la IA la lee para decidir cuándo usarlo).\n"
+                    "   2. Pruébalo:  %scece-local-ai-run plugins probar %s texto=hola%s\n"
+                    "   3. En el chat la IA ya lo tiene (te pregunta antes de usarlo).\n",
+                    CIAN, herramienta.c_str(), RESET);
+        return 0;
+    }
+    if (sub == "probar" || sub == "ejecutar") {
+        if (a.sueltos.size() < 2) { std::printf("Uso: cece-local-ai-run plugins probar <herramienta> [clave=valor ...] ['{\"json\":1}']\n"); return 1; }
+        const auto v = cargar_plugins(true);
+        LlamadaPlugin ll;
+        ll.nombre = a.sueltos[1];
+        for (size_t i = 2; i < a.sueltos.size(); ++i) {
+            const std::string & x = a.sueltos[i];
+            if (!x.empty() && x[0] == '{') {
+                try { ll.args.update(nlohmann::json::parse(x)); } catch (const std::exception & e) { std::printf("%s✗ JSON mal escrito: %s%s\n", ROJO, e.what(), RESET); return 1; }
+                continue;
+            }
+            const size_t eq = x.find('=');
+            if (eq == std::string::npos) { ll.args["texto"] = ll.args.value("texto", "") + (ll.args.contains("texto") ? " " : "") + x; continue; }
+            const std::string k = x.substr(0, eq), val = x.substr(eq + 1);
+            char * fin = nullptr;
+            const double num = std::strtod(val.c_str(), &fin);
+            if (!val.empty() && fin && *fin == 0) ll.args[k] = num == (long long) num ? nlohmann::json((long long) num) : nlohmann::json(num);
+            else ll.args[k] = val;
+        }
+        const HerramientaPlugin * h = plugins_buscar(v, ll.nombre);
+        if (!h) { std::printf("%s✗ No existe la herramienta «%s».%s Mira las que hay con: cece-local-ai-run plugins\n", ROJO, ll.nombre.c_str(), RESET); return 1; }
+        std::printf("%s▶ %s %s (%s)%s\n", TENUE, h->nombre.c_str(), ll.args.dump().c_str(), h->lenguajes().c_str(), RESET);
+        const std::string r = plugins_ejecutar(v, ll);
+        std::printf("%s\n", r.c_str());
+        return empieza(r, "error") ? 1 : 0;
+    }
+    std::printf("Uso: cece-local-ai-run plugins [lista | nuevo NOMBRE | probar HERRAMIENTA | lenguajes | carpeta | restaurar]\n");
+    return 1;
+}
+
 static int cmd_perfil(const Args & a) {
     const std::vector<PerfilEquipo> todos = perfiles_de_serie();
     if (a.sueltos.empty()) {
@@ -1411,7 +1522,7 @@ int main(int argc, char ** argv) {
     {
         static const char * kOrdenes[] = {"chat", "chats", "bench", "analizar", "instalar", "install", "buscar", "modelos", "equipo",
                                           "graficas", "gráficas", "controladores", "actualizar", "update", "usar", "desinstalar",
-                                          "perfil", "perfiles"};
+                                          "perfil", "perfiles", "plugins", "plugin"};
         bool conocida = false;
         for (const char * o : kOrdenes) conocida |= a.orden == o;
         if (!conocida) {
@@ -1420,8 +1531,10 @@ int main(int argc, char ** argv) {
             return 1;
         }
     }
+    instalar_plugins_de_serie();  // los plugins que trae el programa (solo escribe lo que falte o haya cambiado)
 
     if (a.orden == "perfil" || a.orden == "perfiles") return cmd_perfil(a);
+    if (a.orden == "plugins" || a.orden == "plugin") return cmd_plugins(a);
     if (a.tiene("--equipo")) {
         g_perfil = buscar_perfil(a.str("--equipo"));
         if (!g_perfil) {

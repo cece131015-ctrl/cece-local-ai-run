@@ -1,0 +1,23 @@
+{
+ "nombre": "calcular",
+ "descripcion": "Calculadora segura. Usa el primer lenguaje que haya en el equipo: JavaScript, Python y, si no, PowerShell (Windows) o awk (Linux/macOS).",
+ "herramientas": [
+  {
+   "nombre": "calcular",
+   "descripcion": "Calcula una expresión con números y + - * / % ^ ( ). Usa esto en vez de hacer cuentas de cabeza.",
+   "parametros": {
+    "expresion": "por ejemplo (12.5*3)^2 / 7"
+   },
+   "archivo_windows": [
+    "calcular.js",
+    "calcular.py",
+    "calcular.ps1"
+   ],
+   "archivo_unix": [
+    "calcular.js",
+    "calcular.py",
+    "calcular.sh"
+   ]
+  }
+ ]
+}
