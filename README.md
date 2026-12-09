@@ -24,7 +24,7 @@ En PowerShell:
 irm https://raw.githubusercontent.com/cece131015-ctrl/cece-local-ai-run/main/instalar-web.ps1 | iex
 ```
 
-Descarga el código, te ofrece instalar con winget lo que falte (Git, Visual Studio Build Tools; CMake lo instala solo al empezar si falta), lo compila y lo deja en `%LOCALAPPDATA%\cece-local-ai\bin`. Antes de lanzarlo puedes poner `$env:CECE_BACKENDS = "vulkan"` (o `cuda,vulkan`) y `$env:CECE_NATIVO = "1"`. Tarda varios minutos porque compila. Léelo antes si quieres: es `instalar-web.ps1`.
+Descarga el código, instala solo lo que falte sin preguntar (Git, Visual Studio Build Tools con C++, CMake y el Vulkan SDK; piden permiso de administrador), lo compila y lo deja en `%LOCALAPPDATA%\cece-local-ai\bin`. Antes de lanzarlo puedes poner `$env:CECE_BACKENDS = "vulkan"` (o `cuda,vulkan`) y `$env:CECE_NATIVO = "1"`. Tarda varios minutos porque compila. Léelo antes si quieres: es `instalar-web.ps1`.
 
 ## Funciona con cualquier equipo
 
@@ -53,9 +53,9 @@ biblioteca aparte, y al arrancar se cargan las que tu equipo puede usar.
 
 | Sistema | Orden | Necesita |
 | --- | --- | --- |
-| **Windows** | `instalar.bat` (o `.\instalar.ps1`) | Visual Studio 2022 Build Tools (C++) y Git (CMake se descarga solo si falta). Para NVIDIA, el **CUDA Toolkit**; para AMD e Intel, el **Vulkan SDK** (el script se ofrece a instalarlo con winget) |
-| **Linux** | `./instalar.sh` | `build-essential`, `git` y `curl` (CMake se descarga solo si falta). Si faltan los paquetes de Vulkan, el script se ofrece a instalarlos |
-| **macOS** | `./instalar.sh` | Xcode Command Line Tools (CMake se descarga solo si falta). Usa Metal |
+| **Windows** | `instalar.bat` (o `.\instalar.ps1`) | Nada que instalar a mano: el instalador pone Git, Visual Studio 2022 Build Tools (C++), CMake y el Vulkan SDK si faltan (piden permiso de administrador). Con una NVIDIA, el **CUDA Toolkit** es opcional (más rápido que Vulkan) |
+| **Linux** | `./instalar.sh` | Nada que instalar a mano: pone con apt, dnf, pacman, zypper o apk el compilador, `git` y `curl`, y los paquetes de Vulkan (pide `sudo`); CMake 3.18+ se descarga solo si falta |
+| **macOS** | `./instalar.sh` | Si faltan las Xcode Command Line Tools, el script abre su instalador y espera (CMake se descarga solo si falta). Usa Metal |
 
 El script ve qué gráficas y herramientas hay y compila los backends que correspondan. La primera vez descarga y compila
 llama.cpp, y tarda bastante. Otras opciones:

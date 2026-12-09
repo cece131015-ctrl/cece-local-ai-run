@@ -2,66 +2,82 @@
 #
 #   irm https://raw.githubusercontent.com/cece131015-ctrl/cece-local-ai-run/main/instalar-web.ps1 | iex
 #
-# Descarga el código, comprueba lo que falta (Git, Visual Studio Build Tools; si falta CMake, lo descarga portátil; ofrece instalarlo con winget),
-# lo compila con instalar.ps1 y deja cece-local-ai-run.exe listo.  No toca nada fuera de %LOCALAPPDATA% salvo lo que
-# aceptes (instalar herramientas con winget, añadir al PATH).
+# Descarga el código y lo compila con instalar.ps1, que instala solo lo que falte (Git, Visual Studio Build Tools con
+# C++, CMake y el Vulkan SDK) sin preguntar.  No toca nada fuera de %LOCALAPPDATA% salvo esas herramientas (con winget o
+# el instalador oficial; piden permiso de administrador) y, si lo aceptas, añadir el programa al PATH.
 # Opciones por variable de entorno ANTES de lanzarlo:   $env:CECE_BACKENDS = "vulkan"   (auto | cuda,vulkan | ...)
 #                                                       $env:CECE_RAMA = "main"          $env:CECE_NATIVO = "1"
 & {
     $ErrorActionPreference = "Stop"
+    # Windows suele impedir ejecutar scripts (.ps1): solo en esta ventana se permite, para poder lanzar instalar.ps1.
+    try { Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass -Force } catch {}
+    try { [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12 } catch {}
+    $ProgressPreference = "SilentlyContinue"
     $repo = "https://github.com/cece131015-ctrl/cece-local-ai-run.git"
     $rama = if ($env:CECE_RAMA) { $env:CECE_RAMA } else { "main" }
     $raiz = Join-Path $env:LOCALAPPDATA "cece-local-ai"
     $src  = Join-Path $raiz "src"
+    $herramientas = Join-Path $raiz "herramientas"
 
-    function Si($q) { $r = Read-Host "$q [S/n]"; return ($r -eq "" -or $r -match "^[sSyY]") }
-    function Winget($id, $nombre, $extra) {
-        if (-not (Get-Command winget -ErrorAction SilentlyContinue)) {
-            Write-Host "✗ Falta $nombre y no hay winget para instalarlo. Instálalo a mano y vuelve a lanzar esto." -ForegroundColor Red; return $false
-        }
-        Write-Host "⬇  Falta $nombre: lo instalo con winget…" -ForegroundColor Yellow
-        $a = @("install", "--id", $id, "-e", "--accept-package-agreements", "--accept-source-agreements")
-        if ($extra) { $a += @("--override", $extra) }
-        & winget @a
-        return $true
-    }
+    function Existe($nombre) { return [bool](Get-Command $nombre -ErrorAction SilentlyContinue) }
     function RecargarPath {
-        $env:Path = [Environment]::GetEnvironmentVariable("Path", "Machine") + ";" + [Environment]::GetEnvironmentVariable("Path", "User")
+        $env:Path = [Environment]::GetEnvironmentVariable("Path", "Machine") + ";" + [Environment]::GetEnvironmentVariable("Path", "User") + ";" + $env:Path
     }
-
-    Write-Host "`n🧠 cece-local-ai-run · instalador" -ForegroundColor Cyan
-
-    # 1) Herramientas
-    $instalo = $false
-    if (-not (Get-Command git -ErrorAction SilentlyContinue)) { if (Winget "Git.Git" "Git" $null) { $instalo = $true } }
-    $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
-    $hayVs = (Test-Path $vswhere) -and (& $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath)
-    if (-not $hayVs) {
-        if (Winget "Microsoft.VisualStudio.2022.BuildTools" "Visual Studio 2022 Build Tools (C++, ~6 GB)" "--add Microsoft.VisualStudio.Workload.VCTools --includeRecommended --passive") { $instalo = $true }
-    }
-    if ($instalo) { RecargarPath }
-    foreach ($c in "git") {
-        if (-not (Get-Command $c -ErrorAction SilentlyContinue)) {
-            Write-Host "✗ $c no aparece todavía. Cierra y abre PowerShell y vuelve a lanzar el instalador." -ForegroundColor Yellow; return
+    function ConseguirGit {
+        if (Existe git) { return }
+        foreach ($g in @("$env:ProgramFiles\Git\cmd", "${env:ProgramFiles(x86)}\Git\cmd", "$env:LOCALAPPDATA\Programs\Git\cmd")) {
+            if (Test-Path (Join-Path $g "git.exe")) { $env:Path = "$g;$env:Path"; return }
         }
+        if (Existe winget) {
+            Write-Host "⬇  Falta Git: lo instalo con winget (acepta el aviso de administrador si sale)…" -ForegroundColor Yellow
+            winget install --id Git.Git -e --silent --accept-package-agreements --accept-source-agreements | Out-Host
+            RecargarPath
+            $g = Join-Path $env:ProgramFiles "Git\cmd"
+            if (Test-Path (Join-Path $g "git.exe")) { $env:Path = "$g;$env:Path" }
+            if (Existe git) { return }
+        }
+        # Sin winget (o si falló): Git portátil, sin administrador
+        $dir = Join-Path $herramientas "mingit"
+        if (-not (Test-Path (Join-Path $dir "cmd\git.exe"))) {
+            Write-Host "⬇  Descargando Git portátil (~50 MB)…" -ForegroundColor Yellow
+            New-Item -ItemType Directory -Force -Path $dir | Out-Null
+            $zip = Join-Path $herramientas "mingit.zip"
+            Invoke-WebRequest -UseBasicParsing -Uri "https://github.com/git-for-windows/git/releases/download/v2.47.1.windows.1/MinGit-2.47.1-64-bit.zip" -OutFile $zip
+            Expand-Archive -Force -Path $zip -DestinationPath $dir
+            Remove-Item $zip -ErrorAction SilentlyContinue
+        }
+        $env:Path = "$dir\cmd;$env:Path"
+        if (-not (Existe git)) { throw "No pude conseguir Git. Instálalo a mano (https://git-scm.com/download/win) y vuelve a lanzar esto." }
     }
 
-    # 2) Código
-    New-Item -ItemType Directory -Force -Path $raiz | Out-Null
-    if (Test-Path (Join-Path $src ".git")) {
-        Write-Host "⬇  Actualizando el código…"
-        git -C $src fetch --depth 1 origin $rama; git -C $src checkout -f FETCH_HEAD
-    } else {
-        Write-Host "⬇  Descargando el código…"
-        git clone --depth 1 --branch $rama $repo $src
-    }
-    if ($LASTEXITCODE -ne 0) { Write-Host "✗ No pude descargar el código de $repo" -ForegroundColor Red; return }
+    try {
+        Write-Host "`ncece-local-ai-run · instalador" -ForegroundColor Cyan
 
-    # 3) Compilar e instalar (tarda: compila el motor y llama.cpp)
-    Write-Host "🔨 Compilando (puede tardar bastantes minutos)…"
-    Set-Location $src
-    $a = @{}
-    if ($env:CECE_BACKENDS) { $a.Backends = $env:CECE_BACKENDS }
-    if ($env:CECE_NATIVO) { $a.Nativo = $true }
-    & (Join-Path $src "instalar.ps1") @a
+        # 1) Git (hace falta para bajar el código); lo demás lo instala instalar.ps1
+        ConseguirGit
+
+        # 2) Código
+        New-Item -ItemType Directory -Force -Path $raiz | Out-Null
+        if ((Test-Path $src) -and -not (Test-Path (Join-Path $src ".git"))) { Remove-Item -Recurse -Force $src }   # descarga a medias de otra vez
+        if (Test-Path (Join-Path $src ".git")) {
+            Write-Host "⬇  Actualizando el código…"
+            git -C $src fetch --depth 1 origin $rama
+            if ($LASTEXITCODE -ne 0) { throw "No pude actualizar el código de $repo" }
+            git -C $src checkout -f FETCH_HEAD
+        } else {
+            Write-Host "⬇  Descargando el código…"
+            git clone --depth 1 --branch $rama $repo $src
+        }
+        if ($LASTEXITCODE -ne 0) { throw "No pude descargar el código de $repo" }
+
+        # 3) Compilar e instalar (tarda: compila el motor y llama.cpp)
+        Write-Host "Compilando (puede tardar bastantes minutos)…"
+        $a = @{}
+        if ($env:CECE_BACKENDS) { $a.Backends = $env:CECE_BACKENDS }
+        if ($env:CECE_NATIVO) { $a.Nativo = $true }
+        Push-Location $src
+        try { & (Join-Path $src "instalar.ps1") @a } finally { Pop-Location }   # sin dejarte dentro de la carpeta src
+    } catch {
+        Write-Host "✗ $($_.Exception.Message)" -ForegroundColor Red
+    }
 }

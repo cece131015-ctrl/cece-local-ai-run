@@ -6,69 +6,160 @@
 #   .\instalar.ps1 -Backends vulkan,sycl     + SYCL para Intel Arc (necesita Intel oneAPI y Ninja)  [experimental]
 #   .\instalar.ps1 -Nativo                   solo para este PC (compila más rápido, no sirve en otros equipos)
 #
+# Si Windows no te deja ejecutar scripts, lánzalo con instalar.bat (o con: powershell -ExecutionPolicy Bypass -File instalar.ps1).
+#
+# Instala solo lo que falte, sin preguntar: Git, Visual Studio 2022 Build Tools (C++), CMake y el Vulkan SDK.
 # El resultado es universal: un programa y una biblioteca por backend y por tipo de CPU; al arrancar carga los que
-# este equipo puede usar.  Necesita Visual Studio 2022 Build Tools (C++) y Git; si falta CMake, lo descarga solo.
+# este equipo puede usar.
 param([string]$Backends = "auto", [switch]$Nativo)
 $ErrorActionPreference = "Stop"
 Set-Location $PSScriptRoot
+try { [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12 } catch {}
+$ProgressPreference = "SilentlyContinue"   # sin barras de progreso: descargar y descomprimir va mucho más rápido
 
 function Falta($que, $como) { Write-Host "✗ Falta $que. $como" -ForegroundColor Red; exit 1 }
 function Pregunta($q) { $r = Read-Host "$q [S/n]"; return ($r -eq "" -or $r -match "^[sSyY]") }
+function Paso($texto) { Write-Host "⬇  $texto" -ForegroundColor Yellow }
+function Bien($texto) { Write-Host "✓ $texto" -ForegroundColor Green }
+function Existe($nombre) { return [bool](Get-Command $nombre -ErrorAction SilentlyContinue) }
+function RecargarPath {
+    # Lo que acaba de instalar winget está en el PATH del sistema, pero no en el de esta ventana.
+    $env:Path = [Environment]::GetEnvironmentVariable("Path", "Machine") + ";" + [Environment]::GetEnvironmentVariable("Path", "User") + ";" + $env:Path
+}
+$herramientas = Join-Path $env:LOCALAPPDATA "cece-local-ai\herramientas"
+$vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
 
+# ---------------------------------------------------------------- Git
+function ConseguirGit {
+    if (Existe git) { Bien "Git ya instalado."; return }
+    foreach ($g in @("$env:ProgramFiles\Git\cmd", "${env:ProgramFiles(x86)}\Git\cmd", "$env:LOCALAPPDATA\Programs\Git\cmd")) {
+        if (Test-Path (Join-Path $g "git.exe")) { $env:Path = "$g;$env:Path"; Bien "Git encontrado en $g."; return }
+    }
+    if (Existe winget) {
+        Paso "Falta Git: lo instalo con winget (acepta el aviso de administrador si sale)…"
+        winget install --id Git.Git -e --silent --accept-package-agreements --accept-source-agreements | Out-Host
+        RecargarPath
+        $g = Join-Path $env:ProgramFiles "Git\cmd"
+        if (Test-Path (Join-Path $g "git.exe")) { $env:Path = "$g;$env:Path" }
+        if (Existe git) { Bien "Git instalado."; return }
+    }
+    # Sin winget (o si falló): Git portátil, sin administrador
+    $dir = Join-Path $herramientas "mingit"
+    if (-not (Test-Path (Join-Path $dir "cmd\git.exe"))) {
+        Paso "Descargando Git portátil (~50 MB)…"
+        New-Item -ItemType Directory -Force -Path $dir | Out-Null
+        $zip = Join-Path $herramientas "mingit.zip"
+        try {
+            Invoke-WebRequest -UseBasicParsing -Uri "https://github.com/git-for-windows/git/releases/download/v2.47.1.windows.1/MinGit-2.47.1-64-bit.zip" -OutFile $zip
+            Expand-Archive -Force -Path $zip -DestinationPath $dir
+        } catch { Falta "Git" "No pude descargarlo ($($_.Exception.Message)). Instálalo a mano: https://git-scm.com/download/win" }
+        Remove-Item $zip -ErrorAction SilentlyContinue
+    }
+    $env:Path = "$dir\cmd;$env:Path"
+    if (-not (Existe git)) { Falta "Git" "La descarga no dejó git.exe en $dir\cmd. Instálalo a mano: https://git-scm.com/download/win" }
+    Bien "Git portátil listo."
+}
+
+# ---------------------------------------------------------------- Visual Studio Build Tools (C++)
+function RutaVs {   # carpeta de un Visual Studio que tenga las herramientas de C++ (o nada)
+    if (-not (Test-Path $vswhere)) { return $null }
+    $r = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+    if ($r) { return @($r)[0] }
+    return $null
+}
+function ConseguirVs {
+    if (RutaVs) { Bien "Visual Studio con C++ ya instalado."; return }
+    Paso "Falta Visual Studio 2022 Build Tools con C++ (~6 GB, tarda bastante). Acepta el aviso de administrador…"
+    $opciones = "--add Microsoft.VisualStudio.Workload.VCTools --includeRecommended --passive --norestart --wait"
+    # El instalador oficial sirve tanto si no hay nada como si Visual Studio ya está pero sin C++ (winget, en ese caso,
+    # dice "ya instalado" y no añade el componente).
+    try {
+        New-Item -ItemType Directory -Force -Path $herramientas | Out-Null
+        $exe = Join-Path $herramientas "vs_BuildTools.exe"
+        Invoke-WebRequest -UseBasicParsing -Uri "https://aka.ms/vs/17/release/vs_BuildTools.exe" -OutFile $exe
+        $p = Start-Process -FilePath $exe -ArgumentList $opciones -Verb RunAs -Wait -PassThru
+        Write-Host "  (instalador terminado, código $($p.ExitCode))"
+    } catch {
+        Write-Host "  No pude usar el instalador directo ($($_.Exception.Message))." -ForegroundColor Yellow
+        if (Existe winget) {
+            Paso "Pruebo con winget…"
+            winget install --id Microsoft.VisualStudio.2022.BuildTools -e --accept-package-agreements --accept-source-agreements --override $opciones | Out-Host
+        }
+    }
+    if (-not (RutaVs)) { Falta "Visual Studio 2022 Build Tools con C++" "La instalación no terminó (si pidió reiniciar, reinicia y vuelve a lanzar el instalador). A mano: https://visualstudio.microsoft.com/visual-cpp-build-tools/ → 'Desarrollo para el escritorio con C++'." }
+    Bien "Visual Studio Build Tools instalado."
+}
+
+# ---------------------------------------------------------------- CMake (el proyecto pide 3.18 o más nuevo)
+function CMakeValido {
+    if (-not (Existe cmake)) { return $false }
+    $t = (& cmake --version | Select-Object -First 1)
+    if ($t -match "(\d+)\.(\d+)") { return ([int]$Matches[1] -gt 3 -or ([int]$Matches[1] -eq 3 -and [int]$Matches[2] -ge 18)) }
+    return $true
+}
 function ConseguirCMake {
-    # 1) ¿Ya hay CMake? Entonces se salta todo este paso.
-    if (Get-Command cmake -ErrorAction SilentlyContinue) { Write-Host "✓ CMake ya instalado: se usa ese." -ForegroundColor Green; return }
-    $c = Join-Path $env:ProgramFiles "CMake\bin"
-    if (Test-Path (Join-Path $c "cmake.exe")) { $env:Path = "$c;$env:Path"; Write-Host "✓ CMake encontrado." -ForegroundColor Green; return }
-    $vsw = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
-    if (Test-Path $vsw) {
-        $vs = & $vsw -latest -products * -property installationPath
-        $cm = if ($vs) { Join-Path $vs "Common7\IDE\CommonExtensions\Microsoft\CMake\CMake\bin" }
-        if ($cm -and (Test-Path (Join-Path $cm "cmake.exe"))) { $env:Path = "$cm;$env:Path"; Write-Host "✓ CMake de Visual Studio." -ForegroundColor Green; return }
+    # 1) ¿Ya hay uno válido? Entonces se salta todo este paso.
+    if (CMakeValido) { Bien "CMake ya instalado: se usa ese."; return }
+    $candidatos = @((Join-Path $env:ProgramFiles "CMake\bin"))
+    $vs = RutaVs
+    if ($vs) { $candidatos += (Join-Path $vs "Common7\IDE\CommonExtensions\Microsoft\CMake\CMake\bin") }
+    foreach ($c in $candidatos) {
+        if (Test-Path (Join-Path $c "cmake.exe")) {
+            $env:Path = "$c;$env:Path"
+            if (CMakeValido) { Bien "CMake encontrado en $c."; return }
+        }
     }
     # 2) No hay: se descarga lo necesario (CMake portátil, sin administrador ni winget) y se usa en esta instalación.
-    $dir = Join-Path $env:LOCALAPPDATA "cece-local-ai\herramientas"
+    $dir = $herramientas
     $bin = Join-Path $dir "cmake-3.31.6-windows-x86_64\bin"
     if (-not (Test-Path (Join-Path $bin "cmake.exe"))) {
-        Write-Host "⬇  No hay CMake: descargando lo necesario (~40 MB)…" -ForegroundColor Yellow
+        Paso "No hay CMake: descargando lo necesario (~40 MB)…"
         New-Item -ItemType Directory -Force -Path $dir | Out-Null
         $zip = Join-Path $dir "cmake.zip"
-        $url = "https://github.com/Kitware/CMake/releases/download/v3.31.6/cmake-3.31.6-windows-x86_64.zip"
         try {
-            [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
-            $ProgressPreference = "SilentlyContinue"
-            Invoke-WebRequest -UseBasicParsing -Uri $url -OutFile $zip
+            Invoke-WebRequest -UseBasicParsing -Uri "https://github.com/Kitware/CMake/releases/download/v3.31.6/cmake-3.31.6-windows-x86_64.zip" -OutFile $zip
             Expand-Archive -Force -Path $zip -DestinationPath $dir
         } catch { Falta "CMake" "No pude descargarlo ($($_.Exception.Message)). Instálalo a mano: winget install Kitware.CMake" }
         Remove-Item $zip -ErrorAction SilentlyContinue
     }
     if (-not (Test-Path (Join-Path $bin "cmake.exe"))) { Falta "CMake" "La descarga no dejó cmake.exe en $bin" }
     $env:Path = "$bin;$env:Path"
-    Write-Host "✓ CMake listo en $bin" -ForegroundColor Green
-}
-ConseguirCMake
-if (-not (Get-Command cmake -ErrorAction SilentlyContinue)) { Falta "CMake" "winget install Kitware.CMake" }
-if (-not (Get-Command git -ErrorAction SilentlyContinue)) { Falta "Git" "winget install Git.Git" }
-if (-not (Get-Command curl.exe -ErrorAction SilentlyContinue)) { Falta "curl" "Viene con Windows 10/11; actualiza Windows." }
-$vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
-if (-not (Test-Path $vswhere) -or -not (& $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath)) {
-    Write-Host "⬇  Falta Visual Studio 2022 Build Tools con C++: lo instalo con winget (~6 GB, tarda bastante)…" -ForegroundColor Yellow
-    if (-not (Get-Command winget -ErrorAction SilentlyContinue)) { Falta "Visual Studio 2022 Build Tools con C++" "No hay winget. Instálalo desde https://visualstudio.microsoft.com/visual-cpp-build-tools/ marcando 'Desarrollo para el escritorio con C++'." }
-    winget install --id Microsoft.VisualStudio.2022.BuildTools -e --silent --accept-package-agreements --accept-source-agreements --override "--add Microsoft.VisualStudio.Workload.VCTools --includeRecommended --passive --norestart"
-    if (-not (Test-Path $vswhere) -or -not (& $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath)) { Falta "Visual Studio 2022 Build Tools con C++" "La instalación no terminó. Reinicia el equipo y vuelve a lanzar el instalador." }
-    Write-Host "✓ Visual Studio Build Tools instalado." -ForegroundColor Green
+    Bien "CMake listo en $bin"
 }
 
+ConseguirGit
+ConseguirVs
+ConseguirCMake
+if (-not (Existe curl.exe)) { Falta "curl" "Viene con Windows 10/11; actualiza Windows." }
+
+# Generador de CMake según el Visual Studio que haya (el último que tenga C++)
+$vsMayor = 0
+$vsv = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationVersion
+if ($vsv) { $partes = @($vsv)[0] -split "\."; $vsMayor = [int]$partes[0] }
+$generador = switch ($vsMayor) { 18 { "Visual Studio 18 2026" } 17 { "Visual Studio 17 2022" } 16 { "Visual Studio 16 2019" } default { "Visual Studio 17 2022" } }
+$conocidos = (& cmake --help) -join "`n"
+if ($conocidos -notmatch [regex]::Escape($generador)) { Falta "un CMake que conozca '$generador'" "Actualízalo: winget upgrade Kitware.CMake" }
+
 # ¿Qué gráficas hay?
-$gpus = @(Get-CimInstance Win32_VideoController | ForEach-Object { $_.Name })
+$gpus = @()
+try { $gpus = @(Get-CimInstance Win32_VideoController | ForEach-Object { $_.Name }) } catch {}
 $hayNvidia = $gpus | Where-Object { $_ -match "NVIDIA|GeForce|RTX|Quadro" }
 $hayAmd = $gpus | Where-Object { $_ -match "AMD|Radeon" }
 $hayIntel = $gpus | Where-Object { $_ -match "Intel.*Arc|Arc\(TM\)|Intel.*Graphics" }
-Write-Host "🖥️  Gráficas: $($gpus -join ' · ')"
+Write-Host "Gráficas: $($gpus -join ' · ')"
 
 function VulkanSdk {
     if ($env:VULKAN_SDK) { return $env:VULKAN_SDK }
     return [Environment]::GetEnvironmentVariable("VULKAN_SDK", "Machine")
+}
+function ConseguirVulkan {   # $true si hay Vulkan SDK (lo instala con winget si falta)
+    if (VulkanSdk) { return $true }
+    if (-not (Existe winget)) { return $false }
+    Paso "Vulkan hace funcionar tu gráfica ($($gpus -join ', ')): instalo el Vulkan SDK con winget (acepta el aviso de administrador)…"
+    winget install --id KhronosGroup.VulkanSDK -e --silent --accept-package-agreements --accept-source-agreements | Out-Host
+    $v = [Environment]::GetEnvironmentVariable("VULKAN_SDK", "Machine")
+    if ($v) { $env:VULKAN_SDK = $v }
+    return [bool](VulkanSdk)
 }
 $cudaOk = $env:CUDA_PATH -and (Test-Path "$env:CUDA_PATH\bin\nvcc.exe")
 
@@ -76,17 +167,14 @@ $lista = @()
 if ($Backends -eq "auto") {
     if ($cudaOk) { $lista += "cuda" }
     elseif ($hayNvidia) {
-        Write-Host "💡 Tienes NVIDIA: con el CUDA Toolkit (12.8+ para las RTX 50) irá más rápido:  winget install Nvidia.CUDA" -ForegroundColor Yellow
+        Write-Host "Consejo: con el CUDA Toolkit (12.8+ para las RTX 50) irá más rápido:  winget install Nvidia.CUDA" -ForegroundColor Yellow
     }
     if (-not (VulkanSdk) -and ($hayAmd -or $hayIntel -or ($hayNvidia -and -not $cudaOk))) {
-        if (Pregunta "Vulkan hace funcionar tu gráfica ($($gpus -join ', ')). ¿Instalar el Vulkan SDK con winget?") {
-            winget install --id KhronosGroup.VulkanSDK -e --accept-package-agreements --accept-source-agreements
-            $env:VULKAN_SDK = [Environment]::GetEnvironmentVariable("VULKAN_SDK", "Machine")
-        }
+        if (-not (ConseguirVulkan)) { Write-Host "⚠ No pude instalar el Vulkan SDK: sigo sin él (solo CPU)." -ForegroundColor Yellow }
     }
     if (VulkanSdk) { $lista += "vulkan" }
 } else {
-    $lista = $Backends.ToLower().Split(",") | ForEach-Object { $_.Trim() } | Where-Object { $_ }
+    $lista = @($Backends.ToLower().Split(",") | ForEach-Object { $_.Trim() } | Where-Object { $_ })
 }
 if (VulkanSdk) { $env:VULKAN_SDK = VulkanSdk }
 
@@ -97,7 +185,8 @@ if ($lista -contains "cuda") {
     $flags += "-DGGML_CUDA=ON"   # sin arquitectura fija: RTX 20, 30, 40 y 50
 }
 if ($lista -contains "vulkan") {
-    if (-not (VulkanSdk)) { Falta "el Vulkan SDK" "winget install KhronosGroup.VulkanSDK" }
+    if (-not (ConseguirVulkan)) { Falta "el Vulkan SDK" "winget install KhronosGroup.VulkanSDK" }
+    $env:VULKAN_SDK = VulkanSdk
     $flags += "-DGGML_VULKAN=ON"
 }
 if ($env:CECE_LLAMA_TAG) { $flags += "-DCECE_LLAMA_TAG=$env:CECE_LLAMA_TAG" }
@@ -105,18 +194,29 @@ if (-not ($lista | Where-Object { $_ -in @("cuda", "vulkan", "hip", "sycl") })) 
     Write-Host "⚠ Sin ningún backend de GPU: el motor solo usará la CPU." -ForegroundColor Yellow
 }
 
-Write-Host "👨‍🍳 Compilando cece-local-ai-run ($([string]::Join(', ', ($lista + 'cpu')))). La primera vez descarga llama.cpp y tarda bastante…"
-cmake -S . -B build -G "Visual Studio 17 2022" -A x64 @flags
-if ($LASTEXITCODE -ne 0) { exit 1 }
+# Si la carpeta build se creó con otro generador (otra versión de Visual Studio), CMake se negaría: se rehace.
+$cache = "build\CMakeCache.txt"
+if (Test-Path $cache) {
+    $g = Select-String -Path $cache -Pattern '^CMAKE_GENERATOR:INTERNAL=(.*)$' | ForEach-Object { $_.Matches[0].Groups[1].Value } | Select-Object -First 1
+    if ($g -and $g -ne $generador) {
+        Write-Host "⚠ La carpeta build usa otro generador ($g): la rehago." -ForegroundColor Yellow
+        Remove-Item -Recurse -Force build
+    }
+}
+
+Write-Host "Compilando cece-local-ai-run ($([string]::Join(', ', (@($lista | Where-Object { $_ -ne 'cpu' }) + 'cpu')))). La primera vez descarga llama.cpp y tarda bastante…" -ForegroundColor Cyan
+cmake -S . -B build -G $generador -A x64 @flags
+if ($LASTEXITCODE -ne 0) { Falta "que CMake configure el proyecto" "Mira el error de arriba. Si habla de rutas demasiado largas, instala en una carpeta más corta (ej. C:\cece)." }
 cmake --build build --config Release -j
-if ($LASTEXITCODE -ne 0) { exit 1 }
+if ($LASTEXITCODE -ne 0) { Falta "que la compilación termine" "Mira el primer 'error' de arriba." }
 $bin = "build\bin\Release"
 $ggml = "build\_deps\llama_cpp-src\ggml"
+if (-not (Test-Path "$bin\cece-local-ai-run.exe")) { Falta "cece-local-ai-run.exe" "La compilación terminó pero no está en $bin." }
 
 # Backends extra que necesitan otro compilador: se compila solo su biblioteca y se pone junto al programa.
 function BackendAparte($nombre, $cmakeFlags, $preparar) {
     if ($Nativo) { Write-Host "⚠ -$nombre solo en modo universal (sin -Nativo)" -ForegroundColor Yellow; return }
-    if (-not (Get-Command ninja -ErrorAction SilentlyContinue)) { Falta "Ninja (para $nombre)" "winget install Ninja-build.Ninja" }
+    if (-not (Existe ninja)) { Falta "Ninja (para $nombre)" "winget install Ninja-build.Ninja" }
     $dir = "build-$nombre"
     # Un .bat temporal: cmd.exe y las comillas de PowerShell no se llevan bien.
     $bat = Join-Path $env:TEMP "cece-$nombre.bat"
@@ -125,12 +225,12 @@ function BackendAparte($nombre, $cmakeFlags, $preparar) {
     cmd /c $bat
     if ($LASTEXITCODE -ne 0) { Write-Host "⚠ No se pudo compilar ggml-$nombre (sigue con el resto)" -ForegroundColor Yellow; return }
     Copy-Item "$dir\bin\ggml-$nombre.dll" $bin -Force
-    Write-Host "✓ ggml-$nombre.dll añadido"
+    Bien "ggml-$nombre.dll añadido"
 }
 if ($lista -contains "hip") {
     if (-not $env:HIP_PATH) { Falta "el AMD HIP SDK" "https://www.amd.com/en/developer/resources/rocm-hub/hip-sdk.html" }
     $targets = "gfx1030;gfx1031;gfx1032;gfx1100;gfx1101;gfx1102;gfx1103;gfx1150;gfx1151;gfx1200;gfx1201"
-    $vs = & $vswhere -latest -products * -property installationPath
+    $vs = RutaVs
     BackendAparte "hip" "-DCMAKE_C_COMPILER=`"$env:HIP_PATH\bin\clang.exe`" -DCMAKE_CXX_COMPILER=`"$env:HIP_PATH\bin\clang++.exe`" -DGGML_HIP=ON -DGPU_TARGETS=`"$targets`"" "call `"$vs\VC\Auxiliary\Build\vcvars64.bat`" >nul || exit /b 1"
 }
 if ($lista -contains "sycl") {
@@ -142,7 +242,8 @@ if ($lista -contains "sycl") {
 # Instalar: el programa y todas sus bibliotecas en la misma carpeta.
 $destino = Join-Path $env:LOCALAPPDATA "cece-local-ai\bin"
 New-Item -ItemType Directory -Force -Path $destino | Out-Null
-Copy-Item "$bin\*" $destino -Force -Recurse
+try { Copy-Item "$bin\*" $destino -Force -Recurse }
+catch { Falta "acceso a $destino" "Cierra cece-local-ai-run si está abierto y vuelve a lanzar el instalador. ($($_.Exception.Message))" }
 if ($lista -contains "cuda") {
     # Las bibliotecas de CUDA al lado: así la carpeta funciona también en otro PC con NVIDIA sin el Toolkit.
     Get-ChildItem "$env:CUDA_PATH\bin" -Include "cudart64_*.dll", "cublas64_*.dll", "cublasLt64_*.dll" -Recurse |
@@ -155,9 +256,10 @@ if (Test-Path "$PSScriptRoot\plugins") { Copy-Item "$PSScriptRoot\plugins" $dato
 Write-Host "✓ Instalado en $destino  ·  plugins: $datos\plugins  ·  modelos: $datos\modelos" -ForegroundColor Green
 
 $path = [Environment]::GetEnvironmentVariable("Path", "User")
-if (-not ($path -split ";" | Where-Object { $_ -eq $destino })) {
+if (-not (($path -split ";") | Where-Object { $_ -eq $destino })) {
     if (Pregunta "¿Añadir $destino a tu PATH para usarlo desde cualquier terminal?") {
-        [Environment]::SetEnvironmentVariable("Path", "$path;$destino", "User")
+        $nuevo = if ($path) { "$path;$destino" } else { $destino }
+        [Environment]::SetEnvironmentVariable("Path", $nuevo, "User")
         Write-Host "  Listo. Abre una terminal nueva."
     }
 }
