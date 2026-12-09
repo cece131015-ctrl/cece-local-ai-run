@@ -220,9 +220,14 @@ cece-local-ai-run chat --equipo 16-32   # limita VRAM/RAM al perfil y usa su mod
 
 Leer no es el problema: con lotes grandes los expertos viajan por PCIe y se calculan en la gráfica (lo que hace llama.cpp); el límite está en escribir, que depende del ancho de banda de la memoria. Honesto: con el formato original de gpt-oss (MXFP4, 62 GB) el perfil 16-32 da ~12 tok/s; el objetivo solo se alcanza recuantizando a ~3 bits (pierde calidad). Kimi K2.7 Code (1 T de parámetros) no cabe en 160 GB: lo que sobra se lee del SSD. Son estimaciones (±30 %), no mediciones en hardware real. gpt-oss corre por llama.cpp (no es una de las arquitecturas del motor propio).
 
-## 📁 Carpeta de modelos
+## 📁 Carpetas de modelos y de usuario
 
-Todos los modelos descargados van a una sola carpeta: `%LOCALAPPDATA%\cece-local-ai\modelos` (Windows), `~/.local/share/cece-local-ai/modelos` (Linux) o `~/Library/Application Support/cece-local-ai/modelos` (macOS); el instalador la crea. Con `CECE_MODELOS=otra/carpeta` eliges otra (por ejemplo un disco grande). En el repositorio, `modelos/` solo explica esto: los `.gguf` no se suben.
+Dentro de la carpeta de datos (`%LOCALAPPDATA%\cece-local-ai` en Windows) hay dos sitios, que crea el instalador:
+
+- **`Modelos`** (`C:\Users\<tú>\AppData\Local\cece-local-ai\Modelos`): ahí se guardan **todos los modelos** y desde ahí arrancan. Lo que descargas con `instalar` va ahí, y cualquier `.gguf` que dejes tú dentro aparece en `modelos` y se usa por su nombre (`chat <nombre>`). Con `CECE_MODELOS=otra/carpeta` eliges otra (por ejemplo un disco grande).
+- **`UserAndChats`** (`…\cece-local-ai\UserAndChats`): los **recuerdos y datos del usuario**: los chats, la memoria a largo plazo (`/recordar`), el contexto guardado de cada chat y tus ajustes (modelo por defecto). Con `CECE_USUARIO=otra/carpeta` eliges otra.
+
+Si vienes de una versión anterior, la primera vez que lo ejecutas se mueve todo a su sitio (la carpeta `modelos` pasa a `Modelos`, y `chats`, `memoria.json`, `contexto` y `config.json` a `UserAndChats`). En el repositorio, `modelos/` solo explica esto: los `.gguf` no se suben.
 
 ## 🔌 Motor externo (2.6)
 
@@ -303,7 +308,7 @@ En el chat:
 
 - `/recordar TEXTO` · `/memoria` (ver la lista) · `/olvidar N`, `/olvidar TEXTO` o `/olvidar todo`
 - En lenguaje natural: «recuerda que vivo en Madrid», «olvida que…». Se apunta y el mensaje llega al modelo.
-- `--sin-memoria` la apaga en esa sesión. Se guarda en `memoria.json` (como mucho 60 datos de 400 letras, para no
+- `--sin-memoria` la apaga en esa sesión. Se guarda en `UserAndChats/memoria.json` (como mucho 60 datos de 400 letras, para no
   gastar el contexto; si se pasa, se olvida lo más antiguo).
 
 **Comprobado** (modelos de prueba pequeños, solo CPU): con el contexto recuperado la respuesta sale idéntica a releer
@@ -444,15 +449,16 @@ Las cifras no se adivinan: el motor **mide** cada plan con llama.cpp sin reserva
 ## Dónde se guarda todo
 
 `%LOCALAPPDATA%\cece-local-ai` (Windows), `~/Library/Application Support/cece-local-ai` (Mac) o
-`~/.local/share/cece-local-ai` (Linux). Lo puedes cambiar con `CECE_HOME`, y los modelos con `CECE_MODELOS`.
+`~/.local/share/cece-local-ai` (Linux). Lo puedes cambiar con `CECE_HOME`; los modelos con `CECE_MODELOS` y lo del usuario con `CECE_USUARIO`.
 
 ```
-chats/AAAAMMDD-HHMMSS-titulo.json   un archivo por conversación (mensajes, razonamiento, tok/s, fecha)
-contexto/*.kv                       lo que el modelo ya leyó de cada chat (los 4 últimos)
-memoria.json                        la memoria a largo plazo (/recordar)
-catalogo.json                       el catálogo, con lo que va descubriendo
-modelos/<id>/<cuant>/…              los GGUF descargados
-config.json                         el modelo por defecto
+Modelos/<id>/<cuant>/…                      los GGUF descargados (y los que pongas a mano)
+UserAndChats/chats/AAAAMMDD-HHMMSS-titulo.json   un archivo por conversación (mensajes, razonamiento, tok/s, fecha)
+UserAndChats/contexto/*.kv                  lo que el modelo ya leyó de cada chat (los 4 últimos)
+UserAndChats/memoria.json                   la memoria a largo plazo (/recordar)
+UserAndChats/config.json                    el modelo por defecto
+catalogo.json                               el catálogo, con lo que va descubriendo
+plugins/                                    los plugins de las IAs
 ```
 
 Para modelos privados o con licencia aceptada en Hugging Face: `HF_TOKEN=…`.

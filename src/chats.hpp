@@ -1,4 +1,4 @@
-// chats.hpp - la IA guarda los chats: un JSON por conversación en <datos>/chats/.
+// chats.hpp - la IA guarda los chats: un JSON por conversación en <datos>/UserAndChats/chats/.
 #pragma once
 
 #include "util.hpp"
@@ -19,7 +19,7 @@ struct Chat {
     int olvidados = 0;  // mensajes del principio que ya no caben en el contexto (se siguen dejando fuera)
 };
 
-inline fs::path carpeta_chats() { return carpeta_datos() / "chats"; }
+inline fs::path carpeta_chats() { return carpeta_usuario() / "chats"; }
 
 // Corta un texto UTF-8 sin partir un carácter.
 inline std::string cortar(const std::string & s, size_t max) {

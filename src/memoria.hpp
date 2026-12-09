@@ -1,4 +1,4 @@
-// memoria.hpp - memoria a largo plazo de la IA: lo que el usuario le pide recordar se guarda en <datos>/memoria.json
+// memoria.hpp - memoria a largo plazo de la IA: lo que el usuario le pide recordar se guarda en <datos>/UserAndChats/memoria.json
 // y se añade a las instrucciones de sistema de TODOS los modelos y chats (con cualquiera de los dos motores).
 //   /recordar TEXTO · /memoria · /olvidar N|todo      y también en lenguaje natural: «recuerda que...», «olvida que...»
 #pragma once
@@ -16,7 +16,7 @@ struct DatoMemoria {
 constexpr size_t kMemoriaMaxDatos = 60;     // para que no se coma el contexto
 constexpr size_t kMemoriaMaxLetras = 400;   // por dato
 
-inline fs::path ruta_memoria() { return carpeta_datos() / "memoria.json"; }
+inline fs::path ruta_memoria() { return carpeta_usuario() / "memoria.json"; }
 
 inline std::vector<DatoMemoria> cargar_memoria() {
     std::vector<DatoMemoria> v;

@@ -84,10 +84,6 @@ inline json catalogo_de_serie() {
 }
 
 inline fs::path ruta_catalogo() { return carpeta_datos() / "catalogo.json"; }
-inline fs::path carpeta_modelos() {
-    if (const char * m = std::getenv("CECE_MODELOS"); m && *m) return ruta(m);
-    return carpeta_datos() / "modelos";
-}
 
 inline json cargar_catalogo() {
     json cat;
@@ -97,6 +93,25 @@ inline json cargar_catalogo() {
     }
     if (!cat.is_object() || !cat.contains("modelos") || !cat["modelos"].is_array())
         cat = json{{"version", 1}, {"actualizado", ""}, {"modelos", json::array()}};
+    // Las versiones anteriores guardaban los modelos en <datos>/modelos: las rutas pasan a la carpeta de ahora (solo
+    // cambia algo donde mayúsculas y minúsculas se distinguen, como en Linux).
+    {
+        const std::string viejo = ruta_txt(carpeta_datos() / "modelos"), nuevo = ruta_txt(carpeta_modelos());
+        bool cambiado = false;
+        std::error_code ec;
+        if (viejo != nuevo)
+            for (auto & m : cat["modelos"]) {
+                if (!m.contains("instalado") || !m["instalado"].is_object()) continue;
+                for (const char * k : {"archivo", "mtp"}) {
+                    if (!m["instalado"].contains(k) || !m["instalado"][k].is_string()) continue;
+                    const std::string r = m["instalado"][k].get<std::string>();
+                    if (!empieza(r, viejo) || fs::exists(ruta(r), ec)) continue;
+                    const std::string n = nuevo + r.substr(viejo.size());
+                    if (fs::exists(ruta(n), ec)) { m["instalado"][k] = n; cambiado = true; }
+                }
+            }
+        if (cambiado) escribir_archivo(ruta_catalogo(), cat.dump(2));
+    }
     // Lo de serie que falte se añade; lo que ya está (y lo que añadió el usuario) se respeta.
     for (const auto & base : catalogo_de_serie()) {
         bool esta = false;
@@ -108,6 +123,33 @@ inline json cargar_catalogo() {
 }
 
 inline bool guardar_catalogo(const json & cat) { return escribir_archivo(ruta_catalogo(), cat.dump(2)); }
+
+inline std::string normalizar(const std::string & s);
+
+// Los .gguf que hay en la carpeta Modelos y no están en el catálogo (los que el usuario deja ahí a mano).  De un modelo
+// partido solo cuenta el primer trozo; las cabezas MTP sueltas no son modelos.
+inline std::vector<fs::path> modelos_sueltos(const json & cat) {
+    std::vector<fs::path> r;
+    std::vector<std::string> conocidos;
+    for (const auto & m : cat["modelos"])
+        if (m.contains("instalado") && m["instalado"].is_object())
+            for (const char * k : {"archivo", "mtp"})
+                if (m["instalado"].contains(k) && m["instalado"][k].is_string())
+                    conocidos.push_back(normalizar(m["instalado"][k].get<std::string>()));
+    std::error_code ec;
+    fs::recursive_directory_iterator it(carpeta_modelos(), fs::directory_options::skip_permission_denied, ec), fin;
+    for (; !ec && it != fin; it.increment(ec)) {
+        std::error_code e2;
+        if (!it->is_regular_file(e2)) continue;
+        const std::string n = minus(it->path().filename().string());
+        if (!termina(n, ".gguf") || empieza(n, "mtp") || contiene(n, "-mtp-") || contiene(n, "mtp-only")) continue;
+        if (contiene(n, "-of-") && !contiene(n, "-00001-of-")) continue;
+        if (std::find(conocidos.begin(), conocidos.end(), normalizar(ruta_txt(it->path()))) != conocidos.end()) continue;
+        r.push_back(it->path());
+    }
+    std::sort(r.begin(), r.end());
+    return r;
+}
 
 inline std::string normalizar(const std::string & s) {
     std::string r;

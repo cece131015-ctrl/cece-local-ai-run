@@ -358,6 +358,75 @@ inline fs::path carpeta_datos() {
 #endif
 }
 
+// ------------------------------------------------------------------ carpetas dentro de la de datos
+//   <datos>/Modelos        todos los modelos: los que se descargan y los .gguf que dejes ahí a mano (CECE_MODELOS la cambia)
+//   <datos>/UserAndChats   los recuerdos y datos del usuario: chats, memoria, ajustes y el contexto guardado de cada
+//                          chat (CECE_USUARIO la cambia)
+// Las versiones anteriores lo guardaban todo suelto en <datos> (y los modelos en "modelos"): la primera vez que se
+// usa, se mueve a su sitio.
+inline fs::path ruta_modelos() {
+    if (const char * m = std::getenv("CECE_MODELOS"); m && *m) return ruta(m);
+    return carpeta_datos() / "Modelos";
+}
+inline fs::path ruta_usuario() {
+    if (const char * u = std::getenv("CECE_USUARIO"); u && *u) return ruta(u);
+    return carpeta_datos() / "UserAndChats";
+}
+
+// Mueve `de` a `a`; si `a` ya existe y las dos son carpetas, mueve lo de dentro (sin pisar nada).
+inline void mover_a(const fs::path & de, const fs::path & a) {
+    std::error_code ec;
+    if (!fs::exists(de, ec)) return;
+    if (!fs::exists(a, ec)) {
+        fs::create_directories(a.parent_path(), ec);
+        ec.clear();
+        fs::rename(de, a, ec);
+        if (ec) {  // otro disco o en uso: copiar y borrar
+            ec.clear();
+            fs::copy(de, a, fs::copy_options::recursive, ec);
+            if (!ec) fs::remove_all(de, ec);
+        }
+        return;
+    }
+    if (fs::is_directory(de, ec) && fs::is_directory(a, ec)) {
+        std::vector<fs::path> hijos;
+        for (const auto & x : fs::directory_iterator(de, ec)) hijos.push_back(x.path());
+        for (const auto & h : hijos) mover_a(h, a / h.filename());
+        fs::remove(de, ec);  // solo si quedó vacía
+    }
+}
+
+inline void organizar_carpetas() {
+    static const bool hecho = [] {
+        std::error_code ec;
+        const fs::path datos = carpeta_datos();
+        fs::create_directories(datos, ec);
+        // Los nombres exactos que hay: Windows y macOS no distinguen mayúsculas, así que "modelos" y "Modelos" serían la
+        // misma carpeta y hay que cambiarle el nombre a la antigua.
+        std::vector<std::string> nombres;
+        for (const auto & x : fs::directory_iterator(datos, ec)) nombres.push_back(x.path().filename().string());
+        const auto hay = [&](const char * n) { return std::find(nombres.begin(), nombres.end(), std::string(n)) != nombres.end(); };
+        const char * otra = std::getenv("CECE_MODELOS");
+        if (!(otra && *otra)) {
+            // En dos pasos: un cambio de solo mayúsculas directo no siempre lo hace el sistema de archivos.
+            if (!hay("Modelos") && hay("Modelos.migrando")) fs::rename(datos / "Modelos.migrando", datos / "Modelos", ec);  // quedó a medias
+            else if (!hay("Modelos") && hay("modelos")) {
+                fs::rename(datos / "modelos", datos / "Modelos.migrando", ec);
+                if (!ec) fs::rename(datos / "Modelos.migrando", datos / "Modelos", ec);
+                // si no se puede, sigue valiendo con el nombre de antes
+            }
+        }
+        ec.clear();
+        fs::create_directories(ruta_modelos(), ec);
+        fs::create_directories(ruta_usuario(), ec);
+        for (const char * n : {"chats", "memoria.json", "contexto", "config.json"}) mover_a(datos / n, ruta_usuario() / n);
+        return true;
+    }();
+    (void) hecho;
+}
+inline fs::path carpeta_modelos() { organizar_carpetas(); return ruta_modelos(); }
+inline fs::path carpeta_usuario() { organizar_carpetas(); return ruta_usuario(); }
+
 inline uint64_t disco_libre(const fs::path & p) {
     std::error_code ec;
     fs::path q = p;

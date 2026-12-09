@@ -187,7 +187,9 @@ static void ayuda() {
         "  Velocidad: --especulativa auto|mtp|ngram|no (o --sin-especulativa) · --borrador N · --lote N (prompt)\n"
         "             --carga auto|mmap|ram|dio · --pensar medio (bajo = 1024 tokens, medio = 4096, alto = sin límite,\n"
         "             xmax = sin límite + razona a fondo + repasa antes de responder + contexto 32768)\n"
-        "  Datos en %s (cámbialo con CECE_HOME)\n",
+        "  Datos en %s (cámbialo con CECE_HOME):\n"
+        "     Modelos/       todos los modelos (también los .gguf que dejes ahí)  · CECE_MODELOS\n"
+        "     UserAndChats/  chats, recuerdos (memoria) y datos del usuario        · CECE_USUARIO\n",
         NEGRITA, kVersion, RESET, CECE_LLAMA_TAG, CIAN, RESET, CIAN, RESET, CIAN, RESET, CIAN, RESET, CIAN, RESET, CIAN,
         RESET, CIAN, RESET, CIAN, RESET, CIAN, RESET, CIAN, RESET, CIAN, RESET, CIAN, RESET, ruta_txt(carpeta_datos()).c_str());
 }
@@ -205,12 +207,12 @@ static bool preguntar(const std::string & q, const Args & a) {
 // ------------------------------------------------------------------ configuración
 static json cargar_config() {
     std::string t;
-    if (leer_archivo(carpeta_datos() / "config.json", t)) {
+    if (leer_archivo(carpeta_usuario() / "config.json", t)) {
         try { return json::parse(t); } catch (...) {}
     }
     return json::object();
 }
-static void guardar_config(const json & c) { escribir_archivo(carpeta_datos() / "config.json", c.dump(2)); }
+static void guardar_config(const json & c) { escribir_archivo(carpeta_usuario() / "config.json", c.dump(2)); }
 
 static OpcionesCece opciones_cece(const Args & a, const InfoModelo * m = nullptr) {
     OpcionesCece o;
@@ -528,7 +530,16 @@ static bool resolver_modelo(const std::string & nombre_in, fs::path & archivo, s
     }
     json cat = cargar_catalogo();
     const json * ent = buscar_entrada(cat, nombre);
-    if (ent == nullptr) return false;
+    if (ent == nullptr) {  // un .gguf que dejaste a mano en la carpeta Modelos
+        const std::string n = normalizar(nombre);
+        for (const auto & p : modelos_sueltos(cat))
+            if (normalizar(p.stem().string()) == n) {
+                archivo = p;
+                id = slug(p.stem().string(), 48);
+                return true;
+            }
+        return false;
+    }
     existe_en_catalogo = true;
     id = (*ent)["id"];
     if (!ent->contains("instalado")) return false;
@@ -558,7 +569,7 @@ static void ayuda_chat() {
 
 // ⚡ Contexto de cada chat guardado en disco (KV y estado del modelo): al continuarlo no hay que releer la conversación.
 // Solo se guardan los de los últimos 4 chats, porque cada uno puede ocupar cientos de MB.
-static fs::path carpeta_contextos() { return carpeta_datos() / "contexto"; }
+static fs::path carpeta_contextos() { return carpeta_usuario() / "contexto"; }
 static fs::path ruta_contexto(const std::string & chat_id, const std::string & huella) {
     return carpeta_contextos() / ruta(chat_id + "-" + huella + ".kv");
 }
@@ -949,6 +960,15 @@ static int cmd_modelos() {
                         gb(m["instalado"].value("bytes", 0ULL)).c_str(), m.value("id", "") == def ? " · por defecto" : "", RESET);
         else if (!m.value("nota", "").empty())
             std::printf("   %s%s%s\n", TENUE, m.value("nota", "").c_str(), RESET);
+    }
+    const auto sueltos = modelos_sueltos(cat);
+    if (!sueltos.empty()) {
+        std::printf("\n%s📁 En la carpeta Modelos%s %s(%s)%s\n", NEGRITA, RESET, TENUE, ruta_txt(carpeta_modelos()).c_str(), RESET);
+        for (const auto & p : sueltos) {
+            std::error_code ec;
+            std::printf(" %s✓ %-40s%s %s%s%s\n", VERDE, p.stem().string().c_str(), RESET, TENUE, gb(fs::file_size(p, ec)).c_str(), RESET);
+        }
+        std::printf("   %sSe usan por su nombre:%s cece-local-ai-run chat <nombre>\n", TENUE, RESET);
     }
     std::printf("\n   Cualquier otro: %scece-local-ai-run instalar <nombre>%s (lo busca y lo añade solo)\n", CIAN, RESET);
     return 0;
@@ -1355,6 +1375,7 @@ int main(int argc, char ** argv) {
     Args a = leer_args(argumentos(argc, argv));
     preparar_consola(a.tiene("--sin-color"));
     g_verbose = a.tiene("--verbose") || std::getenv("CECE_VERBOSE") != nullptr;
+    organizar_carpetas();  // Modelos/ y UserAndChats/ (y mueve lo que dejó una versión anterior)
     llama_log_set([](ggml_log_level nivel, const char * texto, void *) {
         if (g_verbose || (nivel == GGML_LOG_LEVEL_ERROR && !g_silenciar_llama.load())) std::fputs(texto, stderr);
     }, nullptr);

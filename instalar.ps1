@@ -249,11 +249,12 @@ if ($lista -contains "cuda") {
     Get-ChildItem "$env:CUDA_PATH\bin" -Include "cudart64_*.dll", "cublas64_*.dll", "cublasLt64_*.dll" -Recurse |
         ForEach-Object { Copy-Item $_.FullName $destino -Force }
 }
-# Plugins para las IAs y carpeta de modelos (todos los modelos se guardan ahí)
+# Plugins para las IAs, carpeta de modelos y carpeta del usuario (el programa mueve ahí lo de versiones anteriores)
 $datos = Join-Path $env:LOCALAPPDATA "cece-local-ai"
-New-Item -ItemType Directory -Force -Path (Join-Path $datos "modelos") | Out-Null
+New-Item -ItemType Directory -Force -Path (Join-Path $datos "Modelos") | Out-Null          # todos los modelos
+New-Item -ItemType Directory -Force -Path (Join-Path $datos "UserAndChats") | Out-Null     # chats, recuerdos y datos del usuario
 if (Test-Path "$PSScriptRoot\plugins") { Copy-Item "$PSScriptRoot\plugins" $datos -Recurse -Force }
-Write-Host "✓ Instalado en $destino  ·  plugins: $datos\plugins  ·  modelos: $datos\modelos" -ForegroundColor Green
+Write-Host "✓ Instalado en $destino  ·  plugins: $datos\plugins  ·  modelos: $datos\Modelos  ·  usuario y chats: $datos\UserAndChats" -ForegroundColor Green
 
 $path = [Environment]::GetEnvironmentVariable("Path", "User")
 if (-not (($path -split ";") | Where-Object { $_ -eq $destino })) {
