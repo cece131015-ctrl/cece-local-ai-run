@@ -261,6 +261,17 @@ def main():
         shutil.copy(hib, dest / "qwen3next-moe.gguf")
         p("modelo puesto a mano en Modelos", ["modelos"], ["En la carpeta Modelos", "qwen3next-moe"])
         p("chat con el modelo puesto a mano (híbrido)", ["chat", "qwen3next-moe", "--motor", "cece", "--max", "4", "--sin-revisar"], ["tok/s"], entrada="hola\n")
+        real = m / "prueba-moe-F16.gguf"  # tokenizador de verdad: el chat va por el motor propio, no por llama.cpp
+        if real.is_file():
+            p("instalar el MoE de prueba", ["instalar", str(real), "--si"], ["Entendido"])
+            p("chat con el motor propio (sin pasar a llama.cpp)", ["chat", "prueba-moe-F16", "--motor", "cece", "--max", "8", "--sin-revisar"],
+              ["Motor propio de cece", "tok/s", "Chat guardado"], entrada="hola\n", no_espera=["sigo con llama.cpp", "sigo con otro motor"])
+            p("motor propio: reparto de expertos y plugins", ["chat", "prueba-moe-F16", "--motor", "cece", "--max", "4", "--sin-revisar",
+              "--expertos-ram", "6"], ["Expertos por capa", "tok/s"], entrada="/plugins\nhola\n", no_espera=["sigo con llama.cpp"])
+            p("motor propio: continuar con el contexto guardado", ["chat", "--continuar", "1", "--motor", "cece", "--max", "4", "--sin-revisar"],
+              ["Contexto recuperado", "tok/s"], entrada="sigue\n")
+            p("motor propio: bench", ["bench", "prueba-moe-F16", "--motor", "cece", "--prompt", "32", "--gen", "8", "--rep", "1", "--sin-revisar"],
+              ["Motor propio", "media"], timeout=900)
         p("usar", ["usar", "llama-moe"], ["Modelo por defecto"])
         p("desinstalar", ["desinstalar", "phi3-dense", "--si"], ["Desinstalado"])
         if a.nucleo:
