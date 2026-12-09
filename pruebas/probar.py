@@ -231,7 +231,9 @@ def main():
                "c": "C", "cpp": "C++"}
     for l in hay:  # cada lenguaje por separado (para saber cuál falla)
         p(f"plantilla {l}: crear", ["plugins", "nuevo", f"solo-{l}", "--lenguajes", l], ["Plugin creado"])
-        p(f"plantilla {l}: ejecutar", ["plugins", "probar", f"solo_{l}", "texto=hola ñandú"], [f"{nombres[l]} recibió: hola ñandú"], timeout=600)
+        # La de CMD no interpreta el JSON (devuelve la línea entera); las demás sacan «texto».
+        espera = ["CMD recibió:", '"texto":"hola ñandú"'] if l == "cmd" else [f"{nombres[l]} recibió: hola ñandú"]
+        p(f"plantilla {l}: ejecutar", ["plugins", "probar", f"solo_{l}", "texto=hola ñandú"], espera, timeout=600)
     if len(hay) >= 2:  # y todos juntos en una cadena
         p("cadena de todos los lenguajes: crear", ["plugins", "nuevo", "todos", "--lenguajes", ",".join(hay)], ["Plugin creado"])
         p(f"cadena de {len(hay)} lenguajes: ejecutar", ["plugins", "probar", "todos", "texto=ñandú 😀"],
