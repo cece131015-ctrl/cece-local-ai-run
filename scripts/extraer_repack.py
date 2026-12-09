@@ -53,6 +53,9 @@ out.append('''// repack_x86.cpp - COPIA de ggml-cpu (llama.cpp, licencia MIT, ve
 // CPU tiene AVX2.  Los nombres llevan el prefijo cece_ para no chocar con la ggml de llama.cpp (la app carga las dos).
 // Generado por scripts/extraer_repack.py desde ggml-cpu/arch/x86/repack.cpp y ggml-cpu/repack.{h,cpp}.
 #include "renombre_cece.h"  // tablas de ggml con nombre propio
+// Los GGML_ASSERT llaman a ggml_abort: con MSVC queda la referencia y, sin la ggml de llama.cpp al lado (las
+// herramientas de prueba del núcleo), no enlazaría.  Este archivo usa la suya.
+#define ggml_abort cece_repack_abortar
 #define GGML_COMMON_IMPL_CPP
 #define GGML_COMMON_DECL_CPP
 #include "ggml-common.h"
@@ -67,6 +70,11 @@ out.append('''// repack_x86.cpp - COPIA de ggml-cpu (llama.cpp, licencia MIT, ve
 #include <cassert>
 #include <cstdlib>
 #include <cstdio>
+
+extern "C" void ggml_abort(const char * file, int line, const char *, ...) {
+    std::fprintf(stderr, "cece (repack): fallo en %s:%d\\n", file, line);
+    std::abort();
+}
 
 #define UNUSED GGML_UNUSED
 ''')

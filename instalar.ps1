@@ -30,7 +30,7 @@ function Ejecutar {
     $resto = @($args | Select-Object -Skip 1)
     $antes = $ErrorActionPreference
     $ErrorActionPreference = "Continue"
-    try { & $prog @resto 2>&1 | ForEach-Object { "$_" } | Out-Host } finally { $ErrorActionPreference = $antes }
+    try { & $prog @resto 2>&1 | ForEach-Object { $l = "$_"; if ($l -eq 'System.Management.Automation.RemoteException') { '' } else { $l } } | Out-Host } finally { $ErrorActionPreference = $antes }
 }
 function Paso($texto) { Write-Host "⬇  $texto" -ForegroundColor Yellow }
 function Bien($texto) { Write-Host "✓ $texto" -ForegroundColor Green }
@@ -271,7 +271,7 @@ Remove-Item $registro -ErrorAction SilentlyContinue
 function Compilar {
     $antes = $ErrorActionPreference
     $ErrorActionPreference = "Continue"   # cmake escribe avisos por stderr y no deben cortar el script
-    cmake --build build --config Release -j 2>&1 | ForEach-Object { "$_" } | Tee-Object -FilePath $registro -Append | Out-Host
+    cmake --build build --config Release -j 2>&1 | ForEach-Object { $l = "$_"; if ($l -eq 'System.Management.Automation.RemoteException') { '' } else { $l } } | Tee-Object -FilePath $registro -Append | Out-Host
     $codigo = $LASTEXITCODE
     $ErrorActionPreference = $antes
     return $codigo

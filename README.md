@@ -560,6 +560,14 @@ cmake/incrustar.cmake       mete plugins/ y plantillas/ dentro del programa
 
 ## Probado y no probado
 
+**Pruebas automáticas en Windows, macOS y Linux** (`.github/workflows/pruebas.yml`, en cada cambio): instala con los
+instaladores de verdad (en Windows, `instalar.ps1` con Windows PowerShell 5.1 y Visual Studio; en macOS, Apple Silicon) y
+pasa `pruebas/probar.py`: las órdenes, las carpetas `Modelos`/`UserAndChats` y su migración, cada plugin de serie con cada
+uno de sus lenguajes, crear plugins en todos los lenguajes instalados y en cadena, chatear con los dos motores, el motor
+propio contra las salidas de llama.cpp y la sintaxis de todos los `.ps1`. Usa una carpeta de datos con espacio y «é» en
+el nombre. Los modelos de prueba (diminutos) están en la rama `datos-pruebas`. Para pasarlas a mano:
+`python pruebas/probar.py --modelos <carpeta con los GGUF de prueba>`.
+
 **Motor propio:** ver la sección 🧠 (logits, tokenizador, plantilla y salida idénticos a llama.cpp en la CPU y en
 la gráfica por software, con AddressSanitizer, UBSan y ThreadSanitizer sin avisos). No probado en una gráfica de verdad
 ni en Windows: el código evita todo lo que solo existe en Linux, pero no lo he podido compilar con MSVC.

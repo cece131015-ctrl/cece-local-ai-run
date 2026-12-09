@@ -26,7 +26,7 @@
         $resto = @($args | Select-Object -Skip 1)
         $antes = $ErrorActionPreference
         $ErrorActionPreference = "Continue"
-        try { & $prog @resto 2>&1 | ForEach-Object { "$_" } | Out-Host } finally { $ErrorActionPreference = $antes }
+        try { & $prog @resto 2>&1 | ForEach-Object { $l = "$_"; if ($l -eq 'System.Management.Automation.RemoteException') { '' } else { $l } } | Out-Host } finally { $ErrorActionPreference = $antes }
     }
     function RecargarPath {
         $env:Path = [Environment]::GetEnvironmentVariable("Path", "Machine") + ";" + [Environment]::GetEnvironmentVariable("Path", "User") + ";" + $env:Path

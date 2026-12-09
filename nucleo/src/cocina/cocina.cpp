@@ -21,6 +21,9 @@
 #else
 #include <sys/mman.h>
 #include <unistd.h>
+#if defined(__APPLE__)
+#include <mach/mach.h>
+#endif
 #endif
 
 namespace cece::nucleo {
@@ -55,6 +58,17 @@ uint64_t ram_libre_bytes() {
     GlobalMemoryStatusEx(&m);
     return m.ullAvailPhys;
 #else
+#if defined(__APPLE__)
+    // macOS no tiene /proc/meminfo ni _SC_AVPHYS_PAGES: páginas libres + inactivas + purgables (lo que el sistema da sin
+    // apuros), como en hardware.hpp.
+    vm_size_t pagina = 4096;
+    host_page_size(mach_host_self(), &pagina);
+    vm_statistics64_data_t vm {};
+    mach_msg_type_number_t n = HOST_VM_INFO64_COUNT;
+    if (host_statistics64(mach_host_self(), HOST_VM_INFO64, (host_info64_t) &vm, &n) == KERN_SUCCESS)
+        return (uint64_t) (vm.free_count + vm.inactive_count + vm.purgeable_count) * (uint64_t) pagina;
+    return 0;
+#else
     FILE * f = std::fopen("/proc/meminfo", "r");
     if (f) {
         char linea[256];
@@ -65,6 +79,7 @@ uint64_t ram_libre_bytes() {
         if (kb) return kb * 1024ull;
     }
     return (uint64_t) sysconf(_SC_AVPHYS_PAGES) * (uint64_t) sysconf(_SC_PAGESIZE);
+#endif
 #endif
 }
 
