@@ -1,4 +1,4 @@
-# notas (PowerShell): guardar | leer, en la carpeta del usuario (CECE_CARPETA_USUARIO)
+﻿# notas (PowerShell): guardar | leer, en la carpeta del usuario (CECE_CARPETA_USUARIO)
 param([string]$Accion = "leer")
 [Console]::InputEncoding = [Text.Encoding]::UTF8
 [Console]::OutputEncoding = [Text.Encoding]::UTF8

@@ -1,4 +1,4 @@
-# {{NOMBRE}} · {{HERRAMIENTA}} (PowerShell: viene con Windows; en Linux/macOS, pwsh) - plugin de cece-local-ai-run
+﻿# {{NOMBRE}} · {{HERRAMIENTA}} (PowerShell: viene con Windows; en Linux/macOS, pwsh) - plugin de cece-local-ai-run
 # Entrada (stdin): JSON con los argumentos; en una cadena de pasos, la salida del paso anterior.  Salida: lo que escribas.
 [Console]::InputEncoding = [Text.Encoding]::UTF8
 [Console]::OutputEncoding = [Text.Encoding]::UTF8

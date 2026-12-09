@@ -1,4 +1,4 @@
-# sistema (PowerShell): información del equipo
+﻿# sistema (PowerShell): información del equipo
 [Console]::InputEncoding = [Text.Encoding]::UTF8
 [Console]::OutputEncoding = [Text.Encoding]::UTF8
 $null = [Console]::In.ReadToEnd()

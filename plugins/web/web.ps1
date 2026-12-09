@@ -1,4 +1,4 @@
-# web (PowerShell): baja una página y devuelve su texto
+﻿# web (PowerShell): baja una página y devuelve su texto
 [Console]::InputEncoding = [Text.Encoding]::UTF8
 [Console]::OutputEncoding = [Text.Encoding]::UTF8
 $ProgressPreference = "SilentlyContinue"

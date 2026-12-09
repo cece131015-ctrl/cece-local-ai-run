@@ -1,4 +1,4 @@
-# calcular (PowerShell): DataTable.Compute, solo números y operadores
+﻿# calcular (PowerShell): DataTable.Compute, solo números y operadores
 [Console]::InputEncoding = [Text.Encoding]::UTF8
 [Console]::OutputEncoding = [Text.Encoding]::UTF8
 $entrada = [Console]::In.ReadToEnd()

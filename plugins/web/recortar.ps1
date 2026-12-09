@@ -1,4 +1,4 @@
-# recortar (PowerShell): segundo paso de web_resumen; recibe el texto del paso anterior
+﻿# recortar (PowerShell): segundo paso de web_resumen; recibe el texto del paso anterior
 [Console]::InputEncoding = [Text.Encoding]::UTF8
 [Console]::OutputEncoding = [Text.Encoding]::UTF8
 $texto = [Console]::In.ReadToEnd()
