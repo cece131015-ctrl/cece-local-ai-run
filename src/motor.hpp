@@ -479,14 +479,16 @@ class Motor {
         if (en_cache_.empty()) return false;
         std::error_code ec;
         fs::create_directories(archivo.parent_path(), ec);
-        const fs::path tmp = archivo.string() + ".tmp";
+        fs::path tmp = archivo;
+        tmp += ".tmp";
         if (llama_state_seq_save_file(ctx_, ruta_txt(tmp).c_str(), 0, en_cache_.data(), en_cache_.size()) == 0) {
             fs::remove(tmp, ec);
             return false;
         }
         fs::rename(tmp, archivo, ec);
         if (ec) return false;
-        const fs::path dft = archivo.string() + ".mtp";
+        fs::path dft = archivo;
+        dft += ".mtp";
         if (ctx_dft_ && llama_state_seq_save_file(ctx_dft_, ruta_txt(dft).c_str(), 0, en_cache_.data(), en_cache_.size()) == 0)
             fs::remove(dft, ec);
         return true;
@@ -514,7 +516,8 @@ class Motor {
             // La cabeza MTP también tiene su KV; sin él adivinaría a ciegas, así que si no está se vacía la de los dos.
             std::vector<llama_token> t2(n);
             size_t n2 = 0;
-            const fs::path dft = archivo.string() + ".mtp";
+            fs::path dft = archivo;
+        dft += ".mtp";
             g_silenciar_llama = true;
             const bool ok = fs::exists(dft, ec) &&
                             llama_state_seq_load_file(ctx_dft_, ruta_txt(dft).c_str(), 0, t2.data(), t2.size(), &n2) > 0 && n2 == n;

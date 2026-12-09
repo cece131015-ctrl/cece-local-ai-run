@@ -20,6 +20,14 @@
     $herramientas = Join-Path $raiz "herramientas"
 
     function Existe($nombre) { return [bool](Get-Command $nombre -ErrorAction SilentlyContinue) }
+    function Ejecutar {
+        # git escribe su progreso por stderr: así no se convierte en un error que corte el script (ISE, VS Code, tareas).
+        $prog = $args[0]
+        $resto = @($args | Select-Object -Skip 1)
+        $antes = $ErrorActionPreference
+        $ErrorActionPreference = "Continue"
+        try { & $prog @resto 2>&1 | ForEach-Object { "$_" } | Out-Host } finally { $ErrorActionPreference = $antes }
+    }
     function RecargarPath {
         $env:Path = [Environment]::GetEnvironmentVariable("Path", "Machine") + ";" + [Environment]::GetEnvironmentVariable("Path", "User") + ";" + $env:Path
     }
@@ -30,7 +38,7 @@
         }
         if (Existe winget) {
             Write-Host "⬇  Falta Git: lo instalo con winget (acepta el aviso de administrador si sale)…" -ForegroundColor Yellow
-            winget install --id Git.Git -e --silent --accept-package-agreements --accept-source-agreements | Out-Host
+            Ejecutar winget install --id Git.Git -e --silent --accept-package-agreements --accept-source-agreements
             RecargarPath
             $g = Join-Path $env:ProgramFiles "Git\cmd"
             if (Test-Path (Join-Path $g "git.exe")) { $env:Path = "$g;$env:Path" }
@@ -74,12 +82,12 @@
         if ((Test-Path $src) -and -not (Test-Path (Join-Path $src ".git"))) { Remove-Item -Recurse -Force $src }   # descarga a medias de otra vez
         if (Test-Path (Join-Path $src ".git")) {
             Write-Host "⬇  Actualizando el código…"
-            git -C $src fetch --depth 1 origin $rama
+            Ejecutar git -C $src fetch --depth 1 origin $rama
             if ($LASTEXITCODE -ne 0) { throw "No pude actualizar el código de $repo" }
-            git -C $src checkout -f FETCH_HEAD
+            Ejecutar git -C $src checkout -f FETCH_HEAD
         } else {
             Write-Host "⬇  Descargando el código…"
-            git clone --depth 1 --branch $rama $repo $src
+            Ejecutar git clone --depth 1 --branch $rama $repo $src
         }
         if ($LASTEXITCODE -ne 0) { throw "No pude descargar el código de $repo" }
 

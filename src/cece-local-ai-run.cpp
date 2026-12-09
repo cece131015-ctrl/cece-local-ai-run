@@ -607,7 +607,9 @@ static void podar_contextos(size_t quedan = 4) {
     std::sort(v.begin(), v.end(), [](const auto & a, const auto & b) { return a.first > b.first; });
     for (size_t i = quedan; i < v.size(); ++i) {
         fs::remove(v[i].second, ec);
-        fs::remove(v[i].second.string() + ".mtp", ec);
+        fs::path mtp = v[i].second;
+        mtp += ".mtp";
+        fs::remove(mtp, ec);
     }
 }
 static void borrar_contextos(const std::string & chat_id) {
@@ -760,12 +762,21 @@ static int conversar(M & motor, const Args & a, const InfoModelo & m, const Equi
     // 🔌 Plugins: herramientas que la IA puede pedir (siempre te pregunta antes de ejecutarlas).
     const std::vector<HerramientaPlugin> plugins = a.tiene("--sin-plugins") ? std::vector<HerramientaPlugin>{} : cargar_plugins();
     bool plugins_todo = false;
+    // Como mucho una cuarta parte del contexto para describir los plugins (≈ 3 letras por token).
+    const size_t max_plugins = (size_t) std::max<uint32_t>(motor.contexto(), 512) * 3 / 4;
+    int modo_plugins = 0;
+    plugins_bloque(plugins, max_plugins, &modo_plugins);
     auto sistema_actual = [&]() {
-        const std::string b = plugins_bloque(plugins);
+        const std::string b = plugins_bloque(plugins, max_plugins);
         const std::string s0 = sistema_con_memoria(chat.sistema, memoria);
         return b.empty() ? s0 : (s0.empty() ? b : s0 + "\n\n" + b);
     };
-    if (!plugins.empty()) std::printf("%s🔌 Plugins: %zu herramienta%s (/plugins para verlas)%s\n", TENUE, plugins.size(), plugins.size() == 1 ? "" : "s", RESET);
+    if (!plugins.empty() && modo_plugins == 2)
+        std::printf("%s⚠ Los plugins no caben en el contexto de este modelo (%u tokens): el chat va sin ellos (usa --contexto mayor).%s\n",
+                    AMARILLO, motor.contexto(), RESET);
+    else if (!plugins.empty())
+        std::printf("%s🔌 Plugins: %zu herramienta%s%s (/plugins para verlas)%s\n", TENUE, plugins.size(), plugins.size() == 1 ? "" : "s",
+                    modo_plugins == 1 ? ", resumidas para que quepan en el contexto" : "", RESET);
     if (!memoria.empty()) std::printf("%s🧠 Memoria: %zu dato%s (/memoria para verlos)%s\n", TENUE, memoria.size(), memoria.size() == 1 ? "" : "s", RESET);
     if (!chat.mensajes.empty()) {
         mostrar_historial(chat);

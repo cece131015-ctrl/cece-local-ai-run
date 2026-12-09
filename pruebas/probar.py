@@ -1,0 +1,289 @@
+#!/usr/bin/env python3
+"""Pruebas de cece-local-ai-run en Windows, macOS y Linux (las lanza .github/workflows/pruebas.yml).
+
+    python pruebas/probar.py [--programa RUTA] [--repo .] [--modelos CARPETA] [--nucleo CARPETA]
+
+Solo usa la biblioteca estándar de Python.  Usa una carpeta de datos nueva con un espacio y una «é» en el nombre, para
+probar también las rutas.  --modelos: carpeta con los GGUF de prueba (rama datos-pruebas); --nucleo: carpeta donde se
+compilaron las herramientas del núcleo (cmake -S nucleo -DCECE_NUCLEO_HERRAMIENTAS=ON).
+"""
+import argparse, functools, http.server, json, os, pathlib, platform, re, shutil, subprocess, sys, tempfile, threading, time
+
+WIN = os.name == "nt"
+MAC = sys.platform == "darwin"
+CI = bool(os.environ.get("GITHUB_ACTIONS"))
+fallos, avisos, hechas = [], [], 0
+
+
+def anotar(tipo, msg):
+    msg = msg.replace("\r", "").replace("\n", " ⏎ ")[:900]
+    print(f"::{tipo}::{msg}" if CI else f"[{tipo}] {msg}", flush=True)
+
+
+def grupo(titulo):
+    print(f"::group::{titulo}" if CI else f"\n===== {titulo}", flush=True)
+
+
+def fin_grupo():
+    if CI:
+        print("::endgroup::", flush=True)
+
+
+def correr(cmd, entrada=None, timeout=900, env=None, cwd=None):
+    try:
+        p = subprocess.run(cmd, input=entrada.encode("utf-8") if entrada is not None else None, stdout=subprocess.PIPE,
+                           stderr=subprocess.STDOUT, timeout=timeout, env=env, cwd=cwd)
+        return p.returncode, p.stdout.decode("utf-8", "replace")
+    except subprocess.TimeoutExpired as e:
+        return 124, (e.output or b"").decode("utf-8", "replace") + f"\n[se pasó de {timeout} s]"
+    except OSError as e:
+        return 127, f"[no se pudo ejecutar: {e}]"
+
+
+def comprobar(nombre, rc, salida, rc_esperado=0, espera=(), no_espera=(), opcional=False):
+    global hechas
+    hechas += 1
+    falta = [e for e in espera if e not in salida]
+    sobra = [e for e in no_espera if e in salida]
+    ok = (rc_esperado is None or rc == rc_esperado) and not falta and not sobra
+    grupo(("✓ " if ok else "✗ ") + nombre)
+    print(salida[-6000:])
+    fin_grupo()
+    if not ok:
+        motivo = f"{nombre}: código {rc} (esperado {rc_esperado})" + (f" · falta {falta}" if falta else "") + (f" · sobra {sobra}" if sobra else "")
+        motivo += " · " + " | ".join(l for l in salida.strip().splitlines()[-8:])
+        (avisos if opcional else fallos).append(nombre)
+        anotar("warning" if opcional else "error", motivo)
+    return ok
+
+
+def prog(args, **kw):
+    return correr([PROGRAMA] + args + ["--sin-color"], env=ENV, **kw)
+
+
+def p(nombre, args, espera=(), rc=0, entrada=None, timeout=900, no_espera=(), opcional=False):
+    c, s = prog(args, entrada=entrada, timeout=timeout)
+    comprobar(nombre, c, s, rc, espera, no_espera, opcional)
+    return s
+
+
+def nombres_en(carpeta):
+    try:
+        return set(os.listdir(carpeta))
+    except OSError:
+        return set()
+
+
+def buscar_programa():
+    exe = "cece-local-ai-run.exe" if WIN else "cece-local-ai-run"
+    if WIN:
+        cands = [pathlib.Path(os.environ.get("LOCALAPPDATA", "")) / "cece-local-ai" / "bin" / exe]
+    else:
+        cands = [pathlib.Path.home() / ".local/share/cece-local-ai/bin" / exe]
+    w = shutil.which("cece-local-ai-run")
+    if w:
+        cands.append(pathlib.Path(w))
+    for c in cands:
+        if c.is_file():
+            return str(c)
+    sys.exit("no encuentro cece-local-ai-run instalado (usa --programa)")
+
+
+def interprete_ps():
+    r = []
+    for n in (["powershell", "pwsh"] if WIN else ["pwsh"]):
+        w = shutil.which(n)
+        if w:
+            r.append((n, w))
+    return r
+
+
+def bash_windows():
+    for b in (os.environ.get("ProgramFiles", r"C:\Program Files"), os.environ.get("ProgramW6432", "")):
+        if b and os.path.isfile(os.path.join(b, "Git", "bin", "bash.exe")):
+            return os.path.join(b, "Git", "bin", "bash.exe")
+    return None
+
+
+class Servidor:
+    """Una página web local para probar los plugins web (sin depender de internet)."""
+
+    def __init__(self):
+        self.dir = tempfile.mkdtemp(prefix="cece-web-")
+        pathlib.Path(self.dir, "index.html").write_text(
+            "<html><head><title>Prueba</title><style>p{}</style><script>var x = 1;</script></head><body>"
+            "<h1>Hola ñandú</h1><p>uno dos tres cuatro cinco seis siete ocho nueve diez</p></body></html>", encoding="utf-8")
+        h = functools.partial(http.server.SimpleHTTPRequestHandler, directory=self.dir)
+        h.log_message = lambda *a: None
+        self.srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), h)
+        self.url = f"http://127.0.0.1:{self.srv.server_address[1]}/"
+        threading.Thread(target=self.srv.serve_forever, daemon=True).start()
+
+
+def main():
+    global PROGRAMA, ENV
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--programa")
+    ap.add_argument("--repo", default=str(pathlib.Path(__file__).resolve().parent.parent))
+    ap.add_argument("--modelos")
+    ap.add_argument("--nucleo")
+    a = ap.parse_args()
+    PROGRAMA = a.programa or buscar_programa()
+    repo = pathlib.Path(a.repo).resolve()
+    datos = pathlib.Path(tempfile.mkdtemp(prefix="cece prueba é "))
+    ENV = dict(os.environ, CECE_HOME=str(datos), PYTHONUTF8="1", PYTHONIOENCODING="utf-8")
+    ENV.pop("CECE_MODELOS", None)
+    ENV.pop("CECE_USUARIO", None)
+    print(f"Sistema: {platform.platform()} · {platform.machine()} · Python {platform.python_version()}")
+    print(f"Programa: {PROGRAMA}\nDatos: {datos}", flush=True)
+    web = Servidor()
+
+    # ------------------------------------------------------------------ órdenes básicas
+    p("versión", ["--version"], ["cece-local-ai-run 2."])
+    p("ayuda", ["ayuda"], ["plugins nuevo", "Modelos/", "UserAndChats/"])
+    p("orden desconocida", ["orden-rara"], ["No conozco la orden"], rc=1)
+    p("perfil 16-32", ["perfil", "16-32", "--prompt", "4096"], ["recomendada"])
+    p("perfil 5090-128", ["perfil", "5090-128"], ["Kimi"])
+    p("catálogo", ["modelos"], ["qwen3.6-35b-a3b", "Cualquier otro"])
+    p("chats (vacío)", ["chats"], ["Chats guardados"])
+    p("equipo", ["equipo"], ["CPU", "RAM"], timeout=900)
+    c = nombres_en(datos)
+    comprobar("carpetas Modelos, UserAndChats y plugins", 0, str(sorted(c)), 0, ["Modelos", "UserAndChats", "plugins"])
+
+    # ------------------------------------------------------------------ migración desde la versión anterior
+    vieja = pathlib.Path(tempfile.mkdtemp(prefix="cece vieja é "))
+    (vieja / "modelos" / "x").mkdir(parents=True)
+    (vieja / "modelos" / "x" / "m.gguf").write_bytes(b"GGUF")
+    (vieja / "chats").mkdir()
+    (vieja / "chats" / "20260101-000000-hola.json").write_text('{"id":"20260101-000000-hola","titulo":"hola","mensajes":[]}', encoding="utf-8")
+    (vieja / "memoria.json").write_text('{"datos":[{"texto":"me llamo Cece","fecha":"2026-12-09"}]}', encoding="utf-8")
+    (vieja / "config.json").write_text("{}", encoding="utf-8")
+    rc, s = correr([PROGRAMA, "chats", "--sin-color"], env=dict(ENV, CECE_HOME=str(vieja)))
+    n = nombres_en(vieja)
+    estado = f"{s}\nen la carpeta: {sorted(n)} · UserAndChats: {sorted(nombres_en(vieja / 'UserAndChats'))}"
+    ok_mig = ("Modelos" in n and "modelos" not in n and (vieja / "Modelos" / "x" / "m.gguf").is_file()
+              and (vieja / "UserAndChats" / "chats" / "20260101-000000-hola.json").is_file()
+              and (vieja / "UserAndChats" / "memoria.json").is_file() and "memoria.json" not in n and "chats" not in n)
+    comprobar("migración modelos → Modelos y chats/memoria → UserAndChats", 0 if ok_mig else 1, estado, 0, ["hola"])
+
+    # ------------------------------------------------------------------ plugins de serie
+    s = p("plugins: lista", ["plugins"], ["hora_actual", "calcular", "web_resumen", "nota_guardar", "sistema_info"])
+    p("plugins: lenguajes", ["plugins", "lenguajes"], ["python", "javascript", "powershell"])
+    p("plugin hora", ["plugins", "probar", "hora_actual"], ["20"])
+    p("plugin sistema", ["plugins", "probar", "sistema_info"], ["CPU", "RAM"])
+    p("plugin calcular", ["plugins", "probar", "calcular", "expresion=(12.5*3)^2 / 7"], ["200.89"])
+    p("plugin calcular (rechaza código)", ["plugins", "probar", "calcular", "expresion=rm -rf /"], ["error"], rc=1)
+    p("plugin notas: guardar", ["plugins", "probar", "nota_guardar", "texto=comprar pan ñandú"], ["Nota guardada"])
+    p("plugin notas: leer", ["plugins", "probar", "notas_leer"], ["comprar pan ñandú"])
+    p("plugin web_leer", ["plugins", "probar", "web_leer", "url=" + web.url], ["Hola ñandú", "diez"], no_espera=["var x"])
+    p("plugin web_resumen (cadena de 2 lenguajes)", ["plugins", "probar", "web_resumen", "url=" + web.url, "palabras=3"],
+      ["palabras", "Prueba Hola ñandú"])
+
+    # Cada versión de cada plugin de serie, con su lenguaje, aunque el programa elegiría otra.
+    pl = datos / "plugins"
+    ps = interprete_ps()
+    sh = (["sh"] if not WIN else ([bash_windows()] if bash_windows() else []))
+    argsj = json.dumps({"expresion": "2^10", "texto": "nota ñ desde un script", "url": web.url, "palabras": 2}, ensure_ascii=False)
+    env_s = dict(ENV, CECE_ARGS=argsj, CECE_CARPETA_USUARIO=str(datos / "UserAndChats"), CECE_DATOS=str(datos))
+    casos = []
+    for nombre, cmd in ps:
+        base = [cmd, "-NoProfile", "-ExecutionPolicy", "Bypass", "-File"] if WIN else [cmd, "-NoProfile", "-File"]
+        casos += [(f"hora.ps1 ({nombre})", base + [str(pl / "hora/hora.ps1")], "{}", ["20"]),
+                  (f"calcular.ps1 ({nombre})", base + [str(pl / "calcular/calcular.ps1")], '{"expresion":"(1+2)*3"}', ["9"]),
+                  (f"notas.ps1 guardar ({nombre})", base + [str(pl / "notas/notas.ps1"), "guardar"], argsj, ["Nota guardada"]),
+                  (f"notas.ps1 leer ({nombre})", base + [str(pl / "notas/notas.ps1"), "leer"], "{}", ["nota ñ desde un script"]),
+                  (f"web.ps1 ({nombre})", base + [str(pl / "web/web.ps1")], argsj, ["Hola ñandú"]),
+                  (f"recortar.ps1 ({nombre})", base + [str(pl / "web/recortar.ps1")], "uno dos tres cuatro", ["(4 palabras", "uno dos"])]
+        if WIN:
+            casos.append((f"sistema.ps1 ({nombre})", base + [str(pl / "sistema/sistema.ps1")], "{}", ["CPU", "RAM"]))
+    for s_ in sh:
+        casos += [("hora.sh", [s_, str(pl / "hora/hora.sh")], "{}", ["20"]),
+                  ("calcular.sh", [s_, str(pl / "calcular/calcular.sh")], argsj, ["1024"]),
+                  ("notas.sh guardar", [s_, str(pl / "notas/notas.sh"), "guardar"], argsj, ["Nota guardada"]),
+                  ("notas.sh leer", [s_, str(pl / "notas/notas.sh"), "leer"], "{}", ["nota ñ desde un script"]),
+                  ("recortar.sh", [s_, str(pl / "web/recortar.sh")], "uno dos tres cuatro", ["(4 palabras", "uno dos"])]
+        if not WIN:
+            casos.append(("sistema.sh", [s_, str(pl / "sistema/sistema.sh")], "{}", ["CPU", "RAM"]))
+    if shutil.which("node"):
+        casos.append(("calcular.js", ["node", str(pl / "calcular/calcular.js")], argsj, ["1024"]))
+    py = sys.executable
+    casos += [("calcular.py", [py, str(pl / "calcular/calcular.py")], argsj, ["1024"]),
+              ("web.py", [py, str(pl / "web/web.py")], argsj, ["Hola ñandú"])]
+    for nombre, cmd, entrada, espera in casos:
+        rc, s = correr(cmd, entrada=entrada, env=env_s, timeout=180)
+        comprobar("script de serie: " + nombre, rc, s, 0, espera)
+
+    # ------------------------------------------------------------------ crear plugins (todos los lenguajes que haya)
+    p("plugins nuevo (lenguaje por defecto)", ["plugins", "nuevo", "saludo"], ["Plugin creado", "plugin.json"])
+    p("plugin creado: probar", ["plugins", "probar", "saludo", "texto=hola ñandú"], ["recibió: hola ñandú"])
+    s = p("plugins nuevo (nombre repetido)", ["plugins", "nuevo", "saludo"], ["ya existe"], rc=1)
+    s = prog(["plugins", "lenguajes"])[1]
+    hay = [m.group(1) for m in re.finditer(r"✓ (\w+)", s)]
+    print("Lenguajes disponibles:", hay, flush=True)
+    nombres = {"python": "Python", "javascript": "JavaScript", "typescript": "TypeScript", "powershell": "PowerShell", "bash": "Bash",
+               "cmd": "CMD", "ruby": "Ruby", "php": "PHP", "perl": "Perl", "lua": "Lua", "go": "Go", "java": "Java", "rust": "Rust",
+               "c": "C", "cpp": "C++"}
+    for l in hay:  # cada lenguaje por separado (para saber cuál falla)
+        p(f"plantilla {l}: crear", ["plugins", "nuevo", f"solo-{l}", "--lenguajes", l], ["Plugin creado"])
+        p(f"plantilla {l}: ejecutar", ["plugins", "probar", f"solo_{l}", "texto=hola ñandú"], [f"{nombres[l]} recibió: hola ñandú"], timeout=600)
+    if len(hay) >= 2:  # y todos juntos en una cadena
+        p("cadena de todos los lenguajes: crear", ["plugins", "nuevo", "todos", "--lenguajes", ",".join(hay)], ["Plugin creado"])
+        p(f"cadena de {len(hay)} lenguajes: ejecutar", ["plugins", "probar", "todos", "texto=ñandú 😀"],
+          [nombres[l] + " recibió:" for l in hay] + ["ñandú"], timeout=900)
+
+    # ------------------------------------------------------------------ modelos (con los dos motores)
+    if a.modelos:
+        m = pathlib.Path(a.modelos).resolve()
+        moe, densa, hib, phi = m / "llama-moe.gguf", m / "llama-dense.gguf", m / "qwen3next-moe.gguf", m / "phi3-dense.gguf"
+        p("instalar un .gguf propio", ["instalar", str(moe), "--si"], ["Entendido"], timeout=900)
+        p("analizar", ["analizar", "llama-moe"], ["Plan"])
+        p("chat, motor propio", ["chat", "llama-moe", "--motor", "cece", "--max", "6", "--sin-revisar"], ["tok/s", "Chat guardado"], entrada="hola\n")
+        p("chat, llama.cpp", ["chat", "llama-moe", "--motor", "llama", "--max", "6", "--sin-revisar"], ["tok/s"], entrada="hola\n")
+        p("chat, reparto de expertos", ["chat", "llama-moe", "--motor", "cece", "--max", "4", "--sin-revisar", "--expertos-gpu", "2"],
+          ["Expertos por capa", "tok/s"], entrada="hola\n")
+        p("chat: /recordar y /plugins", ["chat", "llama-moe", "--motor", "cece", "--max", "4", "--sin-revisar"], ["Anotado", "hora_actual"],
+          entrada="/recordar me llamo Cece\n/plugins\n/salir\n")
+        comprobar("memoria guardada en UserAndChats", 0 if (datos / "UserAndChats" / "memoria.json").is_file() else 1,
+                  str(sorted(nombres_en(datos / "UserAndChats"))), 0)
+        p("chats guardados", ["chats"], ["llama-moe"])
+        p("continuar un chat", ["chat", "--continuar", "1", "--motor", "cece", "--max", "4", "--sin-revisar"], ["tok/s"], entrada="sigue\n")
+        p("bench", ["bench", "llama-moe", "--prompt", "16", "--gen", "4", "--rep", "1", "--sin-revisar"], ["media"], timeout=900)
+        p("arquitectura sin motor propio → llama.cpp", ["instalar", str(phi), "--si"], ["Entendido"])
+        p("chat phi3 (respaldo llama.cpp)", ["chat", "phi3-dense", "--max", "4", "--sin-revisar"], ["tok/s"], entrada="hola\n")
+        dest = datos / "Modelos" / "a mano"
+        dest.mkdir(parents=True, exist_ok=True)
+        shutil.copy(hib, dest / "qwen3next-moe.gguf")
+        p("modelo puesto a mano en Modelos", ["modelos"], ["En la carpeta Modelos", "qwen3next-moe"])
+        p("chat con el modelo puesto a mano (híbrido)", ["chat", "qwen3next-moe", "--motor", "cece", "--max", "4", "--sin-revisar"], ["tok/s"], entrada="hola\n")
+        p("usar", ["usar", "llama-moe"], ["Modelo por defecto"])
+        p("desinstalar", ["desinstalar", "phi3-dense", "--si"], ["Desinstalado"])
+        if a.nucleo:
+            nucleo = None
+            for c in pathlib.Path(a.nucleo).rglob("nucleo-prueba*"):
+                if c.is_file() and c.suffix in ("", ".exe"):
+                    nucleo = c
+                    break
+            if not nucleo:
+                comprobar("herramienta nucleo-prueba compilada", 1, f"no está en {a.nucleo}", 0)
+            for nom in ("llama-dense", "llama-moe", "mistral3-dense", "qwen3next-moe"):
+                if nucleo and (m / f"ref-{nom}.bin").is_file():
+                    rc, s = correr([str(nucleo), str(m / f"{nom}.gguf"), str(m / f"ref-{nom}.bin")], timeout=600)
+                    comprobar(f"núcleo = llama.cpp ({nom})", rc, s, 0, ["IGUAL"])
+
+    # ------------------------------------------------------------------ sintaxis de todos los .ps1
+    for nombre, cmd in ps:
+        for f in sorted(list(repo.glob("*.ps1")) + list(repo.glob("plugins/*/*.ps1")) + list(repo.glob("plantillas/*.ps1"))):
+            orden = (f"$e = $null; [void][System.Management.Automation.Language.Parser]::ParseFile('{f}', [ref]$null, [ref]$e); "
+                     f"if ($e) {{ $e | ForEach-Object {{ 'línea ' + $_.Extent.StartLineNumber + ': ' + $_.Message }}; exit 1 }} else {{ 'sin errores' }}")
+            rc, s = correr([cmd, "-NoProfile", "-Command", orden], timeout=120)
+            comprobar(f"sintaxis {f.relative_to(repo)} ({nombre})", rc, s, 0, ["sin errores"])
+
+    print(f"\n{hechas} pruebas · {len(fallos)} fallos · {len(avisos)} avisos", flush=True)
+    if fallos:
+        anotar("error", f"{len(fallos)} de {hechas} pruebas fallaron en {platform.system()}: " + ", ".join(fallos))
+        sys.exit(1)
+    anotar("notice", f"{hechas} pruebas correctas en {platform.system()} {platform.machine()}")
+
+
+if __name__ == "__main__":
+    main()

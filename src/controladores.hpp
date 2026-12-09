@@ -37,20 +37,12 @@ struct EstadoGrafica {
 // Ejecuta una orden y devuelve lo que escribe (vacío si falla).
 inline std::string salida_de(const std::string & orden) {
     std::string r;
-#if defined(_WIN32)
-    FILE * f = _popen(orden.c_str(), "r");
-#else
-    FILE * f = popen(orden.c_str(), "r");
-#endif
+    FILE * f = abrir_proceso(orden, "r");
     if (!f) return r;
     char b[4096];
     size_t n;
     while ((n = std::fread(b, 1, sizeof b, f)) > 0) r.append(b, n);
-#if defined(_WIN32)
-    _pclose(f);
-#else
-    pclose(f);
-#endif
+    cerrar_proceso(f);
     return r;
 }
 

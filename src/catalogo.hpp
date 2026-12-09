@@ -384,7 +384,8 @@ inline bool descargar(const std::string & repo, const std::string & archivo, con
     std::error_code ec;
     if (fs::exists(destino, ec) && fs::file_size(destino, ec) > 0) return true;  // ya estaba
     fs::create_directories(destino.parent_path(), ec);
-    const fs::path parte = destino.string() + ".part";
+    fs::path parte = destino;
+    parte += ".part";
     auto a = args_curl();
     for (const char * x : {"-#", "-C", "-", "--retry", "5", "--retry-delay", "3", "-o"}) a.push_back(x);
     a.push_back(ruta_txt(parte));
@@ -403,7 +404,8 @@ inline bool descargar_url(const std::string & url, const fs::path & destino, std
     std::error_code ec;
     if (fs::exists(destino, ec) && fs::file_size(destino, ec) > 0) return true;  // ya estaba
     fs::create_directories(destino.parent_path(), ec);
-    const fs::path parte = destino.string() + ".part";
+    fs::path parte = destino;
+    parte += ".part";
     std::vector<std::string> a = {"curl", "-L", "--fail", "-#", "-C", "-", "--retry", "5", "--retry-delay", "3", "-o", ruta_txt(parte), url};
     const int rc = ejecutar(a);
     if (rc != 0) {

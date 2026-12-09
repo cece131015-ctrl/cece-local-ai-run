@@ -108,9 +108,9 @@ inline bool hay_programa(const std::string & prog, const fs::path & carpeta) {
     auto vale = [&](const fs::path & p) { return fs::exists(p, ec) && !fs::is_directory(p, ec); };
 #ifdef _WIN32
     std::vector<std::string> exts = {""};
-    if (fs::path(prog).extension().empty()) {
-        const char * pe = std::getenv("PATHEXT");
-        for (const auto & e : partir(pe && *pe ? pe : ".COM;.EXE;.BAT;.CMD", ';')) if (!e.empty()) exts.push_back(e);
+    if (ruta(prog).extension().empty()) {
+        const std::string pe = entorno("PATHEXT");
+        for (const auto & e : partir(pe.empty() ? ".COM;.EXE;.BAT;.CMD" : pe, ';')) if (!e.empty()) exts.push_back(e);
     }
     const char sep = ';';
 #else
@@ -120,14 +120,17 @@ inline bool hay_programa(const std::string & prog, const fs::path & carpeta) {
     if (prog.find('/') != std::string::npos || prog.find('\\') != std::string::npos) {
         fs::path p = ruta(prog);
         if (p.is_relative()) p = carpeta / p;
-        for (const auto & e : exts) if (vale(fs::path(p.string() + e))) return true;
+        for (const auto & e : exts) {
+            fs::path q = p;
+            q += e;
+            if (vale(q)) return true;
+        }
         return false;
     }
 #ifdef _WIN32
     for (const auto & e : exts) if (vale(carpeta / (prog + e))) return true;  // cmd mira primero en la carpeta actual
 #endif
-    const char * path = std::getenv("PATH");
-    for (const auto & d : partir(path ? path : "", sep)) {
+    for (const auto & d : partir(entorno("PATH"), sep)) {
         if (d.empty()) continue;
         for (const auto & e : exts) if (vale(ruta(d) / (prog + e))) return true;
     }
@@ -144,12 +147,12 @@ inline std::vector<std::string> interpretes_de(const std::string & ext) {
         // El bash de Git para Windows (el «bash» del PATH puede ser el de WSL, que no ve las rutas de Windows).
         std::vector<std::string> r;
         for (const char * v : {"ProgramFiles", "ProgramW6432", "LOCALAPPDATA"}) {
-            const char * b = std::getenv(v);
-            if (!b || !*b) continue;
+            const std::string b = entorno(v);
+            if (b.empty()) continue;
             const fs::path g = std::string(v) == "LOCALAPPDATA" ? ruta(b) / "Programs" / "Git" / "bin" / "bash.exe"
                                                                 : ruta(b) / "Git" / "bin" / "bash.exe";
             std::error_code ec;
-            if (fs::exists(g, ec)) r.push_back("\"" + g.string() + "\"");
+            if (fs::exists(g, ec) && std::find(r.begin(), r.end(), "\"" + ruta_txt(g) + "\"") == r.end()) r.push_back("\"" + ruta_txt(g) + "\"");
         }
         r.push_back("bash");
         return r;
@@ -191,7 +194,7 @@ inline std::string nombre_lenguaje(const std::string & ext) {
 }
 
 inline std::string extension_de(const std::string & archivo) {
-    std::string e = fs::path(archivo).extension().string();
+    std::string e = ruta_txt(ruta(archivo).extension());
     if (!e.empty() && e[0] == '.') e = e.substr(1);
     return minus(e);
 }
@@ -204,7 +207,7 @@ inline std::string lenguaje_de_orden(const std::string & orden) {
         const std::string e = extension_de(x);
         if (!e.empty() && e != "exe" && nombre_lenguaje(e) != e) return nombre_lenguaje(e);
     }
-    std::string p = minus(fs::path(primer_token(orden)).filename().string());
+    std::string p = minus(ruta_txt(ruta(primer_token(orden)).filename()));
     if (termina(p, ".exe")) p.resize(p.size() - 4);
     static const std::pair<const char *, const char *> t[] = {
         {"python3", "Python"}, {"python", "Python"}, {"py", "Python"}, {"node", "JavaScript"}, {"bun", "JavaScript"},
@@ -234,7 +237,7 @@ inline std::string orden_de_archivo(const std::string & archivo, const fs::path 
     std::string nombres;
     for (const auto & c : cands) {
         if (hay_programa(primer_token(c), carpeta)) return c + " \"" + archivo + "\"";
-        std::string n = fs::path(primer_token(c)).filename().string();
+        std::string n = ruta_txt(ruta(primer_token(c)).filename());
         if (nombres.find(n) == std::string::npos) nombres += (nombres.empty() ? "" : " o ") + n;
     }
     falta = nombres + " (" + lenguaje + ")";
@@ -266,7 +269,7 @@ inline PasoPlugin resolver_paso(const nlohmann::json & p, const fs::path & carpe
         r.comando = arreglar_python(orden, carpeta) + (args.empty() ? "" : " " + args);
         r.lenguaje = lenguaje_de_orden(r.compilar.empty() ? r.comando : r.compilar);
         const std::string necesita = primer_token(compilar_antes ? r.compilar : r.comando);
-        if (!hay_programa(necesita, carpeta)) r.falta = fs::path(necesita).filename().string() + " (" + r.lenguaje + ")";
+        if (!hay_programa(necesita, carpeta)) r.falta = ruta_txt(ruta(necesita).filename()) + " (" + r.lenguaje + ")";
         return r;
     }
     std::vector<std::string> archivos;
@@ -328,7 +331,7 @@ inline std::vector<HerramientaPlugin> cargar_plugins(bool todas = false) {
             try {
                 std::ifstream f(pj, std::ios::binary);
                 const nlohmann::json j = nlohmann::json::parse(f);
-                const std::string nom = j.value("nombre", dir.filename().string());
+                const std::string nom = j.value("nombre", ruta_txt(dir.filename()));
                 for (const auto & h : j.value("herramientas", nlohmann::json::array())) {
                     HerramientaPlugin x;
                     x.plugin = nom;
@@ -359,15 +362,24 @@ inline std::vector<HerramientaPlugin> cargar_plugins(bool todas = false) {
     return v;
 }
 
-// Bloque que se añade a las instrucciones de sistema para que el modelo sepa qué herramientas tiene.
-inline std::string plugins_bloque(const std::vector<HerramientaPlugin> & v) {
+// Bloque que se añade a las instrucciones de sistema para que el modelo sepa qué herramientas tiene.  Con muchos plugins
+// y un modelo de contexto pequeño no cabría: si pasa de `max_letras`, va resumido (sin descripciones) y, si ni así cabe,
+// no va.  `modo` dice qué pasó: 0 entero, 1 resumido, 2 sin plugins.
+inline std::string plugins_bloque(const std::vector<HerramientaPlugin> & v, size_t max_letras = (size_t) -1, int * modo = nullptr) {
+    if (modo) *modo = 0;
     if (v.empty()) return "";
-    std::string s = "Tienes herramientas. Para usar una, responde SOLO con una línea\n"
-                    "<herramienta>{\"nombre\":\"NOMBRE\",\"args\":{...}}</herramienta>\n"
-                    "y espera el resultado antes de seguir. Herramientas:\n";
-    for (const auto & h : v)
-        if (h.falta.empty()) s += "- " + h.nombre + " " + h.parametros.dump() + ": " + h.descripcion + "\n";
-    return s;
+    const std::string cab = "Tienes herramientas. Para usar una, responde SOLO con una línea\n"
+                            "<herramienta>{\"nombre\":\"NOMBRE\",\"args\":{...}}</herramienta>\n"
+                            "y espera el resultado antes de seguir. Herramientas:\n";
+    std::string s = cab, corto = cab;
+    for (const auto & h : v) {
+        if (!h.falta.empty()) continue;
+        s += "- " + h.nombre + " " + h.parametros.dump() + ": " + h.descripcion + "\n";
+        corto += "- " + h.nombre + " " + h.parametros.dump() + "\n";
+    }
+    if (s.size() <= max_letras) return s;
+    if (modo) *modo = corto.size() <= max_letras ? 1 : 2;
+    return corto.size() <= max_letras ? corto : "";
 }
 
 struct LlamadaPlugin {
@@ -397,13 +409,7 @@ inline std::string plugins_cortar(std::string s, size_t max = kPluginMaxSalida) 
 }
 
 // ------------------------------------------------------------------ ejecutar
-inline void poner_variable(const char * k, const std::string & v) {
-#ifdef _WIN32
-    _putenv_s(k, v.c_str());
-#else
-    setenv(k, v.c_str(), 1);
-#endif
-}
+inline void poner_variable(const char * k, const std::string & v) { poner_entorno(k, v); }
 
 inline std::string comillas_sh(const std::string & s) {
     std::string r = "'";
@@ -417,29 +423,23 @@ inline std::string comillas_sh(const std::string & s) {
 inline int ejecutar_orden_plugin(const fs::path & carpeta, const std::string & orden, const fs::path & entrada, std::string & salida,
                                  size_t max = kPluginMaxPaso, const fs::path & errores = {}) {
 #ifdef _WIN32
-    const std::string err = errores.empty() ? std::string(" 2>&1") : " 2> \"" + errores.string() + "\"";
-    const std::string cmd = "cd /d \"" + carpeta.string() + "\" && " + orden + " < " +
-                            (entrada.empty() ? std::string("NUL") : "\"" + entrada.string() + "\"") + err;
-    FILE * p = _popen(cmd.c_str(), "rb");
+    const std::string err = errores.empty() ? std::string(" 2>&1") : " 2> \"" + ruta_txt(errores) + "\"";
+    const std::string cmd = "cd /d \"" + ruta_txt(carpeta) + "\" && " + orden + " < " +
+                            (entrada.empty() ? std::string("NUL") : "\"" + ruta_txt(entrada) + "\"") + err;
+    FILE * p = abrir_proceso(cmd, "rb");
 #else
-    const std::string err = errores.empty() ? std::string(" 2>&1") : " 2> " + comillas_sh(errores.string());
-    const std::string cmd = "cd " + comillas_sh(carpeta.string()) + " && if command -v timeout >/dev/null 2>&1; then timeout 120 " +
-                            orden + "; else " + orden + "; fi < " + (entrada.empty() ? std::string("/dev/null") : comillas_sh(entrada.string())) +
+    const std::string err = errores.empty() ? std::string(" 2>&1") : " 2> " + comillas_sh(ruta_txt(errores));
+    const std::string cmd = "cd " + comillas_sh(ruta_txt(carpeta)) + " && if command -v timeout >/dev/null 2>&1; then timeout 120 " +
+                            orden + "; else " + orden + "; fi < " + (entrada.empty() ? std::string("/dev/null") : comillas_sh(ruta_txt(entrada))) +
                             err;
-    FILE * p = popen(cmd.c_str(), "r");
+    FILE * p = abrir_proceso(cmd, "r");
 #endif
     if (!p) return -1;
     char b[4096];
     size_t n;
     while ((n = std::fread(b, 1, sizeof b, p)) > 0)
         if (salida.size() < max) salida.append(b, std::min(n, max - salida.size()));  // se sigue leyendo para no bloquearlo
-#ifdef _WIN32
-    return _pclose(p);
-#else
-    const int st = pclose(p);
-    if (st == -1) return -1;
-    return WIFEXITED(st) ? WEXITSTATUS(st) : 128 + (WIFSIGNALED(st) ? WTERMSIG(st) : 0);
-#endif
+    return cerrar_proceso(p);
 }
 
 inline const HerramientaPlugin * plugins_buscar(const std::vector<HerramientaPlugin> & v, const std::string & nombre) {
@@ -458,7 +458,7 @@ inline std::string plugins_ejecutar(const std::vector<HerramientaPlugin> & v, co
         if (h->nombre == "listar_carpeta") {
             if (!fs::is_directory(p, ec)) return "error: no es una carpeta";
             std::string s;
-            for (const auto & d : fs::directory_iterator(p, ec)) s += (d.is_directory(ec) ? "[carpeta] " : "") + d.path().filename().string() + "\n";
+            for (const auto & d : fs::directory_iterator(p, ec)) s += (d.is_directory(ec) ? "[carpeta] " : "") + ruta_txt(d.path().filename()) + "\n";
             return plugins_cortar(s);
         }
         if (!fs::is_regular_file(p, ec)) return "error: no es un archivo";
@@ -471,9 +471,9 @@ inline std::string plugins_ejecutar(const std::vector<HerramientaPlugin> & v, co
     poner_variable("PYTHONUTF8", "1");
     poner_variable("PYTHONIOENCODING", "utf-8");
     poner_variable("CECE_ARGS", ll.args.dump());
-    poner_variable("CECE_PLUGIN", h->carpeta.string());
-    poner_variable("CECE_DATOS", carpeta_datos().string());
-    poner_variable("CECE_CARPETA_USUARIO", ruta_usuario().string());
+    poner_variable("CECE_PLUGIN", ruta_txt(h->carpeta));
+    poner_variable("CECE_DATOS", ruta_txt(carpeta_datos()));
+    poner_variable("CECE_CARPETA_USUARIO", ruta_txt(ruta_usuario()));
     poner_variable("CECE_PASOS", std::to_string(h->pasos.size()));
     static unsigned contador = 0;
     std::string entrada = ll.args.dump();
@@ -597,14 +597,14 @@ inline bool lenguaje_disponible(const nlohmann::json & L, std::string & necesita
     const fs::path aqui = fs::current_path();
     if (L.contains("paso")) {
         const std::string c = texto_sistema(L["paso"], "compilar");
-        necesita = fs::path(primer_token(c)).filename().string();
+        necesita = ruta_txt(ruta(primer_token(c)).filename());
         return hay_programa(primer_token(c), aqui);
     }
     const auto cands = interpretes_de(L.value("extension", ""));
     necesita.clear();
     for (const auto & c : cands) {
-        if (hay_programa(primer_token(c), aqui)) { necesita = fs::path(primer_token(c)).filename().string(); return true; }
-        const std::string n = fs::path(primer_token(c)).filename().string();
+        if (hay_programa(primer_token(c), aqui)) { necesita = ruta_txt(ruta(primer_token(c)).filename()); return true; }
+        const std::string n = ruta_txt(ruta(primer_token(c)).filename());
         if (necesita.find(n) == std::string::npos) necesita += (necesita.empty() ? "" : " o ") + n;
     }
     return false;

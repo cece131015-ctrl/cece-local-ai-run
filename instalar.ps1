@@ -18,7 +18,20 @@ try { [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::S
 $ProgressPreference = "SilentlyContinue"   # sin barras de progreso: descargar y descomprimir va mucho más rápido
 
 function Falta($que, $como) { Write-Host "✗ Falta $que. $como" -ForegroundColor Red; exit 1 }
-function Pregunta($q) { $r = Read-Host "$q [S/n]"; return ($r -eq "" -or $r -match "^[sSyY]") }
+function Pregunta($q) {
+    # Sin teclado (tareas automáticas, CI) o con CECE_SI=1 se responde que sí en vez de quedarse esperando.
+    if ($env:CECE_SI -or [Console]::IsInputRedirected) { Write-Host "$q [S/n] s"; return $true }
+    $r = Read-Host "$q [S/n]"; return ($r -eq "" -or $r -match "^[sSyY]")
+}
+function Ejecutar {
+    # Ejecuta un programa (git, cmake...) sin que lo que escribe por stderr se convierta en un error que corte el
+    # script: pasa en PowerShell ISE, en la terminal de VS Code y en tareas automáticas.  El código queda en $LASTEXITCODE.
+    $prog = $args[0]
+    $resto = @($args | Select-Object -Skip 1)
+    $antes = $ErrorActionPreference
+    $ErrorActionPreference = "Continue"
+    try { & $prog @resto 2>&1 | ForEach-Object { "$_" } | Out-Host } finally { $ErrorActionPreference = $antes }
+}
 function Paso($texto) { Write-Host "⬇  $texto" -ForegroundColor Yellow }
 function Bien($texto) { Write-Host "✓ $texto" -ForegroundColor Green }
 function Existe($nombre) { return [bool](Get-Command $nombre -ErrorAction SilentlyContinue) }
@@ -61,7 +74,7 @@ function ConseguirGit {
     }
     if (Existe winget) {
         Paso "Falta Git: lo instalo con winget (acepta el aviso de administrador si sale)…"
-        winget install --id Git.Git -e --silent --accept-package-agreements --accept-source-agreements | Out-Host
+        Ejecutar winget install --id Git.Git -e --silent --accept-package-agreements --accept-source-agreements
         RecargarPath
         $g = Join-Path $env:ProgramFiles "Git\cmd"
         if (Test-Path (Join-Path $g "git.exe")) { $env:Path = "$g;$env:Path" }
@@ -107,7 +120,7 @@ function ConseguirVs {
         Write-Host "  No pude usar el instalador directo ($($_.Exception.Message))." -ForegroundColor Yellow
         if (Existe winget) {
             Paso "Pruebo con winget…"
-            winget install --id Microsoft.VisualStudio.2022.BuildTools -e --accept-package-agreements --accept-source-agreements --override $opciones | Out-Host
+            Ejecutar winget install --id Microsoft.VisualStudio.2022.BuildTools -e --accept-package-agreements --accept-source-agreements --override $opciones
         }
     }
     if (-not (RutaVs)) { Falta "Visual Studio 2022 Build Tools con C++" "La instalación no terminó (si pidió reiniciar, reinicia y vuelve a lanzar el instalador). A mano: https://visualstudio.microsoft.com/visual-cpp-build-tools/ → 'Desarrollo para el escritorio con C++'." }
@@ -197,7 +210,7 @@ function ConseguirVulkan {   # $true si hay Vulkan SDK (lo instala con winget si
     if (VulkanSdk) { return $true }
     if (-not (Existe winget)) { return $false }
     Paso "Vulkan hace funcionar tu gráfica ($($gpus -join ', ')): instalo el Vulkan SDK con winget (acepta el aviso de administrador)…"
-    winget install --id KhronosGroup.VulkanSDK -e --silent --accept-package-agreements --accept-source-agreements | Out-Host
+    Ejecutar winget install --id KhronosGroup.VulkanSDK -e --silent --accept-package-agreements --accept-source-agreements
     $v = [Environment]::GetEnvironmentVariable("VULKAN_SDK", "Machine")
     if ($v) { $env:VULKAN_SDK = $v }
     return [bool](VulkanSdk)
@@ -246,7 +259,7 @@ if (Test-Path $cache) {
 }
 
 Write-Host "Compilando cece-local-ai-run ($([string]::Join(', ', (@($lista | Where-Object { $_ -ne 'cpu' }) + 'cpu')))). La primera vez descarga llama.cpp y tarda bastante…" -ForegroundColor Cyan
-cmake -S . -B build -G $generador -A x64 @flags
+Ejecutar cmake -S . -B build -G $generador -A x64 @flags
 if ($LASTEXITCODE -ne 0) { Falta "que CMake configure el proyecto" "Mira el error de arriba. Si habla de rutas demasiado largas, instala en una carpeta más corta (ej. C:\cece)." }
 
 # La compilación se guarda en un registro, para poder ver el error de verdad (el resumen de MSBuild, "MSB8066 ... código N",
@@ -296,7 +309,7 @@ if ($codigo -ne 0 -and $Backends -eq "auto" -and ($lista -contains "vulkan")) {
     Write-Host "  o con una NVIDIA instala el CUDA Toolkit (winget install Nvidia.CUDA) y vuelve a lanzar el instalador." -ForegroundColor Yellow
     $lista = @($lista | Where-Object { $_ -ne "vulkan" })
     $flags = @($flags | Where-Object { $_ -ne "-DGGML_VULKAN=ON" }) + "-DGGML_VULKAN=OFF"
-    cmake -S . -B build -G $generador -A x64 @flags
+    Ejecutar cmake -S . -B build -G $generador -A x64 @flags
     if ($LASTEXITCODE -ne 0) { Falta "que CMake configure el proyecto sin Vulkan" "Mira el error de arriba." }
     $codigo = Compilar
 }
@@ -317,7 +330,7 @@ function BackendAparte($nombre, $cmakeFlags, $preparar) {
     $bat = Join-Path $env:TEMP "cece-$nombre.bat"
     $lineas = @("@echo off", "$preparar", "cmake -S $ggml -B $dir -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=ON -DGGML_BACKEND_DL=ON -DGGML_NATIVE=OFF -DGGML_CPU=OFF $cmakeFlags || exit /b 1", "cmake --build $dir --target ggml-$nombre || exit /b 1")
     Set-Content -Path $bat -Value $lineas -Encoding ASCII
-    cmd /c $bat
+    Ejecutar cmd /c $bat
     if ($LASTEXITCODE -ne 0) { Write-Host "⚠ No se pudo compilar ggml-$nombre (sigue con el resto)" -ForegroundColor Yellow; return }
     Copy-Item "$dir\bin\ggml-$nombre.dll" $bin -Force
     Bien "ggml-$nombre.dll añadido"
@@ -359,7 +372,7 @@ if (-not (($path -split ";") | Where-Object { $_ -eq $destino })) {
         Write-Host "  Listo. Abre una terminal nueva."
     }
 }
-try { & "$destino\cece-local-ai-run.exe" equipo }
+try { Ejecutar "$destino\cece-local-ai-run.exe" equipo }
 catch {
     if ("$($_.Exception.Message)" -match "4551|Application Control|control de aplicaciones") { ExplicarSmartAppControl }
     else { Write-Host "⚠ No pude abrir cece-local-ai-run.exe: $($_.Exception.Message)" -ForegroundColor Yellow }

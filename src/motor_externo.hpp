@@ -16,11 +16,6 @@
 #include <thread>
 #include <vector>
 
-#ifdef _WIN32
-#define popen _popen
-#define pclose _pclose
-#endif
-
 namespace cece {
 
 struct OpcionesExterno {
@@ -37,20 +32,20 @@ inline bool motor_externo_sabe(const InfoModelo & m) {
 
 inline OpcionesExterno opciones_externo_entorno() {
     OpcionesExterno o;
-    if (const char * d = std::getenv("CECE_EXTERNO_DIR")) o.dir = d;
-    if (const char * c = std::getenv("CECE_EXTERNO_CONFIG")) o.config = c;
-    if (const char * p = std::getenv("CECE_EXTERNO_PUERTO")) o.puerto = std::max(1024, std::atoi(p));
+    if (const std::string d = entorno("CECE_EXTERNO_DIR"); !d.empty()) o.dir = d;
+    if (const std::string c = entorno("CECE_EXTERNO_CONFIG"); !c.empty()) o.config = c;
+    if (const std::string p = entorno("CECE_EXTERNO_PUERTO"); !p.empty()) o.puerto = std::max(1024, std::atoi(p.c_str()));
     return o;
 }
 
 // ¿Hay una copia del motor externo lista para usar?
 inline bool externo_disponible(const OpcionesExterno & o, std::string * por_que = nullptr) {
     std::error_code ec;
-    if (o.dir.empty() || !fs::exists(fs::path(o.dir) / "terminal" / "serve" / "server.py", ec)) {
+    if (o.dir.empty() || !fs::exists(ruta(o.dir) / "terminal" / "serve" / "server.py", ec)) {
         if (por_que) *por_que = "no encuentro el motor externo (CECE_EXTERNO_DIR o --externo-dir apuntando a su carpeta)";
         return false;
     }
-    if (o.config.empty() || !fs::exists(o.config, ec)) {
+    if (o.config.empty() || !fs::exists(ruta(o.config), ec)) {
         if (por_que) *por_que = "falta el .json de configuración que escribe su ./setup.sh (CECE_EXTERNO_CONFIG o --externo-config)";
         return false;
     }
@@ -89,7 +84,7 @@ class MotorExterno {
             "cd '" + o_.dir + "' && (nohup python3 terminal/serve/server.py --engine strata --config '" + o_.config + "' --port " +
             std::to_string(o_.puerto) + " > /dev/null 2>&1 & echo $! > /tmp/cece-externo.pid)";
 #endif
-        if (std::system(cmd.c_str()) != 0) { err = "no pude arrancar el servidor del motor externo"; return false; }
+        if (ejecutar_orden(cmd) != 0) { err = "no pude arrancar el servidor del motor externo"; return false; }
         arrancado_ = true;
         const auto t0 = std::chrono::steady_clock::now();
         while (std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count() < o_.espera_s) {
@@ -132,12 +127,12 @@ class MotorExterno {
         std::snprintf(num, sizeof num, "\"temperature\":%.3f,\"top_p\":%.3f,\"max_tokens\":%d,\"stream\":true", muestreo.temp, muestreo.top_p,
                       max_tokens);
         const std::string cuerpo = "{\"messages\":[" + msgs + "]," + num + "}";
-        const std::string ruta = (fs::temp_directory_path() / "cece-externo-peticion.json").string();
-        if (FILE * f = std::fopen(ruta.c_str(), "wb")) { std::fwrite(cuerpo.data(), 1, cuerpo.size(), f); std::fclose(f); }
-        else { r.error = "no pude escribir la petición"; return r; }
+        const fs::path peticion = fs::temp_directory_path() / "cece-externo-peticion.json";
+        const std::string ruta = ruta_txt(peticion);
+        if (!escribir_archivo(peticion, cuerpo)) { r.error = "no pude escribir la petición"; return r; }
         const std::string cmd = "curl -sN -H \"Content-Type: application/json\" --data-binary @\"" + ruta + "\" http://127.0.0.1:" +
                                 std::to_string(o_.puerto) + "/v1/chat/completions";
-        FILE * p = popen(cmd.c_str(), "r");
+        FILE * p = abrir_proceso(cmd, "r");
         if (!p) { r.error = "no pude hablar con el motor externo (¿está curl instalado?)"; return r; }
         (void) nivel;
         g_parar = false;
@@ -156,7 +151,7 @@ class MotorExterno {
             r.texto += t;
             ++r.tokens;
         }
-        pclose(p);
+        cerrar_proceso(p);
         g_generando = false;
         r.segundos = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
         r.tok_s = r.segundos > 0 ? r.tokens / r.segundos : 0;
@@ -230,11 +225,11 @@ class MotorExterno {
         const char * nulo = "/dev/null";
 #endif
         const std::string c = std::string("curl -s -o ") + nulo + " -w \"%{http_code}\" http://127.0.0.1:" + std::to_string(o_.puerto) + "/health";
-        FILE * p = popen(c.c_str(), "r");
+        FILE * p = abrir_proceso(c, "r");
         if (!p) return false;
         char b[16] = {0};
         const size_t n = std::fread(b, 1, sizeof b - 1, p);
-        pclose(p);
+        cerrar_proceso(p);
         return n >= 3 && b[0] == '2';
     }
     void parar() {
@@ -242,9 +237,9 @@ class MotorExterno {
         arrancado_ = false;
         int rc = 0;
 #ifdef _WIN32
-        rc = std::system(("for /f \"tokens=5\" %a in ('netstat -ano ^| findstr :" + std::to_string(o_.puerto) + "') do taskkill /F /PID %a > NUL 2>&1").c_str());
+        rc = ejecutar_orden(("for /f \"tokens=5\" %a in ('netstat -ano ^| findstr :" + std::to_string(o_.puerto) + "') do taskkill /F /PID %a > NUL 2>&1").c_str());
 #else
-        rc = std::system("kill $(cat /tmp/cece-externo.pid) > /dev/null 2>&1");
+        rc = ejecutar_orden("kill $(cat /tmp/cece-externo.pid) > /dev/null 2>&1");
 #endif
         (void) rc;  // si ya no estaba en marcha, no pasa nada
     }

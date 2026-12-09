@@ -1,0 +1,69 @@
+name: Pruebas (Windows, macOS, Linux)
+# Instala cece-local-ai-run con sus propios instaladores (como lo haría un usuario) y lo prueba entero en los tres
+# sistemas: órdenes, carpetas, plugins de serie y en todos los lenguajes que haya, modelos con los dos motores, el núcleo
+# contra llama.cpp y la sintaxis de los .ps1.  Las pruebas están en pruebas/probar.py; los modelos, en la rama datos-pruebas.
+on:
+  push:
+    branches: [main]
+    paths: ["src/**", "nucleo/**", "plugins/**", "plantillas/**", "cmake/**", "CMakeLists.txt", "instalar*", "pruebas/**",
+            ".github/workflows/pruebas.yml"]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: pruebas-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  probar:
+    name: ${{ matrix.so }}
+    runs-on: ${{ matrix.so }}
+    timeout-minutes: 180
+    strategy:
+      fail-fast: false
+      matrix:
+        so: [windows-latest, macos-latest, ubuntu-latest]
+    env:
+      CECE_SI: "1"   # los instaladores responden que sí a sus preguntas
+    steps:
+      # El repositorio usa hash SHA-256, que actions/checkout no sabe leer: se clona con git.
+      - name: Código y modelos de prueba
+        shell: bash
+        run: |
+          git clone "https://github.com/${{ github.repository }}" repo
+          git -C repo checkout --detach "${{ github.sha }}"
+          git clone --depth 1 --branch datos-pruebas "https://github.com/${{ github.repository }}" datos
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Instalar en Windows (instalar.ps1 con Windows PowerShell 5.1)
+        if: runner.os == 'Windows'
+        shell: powershell
+        run: |
+          Set-Location repo
+          .\instalar.ps1 -Backends cpu
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Instalar en macOS / Linux (instalar.sh)
+        if: runner.os != 'Windows'
+        shell: bash
+        run: |
+          cd repo
+          if [ "$RUNNER_OS" = "Linux" ]; then ./instalar.sh cpu; else ./instalar.sh; fi
+
+      - name: Herramientas de prueba del núcleo
+        shell: bash
+        run: |
+          cmake -S repo/nucleo -B nucleo-pruebas -DCMAKE_BUILD_TYPE=Release -DCECE_NUCLEO_HERRAMIENTAS=ON
+          cmake --build nucleo-pruebas --config Release -j 4
+
+      - name: Scripts de shell (shellcheck)
+        if: runner.os == 'Linux'
+        shell: bash
+        run: shellcheck -s bash repo/instalar.sh && shellcheck -s sh repo/plugins/*/*.sh && shellcheck -s bash repo/plantillas/*.sh
+
+      - name: Pruebas
+        shell: bash
+        run: python repo/pruebas/probar.py --repo repo --modelos datos --nucleo nucleo-pruebas

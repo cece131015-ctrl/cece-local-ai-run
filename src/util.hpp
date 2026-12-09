@@ -120,7 +120,8 @@ inline bool leer_archivo(const fs::path & p, std::string & out) {
 inline bool escribir_archivo(const fs::path & p, const std::string & datos) {
     std::error_code ec;
     fs::create_directories(p.parent_path(), ec);
-    const fs::path tmp = p.string() + ".tmp";
+    fs::path tmp = p;
+    tmp += ".tmp";  // sin pasar por std::string: en Windows fallaría con nombres que no caben en la página de códigos
     {
         std::ofstream f(tmp, std::ios::binary | std::ios::trunc);
         if (!f) return false;
@@ -206,6 +207,52 @@ inline std::wstring wide_de(const std::string & s) {
     return w;
 }
 #endif
+
+// Variable de entorno en UTF-8 ("" si no está).  En Windows getenv la da en la página de códigos local y rompe los
+// nombres con acentos u otros alfabetos (C:\Users\José, C:\Users\张伟...).
+inline std::string entorno(const char * k) {
+#if defined(_WIN32)
+    const wchar_t * v = _wgetenv(wide_de(k).c_str());
+    return v ? utf8_de(v) : std::string();
+#else
+    const char * v = std::getenv(k);
+    return v ? std::string(v) : std::string();
+#endif
+}
+inline void poner_entorno(const char * k, const std::string & v) {
+#if defined(_WIN32)
+    _wputenv_s(wide_de(k).c_str(), wide_de(v).c_str());
+#else
+    setenv(k, v.c_str(), 1);
+#endif
+}
+// Procesos con la orden en UTF-8; en Windows por la API ancha, así valen rutas con cualquier carácter.
+inline FILE * abrir_proceso(const std::string & orden, const char * modo = "r") {
+#if defined(_WIN32)
+    return _wpopen(wide_de(orden).c_str(), wide_de(modo).c_str());
+#else
+    return popen(orden.c_str(), modo);
+#endif
+}
+// Cierra y devuelve el código de salida del proceso (-1 si no se sabe).
+inline int cerrar_proceso(FILE * f) {
+#if defined(_WIN32)
+    return _pclose(f);
+#else
+    const int st = pclose(f);
+    if (st == -1) return -1;
+    return WIFEXITED(st) ? WEXITSTATUS(st) : 128 + (WIFSIGNALED(st) ? WTERMSIG(st) : 0);
+#endif
+}
+inline int ejecutar_orden(const std::string & orden) {
+#if defined(_WIN32)
+    return _wsystem(wide_de(orden).c_str());
+#else
+    const int st = std::system(orden.c_str());
+    if (st == -1) return -1;
+    return WIFEXITED(st) ? WEXITSTATUS(st) : 128;
+#endif
+}
 
 // Argumentos en UTF-8 (en Windows argv llega en la página de códigos local).
 inline std::vector<std::string> argumentos(int argc, char ** argv) {
@@ -342,7 +389,7 @@ inline int ejecutar(const std::vector<std::string> & args) {
 // CECE_HOME manda; si no: %LOCALAPPDATA%\cece-local-ai, ~/Library/Application Support/cece-local-ai o
 // $XDG_DATA_HOME|~/.local/share/cece-local-ai.
 inline fs::path carpeta_datos() {
-    if (const char * h = std::getenv("CECE_HOME"); h && *h) return ruta(h);
+    if (const std::string h = entorno("CECE_HOME"); !h.empty()) return ruta(h);
 #if defined(_WIN32)
     wchar_t buf[MAX_PATH];
     const DWORD n = GetEnvironmentVariableW(L"LOCALAPPDATA", buf, MAX_PATH);
@@ -365,11 +412,11 @@ inline fs::path carpeta_datos() {
 // Las versiones anteriores lo guardaban todo suelto en <datos> (y los modelos en "modelos"): la primera vez que se
 // usa, se mueve a su sitio.
 inline fs::path ruta_modelos() {
-    if (const char * m = std::getenv("CECE_MODELOS"); m && *m) return ruta(m);
+    if (const std::string m = entorno("CECE_MODELOS"); !m.empty()) return ruta(m);
     return carpeta_datos() / "Modelos";
 }
 inline fs::path ruta_usuario() {
-    if (const char * u = std::getenv("CECE_USUARIO"); u && *u) return ruta(u);
+    if (const std::string u = entorno("CECE_USUARIO"); !u.empty()) return ruta(u);
     return carpeta_datos() / "UserAndChats";
 }
 
@@ -406,8 +453,7 @@ inline void organizar_carpetas() {
         std::vector<std::string> nombres;
         for (const auto & x : fs::directory_iterator(datos, ec)) nombres.push_back(x.path().filename().string());
         const auto hay = [&](const char * n) { return std::find(nombres.begin(), nombres.end(), std::string(n)) != nombres.end(); };
-        const char * otra = std::getenv("CECE_MODELOS");
-        if (!(otra && *otra)) {
+        if (entorno("CECE_MODELOS").empty()) {
             // En dos pasos: un cambio de solo mayúsculas directo no siempre lo hace el sistema de archivos.
             if (!hay("Modelos") && hay("Modelos.migrando")) fs::rename(datos / "Modelos.migrando", datos / "Modelos", ec);  // quedó a medias
             else if (!hay("Modelos") && hay("modelos")) {
