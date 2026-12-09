@@ -31,6 +31,7 @@ conseguir_cmake() {
   fi
   export PATH="$dir/$bin:$PATH"
 }
+echo "🔧 Comprobando CMake…"
 conseguir_cmake || true
 command -v cmake >/dev/null || falta cmake "Instálalo (brew install cmake / sudo apt install cmake)."
 command -v git   >/dev/null || falta git   "Instálalo (brew install git / sudo apt install git)."
