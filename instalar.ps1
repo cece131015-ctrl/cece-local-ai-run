@@ -7,7 +7,7 @@
 #   .\instalar.ps1 -Nativo                   solo para este PC (compila más rápido, no sirve en otros equipos)
 #
 # El resultado es universal: un programa y una biblioteca por backend y por tipo de CPU; al arrancar carga los que
-# este equipo puede usar.  Necesita Visual Studio 2022 Build Tools (C++), CMake y Git.
+# este equipo puede usar.  Necesita Visual Studio 2022 Build Tools (C++) y Git; si falta CMake, lo descarga solo.
 param([string]$Backends = "auto", [switch]$Nativo)
 $ErrorActionPreference = "Stop"
 Set-Location $PSScriptRoot
@@ -15,6 +15,30 @@ Set-Location $PSScriptRoot
 function Falta($que, $como) { Write-Host "✗ Falta $que. $como" -ForegroundColor Red; exit 1 }
 function Pregunta($q) { $r = Read-Host "$q [S/n]"; return ($r -eq "" -or $r -match "^[sSyY]") }
 
+function ConseguirCMake {
+    if (Get-Command cmake -ErrorAction SilentlyContinue) { return }
+    # 1) El CMake que trae Visual Studio (Build Tools lo incluye)
+    $vsw = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+    if (Test-Path $vsw) {
+        $vs = & $vsw -latest -products * -property installationPath
+        $cm = if ($vs) { Join-Path $vs "Common7\IDE\CommonExtensions\Microsoft\CMake\CMake\bin" }
+        if ($cm -and (Test-Path (Join-Path $cm "cmake.exe"))) { $env:Path = "$cm;$env:Path"; return }
+    }
+    # 2) CMake portátil: se descarga y se descomprime (no hace falta administrador ni winget)
+    $dir = Join-Path $env:LOCALAPPDATA "cece-local-ai\herramientas"
+    $bin = Join-Path $dir "cmake-3.31.6-windows-x86_64\bin"
+    if (-not (Test-Path (Join-Path $bin "cmake.exe"))) {
+        Write-Host "⬇  No hay CMake: descargo uno portátil (~40 MB)…" -ForegroundColor Yellow
+        New-Item -ItemType Directory -Force -Path $dir | Out-Null
+        $zip = Join-Path $dir "cmake.zip"
+        curl.exe -L --fail -o $zip "https://github.com/Kitware/CMake/releases/download/v3.31.6/cmake-3.31.6-windows-x86_64.zip"
+        if ($LASTEXITCODE -ne 0) { Falta "CMake" "No pude descargarlo. Instálalo a mano: winget install Kitware.CMake" }
+        Expand-Archive -Force -Path $zip -DestinationPath $dir
+        Remove-Item $zip -ErrorAction SilentlyContinue
+    }
+    $env:Path = "$bin;$env:Path"
+}
+ConseguirCMake
 if (-not (Get-Command cmake -ErrorAction SilentlyContinue)) { Falta "CMake" "winget install Kitware.CMake" }
 if (-not (Get-Command git -ErrorAction SilentlyContinue)) { Falta "Git" "winget install Git.Git" }
 if (-not (Get-Command curl.exe -ErrorAction SilentlyContinue)) { Falta "curl" "Viene con Windows 10/11; actualiza Windows." }

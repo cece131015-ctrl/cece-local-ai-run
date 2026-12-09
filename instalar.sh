@@ -12,6 +12,26 @@ cd "$(dirname "$0")"
 
 falta() { echo "✗ Falta $1. $2"; exit 1; }
 pregunta() { read -r -p "$1 [S/n] " r || true; [[ -z "$r" || "$r" =~ ^[sSyY] ]]; }
+command -v curl  >/dev/null || falta curl  "Hace falta para descargar modelos."
+# CMake: si no está instalado se descarga uno portátil (sin administrador) a ~/.cece-local-ai/herramientas
+conseguir_cmake() {
+  command -v cmake >/dev/null && return 0
+  local v=3.31.6 so arq url dir
+  so=$(uname -s); arq=$(uname -m); dir="${CECE_HOME:-$HOME/.cece-local-ai}/herramientas"
+  case "$so-$arq" in
+    Linux-x86_64)  url="cmake-$v-linux-x86_64.tar.gz"; bin="cmake-$v-linux-x86_64/bin" ;;
+    Linux-aarch64|Linux-arm64) url="cmake-$v-linux-aarch64.tar.gz"; bin="cmake-$v-linux-aarch64/bin" ;;
+    Darwin-*)      url="cmake-$v-macos-universal.tar.gz"; bin="cmake-$v-macos-universal/CMake.app/Contents/bin" ;;
+    *) return 1 ;;
+  esac
+  if [[ ! -x "$dir/$bin/cmake" ]]; then
+    echo "⬇  No hay CMake: descargo uno portátil (~40 MB)…"
+    mkdir -p "$dir"
+    curl -fL "https://github.com/Kitware/CMake/releases/download/v$v/$url" | tar -xz -C "$dir" || return 1
+  fi
+  export PATH="$dir/$bin:$PATH"
+}
+conseguir_cmake || true
 command -v cmake >/dev/null || falta cmake "Instálalo (brew install cmake / sudo apt install cmake)."
 command -v git   >/dev/null || falta git   "Instálalo (brew install git / sudo apt install git)."
 command -v curl  >/dev/null || falta curl  "Hace falta para descargar modelos."

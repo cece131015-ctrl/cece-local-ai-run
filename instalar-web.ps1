@@ -2,7 +2,7 @@
 #
 #   irm https://raw.githubusercontent.com/cece131015-ctrl/cece-local-ai-run/main/instalar-web.ps1 | iex
 #
-# Descarga el código, comprueba lo que falta (Git, CMake, Visual Studio Build Tools; ofrece instalarlo con winget),
+# Descarga el código, comprueba lo que falta (Git, Visual Studio Build Tools; si falta CMake, lo descarga portátil; ofrece instalarlo con winget),
 # lo compila con instalar.ps1 y deja cece-local-ai-run.exe listo.  No toca nada fuera de %LOCALAPPDATA% salvo lo que
 # aceptes (instalar herramientas con winget, añadir al PATH).
 # Opciones por variable de entorno ANTES de lanzarlo:   $env:CECE_BACKENDS = "vulkan"   (auto | cuda,vulkan | ...)
@@ -34,14 +34,13 @@
     # 1) Herramientas
     $instalo = $false
     if (-not (Get-Command git -ErrorAction SilentlyContinue)) { if (Winget "Git.Git" "Git" $null) { $instalo = $true } }
-    if (-not (Get-Command cmake -ErrorAction SilentlyContinue)) { if (Winget "Kitware.CMake" "CMake" $null) { $instalo = $true } }
     $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
     $hayVs = (Test-Path $vswhere) -and (& $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath)
     if (-not $hayVs) {
         if (Winget "Microsoft.VisualStudio.2022.BuildTools" "Visual Studio 2022 Build Tools (C++, ~6 GB)" "--add Microsoft.VisualStudio.Workload.VCTools --includeRecommended --passive") { $instalo = $true }
     }
     if ($instalo) { RecargarPath }
-    foreach ($c in "git", "cmake") {
+    foreach ($c in "git") {
         if (-not (Get-Command $c -ErrorAction SilentlyContinue)) {
             Write-Host "✗ $c no aparece todavía. Cierra y abre PowerShell y vuelve a lanzar el instalador." -ForegroundColor Yellow; return
         }
