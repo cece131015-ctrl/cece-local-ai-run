@@ -19,7 +19,7 @@
         if (-not (Get-Command winget -ErrorAction SilentlyContinue)) {
             Write-Host "✗ Falta $nombre y no hay winget para instalarlo. Instálalo a mano y vuelve a lanzar esto." -ForegroundColor Red; return $false
         }
-        if (-not (Si "Falta $nombre. ¿Instalarlo con winget?")) { return $false }
+        Write-Host "⬇  Falta $nombre: lo instalo con winget…" -ForegroundColor Yellow
         $a = @("install", "--id", $id, "-e", "--accept-package-agreements", "--accept-source-agreements")
         if ($extra) { $a += @("--override", $extra) }
         & winget @a

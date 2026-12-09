@@ -52,7 +52,11 @@ if (-not (Get-Command git -ErrorAction SilentlyContinue)) { Falta "Git" "winget 
 if (-not (Get-Command curl.exe -ErrorAction SilentlyContinue)) { Falta "curl" "Viene con Windows 10/11; actualiza Windows." }
 $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
 if (-not (Test-Path $vswhere) -or -not (& $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath)) {
-    Falta "Visual Studio 2022 Build Tools con C++" "winget install Microsoft.VisualStudio.2022.BuildTools --override `"--add Microsoft.VisualStudio.Workload.VCTools --includeRecommended --passive`""
+    Write-Host "⬇  Falta Visual Studio 2022 Build Tools con C++: lo instalo con winget (~6 GB, tarda bastante)…" -ForegroundColor Yellow
+    if (-not (Get-Command winget -ErrorAction SilentlyContinue)) { Falta "Visual Studio 2022 Build Tools con C++" "No hay winget. Instálalo desde https://visualstudio.microsoft.com/visual-cpp-build-tools/ marcando 'Desarrollo para el escritorio con C++'." }
+    winget install --id Microsoft.VisualStudio.2022.BuildTools -e --silent --accept-package-agreements --accept-source-agreements --override "--add Microsoft.VisualStudio.Workload.VCTools --includeRecommended --passive --norestart"
+    if (-not (Test-Path $vswhere) -or -not (& $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath)) { Falta "Visual Studio 2022 Build Tools con C++" "La instalación no terminó. Reinicia el equipo y vuelve a lanzar el instalador." }
+    Write-Host "✓ Visual Studio Build Tools instalado." -ForegroundColor Green
 }
 
 # ¿Qué gráficas hay?
