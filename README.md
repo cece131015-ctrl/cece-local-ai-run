@@ -314,8 +314,8 @@ Las plantillas están en `plantillas/` (las mismas para la web y para el program
 
 **Probado aquí** (Linux): los plugins de serie; cadenas de hasta 12 lenguajes (Python, JavaScript, Ruby, Go, Bash, Rust,
 C, C++, Java, PHP, Perl, TypeScript); las alternativas (sin Node usa Python, sin Python usa awk); compilar la primera vez;
-un plugin hecho en la web, descargado e instalado; respetar tus cambios y actualizar los que no has tocado. **No probado:**
-Windows (PowerShell, CMD, Git Bash) ni Lua; la parte de Windows compila con MinGW.
+un plugin hecho en la web, descargado e instalado; respetar tus cambios y actualizar los que no has tocado. En las pruebas
+automáticas, además: Windows con PowerShell 5.1, CMD y Git Bash (cadena de 14 lenguajes) y macOS. **No probado:** Lua.
 
 ## ⚡ Escribir y pensar más deprisa (2.4)
 
@@ -569,8 +569,8 @@ el nombre. Los modelos de prueba (diminutos) están en la rama `datos-pruebas`. 
 `python pruebas/probar.py --modelos <carpeta con los GGUF de prueba>`.
 
 **Motor propio:** ver la sección 🧠 (logits, tokenizador, plantilla y salida idénticos a llama.cpp en la CPU y en
-la gráfica por software, con AddressSanitizer, UBSan y ThreadSanitizer sin avisos). No probado en una gráfica de verdad
-ni en Windows: el código evita todo lo que solo existe en Linux, pero no lo he podido compilar con MSVC.
+la gráfica por software, con AddressSanitizer, UBSan y ThreadSanitizer sin avisos). En las pruebas automáticas da lo
+mismo que llama.cpp también compilado con MSVC en Windows y en ARM (Apple Silicon). No probado en una gráfica de verdad.
 
 **Probado en Linux**, con la CPU y con Vulkan (sobre un dispositivo de software), usando modelos GGUF de prueba: uno
 denso, uno MoE (también partido en 3 archivos), un MoE de 1 GB para medir, y modelos aleatorios de llama.cpp de las
@@ -597,7 +597,8 @@ su API.
 **Sin probar:**
 
 - gráficas reales con CUDA, ROCm, SYCL o Metal;
-- Windows (el código compila con MinGW, pero no lo he ejecutado) y macOS;
+- Windows y macOS con gráfica (las pruebas automáticas usan máquinas sin GPU: CPU en Windows, Apple Silicon virtual en
+  macOS);
 - los caminos `hip` y `sycl` de los scripts;
 - descargas reales y modelos grandes de verdad;
 - la velocidad real de la cabeza MTP: los modelos de prueba tienen cabezas aleatorias, que no aciertan nunca (sirven
