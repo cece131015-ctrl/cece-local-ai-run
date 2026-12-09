@@ -207,8 +207,51 @@ if (Test-Path $cache) {
 Write-Host "Compilando cece-local-ai-run ($([string]::Join(', ', (@($lista | Where-Object { $_ -ne 'cpu' }) + 'cpu')))). La primera vez descarga llama.cpp y tarda bastante…" -ForegroundColor Cyan
 cmake -S . -B build -G $generador -A x64 @flags
 if ($LASTEXITCODE -ne 0) { Falta "que CMake configure el proyecto" "Mira el error de arriba. Si habla de rutas demasiado largas, instala en una carpeta más corta (ej. C:\cece)." }
-cmake --build build --config Release -j
-if ($LASTEXITCODE -ne 0) { Falta "que la compilación termine" "Mira el primer 'error' de arriba." }
+
+# La compilación se guarda en un registro, para poder ver el error de verdad (el resumen de MSBuild, "MSB8066 ... código N",
+# solo dice que algo falló).  Si falla, se reintenta una vez (a veces un antivirus bloquea un programa recién creado) y, si
+# lo que falla es Vulkan, se termina la instalación sin él para que el programa funcione con la CPU.
+$registro = Join-Path $env:LOCALAPPDATA "cece-local-ai\compilacion.log"
+New-Item -ItemType Directory -Force -Path (Split-Path $registro) | Out-Null
+Remove-Item $registro -ErrorAction SilentlyContinue
+function Compilar {
+    $antes = $ErrorActionPreference
+    $ErrorActionPreference = "Continue"   # cmake escribe avisos por stderr y no deben cortar el script
+    cmake --build build --config Release -j 2>&1 | ForEach-Object { "$_" } | Tee-Object -FilePath $registro -Append | Out-Host
+    $codigo = $LASTEXITCODE
+    $ErrorActionPreference = $antes
+    return $codigo
+}
+function MostrarErrores {
+    if (-not (Test-Path $registro)) { return }
+    $lineas = @(Select-String -Path $registro -Pattern '\berror\b|FAILED|fatal' | ForEach-Object { $_.Line.Trim() } |
+        Where-Object { $_ -notmatch 'MSB8066|MSB3073|MSB6006|0 Error' } | Select-Object -First 8)
+    if ($lineas.Count -gt 0) {
+        Write-Host "Primeros errores del registro:" -ForegroundColor Yellow
+        foreach ($l in $lineas) { Write-Host ("  " + $(if ($l.Length -gt 220) { $l.Substring(0, 220) + "…" } else { $l })) }
+    }
+    Write-Host "Registro completo: $registro" -ForegroundColor Yellow
+}
+$codigo = Compilar
+if ($codigo -ne 0) {
+    Write-Host "⚠ La compilación falló. Reintento una vez (continúa por donde iba)…" -ForegroundColor Yellow
+    $codigo = Compilar
+}
+if ($codigo -ne 0 -and $Backends -eq "auto" -and ($lista -contains "vulkan")) {
+    MostrarErrores
+    Write-Host "⚠ No se pudo compilar la parte de Vulkan. Termino la instalación sin Vulkan (solo CPU)." -ForegroundColor Yellow
+    Write-Host "  Para usar la gráfica: añade %LOCALAPPDATA%\cece-local-ai a las exclusiones de tu antivirus (si el registro habla de que un programa se cerró o se bloqueó)," -ForegroundColor Yellow
+    Write-Host "  o con una NVIDIA instala el CUDA Toolkit (winget install Nvidia.CUDA) y vuelve a lanzar el instalador." -ForegroundColor Yellow
+    $lista = @($lista | Where-Object { $_ -ne "vulkan" })
+    $flags = @($flags | Where-Object { $_ -ne "-DGGML_VULKAN=ON" }) + "-DGGML_VULKAN=OFF"
+    cmake -S . -B build -G $generador -A x64 @flags
+    if ($LASTEXITCODE -ne 0) { Falta "que CMake configure el proyecto sin Vulkan" "Mira el error de arriba." }
+    $codigo = Compilar
+}
+if ($codigo -ne 0) {
+    MostrarErrores
+    Falta "que la compilación termine" "Mira los errores de arriba (o el registro) y, si el programa se cerró o se bloqueó, prueba con el antivirus en pausa o con la carpeta %LOCALAPPDATA%\cece-local-ai excluida."
+}
 $bin = "build\bin\Release"
 $ggml = "build\_deps\llama_cpp-src\ggml"
 if (-not (Test-Path "$bin\cece-local-ai-run.exe")) { Falta "cece-local-ai-run.exe" "La compilación terminó pero no está en $bin." }

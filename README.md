@@ -24,7 +24,7 @@ En PowerShell:
 irm https://raw.githubusercontent.com/cece131015-ctrl/cece-local-ai-run/main/instalar-web.ps1 | iex
 ```
 
-Descarga el código, instala solo lo que falte sin preguntar (Git, Visual Studio Build Tools con C++, CMake y el Vulkan SDK; piden permiso de administrador), lo compila y lo deja en `%LOCALAPPDATA%\cece-local-ai\bin`. Antes de lanzarlo puedes poner `$env:CECE_BACKENDS = "vulkan"` (o `cuda,vulkan`) y `$env:CECE_NATIVO = "1"`. Tarda varios minutos porque compila. Léelo antes si quieres: es `instalar-web.ps1`.
+Descarga el código, instala solo lo que falte sin preguntar (Git, Visual Studio Build Tools con C++, CMake y el Vulkan SDK; piden permiso de administrador), lo compila y lo deja en `%LOCALAPPDATA%\cece-local-ai\bin`. Antes de lanzarlo puedes poner `$env:CECE_BACKENDS = "vulkan"` (o `cuda,vulkan`) y `$env:CECE_NATIVO = "1"`. Tarda varios minutos porque compila. Si falla la compilación guarda el registro en `%LOCALAPPDATA%\cece-local-ai\compilacion.log`, reintenta una vez y, si es la parte de Vulkan, termina la instalación sin ella (solo CPU); un antivirus que bloquee programas recién compilados suele ser la causa (excluye `%LOCALAPPDATA%\cece-local-ai`). Léelo antes si quieres: es `instalar-web.ps1`.
 
 ## Funciona con cualquier equipo
 
