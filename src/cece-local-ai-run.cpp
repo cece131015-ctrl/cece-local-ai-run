@@ -1962,6 +1962,34 @@ static double bits_de_tipo(const std::string & t_in) {
     return 2.5;
 }
 
+// llama.cpp escribe el comprimido con std::ofstream, que en Windows lee la ruta en la página de códigos ANSI y no en
+// UTF-8: con una «é» en la ruta (en el nombre de usuario, por ejemplo) no abría el archivo.  Se le pasa la ruta en
+// ANSI si se puede escribir así; si no, el nombre corto (8.3) del archivo, creado vacío antes.
+static std::string ruta_para_llama_escribir(const fs::path & p) {
+#if defined(_WIN32)
+    if (GetACP() == CP_UTF8) return ruta_txt(p);
+    auto a_ansi = [](const std::wstring & w, std::string & s) {
+        BOOL perdida = FALSE;
+        const int n = WideCharToMultiByte(CP_ACP, WC_NO_BEST_FIT_CHARS, w.c_str(), -1, nullptr, 0, nullptr, &perdida);
+        if (n <= 0 || perdida) return false;
+        s.assign((size_t) n, '\0');
+        if (WideCharToMultiByte(CP_ACP, WC_NO_BEST_FIT_CHARS, w.c_str(), -1, &s[0], n, nullptr, &perdida) <= 0 || perdida) return false;
+        s.resize((size_t) n - 1);
+        return true;
+    };
+    std::string s;
+    if (a_ansi(p.wstring(), s)) return s;
+    { std::ofstream crear(p, std::ios::binary); }
+    std::wstring corto(32768, L'\0');
+    const DWORD k = GetShortPathNameW(p.wstring().c_str(), &corto[0], (DWORD) corto.size());
+    if (k > 0 && k < corto.size()) {
+        corto.resize(k);
+        if (a_ansi(corto, s)) return s;
+    }
+#endif
+    return ruta_txt(p);
+}
+
 // Para enseñar el avance: llama.cpp escribe una línea «[  12/ 733] blk.0.attn_k.weight …» por tensor.
 static std::atomic<int> g_comp_hecho{0}, g_comp_total{0};
 static int cmd_comprimir(const Args & a) {
@@ -2059,7 +2087,7 @@ static int cmd_comprimir(const Args & a) {
         } else if (g_verbose || nivel == GGML_LOG_LEVEL_ERROR) std::fputs(texto, stderr);
     }, nullptr);
     const auto t0 = std::chrono::steady_clock::now();
-    const uint32_t rc = llama_model_quantize(ruta_txt(origen).c_str(), ruta_txt(parcial).c_str(), &qp);
+    const uint32_t rc = llama_model_quantize(ruta_txt(origen).c_str(), ruta_para_llama_escribir(parcial).c_str(), &qp);
     llama_log_set([](ggml_log_level nivel, const char * texto, void *) {
         if (g_verbose || nivel == GGML_LOG_LEVEL_ERROR) std::fputs(texto, stderr);
     }, nullptr);
