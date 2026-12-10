@@ -43,6 +43,7 @@ struct Respuesta {
     int tokens_razon = 0;
     int repasos = 0;                   // xmax: veces que el motor hizo repasar el razonamiento
     uint64_t huella = 1469598103934665603ull;  // FNV-1a de los tokens generados (para comparar salidas)
+    std::string lector;                // quién leyó el prompt en el motor mixto ("llama.cpp" o "")
 };
 
 // Separa en streaming el razonamiento de la respuesta aunque las etiquetas lleguen partidas en varios tokens.

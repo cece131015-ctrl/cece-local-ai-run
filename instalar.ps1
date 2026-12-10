@@ -9,6 +9,9 @@
 # Si Windows no te deja ejecutar scripts, lánzalo con instalar.bat (o con: powershell -ExecutionPolicy Bypass -File instalar.ps1).
 #
 # Instala solo lo que falte, sin preguntar: Git, Visual Studio 2022 Build Tools (C++), CMake y el Vulkan SDK.
+# Si ya estaban, los pone al día (con winget) y también el código de cece-local-ai-run: volver a lanzarlo actualiza todo.
+# Para no actualizar nada:  $env:CECE_SIN_ACTUALIZAR = "1"   (en CI tampoco se actualiza).  llama.cpp sigue en su versión
+# fijada (el motor mixto lee su memoria y depende de ella).
 # El resultado es universal: un programa y una biblioteca por backend y por tipo de CPU; al arrancar carga los que
 # este equipo puede usar.
 param([string]$Backends = "auto", [switch]$Nativo)
@@ -40,6 +43,51 @@ function RecargarPath {
     $env:Path = [Environment]::GetEnvironmentVariable("Path", "Machine") + ";" + [Environment]::GetEnvironmentVariable("Path", "User") + ";" + $env:Path
 }
 $herramientas = Join-Path $env:LOCALAPPDATA "cece-local-ai\herramientas"
+$actualizar = -not ($env:CECE_SIN_ACTUALIZAR -or $env:CI -or $env:GITHUB_ACTIONS)
+
+# ---------------------------------------------------------------- Poner al día lo que ya está instalado
+function ActualizarWinget($id, $nombre) {
+    # Solo lo que instaló (o reconoce) winget.  Si no hay nada nuevo, winget lo dice y se sigue.
+    if (-not $actualizar -or -not (Existe winget)) { return }
+    $antes = $ErrorActionPreference
+    $ErrorActionPreference = "Continue"
+    try {
+        & winget list --id $id -e --accept-source-agreements *> $null
+        if ($LASTEXITCODE -ne 0) { return }
+        Write-Host "🔄 Buscando una versión nueva de $nombre…" -ForegroundColor DarkGray
+        & winget upgrade --id $id -e --silent --accept-package-agreements --accept-source-agreements *> $null
+        $c = $LASTEXITCODE
+    } finally { $ErrorActionPreference = $antes }
+    if ($c -eq 0) { Bien "$nombre actualizado." }
+    elseif ($c -eq -1978335189) { Bien "$nombre ya está al día." }   # APPINSTALLER_CLI_ERROR_UPDATE_NOT_APPLICABLE
+    else { Write-Host "  (no pude actualizar $nombre ahora, código $c: sigo con el que hay)" -ForegroundColor DarkGray }
+}
+function ActualizarCodigo {
+    # Si esto es una copia de git en una rama (y sin cambios tuyos), se trae lo último y, si el instalador cambió, se
+    # vuelve a lanzar el nuevo.  El instalador web ya trae el código: entonces no hace falta.
+    if (-not $actualizar -or $env:CECE_CODIGO_AL_DIA -or -not (Test-Path ".git") -or -not (Existe git)) { return }
+    $antes = $ErrorActionPreference
+    $ErrorActionPreference = "Continue"
+    try {
+        & git rev-parse --abbrev-ref --symbolic-full-name "@{u}" *> $null
+        if ($LASTEXITCODE -ne 0) { return }
+        if (& git status --porcelain --untracked-files=no) { Write-Host "  (tienes cambios en el código: no lo actualizo)" -ForegroundColor DarkGray; return }
+        $hash = (Get-FileHash $PSCommandPath).Hash
+        Write-Host "🔄 Trayendo lo último de cece-local-ai-run…" -ForegroundColor DarkGray
+        & git pull --ff-only *> $null
+        if ($LASTEXITCODE -ne 0) { Write-Host "  (no pude actualizar el código: sigo con el que hay)" -ForegroundColor DarkGray; return }
+    } finally { $ErrorActionPreference = $antes }
+    $env:CECE_CODIGO_AL_DIA = "1"
+    if ((Get-FileHash $PSCommandPath).Hash -ne $hash) {
+        Bien "Código actualizado: sigo con el instalador nuevo."
+        & $PSCommandPath @script:argumentos
+        exit $LASTEXITCODE
+    }
+    Bien "Código al día."
+}
+$script:argumentos = @{}
+if ($Backends -ne "auto") { $script:argumentos.Backends = $Backends }
+if ($Nativo) { $script:argumentos.Nativo = $true }
 
 # ---------------------------------------------------------------- Smart App Control
 # Windows 11 puede traer activado "Control inteligente de aplicaciones" (Smart App Control).  En modo activado bloquea
@@ -68,7 +116,7 @@ $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.e
 
 # ---------------------------------------------------------------- Git
 function ConseguirGit {
-    if (Existe git) { Bien "Git ya instalado."; return }
+    if (Existe git) { Bien "Git ya instalado."; ActualizarWinget "Git.Git" "Git"; return }
     foreach ($g in @("$env:ProgramFiles\Git\cmd", "${env:ProgramFiles(x86)}\Git\cmd", "$env:LOCALAPPDATA\Programs\Git\cmd")) {
         if (Test-Path (Join-Path $g "git.exe")) { $env:Path = "$g;$env:Path"; Bien "Git encontrado en $g."; return }
     }
@@ -105,7 +153,11 @@ function RutaVs {   # carpeta de un Visual Studio que tenga las herramientas de 
     return $null
 }
 function ConseguirVs {
-    if (RutaVs) { Bien "Visual Studio con C++ ya instalado."; return }
+    if (RutaVs) {
+        Bien "Visual Studio con C++ ya instalado."
+        ActualizarWinget "Microsoft.VisualStudio.2022.BuildTools" "Visual Studio 2022 Build Tools (si hay versión nueva, tarda)"
+        return
+    }
     Paso "Falta Visual Studio 2022 Build Tools con C++ (~6 GB, tarda bastante). Acepta el aviso de administrador…"
     $opciones = "--add Microsoft.VisualStudio.Workload.VCTools --includeRecommended --passive --norestart --wait"
     # El instalador oficial sirve tanto si no hay nada como si Visual Studio ya está pero sin C++ (winget, en ese caso,
@@ -155,7 +207,7 @@ function CMakeValido {   # versión 3.18 o más nueva y que conozca el Visual St
 }
 function ConseguirCMake {
     # 1) ¿Ya hay uno válido? Entonces se salta todo este paso.
-    if (CMakeValido) { Bien "CMake ya instalado: se usa ese."; return }
+    if (CMakeValido) { Bien "CMake ya instalado: se usa ese."; ActualizarWinget "Kitware.CMake" "CMake"; RecargarPath; return }
     $candidatos = @((Join-Path $env:ProgramFiles "CMake\bin"))
     $vs = RutaVs
     if ($vs) { $candidatos += (Join-Path $vs "Common7\IDE\CommonExtensions\Microsoft\CMake\CMake\bin") }
@@ -185,6 +237,7 @@ function ConseguirCMake {
 }
 
 ConseguirGit
+ActualizarCodigo
 ConseguirVs
 ConseguirCMake
 if (-not (Existe curl.exe)) { Falta "curl" "Viene con Windows 10/11; actualiza Windows." }
@@ -230,7 +283,12 @@ if ($Backends -eq "auto") {
 } else {
     $lista = @($Backends.ToLower().Split(",") | ForEach-Object { $_.Trim() } | Where-Object { $_ })
 }
-if (VulkanSdk) { $env:VULKAN_SDK = VulkanSdk }
+if (VulkanSdk) {
+    ActualizarWinget "KhronosGroup.VulkanSDK" "Vulkan SDK"
+    # Una versión nueva del SDK cambia de carpeta: se toma la del sistema.
+    $v = [Environment]::GetEnvironmentVariable("VULKAN_SDK", "Machine")
+    if ($v -and (Test-Path $v)) { $env:VULKAN_SDK = $v } else { $env:VULKAN_SDK = VulkanSdk }
+}
 
 $flags = @("-DCMAKE_BUILD_TYPE=Release")
 if ($Nativo) { $flags += "-DCECE_UNIVERSAL=OFF"; $flags += "-DGGML_NATIVE=ON" } else { $flags += "-DCECE_UNIVERSAL=ON" }
@@ -350,8 +408,17 @@ if ($lista -contains "sycl") {
 # Instalar: el programa y todas sus bibliotecas en la misma carpeta.
 $destino = Join-Path $env:LOCALAPPDATA "cece-local-ai\bin"
 New-Item -ItemType Directory -Force -Path $destino | Out-Null
+# Si el programa aún se está cerrando (actualizar programa), se espera un poco antes de reemplazarlo.
+foreach ($i in 1..10) { if (-not (Get-Process cece-local-ai-run, cece -ErrorAction SilentlyContinue | Where-Object { $_.Path -like "$destino\*" })) { break }; Start-Sleep 1 }
 try { Copy-Item "$bin\*" $destino -Force -Recurse }
 catch { Falta "acceso a $destino" "Cierra cece-local-ai-run si está abierto y vuelve a lanzar el instalador. ($($_.Exception.Message))" }
+# Alias corto: «cece» hace lo mismo que «cece-local-ai-run» (si ya hay otro programa llamado cece, no se pisa).
+$otro = Get-Command cece -ErrorAction SilentlyContinue | Where-Object { $_.Source -and -not $_.Source.StartsWith($destino, [StringComparison]::OrdinalIgnoreCase) } | Select-Object -First 1
+if ($otro) { Write-Host "  (ya hay otro «cece» en $($otro.Source): el alias corto no se crea)" -ForegroundColor DarkGray }
+else {
+    try { Copy-Item "$destino\cece-local-ai-run.exe" "$destino\cece.exe" -Force; Bien "Alias corto: cece (igual que cece-local-ai-run)" }
+    catch { Write-Host "  (no pude crear el alias cece: $($_.Exception.Message))" -ForegroundColor DarkGray }
+}
 if ($lista -contains "cuda") {
     # Las bibliotecas de CUDA al lado: así la carpeta funciona también en otro PC con NVIDIA sin el Toolkit.
     Get-ChildItem "$env:CUDA_PATH\bin" -Include "cudart64_*.dll", "cublas64_*.dll", "cublasLt64_*.dll" -Recurse |
@@ -378,3 +445,5 @@ catch {
     else { Write-Host "⚠ No pude abrir cece-local-ai-run.exe: $($_.Exception.Message)" -ForegroundColor Yellow }
 }
 Write-Host "`n  Siguiente:  cece-local-ai-run instalar qwen3.6-35b-a3b   y luego   cece-local-ai-run chat"
+Write-Host "  Ajustes:    cece-local-ai-run config        ·  Autocompletar con Tab:  cece-local-ai-run completar powershell | Out-String | Invoke-Expression"
+Write-Host "  Poner todo al día más adelante:  cece-local-ai-run actualizar programa   (o vuelve a lanzar este instalador)"

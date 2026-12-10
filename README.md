@@ -24,7 +24,7 @@ En PowerShell:
 irm https://raw.githubusercontent.com/cece131015-ctrl/cece-local-ai-run/main/instalar-web.ps1 | iex
 ```
 
-Descarga el código, instala solo lo que falte sin preguntar (Git, Visual Studio Build Tools con C++, CMake y el Vulkan SDK; piden permiso de administrador), lo compila y lo deja en `%LOCALAPPDATA%\cece-local-ai\bin`. Antes de lanzarlo puedes poner `$env:CECE_BACKENDS = "vulkan"` (o `cuda,vulkan`) y `$env:CECE_NATIVO = "1"`. Tarda varios minutos porque compila. **Smart App Control:** si Windows tiene activado el «Control inteligente de aplicaciones», bloquea todo programa compilado en el PC (la compilación falla con `MSB8066 … código 4551`); el instalador lo detecta al empezar y explica cómo desactivarlo (no lo cambia por ti). Si falla la compilación guarda el registro en `%LOCALAPPDATA%\cece-local-ai\compilacion.log`, reintenta una vez y, si es la parte de Vulkan, termina la instalación sin ella (solo CPU); un antivirus que bloquee programas recién compilados suele ser la causa (excluye `%LOCALAPPDATA%\cece-local-ai`). Léelo antes si quieres: es `instalar-web.ps1`.
+Descarga el código, instala solo lo que falte sin preguntar (Git, Visual Studio Build Tools con C++, CMake y el Vulkan SDK; piden permiso de administrador), lo compila y lo deja en `%LOCALAPPDATA%\cece-local-ai\bin`, con el alias corto `cece`. **Volver a lanzar la misma línea lo pone todo al día**: el código de cece-local-ai-run y esas herramientas (con winget, si las instaló winget); lo mismo hace `cece-local-ai-run actualizar programa`. Para no actualizar las herramientas: `$env:CECE_SIN_ACTUALIZAR = "1"`. En Linux y macOS: `curl -fsSL https://raw.githubusercontent.com/cece131015-ctrl/cece-local-ai-run/main/instalar-web.sh | bash` (también actualiza al relanzarlo). Antes de lanzarlo puedes poner `$env:CECE_BACKENDS = "vulkan"` (o `cuda,vulkan`) y `$env:CECE_NATIVO = "1"`. Tarda varios minutos porque compila. **Smart App Control:** si Windows tiene activado el «Control inteligente de aplicaciones», bloquea todo programa compilado en el PC (la compilación falla con `MSB8066 … código 4551`); el instalador lo detecta al empezar y explica cómo desactivarlo (no lo cambia por ti). Si falla la compilación guarda el registro en `%LOCALAPPDATA%\cece-local-ai\compilacion.log`, reintenta una vez y, si es la parte de Vulkan, termina la instalación sin ella (solo CPU); un antivirus que bloquee programas recién compilados suele ser la causa (excluye `%LOCALAPPDATA%\cece-local-ai`). Léelo antes si quieres: es `instalar-web.ps1`.
 
 ## Funciona con cualquier equipo
 
@@ -81,11 +81,106 @@ cece-local-ai-run analizar qwen3.8-flash-next    qué necesita y cómo lo repart
 cece-local-ai-run actualizar                     pone al día repos y cuantizaciones del catálogo
 cece-local-ai-run equipo                         la GPU, la RAM y la CPU que ve el motor
 cece-local-ai-run bench qwen3.8-flash-next       mide los tok/s de verdad en tu equipo
+cece-local-ai-run config                         ajustes por defecto (también: cece config contexto 16384)
+cece-local-ai-run actualizar programa            pone al día el programa y sus herramientas
 ```
 
 Dentro del chat: `/nuevo`, `/chats`, `/abrir N`, `/borrar N`, `/sistema TEXTO`, `/pensar no|bajo|medio|alto|xmax|N`,
 `/temp 0.7`, `/plan`, `/salir`. Termina una línea con `\` para escribir varias líneas. **Ctrl+C** corta una respuesta;
 si no hay respuesta en marcha, sale guardando el chat y su contexto.
+
+## 🔀 3.0: motor mixto, adivino al 95 %, ajustes desde PowerShell y actualizar todo
+
+**Motor mixto: llama.cpp lee, el motor propio escribe.** llama.cpp b12931 lee el prompt (sus núcleos para muchos
+tokens a la vez están muy afinados) y su memoria K/V se copia en la del motor propio, que calcula el último token y
+escribe la respuesta con su cocina de expertos, el adivino y la especulativa. Los dos mapean el mismo archivo, así que
+el modelo no ocupa el doble. Si llama.cpp ya tiene leída parte de la conversación no la relee; si le falta un trozo
+grande que el propio sí tiene (la respuesta, un chat recuperado del disco), se lo pasa el propio.
+
+```text
+--leer auto    (lo normal) mide los dos y lee el más rápido; cada 12 lecturas vuelve a probar el otro
+--leer llama   siempre llama.cpp  (= --motor mixto)
+--leer cece    siempre el propio
+```
+
+Solo con atención normal (qwen2, qwen3, qwen3moe, llama, mistral3) y si el modelo cabe en la RAM libre; con MLA,
+capas recurrentes o un formato que no cuadra lee el propio, sin fallar. **Comprobado:** con pesos F16 el texto sale
+idéntico lea quien lea (misma huella, también en las pruebas automáticas de Windows, macOS y Linux). Con pesos
+cuantizados cambia algún decimal (llama.cpp guarda la K/V en F16) y el texto puede separarse a la larga, como entre
+dos programas distintos.
+
+**Adivino: 95 % de los expertos con `--adivino-extra 4` (ahora el valor por defecto).** Tres cambios:
+
+1. **Afinado:** al terminar cada capa, la siguiente se adivina otra vez con el residuo completo (lo que de verdad le
+   llega salvo su atención). Lo que falte se trae mientras se calcula esa atención.
+2. **La atención del token anterior:** a ese residuo se le suma lo que la atención de esa capa sumó en el token
+   anterior (cambia poco de un token al siguiente). También en la adivinanza temprana.
+3. **Pistas aprendidas:** los expertos del token anterior y los más usados últimamente suman a la puntuación del
+   enrutador con un peso que el motor aprende solo, token a token (perceptrón por parejas). Si no ayudan, su peso baja a 0.
+
+| MoE de 1 GB (64 expertos, 8 por token), cocina de 400 MB | `--adivino-extra 2` | `--adivino-extra 4` | `--adivino-extra 6` |
+| --- | --- | --- | --- |
+| 2.9: adivina el … % de lo elegido | 76,5 % | 81,2 % | — |
+| **3.0** | **93,4 %** | **95,5 %** | **97,1 %** |
+| 3.0, de lo que adivina acierta | 55,8 % | 51,3 % | 47,2 % |
+
+«Acierta X % de lo que adivina» nunca puede pasar de k/(k+extra) (8/12 = 67 % con extra 4): adivinar de más es el
+precio de no esperar. Medido en un modelo de prueba con pesos aleatorios; en uno de verdad el número cambia (el bench
+y `--verbose` lo enseñan: «adivino por token: temprano … afinado … juntos …»).
+
+**Más rápido y siempre igual:**
+
+- **La misma salida en cada ejecución.** Antes la suma de los expertos de un token dependía de cuál llegaba antes del
+  SSD, y el texto podía cambiar de una vez a otra. Ahora cada experto deja su salida en su hueco y se suman en orden fijo.
+- **Especulativa que se adapta:** propone tantos tokens como suele acertar (en un MoE, comprobar tokens que no valen
+  trae expertos de más). En el banco: 31/70 aceptados y 45 tok/s (antes 13/67 y ~34).
+- **Sin cocina si los expertos caben holgados en la RAM:** los lee directamente del archivo (leer el prompt: 186 → 225
+  tok/s en el banco).
+
+| Banco (2 núcleos, MoE de 1 GB Q4_K_M, prompt 512, 128 tokens) | Leer prompt | Escribir |
+| --- | --- | --- |
+| llama.cpp b12931 | 287 tok/s | 34 tok/s (29 con su especulativa la 1.ª vez) |
+| **cece 3.0** | 269 tok/s | **45 tok/s** (37 sin especulativa) |
+| **cece 3.0, mixto** (`--leer llama`) | **277 tok/s** | 38 tok/s |
+
+En esta máquina (2 núcleos) llama.cpp lee solo un 7 % más rápido; con muchos núcleos y AVX-512 la diferencia crece y
+`--leer auto` se pasa solo a llama.cpp. **No medido contra Strata** (no se puede ejecutar aquí). Su adivino
+(RouterLookahead v2) es el que traía la 2.9; el de la 3.0 le suma el afinado, la atención anterior y las pistas
+aprendidas: en el mismo banco pasa del 81 % al 95,5 % con `--adivino-extra 4`.
+
+**Ajustes desde PowerShell (o cualquier terminal):** `cece-local-ai-run config` (o el alias corto `cece config`).
+
+```powershell
+cece config                        # ver todos los ajustes y sus valores
+cece config contexto 16384         # desde ahora, todas las órdenes usan 16384
+cece config motor mixto            # llama.cpp lee y el propio escribe
+cece config adivino-extra 6
+cece config pensar alto
+cece config plugins no
+cece config modelo qwen3.6-35b-a3b # el modelo por defecto (igual que «usar»)
+cece config quitar contexto        # vuelve a lo normal
+cece config reiniciar              # todo como de fábrica
+cece-local-ai-run completar powershell | Out-String | Invoke-Expression   # Tab completa órdenes, ajustes y valores
+```
+
+Se guarda en `UserAndChats\config.json`. Lo que escribas en cada orden manda sobre lo guardado (`--contexto 4096`, o
+`--adivino si` para los ajustes de sí/no). Claves: motor, leer, contexto, pensar, temp, max, hilos, sistema, adivino,
+adivino-extra, expertos-gpu, expertos-ram, ram-expertos, vram, gpu, cpu, backend, kv, especulativa, borrador, lote,
+carga, plugins, memoria, perfil, revisar, color, equipo. En bash/zsh: `source <(cece-local-ai-run completar bash)`.
+
+**Actualizar todo:** volver a lanzar el instalador (o `cece-local-ai-run actualizar programa`) trae el código nuevo,
+pone al día las herramientas y recompila:
+
+| Sistema | Qué pone al día |
+| --- | --- |
+| Windows | Git, CMake, Vulkan SDK y Visual Studio Build Tools con `winget upgrade` (si los reconoce winget; si no hay versión nueva, lo dice y sigue); Git y CMake portátiles cuando el instalador trae una versión nueva |
+| Linux | git, curl, CMake, el compilador y Vulkan con apt, dnf, zypper o apk (solo los que ya estén; en Arch, dice que uses `pacman -Syu`) |
+| macOS | git y CMake con Homebrew, si los instaló Homebrew |
+| Todos | el código (`git pull` si es una copia sin cambios tuyos; si el instalador cambió, sigue con el nuevo) |
+
+llama.cpp se queda en b12931 a propósito: el motor mixto lee el formato de su memoria. En Windows, `actualizar
+programa` abre otra ventana y cierra el programa para poder reemplazarlo. `CECE_SIN_ACTUALIZAR=1` lo desactiva (en CI
+tampoco se actualiza).
 
 ## 🧠 Motor propio (2.0, ampliado en 2.1)
 
@@ -564,7 +659,9 @@ cmake/incrustar.cmake       mete plugins/ y plantillas/ dentro del programa
 instaladores de verdad (en Windows, `instalar.ps1` con Windows PowerShell 5.1 y Visual Studio; en macOS, Apple Silicon) y
 pasa `pruebas/probar.py`: las órdenes, las carpetas `Modelos`/`UserAndChats` y su migración, cada plugin de serie con cada
 uno de sus lenguajes, crear plugins en todos los lenguajes instalados y en cadena, chatear con los dos motores, el motor
-propio contra las salidas de llama.cpp y la sintaxis de todos los `.ps1`. Usa una carpeta de datos con espacio y «é» en
+propio contra las salidas de llama.cpp, el motor mixto (mismo texto que el propio, leído por llama.cpp), que repetir da
+la misma salida, el adivino, `config` (guardar, validar, aplicar y que la orden mande), el autocompletado de bash y
+PowerShell, `actualizar`, el alias `cece` y la sintaxis de todos los `.ps1`. Usa una carpeta de datos con espacio y «é» en
 el nombre. Los modelos de prueba (diminutos) están en la rama `datos-pruebas`. Para pasarlas a mano:
 `python pruebas/probar.py --modelos <carpeta con los GGUF de prueba>`.
 

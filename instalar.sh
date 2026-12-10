@@ -7,8 +7,16 @@
 #
 # En Linux el resultado es universal: un programa y una biblioteca por backend y por tipo de CPU, que se cargan al
 # arrancar según el equipo.  Para otra versión de llama.cpp:  CECE_LLAMA_TAG=b13000 ./instalar.sh
+#
+# Volver a lanzarlo lo pone todo al día: el código de cece-local-ai-run (si es una copia de git sin cambios tuyos), y
+# git, curl, CMake, el compilador y Vulkan con el gestor de paquetes (Homebrew en el Mac).  Para no actualizar nada:
+# CECE_SIN_ACTUALIZAR=1 ./instalar.sh   (en CI tampoco se actualiza).  llama.cpp sigue en su versión fijada.
 set -euo pipefail
+yo="$(cd "$(dirname "$0")" && pwd)/$(basename "$0")"
 cd "$(dirname "$0")"
+actualizar=1
+apt_al_dia=0
+[[ -n "${CECE_SIN_ACTUALIZAR:-}${CI:-}${GITHUB_ACTIONS:-}" ]] && actualizar=0
 
 falta() { echo "✗ Falta $1. $2"; exit 1; }
 pregunta() { read -r -p "$1 [S/n] " r || true; [[ -z "$r" || "$r" =~ ^[sSyY] ]]; }
@@ -16,30 +24,42 @@ tengo() { command -v "$1" >/dev/null 2>&1; }
 SUDO=""
 [[ "$(id -u)" -ne 0 ]] && SUDO="sudo"
 
-# Instala paquetes del sistema con el gestor que haya (apt, dnf, pacman, zypper, apk).  Van uno a uno: si en esta
-# distribución uno no existe, los demás se instalan igual.  Palabras clave: compilador, git, curl, cmake, vulkan.
-sistema_instalar() {
-  local gestor="" g w p cmd
-  local paquetes=()
-  if [[ -n "$SUDO" ]] && ! tengo sudo; then echo "  No tengo permisos de administrador (falta sudo)."; return 1; fi
+# Gestor de paquetes del sistema (apt, dnf, pacman, zypper, apk) y nombres de los paquetes de cada palabra clave:
+# compilador, git, curl, cmake, vulkan.
+gestor_paquetes() {
+  local g
   for g in apt-get dnf pacman zypper apk; do
-    if tengo "$g"; then gestor="$g"; break; fi
+    if tengo "$g"; then echo "$g"; return 0; fi
   done
-  [[ -n "$gestor" ]] || { echo "  No reconozco el gestor de paquetes de este sistema."; return 1; }
+  return 1
+}
+paquetes_de() {
+  local gestor="$1" w
+  shift
   for w in "$@"; do
     case "$gestor:$w" in
-      apt-get:compilador)              paquetes+=(build-essential) ;;
-      apt-get:vulkan)                  paquetes+=(libvulkan-dev glslc spirv-headers mesa-vulkan-drivers) ;;
-      dnf:compilador|zypper:compilador) paquetes+=(gcc-c++ make) ;;
-      dnf:vulkan)                      paquetes+=(vulkan-loader-devel glslc spirv-headers-devel mesa-vulkan-drivers) ;;
-      zypper:vulkan)                   paquetes+=(vulkan-devel shaderc spirv-headers) ;;
-      pacman:compilador)               paquetes+=(base-devel) ;;
-      pacman:vulkan)                   paquetes+=(vulkan-headers vulkan-icd-loader shaderc spirv-headers) ;;
-      apk:compilador)                  paquetes+=(build-base) ;;
-      apk:vulkan)                      paquetes+=(vulkan-headers vulkan-loader-dev shaderc spirv-headers) ;;
-      *)                               paquetes+=("$w") ;;
+      apt-get:compilador)              echo build-essential ;;
+      apt-get:vulkan)                  echo libvulkan-dev glslc spirv-headers mesa-vulkan-drivers ;;
+      dnf:compilador|zypper:compilador) echo gcc-c++ make ;;
+      dnf:vulkan)                      echo vulkan-loader-devel glslc spirv-headers-devel mesa-vulkan-drivers ;;
+      zypper:vulkan)                   echo vulkan-devel shaderc spirv-headers ;;
+      pacman:compilador)               echo base-devel ;;
+      pacman:vulkan)                   echo vulkan-headers vulkan-icd-loader shaderc spirv-headers ;;
+      apk:compilador)                  echo build-base ;;
+      apk:vulkan)                      echo vulkan-headers vulkan-loader-dev shaderc spirv-headers ;;
+      *)                               echo "$w" ;;
     esac
   done
+}
+
+# Instala paquetes del sistema con el gestor que haya.  Van uno a uno: si en esta distribución uno no existe, los
+# demás se instalan igual.
+sistema_instalar() {
+  local gestor p cmd
+  local paquetes=()
+  if [[ -n "$SUDO" ]] && ! tengo sudo; then echo "  No tengo permisos de administrador (falta sudo)."; return 1; fi
+  gestor="$(gestor_paquetes)" || { echo "  No reconozco el gestor de paquetes de este sistema."; return 1; }
+  read -r -a paquetes <<< "$(paquetes_de "$gestor" "$@" | tr '\n' ' ')"
   echo "⬇  Instalo con $gestor: ${paquetes[*]}"
   case "$gestor" in
     apt-get) $SUDO apt-get update || true; cmd="apt-get install -y" ;;
@@ -53,6 +73,64 @@ sistema_instalar() {
     $SUDO $cmd "$p" || echo "  (no pude instalar $p)"
   done
   return 0
+}
+
+# Pone al día los paquetes que ya estén instalados (no instala los que falten).  En Arch no: allí no se hacen
+# actualizaciones parciales (se dice cómo actualizar el sistema entero).
+sistema_actualizar() {
+  [[ $actualizar == 1 ]] || return 0
+  local gestor p
+  local paquetes=() hay=()
+  if [[ "$(uname)" == "Darwin" ]]; then
+    tengo brew || return 0
+    for p in "$@"; do
+      [[ "$p" == compilador ]] && continue
+      brew list --versions "$p" >/dev/null 2>&1 && hay+=("$p")
+    done
+    [[ ${#hay[@]} -gt 0 ]] || return 0
+    echo "🔄 Poniendo al día con Homebrew: ${hay[*]}"
+    brew upgrade "${hay[@]}" >/dev/null 2>&1 || true
+    return 0
+  fi
+  if [[ -n "$SUDO" ]] && ! tengo sudo; then return 0; fi
+  gestor="$(gestor_paquetes)" || return 0
+  read -r -a paquetes <<< "$(paquetes_de "$gestor" "$@" | tr '\n' ' ')"
+  for p in "${paquetes[@]}"; do
+    case "$gestor" in
+      apt-get) dpkg -s "$p" >/dev/null 2>&1 && hay+=("$p") ;;
+      dnf|zypper) rpm -q "$p" >/dev/null 2>&1 && hay+=("$p") ;;
+      apk) apk info -e "$p" >/dev/null 2>&1 && hay+=("$p") ;;
+      pacman) pacman -Q "$p" >/dev/null 2>&1 && hay+=("$p") ;;
+    esac
+  done
+  [[ ${#hay[@]} -gt 0 ]] || return 0
+  echo "🔄 Poniendo al día: ${hay[*]} (puede pedir tu contraseña)"
+  case "$gestor" in
+    apt-get) { { [[ $apt_al_dia == 1 ]] || $SUDO apt-get update -qq; } && apt_al_dia=1 && $SUDO apt-get install -y -qq --only-upgrade "${hay[@]}"; } >/dev/null 2>&1 || echo "  (no pude ponerlos al día ahora)" ;;
+    dnf)     $SUDO dnf upgrade -y -q "${hay[@]}" >/dev/null 2>&1 || echo "  (no pude ponerlos al día ahora)" ;;
+    zypper)  $SUDO zypper --non-interactive -q update "${hay[@]}" >/dev/null 2>&1 || echo "  (no pude ponerlos al día ahora)" ;;
+    apk)     $SUDO apk add -q -u "${hay[@]}" >/dev/null 2>&1 || echo "  (no pude ponerlos al día ahora)" ;;
+    pacman)  echo "  (Arch: para ponerlos al día, actualiza el sistema entero con «sudo pacman -Syu»)" ;;
+  esac
+  return 0
+}
+
+# El código: si esto es una copia de git en una rama y sin cambios tuyos, se trae lo último.  Si el instalador cambió,
+# se vuelve a lanzar el nuevo.  (El instalador web ya trae el código: entonces no hace falta.)
+actualizar_codigo() {
+  [[ $actualizar == 1 && -z "${CECE_CODIGO_AL_DIA:-}" && -d .git ]] && tengo git || return 0
+  git rev-parse --abbrev-ref --symbolic-full-name "@{u}" >/dev/null 2>&1 || return 0
+  if [[ -n "$(git status --porcelain --untracked-files=no)" ]]; then echo "  (tienes cambios en el código: no lo actualizo)"; return 0; fi
+  local antes
+  antes="$(cksum < "$yo")"
+  echo "🔄 Trayendo lo último de cece-local-ai-run…"
+  git pull --ff-only -q || { echo "  (no pude actualizar el código: sigo con el que hay)"; return 0; }
+  export CECE_CODIGO_AL_DIA=1
+  if [[ "$(cksum < "$yo")" != "$antes" ]]; then
+    echo "✓ Código actualizado: sigo con el instalador nuevo."
+    exec bash "$yo" "$@"
+  fi
+  echo "✓ Código al día."
 }
 
 # Lo básico: compilador, make, git y curl.  Si falta algo se instala solo.
@@ -73,6 +151,8 @@ else
     sistema_instalar "${faltan[@]}" || true
   fi
 fi
+actualizar_codigo "$@"
+sistema_actualizar git curl compilador
 tengo curl || falta curl  "Hace falta para descargar CMake y los modelos (sudo apt install curl)."
 tengo git  || falta git   "Instálalo (brew install git / sudo apt install git)."
 tengo c++  || falta "un compilador de C++" "Mac: xcode-select --install · Linux: sudo apt install build-essential"
@@ -87,7 +167,11 @@ cmake_ok() {
   [[ -n "$mayor" && -n "$menor" ]] && (( mayor > 3 || (mayor == 3 && menor >= 18) ))
 }
 conseguir_cmake() {
-  if cmake_ok; then echo "✓ CMake ya instalado: se usa ese."; return 0; fi
+  if cmake_ok; then
+    echo "✓ CMake ya instalado: se usa ese."
+    case "$(command -v cmake)" in */herramientas/*) ;; *) sistema_actualizar cmake ;; esac
+    return 0
+  fi
   local v=3.31.6 so arq url="" dir bin=""
   so=$(uname -s); arq=$(uname -m); dir="${CECE_HOME:-$HOME/.cece-local-ai}/herramientas"
   case "$so-$arq" in
@@ -142,7 +226,7 @@ else
       sistema_instalar vulkan || true
       hay_vulkan || echo "⚠ Sin Vulkan (faltan las cabeceras o glslc en esta distribución): sigo sin él."
     fi
-    if hay_vulkan; then lista+=(vulkan); fi
+    if hay_vulkan; then lista+=(vulkan); sistema_actualizar vulkan; fi
     if command -v icpx >/dev/null; then lista+=(sycl); fi
   else
     IFS=',' read -r -a lista <<< "$pedido"
@@ -188,8 +272,20 @@ fi
 # Instalar: todo junto en una carpeta y un enlace en ~/.local/bin.
 destino="${HOME}/.local/share/cece-local-ai/bin"
 mkdir -p "$destino" "${HOME}/.local/bin"
-cp -a build/bin/. "$destino/"
+# Se borra cada archivo antes de copiar el nuevo: así se puede reemplazar aunque el programa esté abierto
+# (actualizar programa), sin «Text file busy».
+for f in build/bin/*; do
+  rm -rf "${destino:?}/$(basename "$f")"
+  cp -a "$f" "$destino/"
+done
 ln -sf "$destino/cece-local-ai-run" "${HOME}/.local/bin/cece-local-ai-run"
+# Alias corto: «cece» hace lo mismo (si ya hay otro programa llamado cece, no se pisa).
+otro="$(command -v cece 2>/dev/null || true)"
+if [[ -z "$otro" || "$otro" == "${HOME}/.local/bin/cece" ]]; then
+  ln -sf "$destino/cece-local-ai-run" "${HOME}/.local/bin/cece" && echo "✓ Alias corto: cece (igual que cece-local-ai-run)"
+else
+  echo "  (ya hay otro «cece» en $otro: el alias corto no se crea)"
+fi
 # Plugins para las IAs y carpeta de modelos (todos los modelos se guardan ahí)
 datos="${CECE_HOME:-$([ "$(uname)" = Darwin ] && echo "$HOME/Library/Application Support/cece-local-ai" || echo "${XDG_DATA_HOME:-$HOME/.local/share}/cece-local-ai")}"
 mkdir -p "$datos"
@@ -205,3 +301,5 @@ esac
 "$destino/cece-local-ai-run" equipo || true
 echo
 echo "  Siguiente:  cece-local-ai-run instalar qwen3.6-35b-a3b   y luego   cece-local-ai-run chat"
+echo "  Ajustes:    cece-local-ai-run config   ·   autocompletar con Tab:  source <(cece-local-ai-run completar bash)"
+echo "  Poner todo al día más adelante:  cece-local-ai-run actualizar programa   (o vuelve a lanzar este instalador)"

@@ -26,7 +26,7 @@ struct OpcionesCharla {
     int cocina = -1;
     double ram_expertos_gb = 0;  // 0 = la mitad de la RAM libre
     bool adivino = true;
-    int adivino_extra = 2;       // expertos de más que adivina por token
+    int adivino_extra = 4;       // expertos de más que adivina por token
     // Gráficas (Vulkan): -1 = automático (todas las dedicadas; si no hay, la integrada), -2 = ninguna,
     // -3 = todas (también las integradas), n = solo la número n.  `gpus`: una lista concreta (tiene prioridad).
     int gpu = -1;
@@ -60,6 +60,7 @@ struct ResultadoCharla {
     std::string texto, razonamiento, error;
     int tokens = 0, leidos = 0, reutilizados = 0, tokens_razon = 0, repasos = 0, olvidados = 0;
     int propuestos = 0, aceptados = 0;  // tokens del borrador especulativo
+    bool lector_externo = false;        // el prompt lo leyó otro motor (motor mixto: llama.cpp lee, este escribe)
     double tok_s = 0, lectura_tok_s = 0, segundos = 0;
     bool parada = false, razon_recortada = false;
     uint64_t huella = 1469598103934665603ull;  // FNV-1a de los tokens generados (para comparar salidas)
@@ -76,6 +77,15 @@ class Charla {
                               const std::function<bool(const std::string &, bool)> & salida);
     // Solo velocidad: lee `n_prompt` tokens y genera `n_gen`.
     ResultadoCharla medir(int n_prompt, int n_gen);
+
+    // 🔀 Motor mixto: otro motor lee el prompt y deja en `st` la caché K/V de las posiciones [desde, hasta) (las de
+    // antes ya están).  Si devuelve false, lee este motor.  El último token del prompt lo calcula siempre este (así los
+    // logits y todo lo que se escribe son suyos).  Solo modelos sin capas recurrentes; `minimo`: tokens nuevos mínimos.
+    using LectorPrompt = std::function<bool(const std::vector<int32_t> & prompt, int desde, int hasta, Estado & st)>;
+    void usar_lector(LectorPrompt f, int minimo = 16) { lector_ = std::move(f); lector_minimo_ = std::max(1, minimo); }
+    bool recurrente() const { return recurrente_; }
+    std::string resumen_adivino() const { return m_ ? m_->resumen_adivino() : ""; }
+    const Estado & estado() const { return st_; }
 
     MuestreoCharla muestreo;
     int contexto() const { return n_ctx_; }
@@ -113,6 +123,9 @@ class Charla {
     std::string huella_;
     int trozo_ = 0;  // --lote: tokens por trozo del prompt (0 = automático)
     std::vector<int32_t> en_memoria_, generados_;  // tokens que ya están en la caché, en orden
+    LectorPrompt lector_;
+    int lector_minimo_ = 16;
+    bool leer_con_lector(const std::vector<int32_t> & prompt, size_t & i);  // true si lo leyó el otro motor
     // Modelos con capas recurrentes: no se puede "volver atrás", así que se guarda una foto al terminar el prompt.
     struct Foto {
         int n_pos = -1;
@@ -135,6 +148,8 @@ class Charla {
         std::vector<float> lg;       // logits tras cada uno de esos tokens (toks.size() filas)
         int acertados = 0;           // aciertos de la comprobación en curso
         int espera = 0, castigo = 1; // tras un fallo total se deja de adivinar un rato, cada vez más largo
+        int n_lote = 0;              // cuántos se propusieron en la comprobación en curso
+        float tasa = 0.5f;           // aciertos por token propuesto (media móvil): decide cuántos proponer
     } borr_;
     bool espec_ = true;
     int k_borr_ = 6;

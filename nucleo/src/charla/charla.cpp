@@ -434,7 +434,11 @@ void Charla::avanzar(int32_t t, std::vector<float> & lg, ResultadoCharla & r) {
             b.lg.erase(b.lg.begin(), b.lg.begin() + V);
             b.toks.erase(b.toks.begin());
             en_memoria_.push_back(t);
-            if (b.toks.empty()) { b.castigo = 1; b.acertados = 0; }
+            if (b.toks.empty()) {
+                b.castigo = 1;
+                b.acertados = 0;
+                b.tasa = 0.75f * b.tasa + 0.25f;  // todo acertado
+            }
             return;
         }
         // Fallo: se vuelve a la posición de antes del borrador (la caché que sobra se sobrescribe).
@@ -443,12 +447,19 @@ void Charla::avanzar(int32_t t, std::vector<float> & lg, ResultadoCharla & r) {
         b.lg.clear();
         if (b.acertados == 0) { b.espera = b.castigo; b.castigo = std::min(b.castigo * 2, 32); }
         else b.castigo = 1;
+        b.tasa = 0.75f * b.tasa + 0.25f * (float) b.acertados / (float) std::max(1, b.n_lote);
         b.acertados = 0;
     }
     std::vector<int32_t> d;
     if (espec_ && k_borr_ > 0 && !recurrente_) {
         if (b.espera > 0) --b.espera;
-        else d = proponer(t, std::min(k_borr_, n_ctx_ - 2 - st_.n_pos));
+        else {
+            // ⚡ Cuántos proponer según lo que se viene acertando: comprobar tokens que casi nunca valen cuesta (y
+            // en un MoE, cada uno trae sus expertos).  Con aciertos de a por token, la racha esperada es a/(1-a).
+            const float a = std::min(b.tasa, 0.95f);
+            const int largo = std::clamp((int) std::lround(a / (1.0f - a)) + 1, 1, k_borr_);
+            d = proponer(t, std::min(largo, n_ctx_ - 2 - st_.n_pos));
+        }
     }
     if (d.empty()) {
         m_->evaluar(st_, &t, 1, lg, false);
@@ -464,6 +475,7 @@ void Charla::avanzar(int32_t t, std::vector<float> & lg, ResultadoCharla & r) {
     b.toks = d;
     b.lg.assign(todo.begin() + V, todo.end());
     b.acertados = 0;
+    b.n_lote = (int) d.size();
     r.propuestos += (int) d.size();
     en_memoria_.push_back(t);
 }
@@ -576,6 +588,7 @@ ResultadoCharla Charla::responder(const std::vector<MensajeCharla> & historial, 
     std::vector<float> lg;
     auto t0 = Reloj::now();
     size_t i = (size_t) reutil;
+    r.lector_externo = leer_con_lector(prompt, i);
     for (const int64_t n : trozos_prompt((int64_t) (prompt.size() - i))) {
         m_->evaluar(st_, prompt.data() + i, (int) n, lg, false);
         en_memoria_.insert(en_memoria_.end(), prompt.begin() + (long) i, prompt.begin() + (long) (i + n));
@@ -675,6 +688,20 @@ std::vector<int64_t> Charla::trozos_prompt(int64_t tokens) const {
     return cece::prefill::chunk_list(tokens, trozo, cabeza);
 }
 
+// 🔀 Motor mixto: si hay lector de fuera y compensa, lee el prompt hasta el penúltimo token; el último lo calcula este
+// motor para tener sus logits.  `i` avanza hasta donde quedó leído.
+bool Charla::leer_con_lector(const std::vector<int32_t> & prompt, size_t & i) {
+    if (!lector_ || recurrente_ || prompt.size() < 2) return false;
+    const int desde = (int) i, hasta = (int) prompt.size() - 1;
+    if (hasta - desde < lector_minimo_) return false;
+    if (!lector_(prompt, desde, hasta, st_)) return false;
+    en_memoria_.resize((size_t) desde);
+    en_memoria_.insert(en_memoria_.end(), prompt.begin() + desde, prompt.begin() + hasta);
+    st_.n_pos = hasta;
+    i = (size_t) hasta;
+    return true;
+}
+
 ResultadoCharla Charla::medir(int n_prompt, int n_gen) {
     ResultadoCharla r;
     st_ = m_->nuevo_estado(n_ctx_);
@@ -684,8 +711,10 @@ ResultadoCharla Charla::medir(int n_prompt, int n_gen) {
     for (int i = 0; i < n_prompt; ++i) p[i] = 100 + (i * 7919) % std::max(1, tok_->n_vocab() - 200);
     std::vector<float> lg;
     auto t0 = Reloj::now();
-    int i0 = 0;
-    for (const int64_t n : trozos_prompt(n_prompt)) {
+    size_t i_lector = 0;
+    r.lector_externo = leer_con_lector(p, i_lector);
+    int i0 = (int) i_lector;
+    for (const int64_t n : trozos_prompt(n_prompt - i0)) {
         m_->evaluar(st_, p.data() + i0, (int) n, lg, false);
         i0 += (int) n;
     }

@@ -115,7 +115,7 @@ inline int cpu_take(const CpuBusRates& r, double blob, int n, const std::vector<
 }  // namespace cece::prefill
 // ==================================================================================================================================================
 
-static const char * kVersion = "2.9.0";
+static const char * kVersion = "3.0.0";
 static bool g_verbose = false;
 
 // ------------------------------------------------------------------ argumentos
@@ -175,11 +175,15 @@ static void ayuda() {
         "  graficas                      revisa las gráficas y ofrece el controlador recomendado para IA\n"
         "  %sbench%s [modelo] [--prompt 512] [--gen 128] [--rep 3] [--repetitivo]   mide tok/s de verdad\n"
         "  %sactualizar%s [--todos]          pone al día el catálogo; --todos añade todos los DeepSeek, Qwen y Kimi con GGUF\n"
+        "  actualizar programa           pone al día cece-local-ai-run y sus herramientas (Git, CMake, Vulkan...) y recompila\n"
+        "  config [clave valor]          ajustes por defecto (contexto, motor, leer, adivino-extra, pensar...) · alias: cece\n"
+        "  completar powershell|bash     autocompletado con Tab\n"
         "  %susar%s <modelo>                 modelo por defecto · %sdesinstalar%s <modelo>\n"
         "  %splugins%s                       herramientas de la IA, en cualquier lenguaje: plugins nuevo <nombre> [--lenguajes python,javascript]\n"
         "        · plugins probar <herramienta> [texto=hola | '{json}'] · plugins lenguajes · plugins carpeta · plugins restaurar\n\n"
         "  Gráficas: --backend cuda|rocm|sycl|vulkan|metal · --gpu 0,1 · --cpu (sin GPU) · equipo --medir\n"
-        "  Motor: --motor auto|externo|cece|llama (auto: externo, si no el propio, llama.cpp de respaldo) · --externo-dir D --externo-config J · --temp 0.7 · --max 4096 · --hilos N\n"
+        "  Motor: --motor auto|externo|cece|llama|mixto (auto: externo, si no el propio, llama.cpp de respaldo) · --externo-dir D --externo-config J · --temp 0.7 · --max 4096 · --hilos N\n"
+        "         --leer auto|llama|cece  quién lee el prompt con el motor propio (llama: llama.cpp lee y el propio escribe)\n"
         "  %sperfil%s [16-32|5090-128]  equipos de referencia: qué modelo, qué cuantización y cuántos tok/s esperar\n"
         "        --equipo ID  limita VRAM/RAM a las de ese perfil y elige su modelo y cuantización (chat, bench, analizar)\n"
         "  Motor propio: --ram-expertos GB (cocina en RAM) · --vram GB · --gpu N|0,1|todas · --sin-adivino\n"
@@ -216,11 +220,299 @@ static json cargar_config() {
 }
 static void guardar_config(const json & c) { escribir_archivo(carpeta_usuario() / "config.json", c.dump(2)); }
 
+static bool resolver_modelo(const std::string & nombre_in, fs::path & archivo, std::string & id, bool & existe_en_catalogo);
+static int cmd_completar(const Args & a);
+static int actualizar_programa(const Args & a);
+
+// ⚙️ Ajustes por defecto (orden «config»): lo que se pondría en cada orden con --clave valor, guardado una vez.
+// Lo que se escriba en la orden manda sobre lo guardado.
+struct Ajuste {
+    const char * clave;
+    const char * bandera;  // la opción que equivale (--sin-x: el ajuste es «si/no» y «no» la pone)
+    const char * valores;  // "num", "texto", "si/no" o una lista "a|b|c"
+    const char * ayuda;
+};
+static const Ajuste kAjustes[] = {
+    {"motor", "--motor", "auto|externo|cece|llama|mixto", "motor (mixto: llama.cpp lee el prompt y el propio escribe)"},
+    {"leer", "--leer", "auto|llama|cece", "quién lee el prompt con el motor propio"},
+    {"contexto", "--contexto", "num", "tokens de contexto del chat"},
+    {"pensar", "--pensar", "no|bajo|medio|alto|xmax", "cuánto razona antes de responder"},
+    {"temp", "--temp", "num", "temperatura (0 = siempre lo más probable)"},
+    {"max", "--max", "num", "tokens máximos por respuesta (0 = sin límite)"},
+    {"hilos", "--hilos", "num", "hilos de la CPU (0 = todos)"},
+    {"sistema", "--sistema", "texto", "mensaje de sistema de los chats nuevos"},
+    {"adivino", "--sin-adivino", "si/no", "adivino de expertos (modelos MoE)"},
+    {"adivino-extra", "--adivino-extra", "num", "expertos de más que adivina por token"},
+    {"expertos-gpu", "--expertos-gpu", "num", "expertos por capa en la gráfica"},
+    {"expertos-ram", "--expertos-ram", "num", "expertos por capa en la RAM"},
+    {"ram-expertos", "--ram-expertos", "num", "GB de RAM para la cocina de expertos"},
+    {"vram", "--vram", "num", "GB de VRAM que puede usar"},
+    {"gpu", "--gpu", "texto", "gráficas que usa: 0,1 o todas"},
+    {"cpu", "--cpu", "si/no", "solo la CPU (sin gráfica)"},
+    {"backend", "--backend", "texto", "cuda, rocm, sycl, vulkan, metal o cpu"},
+    {"kv", "--kv", "auto|q8|f16", "memoria K/V de llama.cpp"},
+    {"especulativa", "--especulativa", "auto|mtp|ngram|no", "escritura especulativa"},
+    {"borrador", "--borrador", "num", "tokens que propone la especulativa"},
+    {"lote", "--lote", "num", "tokens por trozo al leer el prompt (0 = automático)"},
+    {"carga", "--carga", "auto|mmap|ram|dio", "cómo se carga el modelo"},
+    {"plugins", "--sin-plugins", "si/no", "herramientas (plugins) en el chat"},
+    {"memoria", "--sin-memoria", "si/no", "recuerdos entre chats"},
+    {"perfil", "--sin-perfil", "si/no", "recordar los expertos más usados de cada modelo"},
+    {"revisar", "--sin-revisar", "si/no", "revisar las gráficas al arrancar"},
+    {"color", "--sin-color", "si/no", "colores en la terminal"},
+    {"equipo", "--equipo", "texto", "perfil de equipo de referencia (ver: perfil)"},
+};
+static const Ajuste * buscar_ajuste(const std::string & c) {
+    for (const Ajuste & x : kAjustes) if (c == x.clave) return &x;
+    return nullptr;
+}
+static bool es_si(const std::string & v) { return v == "si" || v == "sí" || v == "yes" || v == "true" || v == "1" || v == "on"; }
+static bool es_no(const std::string & v) { return v == "no" || v == "false" || v == "0" || v == "off"; }
+
+// Comprueba y normaliza un valor; devuelve "" si no vale (y explica por qué en `err`).
+static std::string valor_ajuste(const Ajuste & x, const std::string & v_in, std::string & err) {
+    const std::string v = recortar(x.valores == std::string("texto") ? v_in : minus(v_in));
+    const std::string tipo = x.valores;
+    if (v.empty()) { err = "falta el valor"; return ""; }
+    if (tipo == "num") {
+        char * fin = nullptr;
+        std::strtod(v.c_str(), &fin);
+        if (!fin || *fin) { err = "tiene que ser un número"; return ""; }
+        return v;
+    }
+    if (tipo == "si/no") {
+        if (es_si(v)) return "si";
+        if (es_no(v)) return "no";
+        err = "tiene que ser si o no";
+        return "";
+    }
+    if (tipo == "texto") return v;
+    for (const std::string & o : partir(tipo, '|')) if (v == o) return v;
+    err = "vale " + tipo;
+    for (char & c : err) if (c == '|') c = ',';
+    return "";
+}
+
+// Pone en `a` lo guardado con «config» que no venga ya en la orden.  «--adivino no» y similares también valen en la
+// orden para los ajustes si/no.
+static void aplicar_config(Args & a) {
+    for (const Ajuste & x : kAjustes) {
+        if (std::string(x.valores) != "si/no") continue;
+        const std::string k = std::string("--") + x.clave;
+        if (k == x.bandera || !a.tiene(k)) continue;
+        const std::string v = minus(a.str(k));
+        a.v.erase(k);
+        if (es_no(v)) a.v[x.bandera] = "1";
+        else a.v.erase(x.bandera);
+        a.v["--dicho-" + std::string(x.clave)] = "1";  // lo dijo la orden: no se toca con lo guardado
+    }
+    const json c = cargar_config();
+    if (!c.contains("opciones") || !c["opciones"].is_object()) return;
+    for (auto it = c["opciones"].begin(); it != c["opciones"].end(); ++it) {
+        const Ajuste * x = buscar_ajuste(it.key());
+        if (!x || !it.value().is_string()) continue;
+        const std::string v = it.value().get<std::string>();
+        if (std::string(x->valores) == "si/no") {
+            if (a.tiene("--dicho-" + it.key()) || a.tiene(x->bandera)) continue;
+            const bool positiva = std::string(x->bandera).rfind("--sin-", 0) != 0;  // --cpu: «si» la pone
+            if (positiva ? v == "si" : v == "no") a.v[x->bandera] = "1";
+        } else if (!a.tiene(x->bandera)) {
+            if (it.key() == "especulativa" && a.tiene("--sin-especulativa")) continue;
+            if (it.key() == "kv" && a.tiene("--kv-f16")) continue;
+            a.v[x->bandera] = v;
+        }
+    }
+}
+
+static int cmd_config(const Args & a) {
+    json c = cargar_config();
+    if (!c.is_object()) c = json::object();
+    if (!c.contains("opciones") || !c["opciones"].is_object()) c["opciones"] = json::object();
+    json & op = c["opciones"];
+    std::vector<std::string> s = a.sueltos;
+    for (auto & x : s) x = recortar(x);
+    const std::string q = s.empty() ? "ver" : minus(s[0]);
+    auto mostrar = [&](const Ajuste & x) {
+        const bool puesto = op.contains(x.clave);
+        const std::string v = puesto ? op[x.clave].get<std::string>() : "";
+        std::string vs = x.valores;
+        if (vs == "num") vs = "un número";
+        for (size_t p = vs.find('|'); p != std::string::npos; p = vs.find('|', p)) vs.replace(p, 1, ", ");
+        std::printf("  %s%-14s%s %s%-12s%s %s%s (%s)%s\n", CIAN, x.clave, RESET, puesto ? VERDE : TENUE, puesto ? v.c_str() : "(normal)",
+                    RESET, TENUE, x.ayuda, vs.c_str(), RESET);
+    };
+    if (q == "ver" || q == "lista" || q == "claves" || q == "list") {
+        std::printf("\n%s⚙️  Ajustes por defecto%s %s(%s)%s\n", NEGRITA, RESET, TENUE, ruta_txt(carpeta_usuario() / "config.json").c_str(), RESET);
+        const std::string m = c.value("modelo", "");
+        std::printf("  %s%-14s%s %s%-12s%s %smodelo de chat y bench sin indicar otro%s\n", CIAN, "modelo", RESET, m.empty() ? TENUE : VERDE,
+                    m.empty() ? "(ninguno)" : m.c_str(), RESET, TENUE, RESET);
+        for (const Ajuste & x : kAjustes) mostrar(x);
+        std::printf("\n  Cambiar:  %scece-local-ai-run config contexto 16384%s   ·   quitar: %sconfig quitar contexto%s   ·   todo: %sconfig reiniciar%s\n"
+                    "  Lo que escribas en cada orden (--contexto 4096) manda sobre lo guardado.\n",
+                    CIAN, RESET, CIAN, RESET, CIAN, RESET);
+        return 0;
+    }
+    if (q == "ruta" || q == "archivo") {
+        std::printf("%s\n", ruta_txt(carpeta_usuario() / "config.json").c_str());
+        return 0;
+    }
+    if (q == "reiniciar" || q == "reset") {
+        c.erase("opciones");
+        guardar_config(c);
+        std::printf("%s✓ Ajustes como de fábrica%s (el modelo por defecto se queda).\n", VERDE, RESET);
+        return 0;
+    }
+    if (q == "quitar" || q == "borrar" || q == "unset") {
+        if (s.size() < 2) { std::printf("Uso: cece-local-ai-run config quitar <clave>\n"); return 1; }
+        const std::string k = minus(s[1]);
+        if (k == "modelo") c.erase("modelo");
+        else if (!buscar_ajuste(k)) { std::printf("%s✗ No conozco el ajuste «%s».%s Mira los que hay con: cece-local-ai-run config\n", ROJO, k.c_str(), RESET); return 1; }
+        else op.erase(k);
+        guardar_config(c);
+        std::printf("%s✓ %s vuelve a lo normal.%s\n", VERDE, k.c_str(), RESET);
+        return 0;
+    }
+    // config [poner] <clave> [valor]
+    size_t i = (q == "poner" || q == "set") ? 1 : 0;
+    if (s.size() <= i) { std::printf("Uso: cece-local-ai-run config <clave> <valor>\n"); return 1; }
+    std::string k = minus(s[i]);
+    if (k.rfind("--", 0) == 0) k = k.substr(2);
+    std::string valor;
+    for (size_t j = i + 1; j < s.size(); ++j) valor += (valor.empty() ? "" : " ") + s[j];
+    if (k == "modelo") {
+        if (valor.empty()) { std::printf("%s\n", c.value("modelo", "(ninguno)").c_str()); return 0; }
+        fs::path f;
+        std::string id;
+        bool en_cat = false;
+        if (!resolver_modelo(valor, f, id, en_cat)) { std::printf("%s✗ «%s» no está instalado.%s\n", ROJO, valor.c_str(), RESET); return 1; }
+        c["modelo"] = id;
+        guardar_config(c);
+        std::printf("%s✓ modelo = %s%s\n", VERDE, id.c_str(), RESET);
+        return 0;
+    }
+    const Ajuste * x = buscar_ajuste(k);
+    if (!x) { std::printf("%s✗ No conozco el ajuste «%s».%s Mira los que hay con: cece-local-ai-run config\n", ROJO, k.c_str(), RESET); return 1; }
+    if (valor.empty()) { mostrar(*x); return 0; }
+    std::string err;
+    const std::string v = valor_ajuste(*x, valor, err);
+    if (v.empty()) { std::printf("%s✗ %s: %s.%s\n", ROJO, x->clave, err.c_str(), RESET); return 1; }
+    op[x->clave] = v;
+    guardar_config(c);
+    std::printf("%s✓ %s = %s%s %s(desde ahora, en todas las órdenes)%s\n", VERDE, x->clave, v.c_str(), RESET, TENUE, RESET);
+    return 0;
+}
+
+// ⌨️ Autocompletado (Tab) para PowerShell y bash/zsh: órdenes, opciones, ajustes de «config» y sus valores.
+//   PowerShell:  cece-local-ai-run completar powershell | Out-String | Invoke-Expression
+//   bash:        source <(cece-local-ai-run completar bash)
+static int cmd_completar(const Args & a) {
+    const std::string sh = a.sueltos.empty() ? "powershell" : minus(a.sueltos[0]);
+    static const char * kOrdenesTab[] = {"chat", "chats", "bench", "analizar", "instalar", "buscar", "modelos", "equipo", "graficas",
+                                         "actualizar", "usar", "desinstalar", "perfil", "plugins", "config", "completar", "ayuda"};
+    static const char * kOtras[] = {"--continuar", "--verbose", "--si", "--prompt", "--gen", "--rep", "--cuant", "--elegir", "--medir",
+                                    "--todos", "--externo-dir", "--externo-config", "--margen-vram", "--repetitivo", "--sin-mtp",
+                                    "--kv-f16", "--sin-especulativa", "--version"};
+    std::vector<std::string> ordenes(std::begin(kOrdenesTab), std::end(kOrdenesTab)), opciones(std::begin(kOtras), std::end(kOtras)),
+        claves;
+    std::vector<std::pair<std::string, std::string>> valores;  // clave/opción → valores separados por espacios
+    for (const Ajuste & x : kAjustes) {
+        claves.push_back(x.clave);
+        const std::string b = x.bandera;
+        if (std::find(opciones.begin(), opciones.end(), b) == opciones.end()) opciones.push_back(b);
+        std::string vs = x.valores;
+        if (vs == "si/no") vs = "si no";
+        else if (vs == "num" || vs == "texto") vs.clear();
+        for (char & c : vs) if (c == '|') c = ' ';
+        if (!vs.empty()) {
+            valores.push_back({x.clave, vs});
+            if (b.rfind("--sin-", 0) != 0) valores.push_back({b, vs});
+        }
+    }
+    auto unir = [](const std::vector<std::string> & v, const char * sep, const char * com) {
+        std::string r;
+        for (const auto & x : v) r += (r.empty() ? "" : sep) + std::string(com) + x + com;
+        return r;
+    };
+    if (sh == "powershell" || sh == "pwsh" || sh == "ps") {
+        std::string tabla;
+        for (const auto & [k, v] : valores) {
+            std::vector<std::string> p = partir(v, ' ');
+            tabla += "        '" + k + "' = @(" + unir(p, ",", "'") + ")\n";
+        }
+        std::printf(
+            "# Autocompletado de cece-local-ai-run (y del alias cece).  Para tenerlo siempre, añade a tu perfil ($PROFILE):\n"
+            "#   cece-local-ai-run completar powershell | Out-String | Invoke-Expression\n"
+            "Register-ArgumentCompleter -Native -CommandName 'cece-local-ai-run','cece-local-ai-run.exe','cece','cece.cmd' -ScriptBlock {\n"
+            "    param($palabra, $ast, $cursor)\n"
+            "    $ordenes = @(%s)\n"
+            "    $claves = @(%s)\n"
+            "    $opciones = @(%s)\n"
+            "    $valores = @{\n%s    }\n"
+            "    $p = @($ast.CommandElements | ForEach-Object { $_.ToString() })\n"
+            "    $i = if ($palabra -eq '') { $p.Count } else { $p.Count - 1 }\n"
+            "    $antes = if ($i -ge 1) { $p[$i - 1] } else { '' }\n"
+            "    $orden = if ($p.Count -ge 2) { $p[1] } else { '' }\n"
+            "    $lista = @()\n"
+            "    if ($antes -like '--*' -and $valores.ContainsKey($antes)) { $lista = $valores[$antes] }\n"
+            "    elseif ($palabra -like '-*') { $lista = $opciones }\n"
+            "    elseif ($i -le 1) { $lista = $ordenes }\n"
+            "    elseif ($orden -in @('config','configurar','ajustes')) {\n"
+            "        if ($i -eq 2) { $lista = @('ver','quitar','reiniciar','ruta','modelo') + $claves }\n"
+            "        elseif ($i -eq 3 -and $p[2] -eq 'quitar') { $lista = @('modelo') + $claves }\n"
+            "        elseif ($i -eq 3 -and $valores.ContainsKey($p[2])) { $lista = $valores[$p[2]] }\n"
+            "    }\n"
+            "    elseif ($orden -eq 'plugins' -and $i -eq 2) { $lista = @('lista','nuevo','probar','lenguajes','carpeta','restaurar') }\n"
+            "    elseif ($orden -eq 'actualizar' -and $i -eq 2) { $lista = @('programa','--todos') }\n"
+            "    elseif ($orden -eq 'completar' -and $i -eq 2) { $lista = @('powershell','bash') }\n"
+            "    $lista | Where-Object { $_ -like \"$palabra*\" } | ForEach-Object {\n"
+            "        [System.Management.Automation.CompletionResult]::new($_, $_, 'ParameterValue', $_)\n"
+            "    }\n"
+            "}\n",
+            unir(ordenes, ",", "'").c_str(), unir(claves, ",", "'").c_str(), unir(opciones, ",", "'").c_str(), tabla.c_str());
+        return 0;
+    }
+    if (sh == "bash" || sh == "zsh") {
+        std::string casos;
+        for (const auto & [k, v] : valores)
+            if (k.rfind("--", 0) == 0) casos += "        " + k + ") COMPREPLY=($(compgen -W \"" + v + "\" -- \"$cur\")); return;;\n";
+        std::string casos_clave;
+        for (const auto & [k, v] : valores)
+            if (k.rfind("--", 0) != 0) casos_clave += "                " + k + ") COMPREPLY=($(compgen -W \"" + v + "\" -- \"$cur\"));;\n";
+        std::printf(
+            "# Autocompletado de cece-local-ai-run (y del alias cece).  Para tenerlo siempre, añade a ~/.bashrc:\n"
+            "#   source <(cece-local-ai-run completar bash)\n"
+            "%s"
+            "_cece_completar() {\n"
+            "    local cur=\"${COMP_WORDS[COMP_CWORD]}\" prev=\"${COMP_WORDS[COMP_CWORD-1]}\"\n"
+            "    case \"$prev\" in\n%s    esac\n"
+            "    if [[ \"$cur\" == -* ]]; then COMPREPLY=($(compgen -W \"%s\" -- \"$cur\")); return; fi\n"
+            "    if [[ $COMP_CWORD -eq 1 ]]; then COMPREPLY=($(compgen -W \"%s\" -- \"$cur\")); return; fi\n"
+            "    case \"${COMP_WORDS[1]}\" in\n"
+            "        config|configurar|ajustes)\n"
+            "            if [[ $COMP_CWORD -eq 2 ]]; then COMPREPLY=($(compgen -W \"ver quitar reiniciar ruta modelo %s\" -- \"$cur\"))\n"
+            "            elif [[ $COMP_CWORD -eq 3 && \"${COMP_WORDS[2]}\" == quitar ]]; then COMPREPLY=($(compgen -W \"modelo %s\" -- \"$cur\"))\n"
+            "            elif [[ $COMP_CWORD -eq 3 ]]; then\n"
+            "                case \"${COMP_WORDS[2]}\" in\n%s                esac\n"
+            "            fi;;\n"
+            "        plugins) [[ $COMP_CWORD -eq 2 ]] && COMPREPLY=($(compgen -W \"lista nuevo probar lenguajes carpeta restaurar\" -- \"$cur\"));;\n"
+            "        actualizar) [[ $COMP_CWORD -eq 2 ]] && COMPREPLY=($(compgen -W \"programa --todos\" -- \"$cur\"));;\n"
+            "        completar) [[ $COMP_CWORD -eq 2 ]] && COMPREPLY=($(compgen -W \"powershell bash\" -- \"$cur\"));;\n"
+            "    esac\n"
+            "}\n"
+            "complete -F _cece_completar cece-local-ai-run cece\n",
+            sh == "zsh" ? "autoload -U +X bashcompinit && bashcompinit\n" : "", casos.c_str(), unir(opciones, " ", "").c_str(),
+            unir(ordenes, " ", "").c_str(), unir(claves, " ", "").c_str(), unir(claves, " ", "").c_str(), casos_clave.c_str());
+        return 0;
+    }
+    std::printf("Uso: cece-local-ai-run completar powershell|bash\n");
+    return 1;
+}
+
 static OpcionesCece opciones_cece(const Args & a, const InfoModelo * m = nullptr, const Equipo * e = nullptr) {
     OpcionesCece o;
     o.ram_expertos_gb = a.num("--ram-expertos", 0);
     o.adivino = !a.tiene("--sin-adivino");
-    o.adivino_extra = (int) a.num("--adivino-extra", 2);
+    o.adivino_extra = std::clamp((int) a.num("--adivino-extra", 4), 0, 64);
     if (a.tiene("--cpu")) o.gpu = -2;
     else if (a.tiene("--gpu")) {
         const std::string g = minus(a.str("--gpu"));
@@ -262,7 +554,11 @@ static OpcionesCece opciones_cece(const Args & a, const InfoModelo * m = nullptr
             notas += fmt(" · en la RAM caben %d: el resto se leerá del SSD", std::clamp((int) (ram / por_experto), 0, en_ram));
             bytes_ram = ram;
         }
-        o.ram_expertos_gb = std::max(0.25, bytes_ram / GiB);
+        // Sin gráfica y con los expertos holgados en la RAM, el núcleo los lee directamente del archivo (sin cocina ni
+        // adivino, que aquí solo añadirían trabajo): es lo más rápido.  Si no, la cocina guarda los que quepan (+3 %
+        // por el relleno de cada experto, para que quepan todos los que se calcularon).
+        const bool holgados = en_gpu == 0 && e && (double) m->bytes_expertos < 0.5 * (double) e->ram_libre;
+        o.ram_expertos_gb = holgados ? 0 : std::max(0.25, bytes_ram * 1.03 / GiB);
         if (en_gpu > 0) o.vram_gb = (densos + en_gpu * por_experto + margen) / GiB;
         // Sin gráfica dedicada no se apaga la GPU del núcleo: puede usar una integrada o su propio Vulkan para lo denso.
         if (en_gpu > 0)
@@ -274,8 +570,18 @@ static OpcionesCece opciones_cece(const Args & a, const InfoModelo * m = nullptr
     }
     o.perfil = !a.tiene("--sin-perfil");
     o.lote = (int) a.num("--lote", 0);
-    o.especulativa = !a.tiene("--sin-especulativa");
+    o.especulativa = !a.tiene("--sin-especulativa") && minus(a.str("--especulativa", "auto")) != "no";
     o.borrador = (int) a.num("--borrador", 6);
+    // 🔀 Quién lee el prompt: --leer llama|cece|auto  (--motor mixto = el propio escribe y llama.cpp lee siempre).
+    std::string leer = minus(a.str("--leer", "auto"));
+    if (leer == "llama.cpp") leer = "llama";
+    if (leer == "propio" || leer == "nucleo") leer = "cece";
+    if (a.tiene("--motor") && minus(a.str("--motor")) == "mixto") leer = "llama";
+    if (leer != "llama" && leer != "cece" && leer != "auto") {
+        std::printf("%s⚠ --leer %s no existe (llama, cece o auto): uso auto.%s\n", AMARILLO, leer.c_str(), RESET);
+        leer = "auto";
+    }
+    o.leer = leer;
     return o;
 }
 
@@ -655,12 +961,19 @@ static bool usar_motor_externo(const Args & a, const InfoModelo & m) {
     return true;
 }
 
+// 🔀 Dice quién lee el prompt con el motor propio.
+static void contar_lector(const MotorCece & motor) {
+    if (!motor.aviso_lectura().empty()) std::printf("   %s⚠ %s%s\n", AMARILLO, motor.aviso_lectura().c_str(), RESET);
+    else if (motor.modo_lectura() == "llama") std::printf("   %s🔀 Motor mixto: llama.cpp lee el prompt y el motor propio escribe%s\n", TENUE, RESET);
+    else if (motor.modo_lectura() == "auto") std::printf("   %s🔀 Lectura del prompt: la hace el más rápido (llama.cpp o el propio)%s\n", TENUE, RESET);
+}
+
 // --motor cece | llama | auto (auto: el propio si sabe ejecutar esa arquitectura).
 static bool usar_motor_cece(const Args & a, const InfoModelo & m) {
     const std::string q = a.tiene("--motor") ? minus(a.str("--motor")) : "auto";
     if (q == "llama" || q == "llama.cpp") return false;
     const bool sabe = motor_cece_sabe(m);
-    if (q == "cece" && !sabe)
+    if ((q == "cece" || q == "mixto") && !sabe)
         std::printf("%s⚠ El motor propio aún no sabe ejecutar «%s»: uso llama.cpp.%s\n", AMARILLO, m.arch.c_str(), RESET);
     return sabe;
 }
@@ -725,6 +1038,7 @@ static int cmd_chat(const Args & a, const Equipo & e) {
         if (motor.cargar(m, plan, err, opciones_cece(a, &m, &e))) {
             std::printf("   %s%s%s\n", TENUE, motor.descripcion().c_str(), RESET);
             if (!motor.aviso_especulativa().empty()) std::printf("   %s⚠ %s%s\n", AMARILLO, motor.aviso_especulativa().c_str(), RESET);
+            contar_lector(motor);
             if (a.tiene("--temp")) { motor.muestreo.temp = (float) a.num("--temp", 0.7); motor.rehacer_muestreo(); }
             return conversar(motor, a, m, e, plan, chat, id);
         }
@@ -936,7 +1250,8 @@ static int conversar(M & motor, const Args & a, const InfoModelo & m, const Equi
         if (r.razon_recortada) extra += fmt(" · 💭 razonamiento cerrado a los %d tokens (/pensar alto o xmax: sin límite)", nivel.presupuesto());
         if (nivel.xmax() && r.tokens_razon > 0)
             extra += fmt(" · 🧠 xmax: %d tokens pensando%s", r.tokens_razon, r.repasos ? fmt(", %d repaso%s", r.repasos, r.repasos == 1 ? "" : "s").c_str() : "");
-        if (g_verbose) extra += fmt(" · prompt: %d leídos a %.0f tok/s, %d reutilizados", r.leidos, r.lectura_tok_s, r.reutilizados);
+        if (g_verbose) extra += fmt(" · prompt: %d leídos a %.0f tok/s%s, %d reutilizados", r.leidos, r.lectura_tok_s,
+                                    r.lector == "llama.cpp" ? " (por llama.cpp)" : "", r.reutilizados);
         std::printf("%s   %.1f tok/s · %d tokens%s%s%s%s%s%s\n", TENUE, r.tok_s, r.tokens, extra.c_str(), r.parada ? " · cortada" : "",
                     r.olvidados > olvidados_antes ? fmt(" · se olvidaron %d mensajes antiguos (no caben en el contexto)", r.olvidados).c_str() : "",
                     !r.error.empty() ? (" · " + r.error).c_str() : "", guardado ? " · guardado" : " · ⚠ no se pudo guardar", RESET);
@@ -1071,6 +1386,7 @@ static int cmd_bench(const Args & a, const Equipo & e) {
         MotorCece motor;
         if (motor.cargar(m, plan, err, opciones_cece(a, &m, &e))) {
             std::printf("\n%s🧠 Motor propio:%s %s\n", NEGRITA, RESET, motor.descripcion().c_str());
+            contar_lector(motor);
             const int r = medir_con(motor, a, n_prompt, n_gen, reps);
             if (!motor.estadisticas().empty()) std::printf("   %s%s%s\n", TENUE, motor.estadisticas().c_str(), RESET);
             return r;
@@ -1092,14 +1408,15 @@ template <class M> static int medir_con(M & motor, const Args & a, int n_prompt,
     motor.rehacer_muestreo();
     std::printf("\n%s⏱️  Banco%s · prompt %d tokens · genera %d · %d repeticiones · especulativa %s\n", NEGRITA, RESET, n_prompt,
                 n_gen, reps, motor.especulativa() ? "sí" : "no");
-    std::printf("   %-4s %14s %14s %14s %18s\n", "rep", "lectura tok/s", "genera tok/s", "adivinados", "huella");
+    std::printf("   %-4s %14s %14s %14s %18s %10s\n", "rep", "lectura tok/s", "genera tok/s", "adivinados", "huella", "lee");
     double sl = 0, sg = 0;
     int ok = 0;
     for (int i = 0; i < reps && !g_parar.load(); ++i) {
         const Respuesta r = motor.medir(n_prompt, n_gen, a.tiene("--repetitivo"));
         if (!r.error.empty() && r.tokens == 0) { std::printf("%s✗ %s%s\n", ROJO, r.error.c_str(), RESET); return 1; }
-        std::printf("   %-4d %14.1f %14.1f %14s %18llx\n", i + 1, r.lectura_tok_s, r.tok_s,
-                    r.propuestos ? fmt("%d/%d", r.aceptados, r.propuestos).c_str() : "-", (unsigned long long) r.huella);
+        std::printf("   %-4d %14.1f %14.1f %14s %18llx %10s\n", i + 1, r.lectura_tok_s, r.tok_s,
+                    r.propuestos ? fmt("%d/%d", r.aceptados, r.propuestos).c_str() : "-", (unsigned long long) r.huella,
+                    r.lector.empty() ? "-" : r.lector.c_str());
         std::fflush(stdout);
         sl += r.lectura_tok_s;
         sg += r.tok_s;
@@ -1455,7 +1772,42 @@ static int descubrir_familias(json & cat) {
     return total;
 }
 
+// 🔄 actualizar programa: vuelve a lanzar el instalador web, que trae el código nuevo, pone al día las herramientas
+// (Git, CMake, Vulkan SDK, Build Tools / paquetes del sistema) y recompila.  En Windows va en otra ventana: este
+// programa se cierra para que el instalador pueda reemplazarlo.
+static int actualizar_programa(const Args & a) {
+    static const char * kRaiz = "https://raw.githubusercontent.com/cece131015-ctrl/cece-local-ai-run/main/";
+    std::printf("\n%s🔄 Actualizar cece-local-ai-run%s (versión %s)\n", NEGRITA, RESET, kVersion);
+    std::printf("   Trae el código nuevo, pone al día las herramientas (Git, CMake, Vulkan, compilador) y recompila.\n"
+                "   Tarda unos minutos; tus modelos, chats y ajustes no se tocan.\n");
+    if (!preguntar("¿Actualizar ahora?", a)) return 0;
+#if defined(_WIN32)
+    const std::string ps = "Wait-Process -Id " + std::to_string((unsigned long) GetCurrentProcessId()) +
+                           " -ErrorAction SilentlyContinue; irm " + std::string(kRaiz) + "instalar-web.ps1 | iex; Read-Host 'Pulsa Enter para cerrar'";
+    const std::string orden = "start \"cece-local-ai-run - actualizar\" powershell -NoProfile -ExecutionPolicy Bypass -Command \"" + ps + "\"";
+    if (ejecutar_orden(orden) != 0) {
+        std::printf("%s✗ No pude abrir PowerShell.%s Hazlo a mano: irm %sinstalar-web.ps1 | iex\n", ROJO, RESET, kRaiz);
+        return 1;
+    }
+    std::printf("%s✓ Se abrió una ventana que lo actualiza todo.%s Esta se cierra para poder reemplazar el programa.\n", VERDE, RESET);
+    return 0;
+#else
+    const std::string orden = "curl -fsSL " + std::string(kRaiz) + "instalar-web.sh | bash";
+    const int rc = ejecutar_orden(orden);
+    if (rc != 0) std::printf("%s✗ La actualización no terminó (código %d).%s A mano: %s\n", ROJO, rc, RESET, orden.c_str());
+    return rc == 0 ? 0 : 1;
+#endif
+}
+
 static int cmd_actualizar(const Args & a) {
+    if (!a.sueltos.empty()) {
+        const std::string q = minus(a.sueltos[0]);
+        if (q == "programa" || q == "todo" || q == "cece" || q == "app") return actualizar_programa(a);
+        if (q != "catalogo" && q != "catálogo") {
+            std::printf("Uso: cece-local-ai-run actualizar [catalogo|programa] [--todos]\n");
+            return 1;
+        }
+    }
     json cat = cargar_catalogo();
     std::string err;
     // Catálogo remoto opcional (por ejemplo uno tuyo en GitHub): CECE_CATALOGO_URL.
@@ -1522,6 +1874,11 @@ int main(int argc, char ** argv) {
     preparar_consola(a.tiene("--sin-color"));
     g_verbose = a.tiene("--verbose") || std::getenv("CECE_VERBOSE") != nullptr;
     organizar_carpetas();  // Modelos/ y UserAndChats/ (y mueve lo que dejó una versión anterior)
+    // ⚙️ Los ajustes guardados con «config» (lo escrito en la orden manda).
+    if (a.orden != "config" && a.orden != "configurar" && a.orden != "ajustes" && a.orden != "completar") {
+        aplicar_config(a);
+        preparar_consola(a.tiene("--sin-color"));
+    }
     llama_log_set([](ggml_log_level nivel, const char * texto, void *) {
         if (g_verbose || (nivel == GGML_LOG_LEVEL_ERROR && !g_silenciar_llama.load())) std::fputs(texto, stderr);
     }, nullptr);
@@ -1533,7 +1890,8 @@ int main(int argc, char ** argv) {
     {
         static const char * kOrdenes[] = {"chat", "chats", "bench", "analizar", "instalar", "install", "buscar", "modelos", "equipo",
                                           "graficas", "gráficas", "controladores", "actualizar", "update", "usar", "desinstalar",
-                                          "perfil", "perfiles", "plugins", "plugin"};
+                                          "perfil", "perfiles", "plugins", "plugin", "config", "configurar", "ajustes",
+                                          "completar"};
         bool conocida = false;
         for (const char * o : kOrdenes) conocida |= a.orden == o;
         if (!conocida) {
@@ -1544,6 +1902,12 @@ int main(int argc, char ** argv) {
     }
     instalar_plugins_de_serie();  // los plugins que trae el programa (solo escribe lo que falte o haya cambiado)
 
+    if (a.orden == "config" || a.orden == "configurar" || a.orden == "ajustes") return cmd_config(a);
+    if (a.orden == "completar") return cmd_completar(a);
+    if ((a.orden == "actualizar" || a.orden == "update") && !a.sueltos.empty()) {
+        const std::string q = minus(a.sueltos[0]);
+        if (q == "programa" || q == "todo" || q == "cece" || q == "app") return actualizar_programa(a);
+    }
     if (a.orden == "perfil" || a.orden == "perfiles") return cmd_perfil(a);
     if (a.orden == "plugins" || a.orden == "plugin") return cmd_plugins(a);
     if (a.tiene("--equipo")) {

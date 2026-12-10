@@ -3,7 +3,8 @@
 #   irm https://raw.githubusercontent.com/cece131015-ctrl/cece-local-ai-run/main/instalar-web.ps1 | iex
 #
 # Descarga el código y lo compila con instalar.ps1, que instala solo lo que falte (Git, Visual Studio Build Tools con
-# C++, CMake y el Vulkan SDK) sin preguntar.  No toca nada fuera de %LOCALAPPDATA% salvo esas herramientas (con winget o
+# C++, CMake y el Vulkan SDK) sin preguntar.  Volver a lanzarlo lo pone todo al día: el código de cece-local-ai-run y
+# esas herramientas (con winget).  También: cece-local-ai-run actualizar programa  No toca nada fuera de %LOCALAPPDATA% salvo esas herramientas (con winget o
 # el instalador oficial; piden permiso de administrador) y, si lo aceptas, añadir el programa al PATH.
 # Opciones por variable de entorno ANTES de lanzarlo:   $env:CECE_BACKENDS = "vulkan"   (auto | cuda,vulkan | ...)
 #                                                       $env:CECE_RAMA = "main"          $env:CECE_NATIVO = "1"
@@ -96,6 +97,7 @@
         $a = @{}
         if ($env:CECE_BACKENDS) { $a.Backends = $env:CECE_BACKENDS }
         if ($env:CECE_NATIVO) { $a.Nativo = $true }
+        $env:CECE_CODIGO_AL_DIA = "1"   # el código ya está al día: instalar.ps1 solo pone al día las herramientas
         Push-Location $src
         try { & (Join-Path $src "instalar.ps1") @a } finally { Pop-Location }   # sin dejarte dentro de la carpeta src
     } catch {

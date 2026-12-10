@@ -145,8 +145,8 @@ def main():
     web = Servidor()
 
     # ------------------------------------------------------------------ órdenes básicas
-    p("versión", ["--version"], ["cece-local-ai-run 2."])
-    p("ayuda", ["ayuda"], ["plugins nuevo", "Modelos/", "UserAndChats/"])
+    p("versión", ["--version"], ["cece-local-ai-run 3."])
+    p("ayuda", ["ayuda"], ["plugins nuevo", "Modelos/", "UserAndChats/", "actualizar programa", "config", "--leer"])
     p("orden desconocida", ["orden-rara"], ["No conozco la orden"], rc=1)
     p("perfil 16-32", ["perfil", "16-32", "--prompt", "4096"], ["recomendada"])
     p("perfil 5090-128", ["perfil", "5090-128"], ["Kimi"])
@@ -155,6 +155,49 @@ def main():
     p("equipo", ["equipo"], ["CPU", "RAM"], timeout=900)
     c = nombres_en(datos)
     comprobar("carpetas Modelos, UserAndChats y plugins", 0, str(sorted(c)), 0, ["Modelos", "UserAndChats", "plugins"])
+
+    # ------------------------------------------------------------------ ajustes (config), autocompletado y actualizar
+    p("config: poner un número", ["config", "contexto", "2048"], ["contexto = 2048"])
+    p("config: poner si/no", ["config", "adivino", "NO"], ["adivino = no"])
+    p("config: poner con «poner»", ["config", "poner", "motor", "mixto"], ["motor = mixto"])
+    p("config: valor que no vale", ["config", "pensar", "mucho"], ["vale no,bajo,medio,alto,xmax"], rc=1)
+    p("config: número que no vale", ["config", "hilos", "muchos"], ["número"], rc=1)
+    p("config: clave que no existe", ["config", "nada", "1"], ["No conozco el ajuste"], rc=1)
+    p("config: ver", ["config"], ["Ajustes por defecto", "contexto", "2048", "mixto", "config.json"])
+    p("config: ver una", ["config", "contexto"], ["2048"])
+    p("config: quitar", ["config", "quitar", "adivino"], ["vuelve a lo normal"])
+    cfg = datos / "UserAndChats" / "config.json"
+    try:
+        op = json.loads(cfg.read_text(encoding="utf-8")).get("opciones", {})
+    except Exception as e:
+        op = {"error": str(e)}
+    comprobar("config: guardado en UserAndChats/config.json", 0, json.dumps(op), 0, ['"contexto": "2048"', '"motor": "mixto"'], no_espera=["adivino"])
+    p("config: reiniciar", ["config", "reiniciar"], ["de fábrica"])
+    rc, s = prog(["completar", "bash"])
+    comprobar("completar bash", rc, s, 0, ["complete -F _cece_completar", "contexto", "mixto"])
+    if not WIN and shutil.which("bash"):
+        f = pathlib.Path(tempfile.mkdtemp()) / "c.sh"
+        f.write_text(s, encoding="utf-8")
+        rc2, s2 = correr(["bash", "-c", f'source "{f}"; COMP_WORDS=(cece config mo); COMP_CWORD=2; _cece_completar; '
+                                         f'echo "${{COMPREPLY[@]}}"; COMP_WORDS=(cece chat --leer ""); COMP_CWORD=3; _cece_completar; echo "${{COMPREPLY[@]}}"'])
+        comprobar("completar bash: funciona", rc2, s2, 0, ["modelo motor", "auto llama cece"])
+    rc, s = prog(["completar", "powershell"])
+    comprobar("completar powershell", rc, s, 0, ["Register-ArgumentCompleter", "'cece'", "'mixto'"])
+    for nombre, cmd in interprete_ps():
+        f = pathlib.Path(tempfile.mkdtemp()) / "completar.ps1"
+        f.write_text(s, encoding="utf-8-sig")
+        orden = (f"$e = $null; [void][System.Management.Automation.Language.Parser]::ParseFile('{f}', [ref]$null, [ref]$e); "
+                 f"if ($e) {{ $e | ForEach-Object {{ 'línea ' + $_.Extent.StartLineNumber + ': ' + $_.Message }}; exit 1 }}; . '{f}'; "
+                 f"(TabExpansion2 -inputScript 'cece-local-ai-run config mo' -cursorColumn 27).CompletionMatches | ForEach-Object {{ $_.CompletionText }}")
+        rc2, s2 = correr([cmd, "-NoProfile", "-Command", orden], timeout=120)
+        comprobar(f"completar powershell: funciona ({nombre})", rc2, s2, 0, ["modelo", "motor"], opcional=True)
+    p("actualizar: orden mal escrita", ["actualizar", "xyz"], ["Uso"], rc=1)
+    p("actualizar programa (responde que no)", ["actualizar", "programa"], ["Actualizar cece-local-ai-run", "Actualizar ahora"], entrada="n\n",
+      no_espera=["Se abrió", "Descargando"])
+    if not a.programa:  # instalado por el instalador: el alias corto
+        alias = pathlib.Path(PROGRAMA).parent / "cece.exe" if WIN else pathlib.Path.home() / ".local/bin/cece"
+        rc, s = correr([str(alias), "--version"]) if alias.exists() else (1, f"no existe {alias}")
+        comprobar("alias cece", rc, s, 0, ["cece-local-ai-run 3."])
 
     # ------------------------------------------------------------------ migración desde la versión anterior
     vieja = pathlib.Path(tempfile.mkdtemp(prefix="cece vieja é "))
@@ -274,6 +317,31 @@ def main():
               ["Contexto recuperado", "tok/s"], entrada="sigue\n")
             p("motor propio: bench", ["bench", "prueba-moe-F16", "--motor", "cece", "--prompt", "32", "--gen", "8", "--rep", "1", "--sin-revisar"],
               ["Motor propio", "media"], timeout=900)
+
+            # 🔀 Motor mixto: llama.cpp lee el prompt y el propio escribe.  Con pesos F16 el texto sale igual que si lee el
+            # propio (misma huella), y repetir da lo mismo (la suma de expertos va en orden fijo).
+            def huellas(salida):
+                return re.findall(r"\s([0-9a-f]{6,16})\s+(cece|llama\.cpp|-)\s*$", salida, re.M)
+            bench = ["bench", "prueba-moe-F16", "--motor", "cece", "--prompt", "48", "--gen", "16", "--rep", "2", "--sin-revisar", "--sin-especulativa"]
+            s_cece = p("mixto: lee el propio", bench + ["--leer", "cece"], ["media"], timeout=900)
+            s_mix = p("mixto: lee llama.cpp", bench + ["--leer", "llama"], ["Motor mixto", "llama.cpp", "media"], timeout=900)
+            hc, hm = huellas(s_cece), huellas(s_mix)
+            comprobar("mixto: mismo texto que el propio", 0, f"propio {hc} · mixto {hm}", 0,
+                      [hc[0][0]] if hc else ["(sin huellas del propio)"])
+            comprobar("mixto: lo leyó llama.cpp", 0, str(hm), 0, ["llama.cpp"], no_espera=["'cece'"])
+            comprobar("motor propio: misma salida en cada repetición", 0, str(hc), 0,
+                      [] if len(hc) >= 2 and hc[0][0] == hc[1][0] else ["(las huellas cambian)"])
+            p("mixto: --motor mixto en el chat", ["chat", "prueba-moe-F16", "--motor", "mixto", "--max", "6", "--sin-revisar", "--verbose",
+              "--sin-plugins", "--sin-memoria"], ["Motor mixto", "por llama.cpp", "tok/s"], entrada="hola, cuéntame algo sobre los gatos y los perros\n")
+            p("config motor mixto se aplica", ["config", "motor", "mixto"], ["motor = mixto"])
+            p("config aplicada en bench", ["bench", "prueba-moe-F16", "--prompt", "32", "--gen", "4", "--rep", "1", "--sin-revisar"],
+              ["Motor mixto"], timeout=900)
+            p("config: lo de la orden manda", ["bench", "prueba-moe-F16", "--prompt", "32", "--gen", "4", "--rep", "1", "--sin-revisar",
+              "--motor", "cece", "--leer", "cece"], ["media"], no_espera=["Motor mixto"], timeout=900)
+            p("config reiniciar (2)", ["config", "reiniciar"], ["de fábrica"])
+            # 🔮 Adivino (con la cocina de expertos a la fuerza): dice cuánto acierta, temprano y afinado.
+            p("adivino: estadísticas", ["bench", "prueba-moe-F16", "--motor", "cece", "--leer", "cece", "--prompt", "16", "--gen", "24", "--rep", "1",
+              "--sin-revisar", "--sin-especulativa", "--ram-expertos", "0.01"], ["adivino por token", "afinado", "media"], timeout=900)
         p("usar", ["usar", "llama-moe"], ["Modelo por defecto"])
         p("desinstalar", ["desinstalar", "phi3-dense", "--si"], ["Desinstalado"])
         if a.nucleo:

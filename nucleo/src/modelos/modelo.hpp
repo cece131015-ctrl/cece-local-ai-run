@@ -17,6 +17,7 @@
 #include "../kernels/cpu/ops.hpp"
 
 #include <memory>
+#include <mutex>
 #include <string>
 #include <vector>
 
@@ -141,6 +142,8 @@ class Modelo {
     bool adivino() const { return adivino_; }
     // En el mismo hilo (para pruebas y para comparar); por defecto va en su propio hilo.
     void adivino_sincrono(bool si) { adivino_sincrono_ = si; }
+    // Cobertura de cada adivinanza (temprana, afinada y las dos juntas) y cuánto pesa cada pista aprendida.
+    std::string resumen_adivino();
 
     // Sube a la gráfica los pesos densos que quepan (deja `reserva` bytes para los expertos).  Devuelve los bytes subidos.
     uint64_t usar_gpu(Cocinero * c, uint64_t reserva = 0);
@@ -182,8 +185,15 @@ class Modelo {
                    const std::vector<float> * bd = nullptr);
     void moe(int il, const float * h, int n, float * sal, const float * residuo);
     using PorExperto = std::vector<std::vector<std::pair<int, float>>>;  // por experto: (token, peso)
+    // Huecos: cada (experto, token) deja su salida sin pesar en su hueco; se suman después en orden fijo.
+    struct Huecos {
+        std::vector<std::vector<int>> fila;  // por experto: hueco de cada uno de sus tokens (token·k + puesto)
+        std::vector<float> y, w;              // [hueco][E] salidas y su peso
+        bool activos() const { return !w.empty(); }
+    };
     void moe_cpu_lote(const PorExperto & por_exp, const std::vector<int> & tanda, const std::vector<VistaExperto> & ve,
-                      const std::vector<int64_t> & F, const std::vector<int64_t> & off_act, const float * hn, float * sal);
+                      const std::vector<int64_t> & F, const std::vector<int64_t> & off_act, const float * hn, float * sal,
+                      Huecos * hu = nullptr);
     void adivinar(int il, const float * residuo, const float * compartido, int n, Hilos & h);
     // 🔮 El adivino trabaja en su propio hilo (de la cocina): recibe el último trabajo por un buzón que
     // nunca bloquea y siempre se queda con el más nuevo (LatestLookaheadMailbox).
@@ -195,7 +205,25 @@ class Modelo {
     std::unique_ptr<HiloAdivino> hilo_adivino_;
     void encargar_adivino(int il, const float * residuo, const float * compartido, int n);
     void enrutar(int il, const float * h, int n, std::vector<int> & sel, std::vector<float> & pesos, int k = -1,
-                 Hilos * hilos = nullptr);
+                 Hilos * hilos = nullptr, std::vector<float> * puntos = nullptr);
+
+    // 🔮 Pistas del adivino, además del enrutador de la capa siguiente: los expertos que eligió el token anterior y
+    // los más usados últimamente.  Cuánto pesa cada pista lo aprende solo, token a token (perceptrón por parejas:
+    // cada experto elegido que no se adivinó contra cada adivinado que sobró).
+    struct PistasAdivino {
+        std::mutex mu;
+        std::vector<std::vector<uint8_t>> anterior;  // [capa][experto] elegido en el token anterior
+        std::vector<std::vector<float>> calor;       // [capa][experto] uso reciente (media móvil, 0..1)
+        float w_anterior = 0.3f, w_calor = 0.3f;     // en desviaciones típicas de la puntuación del enrutador
+        std::vector<std::vector<int>> temprano, fino;  // [capa] lo adivinado en este paso
+        std::vector<uint64_t> paso_temprano, paso_fino;
+        uint64_t paso = 0;
+        std::vector<std::vector<float>> delta_atencion;  // [capa] lo que sumó su atención en el token anterior
+        uint64_t elegidos = 0, en_temprano = 0, en_fino = 0, en_union = 0, n_temprano = 0, n_fino = 0, medidas = 0;
+    } pistas_;
+    void elegir_adivinados(int objetivo, const float * xn, int n, int K, std::vector<int> & pred, Hilos & hh);
+    void afinar_adivino(int objetivo, const float * x, int n);
+    void aprender_adivino(int il, const int * sel, int k);
 };
 
 }  // namespace cece::nucleo

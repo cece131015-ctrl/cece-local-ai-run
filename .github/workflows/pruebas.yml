@@ -53,6 +53,26 @@ jobs:
           cd repo
           if [ "$RUNNER_OS" = "Linux" ]; then ./instalar.sh cpu; else ./instalar.sh; fi
 
+      # Volver a lanzar el instalador pone al día las herramientas y el código (en CI está apagado: aquí se enciende).
+      - name: Relanzar el instalador en Windows (actualizar)
+        if: runner.os == 'Windows'
+        shell: powershell
+        timeout-minutes: 40
+        run: |
+          Set-Location repo
+          Remove-Item Env:CI -ErrorAction SilentlyContinue
+          Remove-Item Env:GITHUB_ACTIONS -ErrorAction SilentlyContinue
+          .\instalar.ps1 -Backends cpu
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Relanzar el instalador en Linux (actualizar)
+        if: runner.os == 'Linux'
+        shell: bash
+        timeout-minutes: 40
+        run: |
+          cd repo
+          env -u CI -u GITHUB_ACTIONS ./instalar.sh cpu 2>&1 | tee ../actualizar.log
+          grep -q "Poniendo al día" ../actualizar.log
+
       - name: Herramientas de prueba del núcleo
         shell: bash
         run: |
@@ -62,7 +82,7 @@ jobs:
       - name: Scripts de shell (shellcheck)
         if: runner.os == 'Linux'
         shell: bash
-        run: shellcheck -s bash repo/instalar.sh && shellcheck -s sh repo/plugins/*/*.sh && shellcheck -s bash repo/plantillas/*.sh
+        run: shellcheck -s bash repo/instalar.sh repo/instalar-web.sh && shellcheck -s sh repo/plugins/*/*.sh && shellcheck -s bash repo/plantillas/*.sh
 
       - name: Pruebas
         shell: bash

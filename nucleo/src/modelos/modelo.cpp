@@ -10,6 +10,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <cstdlib>
 #include <cstring>
 #include <map>
 #include <numeric>
@@ -456,6 +457,10 @@ void Modelo::evaluar(Estado & st, const int32_t * tokens, int n, std::vector<flo
     if (st.n_pos + n > st.n_ctx) throw std::runtime_error("no cabe en el contexto");
     const int64_t E = h.n_embd;
     fuente_->nuevo_paso();
+    if (adivino_) {
+        std::lock_guard<std::mutex> l(pistas_.mu);
+        ++pistas_.paso;
+    }
     std::vector<float> x((size_t) (n * E)), hn((size_t) (n * E)), sal((size_t) (n * E));
     for (int t = 0; t < n; ++t) {
         if (tokens[t] < 0 || tokens[t] >= tok_embd_.ne[1]) throw std::runtime_error("token fuera del vocabulario");
@@ -471,6 +476,11 @@ void Modelo::evaluar(Estado & st, const int32_t * tokens, int n, std::vector<flo
         else if (c.mla) atencion_mla(il, st, hn.data(), n, sal.data());
         else atencion_normal(il, st, hn.data(), n, sal.data());
         for (int64_t i = 0; i < n * E; ++i) x[i] += sal[i];
+        if (adivino_ && n == 1 && c.moe) {  // para afinar la adivinanza de esta capa en el token siguiente
+            std::lock_guard<std::mutex> l(pistas_.mu);
+            if (pistas_.delta_atencion.size() < capas_.size()) pistas_.delta_atencion.resize(capas_.size());
+            pistas_.delta_atencion[il].assign(sal.begin(), sal.begin() + E);
+        }
         rendimiento.ms_atencion += ms_desde(t0);
         t0 = Reloj::now();
         hilos_.para(n, [&](int64_t a, int64_t b, int) {
@@ -480,6 +490,9 @@ void Modelo::evaluar(Estado & st, const int32_t * tokens, int n, std::vector<flo
         else ffn_densa(c.ffn_gate, c.ffn_up, c.ffn_down, hn.data(), n, sal.data(), &c.ffn_gate_b, &c.ffn_up_b, &c.ffn_down_b);
         for (int64_t i = 0; i < n * E; ++i) x[i] += sal[i];
         rendimiento.ms_ffn += ms_desde(t0);
+        // 🔮 Afinar: con la capa ya entera, la siguiente se adivina otra vez con el residuo completo (lo que de verdad
+        // le llega, salvo su atención).  Mucho más certero; lo que falte se trae mientras calcula la atención.
+        if (adivino_ && n <= 4 && il + 1 < h.n_capas && capas_[il + 1].moe) afinar_adivino(il + 1, x.data(), n);
     }
     auto t0 = Reloj::now();
     const int desde = todos ? 0 : n - 1;
@@ -846,7 +859,7 @@ void Modelo::ffn_densa(const Peso & g, const Peso & u, const Peso & d, const flo
 
 // Enrutado de expertos (build_moe_ffn de llama.cpp).
 void Modelo::enrutar(int il, const float * hn, int n, std::vector<int> & sel, std::vector<float> & pesos, int k_pedido,
-                     Hilos * hilos) {
+                     Hilos * hilos, std::vector<float> * puntos) {
     Hilos & hh_ = hilos ? *hilos : hilos_;
     const Hparams & h = hp_;
     const Capa & c = capas_[il];
@@ -858,6 +871,7 @@ void Modelo::enrutar(int il, const float * hn, int n, std::vector<int> & sel, st
     pesos.assign((size_t) n * k, 0.0f);
     std::vector<float> prob((size_t) ne), selp((size_t) ne);
     std::vector<int> idx((size_t) ne);
+    if (puntos) puntos->assign((size_t) n * ne, 0.0f);
     for (int t = 0; t < n; ++t) {
         float * l = lg.data() + (size_t) t * ne;
         if (!c.router_b.empty()) for (int e = 0; e < ne; ++e) l[e] += c.router_b[e];
@@ -886,6 +900,7 @@ void Modelo::enrutar(int il, const float * hn, int n, std::vector<int> & sel, st
             for (int i = 0; i < h.n_grupos_usados; ++i) vale[gs[i].second] = true;
             for (int e = 0; e < ne; ++e) if (!vale[e / por]) selp[e] = -INFINITY;
         }
+        if (puntos) std::copy(selp.begin(), selp.end(), puntos->begin() + (long) ((size_t) t * ne));
         std::iota(idx.begin(), idx.end(), 0);
         std::partial_sort(idx.begin(), idx.begin() + k, idx.end(), [&](int a, int b) {
             return selp[a] > selp[b] || (selp[a] == selp[b] && a < b);
@@ -951,12 +966,36 @@ void Modelo::adivinar(int il, const float * residuo, const float * compartido, i
         do ++objetivo; while (objetivo < h.n_capas && !capas_[objetivo].moe);
         if (objetivo >= h.n_capas) break;
         const Capa & co = capas_[objetivo];
-        for (int t = 0; t < n; ++t) rms_norm(xp.data() + (size_t) t * E, co.ffn_norm.data(), xn.data() + (size_t) t * E, E, h.eps);
+        std::vector<float> delta;  // la atención de la capa objetivo en el token anterior (ver afinar_adivino)
+        if (lejos == 1 && !std::getenv("CECE_SIN_DELTA_T")) {
+            std::lock_guard<std::mutex> l(pistas_.mu);
+            if ((size_t) objetivo < pistas_.delta_atencion.size()) delta = pistas_.delta_atencion[objetivo];
+        }
+        std::vector<float> xd((size_t) E);
+        for (int t = 0; t < n; ++t) {
+            const float * xt = xp.data() + (size_t) t * E;
+            if (delta.size() == (size_t) E) {
+                for (int64_t i = 0; i < E; ++i) xd[i] = xt[i] + delta[i];
+                xt = xd.data();
+            }
+            rms_norm(xt, co.ffn_norm.data(), xn.data() + (size_t) t * E, E, h.eps);
+        }
         const int k = co.n_usados + adivino_extra_;
         std::vector<int> pred;
         const bool sencillo = co.router.tipo == Tipo::F32 && co.sesgo_seleccion.empty() && h.n_grupos <= 1 &&
                               (h.puerta == Puerta::Softmax || h.puerta == Puerta::Sigmoide);
-        if (sencillo) {
+        if (lejos == 1) {
+            elegir_adivinados(objetivo, xn.data(), n, k, pred, hh);
+            if (n == 1) {
+                std::lock_guard<std::mutex> l(pistas_.mu);
+                if (pistas_.temprano.size() < capas_.size()) {
+                    pistas_.temprano.resize(capas_.size());
+                    pistas_.paso_temprano.assign(capas_.size(), 0);
+                }
+                pistas_.temprano[objetivo] = pred;
+                pistas_.paso_temprano[objetivo] = pistas_.paso;
+            }
+        } else if (sencillo) {
             for (int t = 0; t < n; ++t) {
                 const cece::adivino::LookaheadPrediction pr = cece::adivino::predict_router_topk_f32(
                     objetivo, lejos, xn.data() + (size_t) t * E, (const float *) co.router.datos,
@@ -974,6 +1013,165 @@ void Modelo::adivinar(int il, const float * residuo, const float * compartido, i
     }
 }
 
+// 🔮 Elige K expertos por token para la capa `objetivo`: puntuación del enrutador (en desviaciones típicas) + lo que
+// pesen las pistas (elegido por el token anterior, uso reciente).  Para varios tokens, la unión.
+void Modelo::elegir_adivinados(int objetivo, const float * xn, int n, int K, std::vector<int> & pred, Hilos & hh) {
+    std::vector<int> sel;
+    std::vector<float> w, puntos;
+    enrutar(objetivo, xn, n, sel, w, K, &hh, &puntos);
+    const int ne = (int) capas_[objetivo].router.ne[1];
+    K = std::min(K, ne);
+    float wa = 0, wc = 0;
+    std::vector<uint8_t> ant;
+    std::vector<float> cal;
+    {
+        std::lock_guard<std::mutex> l(pistas_.mu);
+        if ((size_t) objetivo < pistas_.anterior.size() && !pistas_.anterior[objetivo].empty()) {
+            wa = pistas_.w_anterior;
+            wc = pistas_.w_calor;
+            ant = pistas_.anterior[objetivo];
+            cal = pistas_.calor[objetivo];
+        }
+    }
+    pred.clear();
+    if (ant.empty()) {  // aún sin pistas: lo que diga el enrutador
+        pred = sel;
+    } else {
+        std::vector<float> s((size_t) ne);
+        std::vector<int> idx((size_t) ne);
+        for (int t = 0; t < n; ++t) {
+            const float * p = puntos.data() + (size_t) t * ne;
+            double suma = 0, suma2 = 0, minimo = INFINITY;
+            int finitos = 0;
+            for (int e = 0; e < ne; ++e)
+                if (std::isfinite(p[e])) { suma += p[e]; suma2 += (double) p[e] * p[e]; minimo = std::min<double>(minimo, p[e]); ++finitos; }
+            const double media = finitos ? suma / finitos : 0;
+            const double dt = finitos ? std::sqrt(std::max(1e-12, suma2 / finitos - media * media)) : 1;
+            for (int e = 0; e < ne; ++e) {
+                const double z = ((std::isfinite(p[e]) ? p[e] : minimo - dt) - media) / dt;  // grupos descartados: al fondo
+                s[e] = (float) z + wa * ant[e] + wc * cal[e];
+            }
+            std::iota(idx.begin(), idx.end(), 0);
+            std::partial_sort(idx.begin(), idx.begin() + K, idx.end(), [&](int a, int b) { return s[a] > s[b] || (s[a] == s[b] && a < b); });
+            pred.insert(pred.end(), idx.begin(), idx.begin() + K);
+        }
+    }
+    std::sort(pred.begin(), pred.end());
+    pred.erase(std::unique(pred.begin(), pred.end()), pred.end());
+}
+
+void Modelo::afinar_adivino(int objetivo, const float * x, int n) {
+    const int64_t E = hp_.n_embd;
+    const Capa & co = capas_[objetivo];
+    std::vector<float> xn((size_t) n * E), xd((size_t) E);
+    std::vector<float> delta;
+    if (!std::getenv("CECE_SIN_DELTA")) {
+        std::lock_guard<std::mutex> l(pistas_.mu);
+        if ((size_t) objetivo < pistas_.delta_atencion.size()) delta = pistas_.delta_atencion[objetivo];
+    }
+    for (int t = 0; t < n; ++t) {
+        // Lo que le llega al enrutador es residuo + atención de su capa: la atención aún no está, se usa la del token
+        // anterior en esa capa (cambia poco de un token al siguiente).
+        const float * xt = x + (size_t) t * E;
+        if (delta.size() == (size_t) E) {
+            for (int64_t i = 0; i < E; ++i) xd[i] = xt[i] + delta[i];
+            xt = xd.data();
+        }
+        rms_norm(xt, co.ffn_norm.data(), xn.data() + (size_t) t * E, E, hp_.eps);
+    }
+    std::vector<int> pred;
+    elegir_adivinados(objetivo, xn.data(), n, co.n_usados + adivino_extra_, pred, hilos_);
+    if (n == 1) {
+        std::lock_guard<std::mutex> l(pistas_.mu);
+        if (pistas_.fino.size() < capas_.size()) {
+            pistas_.fino.resize(capas_.size());
+            pistas_.paso_fino.assign(capas_.size(), 0);
+        }
+        pistas_.fino[objetivo] = pred;
+        pistas_.paso_fino[objetivo] = pistas_.paso;
+    }
+    fuente_->anticipar(objetivo, pred, 1);
+}
+
+// Tras enrutar de verdad una capa (un solo token): se mide lo adivinado, se ajusta el peso de las pistas y se
+// apuntan las pistas para el token siguiente.
+void Modelo::aprender_adivino(int il, const int * sel, int k) {
+    const int ne = (int) capas_[il].router.ne[1];
+    std::lock_guard<std::mutex> l(pistas_.mu);
+    if (pistas_.anterior.size() < capas_.size()) {
+        pistas_.anterior.resize(capas_.size());
+        pistas_.calor.resize(capas_.size());
+    }
+    auto & ant = pistas_.anterior[il];
+    auto & cal = pistas_.calor[il];
+    const bool primera = ant.empty();
+    if (primera) {
+        ant.assign((size_t) ne, 0);
+        cal.assign((size_t) ne, 0.0f);
+    }
+    const bool hay_t = (size_t) il < pistas_.temprano.size() && pistas_.paso_temprano[il] == pistas_.paso;
+    const bool hay_f = (size_t) il < pistas_.fino.size() && pistas_.paso_fino[il] == pistas_.paso;
+    auto esta = [](const std::vector<int> & v, int e) { return std::binary_search(v.begin(), v.end(), e); };
+    if ((hay_t || hay_f) && !primera) {
+        static const std::vector<int> nada;
+        const std::vector<int> & T = hay_t ? pistas_.temprano[il] : nada;
+        const std::vector<int> & F = hay_f ? pistas_.fino[il] : nada;
+        ++pistas_.medidas;
+        pistas_.elegidos += (uint64_t) k;
+        pistas_.n_temprano += T.size();
+        pistas_.n_fino += F.size();
+        for (int i = 0; i < k; ++i) {
+            const bool et = esta(T, sel[i]), ef = esta(F, sel[i]);
+            pistas_.en_temprano += et;
+            pistas_.en_fino += ef;
+            pistas_.en_union += et || ef;
+        }
+        // Aprender con la adivinanza afinada (o la temprana si no la hubo).
+        const std::vector<int> & P = hay_f ? F : T;
+        std::vector<int> fallos, sobras;
+        for (int i = 0; i < k; ++i) if (!esta(P, sel[i])) fallos.push_back(sel[i]);
+        for (int e : P) if (std::find(sel, sel + k, e) == sel + k) sobras.push_back(e);
+        if (!fallos.empty() && !sobras.empty()) {
+            double da = 0, dc = 0;
+            for (int m : fallos)
+                for (int s : sobras) {
+                    da += (double) ant[m] - ant[s];
+                    dc += (double) cal[m] - cal[s];
+                }
+            const double norma = (double) fallos.size() * sobras.size();
+            constexpr double eta = 0.05;
+            pistas_.w_anterior = (float) std::clamp(pistas_.w_anterior + eta * da / norma, 0.0, 3.0);
+            pistas_.w_calor = (float) std::clamp(pistas_.w_calor + eta * dc / norma, 0.0, 3.0);
+        }
+    }
+    std::fill(ant.begin(), ant.end(), (uint8_t) 0);
+    for (float & c : cal) c *= 0.95f;
+    for (int i = 0; i < k; ++i) {
+        ant[sel[i]] = 1;
+        cal[sel[i]] += 0.05f;
+    }
+}
+
+std::string Modelo::resumen_adivino() {
+    std::lock_guard<std::mutex> l(pistas_.mu);
+    if (!pistas_.elegidos) return "";
+    auto pc = [&](uint64_t a) { return 100.0 * (double) a / (double) pistas_.elegidos; };
+    const double m = (double) std::max<uint64_t>(1, pistas_.medidas);
+    char b[320];
+    std::snprintf(b, sizeof b,
+                  "adivino por token: temprano %.1f%% (%.1f expertos), afinado %.1f%% (%.1f), juntos %.1f%% · pistas aprendidas: "
+                  "token anterior %.2f, uso reciente %.2f",
+                  pc(pistas_.en_temprano), pistas_.n_temprano / m, pc(pistas_.en_fino), pistas_.n_fino / m, pc(pistas_.en_union),
+                  pistas_.w_anterior, pistas_.w_calor);
+    return b;
+}
+
+// o += w·y.  La única forma de sumar la salida de un experto: así, se sume en directo o desde su hueco, el resultado es
+// idéntico bit a bit (la misma operación, con o sin FMA según el compilador, en el mismo orden).
+static inline void sumar_experto(float * o, const float * y, float w, int64_t n) {
+    for (int64_t c = 0; c < n; ++c) o[c] += w * y[c];
+}
+
 void Modelo::moe(int il, const float * hn, int n, float * sal, const float * residuo) {
     const Hparams & h = hp_;
     const Capa & c = capas_[il];
@@ -982,6 +1180,7 @@ void Modelo::moe(int il, const float * hn, int n, float * sal, const float * res
     std::vector<float> w;
     enrutar(il, hn, n, sel, w);
     const int k = c.n_usados;
+    if (adivino_ && n == 1) aprender_adivino(il, sel.data(), k);
 
     // Agrupa los tokens por experto: cada experto se pide una vez y se usa con todos sus tokens.
     std::vector<std::vector<std::pair<int, float>>> por_exp((size_t) c.router.ne[1]);
@@ -1018,6 +1217,36 @@ void Modelo::moe(int il, const float * hn, int n, float * sal, const float * res
 
     std::fill(sal, sal + n * E, 0.0f);
     std::vector<float> sal_gpu;
+    // 🎯 Misma salida en cada ejecución: por token, las aportaciones se suman en orden de experto.  Con todos los
+    // expertos listos (y sin gráfica) hay una sola tanda y se suma directamente.  Si alguno aún viene, cada experto deja
+    // su salida en su hueco y se suman al final en ese orden, llegue antes el que llegue.  Si los huecos no caben
+    // (prompts enormes), se espera a todos y va en una sola tanda.
+    bool una_tanda = false;
+    Huecos hu;
+    {
+        bool todos = true;
+        for (int e : usados) todos = todos && fuente_->listo(il, e);
+        const double bytes = (double) n * k * E * sizeof(float);
+        if (gpu_ || !todos) {
+            if (bytes <= 512.0 * 1048576.0) {
+                hu.fila.resize(por_exp.size());
+                hu.y.assign((size_t) n * k * E, 0.0f);
+                hu.w.assign((size_t) n * k, 0.0f);
+                std::vector<int> orden((size_t) k);
+                for (int t = 0; t < n; ++t) {
+                    for (int i = 0; i < k; ++i) orden[i] = i;
+                    std::sort(orden.begin(), orden.end(), [&](int a, int b) { return sel[(size_t) t * k + a] < sel[(size_t) t * k + b]; });
+                    for (int r = 0; r < k; ++r) {
+                        const int i = orden[r], e = sel[(size_t) t * k + i];
+                        hu.fila[e].push_back(t * k + r);  // mismo orden que por_exp[e] (tokens crecientes)
+                        hu.w[(size_t) t * k + r] = w[(size_t) t * k + i];
+                    }
+                }
+            } else if (!gpu_) {
+                una_tanda = true;
+            }
+        }
+    }
     // Se calcula por "tandas": todos los expertos que ya están listos a la vez.  Si alguno aún viene del SSD, va en
     // la tanda siguiente.
     std::vector<int> pendientes = usados;
@@ -1031,6 +1260,11 @@ void Modelo::moe(int il, const float * hn, int n, float * sal, const float * res
             } else {
                 ++i;
             }
+        }
+        if (una_tanda) {  // todos juntos, en orden (pedir() espera a los que falten)
+            tanda.insert(tanda.end(), pendientes.begin(), pendientes.end());
+            pendientes.clear();
+            std::sort(tanda.begin(), tanda.end());
         }
         if (tanda.empty()) {  // nada listo: se espera al primero
             tanda.push_back(pendientes.front());
@@ -1061,7 +1295,7 @@ void Modelo::moe(int il, const float * hn, int n, float * sal, const float * res
         }
         std::thread hilo_gpu;
         if (!g_ids.empty()) {
-            if (sal_gpu.empty()) sal_gpu.assign((size_t) n * E, 0.0f);
+            if (sal_gpu.empty() && !hu.activos()) sal_gpu.assign((size_t) n * E, 0.0f);
             hilo_gpu = std::thread([&, g_ids, g_ve]() {
                 const size_t ng = g_ids.size();
                 std::vector<std::vector<float>> xin(ng), gu(ng), act(ng), ys(ng);
@@ -1097,9 +1331,9 @@ void Modelo::moe(int il, const float * hn, int n, float * sal, const float * res
                 for (size_t q = 0; q < ng; ++q) {
                     const auto & lista = por_exp[g_ids[q]];
                     for (size_t i = 0; i < lista.size(); ++i) {
-                        float * d = sal_gpu.data() + (size_t) lista[i].first * E;
                         const float * yy = ys[q].data() + i * E;
-                        for (int64_t k2 = 0; k2 < E; ++k2) d[k2] += lista[i].second * yy[k2];
+                        if (hu.activos()) std::memcpy(hu.y.data() + (size_t) hu.fila[g_ids[q]][i] * E, yy, (size_t) E * sizeof(float));
+                        else sumar_experto(sal_gpu.data() + (size_t) lista[i].first * E, yy, lista[i].second, E);
                     }
                 }
             });
@@ -1114,7 +1348,7 @@ void Modelo::moe(int il, const float * hn, int n, float * sal, const float * res
                 off_act[j + 1] = off_act[j] + F[j] * (int64_t) por_exp[tanda[j]].size();
             }
             if (n > 1) {  // leer el prompt: por expertos, con el núcleo de 8 filas x 4 tokens
-                moe_cpu_lote(por_exp, tanda, ve, F, off_act, hn, sal);
+                moe_cpu_lote(por_exp, tanda, ve, F, off_act, hn, sal, hu.activos() ? &hu : nullptr);
             } else {
                 for (int j = 0; j < nt; ++j) {
                     const Tipo tp = !ve[j].gate_up.vacio() ? ve[j].gate_up.tipo : ve[j].gate.tipo;
@@ -1159,8 +1393,11 @@ void Modelo::moe(int il, const float * hn, int n, float * sal, const float * res
                         const auto & lista = por_exp[tanda[j]];
                         for (int64_t d = a2; d < b2; ++d) {
                             const uint8_t * fila = ve[j].down.fila(d);
-                            for (size_t i = 0; i < lista.size(); ++i)
-                                sal[(size_t) lista[i].first * E + d] += lista[i].second * en_down[j].dot(ve[j].down, fila, (int) i);
+                            for (size_t i = 0; i < lista.size(); ++i) {
+                                const float y = en_down[j].dot(ve[j].down, fila, (int) i);
+                                if (hu.activos()) hu.y[(size_t) hu.fila[tanda[j]][i] * E + d] = y;
+                                else sumar_experto(sal + (size_t) lista[i].first * E + d, &y, lista[i].second, 1);
+                            }
                         }
                     }
                 }, 16);
@@ -1169,6 +1406,12 @@ void Modelo::moe(int il, const float * hn, int n, float * sal, const float * res
         if (hilo_gpu.joinable()) hilo_gpu.join();
         for (int e2 : pedidos) fuente_->soltar(il, e2);
     }
+    if (hu.activos())
+        hilos_.para(n, [&](int64_t a2, int64_t b2, int) {
+            for (int64_t t = a2; t < b2; ++t)
+                for (int r = 0; r < k; ++r)
+                    sumar_experto(sal + (size_t) t * E, hu.y.data() + ((size_t) t * k + r) * E, hu.w[(size_t) t * k + r], E);
+        });
     if (!sal_gpu.empty()) for (size_t i = 0; i < sal_gpu.size(); ++i) sal[i] += sal_gpu[i];
     if (!compartido.empty()) for (size_t i = 0; i < compartido.size(); ++i) sal[i] += compartido[i];
 }
@@ -1176,7 +1419,8 @@ void Modelo::moe(int il, const float * hn, int n, float * sal, const float * res
 // Expertos en la CPU con varios tokens (leer el prompt).  Cada experto cuantiza solo sus tokens; si son 4 o más y el
 // formato lo permite, usa el núcleo de 8 filas x 4 tokens (repack de ggml) con los pesos reordenados al vuelo.
 void Modelo::moe_cpu_lote(const PorExperto & por_exp_, const std::vector<int> & tanda, const std::vector<VistaExperto> & ve,
-                          const std::vector<int64_t> & F, const std::vector<int64_t> & off_act, const float * hn, float * sal) {
+                          const std::vector<int64_t> & F, const std::vector<int64_t> & off_act, const float * hn, float * sal,
+                          Huecos * hu) {
     const int64_t E = hp_.n_embd;
     const int nt = (int) tanda.size();
     // los tokens de cada experto
@@ -1257,10 +1501,9 @@ void Modelo::moe_cpu_lote(const PorExperto & por_exp_, const std::vector<int> & 
                 if (tmp.size() < m * (size_t) nd) tmp.resize(m * (size_t) nd);
                 en_d[j].bloque(ve[j].down, 0, d0, nd, tmp.data(), nd);
                 for (size_t i = 0; i < m; ++i) {
-                    float * o = sal + (size_t) lista[i].first * E + d0;
                     const float * y = tmp.data() + i * nd;
-                    const float wgt = lista[i].second;
-                    for (int64_t c = 0; c < nd; ++c) o[c] += wgt * y[c];
+                    if (hu) std::memcpy(hu->y.data() + (size_t) hu->fila[tanda[j]][i] * E + d0, y, (size_t) nd * sizeof(float));
+                    else sumar_experto(sal + (size_t) lista[i].first * E + d0, y, lista[i].second, nd);
                 }
             }
         }

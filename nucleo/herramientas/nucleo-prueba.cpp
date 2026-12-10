@@ -81,6 +81,7 @@ int main(int argc, char ** argv) {
         for (size_t i = 4; i < sal.size() && i < 40; ++i) std::printf(" %d", sal[i]);
         std::printf("\n");
         if (cocina) std::printf("%s\n", cocina->estadisticas().resumen().c_str());
+        if (adiv) std::printf("%s\n", m.resumen_adivino().c_str());
         return 0;
     }
     const int32_t toks[] = {1, 5, 9, 23, 77, 3, 64, 100};
