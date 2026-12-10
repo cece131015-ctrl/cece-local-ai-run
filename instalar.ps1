@@ -60,7 +60,7 @@ function ActualizarWinget($id, $nombre) {
     } finally { $ErrorActionPreference = $antes }
     if ($c -eq 0) { Bien "$nombre actualizado." }
     elseif ($c -eq -1978335189) { Bien "$nombre ya está al día." }   # APPINSTALLER_CLI_ERROR_UPDATE_NOT_APPLICABLE
-    else { Write-Host "  (no pude actualizar $nombre ahora, código $c: sigo con el que hay)" -ForegroundColor DarkGray }
+    else { Write-Host "  (no pude actualizar $nombre ahora, código ${c}: sigo con el que hay)" -ForegroundColor DarkGray }
 }
 function ActualizarCodigo {
     # Si esto es una copia de git en una rama (y sin cambios tuyos), se trae lo último y, si el instalador cambió, se
