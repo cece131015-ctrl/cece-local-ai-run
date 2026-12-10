@@ -67,11 +67,40 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64|amd64|i[3-6]86|x86)$")
     target_sources(cece-nucleo PRIVATE ${_avx2_cpp})
     set_source_files_properties(${_avx2_cpp} PROPERTIES INCLUDE_DIRECTORIES "${Q};${Q}/llamafile"
                                 COMPILE_DEFINITIONS "${_avx2_def}" COMPILE_OPTIONS "${_avx2_cxx}")
+
+    # Copia AVX-512 (F, BW, DQ, VL + VNNI) de los mismos núcleos: se elige al arrancar si la CPU la tiene (Intel desde
+    # Cascade Lake, AMD Zen 4).  Leer el prompt va ~30 % más rápido (el gemm de Q4_K/Q4_0 hace 16 columnas a la vez).
+    # CECE_SIN_AVX512=1 al ejecutar la apaga; -DCECE_NUCLEO_AVX512=OFF no la compila.
+    option(CECE_NUCLEO_AVX512 "compilar la copia AVX-512 de los núcleos" ON)
+    if(MSVC)
+      set(_avx512_cxx /arch:AVX512)
+      # MSVC no define estos con /arch:AVX512 (ggml hace lo mismo con GGML_AVX512_VNNI)
+      set(_avx512_def CECE_COPIA_AVX512 __FMA__ __F16C__ __AVX512VNNI__)
+      set(_avx512_vale TRUE)
+    else()
+      set(_avx512_cxx -mavx512f -mavx512bw -mavx512dq -mavx512vl -mavx512vnni -mavx2 -mfma -mf16c)
+      set(_avx512_def CECE_COPIA_AVX512)
+      include(CheckCXXCompilerFlag)
+      string(REPLACE ";" " " _avx512_txt "${_avx512_cxx}")
+      check_cxx_compiler_flag("${_avx512_txt}" CECE_COMPILA_AVX512)
+      set(_avx512_vale ${CECE_COMPILA_AVX512})
+    endif()
+    if(CECE_NUCLEO_AVX512 AND _avx512_vale)
+      set(_avx512_c ${Q}/avx512/quants_x86.c)
+      set(_avx512_cpp ${Q}/avx512/repack_x86.cpp ${Q}/avx512/sgemm_cece.cpp ${N}/kernels/cpu/simd_avx512.cpp)
+      target_sources(cece-nucleo PRIVATE ${_avx512_c} ${_avx512_cpp})
+      set_source_files_properties(${_avx512_c} PROPERTIES INCLUDE_DIRECTORIES ${Q}
+                                  COMPILE_DEFINITIONS "${_avx512_def}" COMPILE_OPTIONS "${_avx512_cxx};${_forzar}")
+      set_source_files_properties(${_avx512_cpp} PROPERTIES INCLUDE_DIRECTORIES "${Q};${Q}/llamafile;${N}/kernels/cpu"
+                                  COMPILE_DEFINITIONS "${_avx512_def}" COMPILE_OPTIONS "${_avx512_cxx}")
+    else()
+      target_compile_definitions(cece-nucleo PRIVATE CECE_SIN_AVX512)
+    endif()
   else()
-    target_compile_definitions(cece-nucleo PRIVATE CECE_SIN_AVX2)
+    target_compile_definitions(cece-nucleo PRIVATE CECE_SIN_AVX2 CECE_SIN_AVX512)
   endif()
 else()
-  target_compile_definitions(cece-nucleo PRIVATE CECE_SIN_AVX2)
+  target_compile_definitions(cece-nucleo PRIVATE CECE_SIN_AVX2 CECE_SIN_AVX512)
 endif()
 
 if(MSVC)

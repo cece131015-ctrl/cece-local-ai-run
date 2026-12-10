@@ -34,6 +34,10 @@ struct Peso {
 void matmul(Hilos & h, const Peso & w, const float * x, int64_t ld_x, float * y, int64_t ld_y, int n_tok,
             int64_t matriz = 0, int64_t r0 = 0, int64_t filas = -1);
 
+// ⚡ Varias matrices por el mismo vector (q, k y v de la atención al escribir) en un solo reparto entre los hilos: menos
+// esperas y cada hilo lee seguido.  Mismo resultado que llamar a matmul con cada una.  Un solo token.
+void matmul_varios(Hilos & h, const Peso * const * w, float * const * y, int nw, const float * x);
+
 // Entrada preparada para multiplicarla por filas de pesos de un formato: se cuantiza una sola vez (como ggml).
 // Con `bloques`, si el formato tiene núcleo de 8 filas x 4 tokens (repack de ggml), la entrada se guarda intercalada
 // de 4 en 4 tokens para bloque(); entonces dot() no se puede usar.
@@ -61,6 +65,7 @@ class Entrada {
     int n_ = 0;
     std::vector<uint8_t> q_;
     size_t qb_ = 0;
+    size_t bw_ = 0;  // bytes de una fila del peso (para pedir por adelantado las siguientes)
     const float * fila_x(int t) const { return x_ + (idx_ ? idx_[t] : t) * ld_; }
 };
 

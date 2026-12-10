@@ -115,7 +115,7 @@ inline int cpu_take(const CpuBusRates& r, double blob, int n, const std::vector<
 }  // namespace cece::prefill
 // ==================================================================================================================================================
 
-static const char * kVersion = "3.0.0";
+static const char * kVersion = "3.1.0";
 static bool g_verbose = false;
 
 // ------------------------------------------------------------------ argumentos
@@ -966,6 +966,9 @@ static void contar_lector(const MotorCece & motor) {
     if (!motor.aviso_lectura().empty()) std::printf("   %s⚠ %s%s\n", AMARILLO, motor.aviso_lectura().c_str(), RESET);
     else if (motor.modo_lectura() == "llama") std::printf("   %s🔀 Motor mixto: llama.cpp lee el prompt y el motor propio escribe%s\n", TENUE, RESET);
     else if (motor.modo_lectura() == "auto") std::printf("   %s🔀 Lectura del prompt: la hace el más rápido (llama.cpp o el propio)%s\n", TENUE, RESET);
+    else if (motor.lectura_ya_medida())
+        std::printf("   %s🔀 Lectura del prompt: el motor propio (medido en este equipo: %.0f tok/s frente a %.0f de llama.cpp)%s\n", TENUE,
+                    motor.velocidad_lectura_cece(), motor.velocidad_lectura_llama(), RESET);
 }
 
 // --motor cece | llama | auto (auto: el propio si sabe ejecutar esa arquitectura).

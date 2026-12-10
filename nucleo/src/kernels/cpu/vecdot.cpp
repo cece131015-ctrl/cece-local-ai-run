@@ -20,7 +20,8 @@ void cece_ggml_iniciar_tablas(void);
 
 #define DECL(n)                                                                                                   \
     void cece_gen_##n(int, float *, size_t, const void *, size_t, const void *, size_t, int);                      \
-    void cece_avx2_##n(int, float *, size_t, const void *, size_t, const void *, size_t, int);
+    void cece_avx2_##n(int, float *, size_t, const void *, size_t, const void *, size_t, int);                     \
+    void cece_avx512_##n(int, float *, size_t, const void *, size_t, const void *, size_t, int);
 DECL(ggml_vec_dot_q4_0_q8_0)
 DECL(ggml_vec_dot_q4_1_q8_1)
 DECL(ggml_vec_dot_q5_0_q8_0)
@@ -50,6 +51,9 @@ void cece_gen_quantize_row_q8_K(const float *, void *, int64_t);
 void cece_avx2_quantize_row_q8_0(const float *, void *, int64_t);
 void cece_avx2_quantize_row_q8_1(const float *, void *, int64_t);
 void cece_avx2_quantize_row_q8_K(const float *, void *, int64_t);
+void cece_avx512_quantize_row_q8_0(const float *, void *, int64_t);
+void cece_avx512_quantize_row_q8_1(const float *, void *, int64_t);
+void cece_avx512_quantize_row_q8_K(const float *, void *, int64_t);
 }
 
 #if !defined(CECE_SIN_AVX2) && (defined(__x86_64__) || defined(_M_X64))
@@ -57,6 +61,21 @@ void cece_avx2_quantize_row_q8_K(const float *, void *, int64_t);
 #include "../../quant/ggml/repack_cece.h"
 extern "C" bool cece_llamafile_sgemm(const void * params, int64_t m, int64_t n, int64_t k, const void * A, int64_t lda,
                                      const void * B, int64_t ldb, void * C, int64_t ldc, int Atype, int Btype, int Ctype);
+#if !defined(CECE_SIN_AVX512)
+#define CECE_HAY_AVX512 1
+// La copia AVX-512 (avx512/*.cpp): los mismos núcleos con el prefijo cece_avx512_.
+extern "C" {
+bool cece_avx512_llamafile_sgemm(const void * params, int64_t m, int64_t n, int64_t k, const void * A, int64_t lda,
+                                 const void * B, int64_t ldb, void * C, int64_t ldc, int Atype, int Btype, int Ctype);
+#define DECL_R(n) void cece_avx512_reordenar_##n(const void * filas, size_t bytes_fila, int bloques, void * dst);
+#define DECL_G(n) void cece_avx512_ggml_##n(int n, float * s, size_t bs, const void * vx, const void * vy, int nr, int nc);
+DECL_R(q4_K_8) DECL_R(q4_0_8) DECL_R(iq4_nl_8) DECL_R(mxfp4_8)
+DECL_G(gemm_q4_K_8x8_q8_K) DECL_G(gemm_q4_0_8x8_q8_0) DECL_G(gemm_iq4_nl_8x8_q8_0) DECL_G(gemm_mxfp4_8x8_q8_0)
+DECL_G(gemv_q4_K_8x8_q8_K) DECL_G(gemv_q4_0_8x8_q8_0) DECL_G(gemv_iq4_nl_8x8_q8_0) DECL_G(gemv_mxfp4_8x8_q8_0)
+#undef DECL_R
+#undef DECL_G
+}
+#endif
 #endif
 
 namespace cece::nucleo {
@@ -82,27 +101,63 @@ bool hay_avx2() {
 #endif
 }
 
+// AVX-512 con lo que usan los núcleos copiados (F, BW, DQ, VL y VNNI) y el sistema guardando los registros ZMM.
+// CECE_SIN_AVX512=1 lo apaga (para comparar).
+bool hay_avx512() {
+#if !defined(CECE_HAY_AVX512)
+    return false;
+#else
+    const char * no = std::getenv("CECE_SIN_AVX512");
+    if (no && *no && *no != '0') return false;
+#if defined(_MSC_VER)
+    int r[4];
+    __cpuid(r, 0);
+    if (r[0] < 7) return false;
+    __cpuid(r, 1);
+    if (!((r[2] >> 27) & 1)) return false;                 // OSXSAVE
+    if ((_xgetbv(0) & 0xE6) != 0xE6) return false;          // YMM, opmask, ZMM_Hi256 y Hi16_ZMM
+    __cpuidex(r, 7, 0);
+    const bool f = (r[1] >> 16) & 1, dq = (r[1] >> 17) & 1, bw = (r[1] >> 30) & 1, vl = (r[1] >> 31) & 1;
+    const bool vnni = (r[2] >> 11) & 1;
+    return f && dq && bw && vl && vnni;
+#else
+    __builtin_cpu_init();
+    return __builtin_cpu_supports("avx512f") && __builtin_cpu_supports("avx512bw") && __builtin_cpu_supports("avx512dq") &&
+           __builtin_cpu_supports("avx512vl") && __builtin_cpu_supports("avx512vnni");
+#endif
+#endif
+}
+
 struct Tabla {
     KernelTipo k[64];
     KernelBloque b[64];
-    bool avx2 = false;
+    bool avx2 = false, avx512 = false;
     const char * simd = "genérico";
     Tabla() {
         cece_ggml_iniciar_tablas();
         const bool avx2 = hay_avx2();
+        const bool avx512 = avx2 && hay_avx512();
 #if defined(CECE_SIN_AVX2) || !(defined(__x86_64__) || defined(_M_X64) || defined(__i386__) || defined(_M_IX86))
 #define ELIGE(n) (FnDot) cece_gen_##n
 #define ELIGE_Q(n) (FnCuant) cece_gen_##n
+#elif defined(CECE_HAY_AVX512)
+#define ELIGE(n) (avx512 ? (FnDot) cece_avx512_##n : avx2 ? (FnDot) cece_avx2_##n : (FnDot) cece_gen_##n)
+#define ELIGE_Q(n) (avx512 ? (FnCuant) cece_avx512_##n : avx2 ? (FnCuant) cece_avx2_##n : (FnCuant) cece_gen_##n)
 #else
 #define ELIGE(n) (avx2 ? (FnDot) cece_avx2_##n : (FnDot) cece_gen_##n)
 #define ELIGE_Q(n) (avx2 ? (FnCuant) cece_avx2_##n : (FnCuant) cece_gen_##n)
 #endif
         if (avx2) simd = "AVX2";
+        if (avx512) simd = "AVX-512";
         this->avx2 = avx2;
+        this->avx512 = avx512;
         const FnCuant q80 = ELIGE_Q(quantize_row_q8_0), q81 = ELIGE_Q(quantize_row_q8_1);
         FnCuant q8k = ELIGE_Q(quantize_row_q8_K);  // en x86, ggml usa aquí la versión escalar de referencia
 #if defined(CECE_HAY_SIMD_AVX2)
         if (avx2) q8k = avx2::cuantizar_q8_K;  // los mismos bytes, con AVX2
+#endif
+#if defined(CECE_HAY_SIMD_AVX512) && defined(CECE_HAY_AVX512)
+        if (avx512) q8k = avx512::cuantizar_q8_K;
 #endif
         auto pon = [&](Tipo t, Tipo v, FnDot d) {
             KernelTipo & x = k[(int) t];
@@ -146,10 +201,20 @@ struct Tabla {
                 x.gemm = gemm;
                 x.gemv = gemv;
             };
+#if defined(CECE_HAY_AVX512)
+            if (avx512) {  // el gemm de Q4_K y Q4_0 tiene camino AVX-512 (16 columnas a la vez)
+                bloque(Tipo::Q4_K, Tipo::Q8_K, 256, 144, cece_avx512_reordenar_q4_K_8, cece_avx512_ggml_gemm_q4_K_8x8_q8_K, cece_avx512_ggml_gemv_q4_K_8x8_q8_K);
+                bloque(Tipo::Q4_0, Tipo::Q8_0, 32, 18, cece_avx512_reordenar_q4_0_8, cece_avx512_ggml_gemm_q4_0_8x8_q8_0, cece_avx512_ggml_gemv_q4_0_8x8_q8_0);
+                bloque(Tipo::IQ4_NL, Tipo::Q8_0, 32, 18, cece_avx512_reordenar_iq4_nl_8, cece_avx512_ggml_gemm_iq4_nl_8x8_q8_0, cece_avx512_ggml_gemv_iq4_nl_8x8_q8_0);
+                bloque(Tipo::MXFP4, Tipo::Q8_0, 32, 17, cece_avx512_reordenar_mxfp4_8, cece_avx512_ggml_gemm_mxfp4_8x8_q8_0, cece_avx512_ggml_gemv_mxfp4_8x8_q8_0);
+            } else
+#endif
+            {
             bloque(Tipo::Q4_K, Tipo::Q8_K, 256, 144, cece_reordenar_q4_K_8, cece_ggml_gemm_q4_K_8x8_q8_K, cece_ggml_gemv_q4_K_8x8_q8_K);
             bloque(Tipo::Q4_0, Tipo::Q8_0, 32, 18, cece_reordenar_q4_0_8, cece_ggml_gemm_q4_0_8x8_q8_0, cece_ggml_gemv_q4_0_8x8_q8_0);
             bloque(Tipo::IQ4_NL, Tipo::Q8_0, 32, 18, cece_reordenar_iq4_nl_8, cece_ggml_gemm_iq4_nl_8x8_q8_0, cece_ggml_gemv_iq4_nl_8x8_q8_0);
             bloque(Tipo::MXFP4, Tipo::Q8_0, 32, 17, cece_reordenar_mxfp4_8, cece_ggml_gemm_mxfp4_8x8_q8_0, cece_ggml_gemv_mxfp4_8x8_q8_0);
+            }
         }
 #endif
     }
@@ -174,6 +239,14 @@ const char * simd_activo() { return tabla().simd; }
 bool cpu_con_avx2() {
 #if defined(CECE_HAY_REPACK)
     return tabla().avx2;
+#else
+    return false;
+#endif
+}
+
+bool cpu_con_avx512() {
+#if defined(CECE_HAY_AVX512)
+    return tabla().avx512;
 #else
     return false;
 #endif
@@ -207,6 +280,11 @@ bool producto_tiny(Tipo a, int64_t m, int64_t n, int64_t k, const void * A, int6
     } p {0, 1, 0, nullptr, nullptr, false};
     const bool flo = a == Tipo::F32 || a == Tipo::F16;
     if (flo && (m % 4 != 0 || k % 8 != 0)) return false;
+#if defined(CECE_HAY_AVX512)
+    if (tabla().avx512)
+        return cece_avx512_llamafile_sgemm(&p, m, n, k, A, lda, B, ldb, C, ldc, (int) a, flo ? (int) Tipo::F32 : (int) Tipo::Q8_0,
+                                           (int) Tipo::F32);
+#endif
     return cece_llamafile_sgemm(&p, m, n, k, A, lda, B, ldb, C, ldc, (int) a, flo ? (int) Tipo::F32 : (int) Tipo::Q8_0,
                                 (int) Tipo::F32);
 #else

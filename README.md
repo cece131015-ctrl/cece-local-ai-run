@@ -89,6 +89,41 @@ Dentro del chat: `/nuevo`, `/chats`, `/abrir N`, `/borrar N`, `/sistema TEXTO`, 
 `/temp 0.7`, `/plan`, `/salir`. Termina una línea con `\` para escribir varias líneas. **Ctrl+C** corta una respuesta;
 si no hay respuesta en marcha, sale guardando el chat y su contexto.
 
+## ⚡ 3.1: más rápido leyendo y escribiendo (mezcla de los dos)
+
+`--leer auto` (lo normal) mezcla los dos: lee el prompt con el motor que vaya más rápido en tu equipo y escribe
+siempre con el propio. Mide cada uno dos veces (la primera lee con la caché fría y no cuenta sola), lo apunta en
+`perfiles/<modelo>.lectura` y la próxima vez empieza ya con el bueno. Si el propio le saca más de un 15 % a llama.cpp,
+ni siquiera abre llama.cpp (ahorra RAM y tiempo de carga). Con otra versión, otro equipo u otro contexto, vuelve a medir.
+
+| Banco (2 núcleos, MoE de 1 GB Q4_K_M, prompt 512, 128 tokens; mediana y mejor de 6) | Leer prompt | Escribir |
+| --- | --- | --- |
+| llama.cpp b12931 | 277 tok/s (mejor 292) | 32 tok/s (mejor 33) |
+| cece 3.0 | 269 tok/s | 45 tok/s |
+| **cece 3.1** | **321 tok/s (mejor 346)** | **53 tok/s (mejor 66)** |
+
+Esta máquina de pruebas es una virtual con mucho ruido: el mismo banco va de 50 a 66 tok/s escribiendo según el
+momento (en un rato tranquilo, la mediana sin especulativa fue de 66). La comparación justa es la de la misma tanda:
+el propio escribe ~1,7 veces más rápido que llama.cpp y lee ~15 % más rápido.
+
+Qué cambió (todo comprobado con el mismo programa, alternando con y sin el cambio):
+
+- **AVX-512** (Intel desde Cascade Lake, AMD Zen 4): copia de los núcleos de ggml compilada con AVX-512 + VNNI, elegida
+  al arrancar. Leer el prompt: 261-270 → 330-342 tok/s. Los logits salen idénticos a los de AVX2.
+  `CECE_SIN_AVX512=1` la apaga.
+- **Pedir la memoria por adelantado** (prefetch) en cada fila de pesos: con filas cortas (los expertos de un MoE) el
+  procesador esperaba a la memoria en cada fila. Escribir: 37-46 → 57-65 tok/s; el MoE pasa de ~400 a ~210 µs por capa.
+- **Atención de un token por grupos GQA**, con prefetch de K y V: cada fila de K/V se lee una vez por grupo. Con 2048
+  tokens de contexto, la atención pasa de 1,4 ms a 0,4 ms por capa (escribir: 27 → 38-43 tok/s).
+- **q, k y v en un solo reparto** entre hilos al escribir.
+- **Especulativa que mira lo que cuesta:** mide cuánto cuesta comprobar cada token de más (en un MoE, cada uno trae sus
+  expertos) y propone los que más tokens den por tiempo, o ninguno si no compensa. El borrador elige lo que vino después
+  *más veces* (no solo la última), y ya no mueve memoria al aceptar.
+
+El texto no cambia por ninguno de estos atajos: con o sin AVX-512 y con o sin especulativa sale lo mismo (misma huella
+en el banco). Frente a la 3.0 puede cambiar algún decimal, porque la atención de un token ahora suma igual que la del
+prompt (y por eso la especulativa acierta más).
+
 ## 🔀 3.0: motor mixto, adivino al 95 %, ajustes desde PowerShell y actualizar todo
 
 **Motor mixto: llama.cpp lee, el motor propio escribe.** llama.cpp b12931 lee el prompt (sus núcleos para muchos

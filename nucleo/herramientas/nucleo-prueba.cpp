@@ -3,6 +3,8 @@
 #include "../src/cocina/cocina.hpp"
 #include "../src/kernels/vulkan/cocinero.hpp"
 #include "../src/modelos/modelo.hpp"
+#include <cstdlib>
+#include <string>
 #include <chrono>
 #include <memory>
 #include <cmath>
@@ -62,10 +64,15 @@ int main(int argc, char ** argv) {
         return 0;
     }
     if (generar > 0) {
-        Estado st = m.nuevo_estado(generar + 16);
+        // --previo N: antes de escribir, N tokens de contexto (la atención pesa más con contextos largos)
+        int previo = 0;
+        for (int i = 2; i + 1 < argc; ++i) if (std::string(argv[i]) == "--previo") previo = std::atoi(argv[i + 1]);
+        Estado st = m.nuevo_estado(generar + previo + 16);
         std::vector<int32_t> sal = {1, 5, 9, 23};
+        for (int i = 0; i < previo; ++i) sal.push_back((i * 7919 + 13) % m.hp().n_vocab);
         std::vector<float> lg;
         m.evaluar(st, sal.data(), (int) sal.size(), lg, false);
+        m.rendimiento = {};
         auto t0 = std::chrono::steady_clock::now();
         for (int i = 0; i < generar; ++i) {
             int best = 0;
@@ -78,7 +85,7 @@ int main(int argc, char ** argv) {
                     m.rendimiento.ms_atencion / m.rendimiento.tokens, m.rendimiento.ms_ffn / m.rendimiento.tokens,
                     m.rendimiento.ms_salida / m.rendimiento.tokens, (unsigned long long) m.rendimiento.tokens);
         std::printf("generados %d tokens en %.2f s (%.2f tok/s):", generar, s, generar / s);
-        for (size_t i = 4; i < sal.size() && i < 40; ++i) std::printf(" %d", sal[i]);
+        for (size_t i = 4 + previo; i < sal.size() && i < 40 + (size_t) previo; ++i) std::printf(" %d", sal[i]);
         std::printf("\n");
         if (cocina) std::printf("%s\n", cocina->estadisticas().resumen().c_str());
         if (adiv) std::printf("%s\n", m.resumen_adivino().c_str());

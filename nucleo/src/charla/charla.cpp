@@ -403,23 +403,49 @@ size_t Charla::cargar_estado(const fs::path & archivo) {
 // ---------------------------------------------------------------------------------- escritura especulativa
 // Busca en lo que ya hay en memoria (prompt y respuesta) la última vez que acabó igual que ahora (3 tokens, o 2 si no
 // hay) y propone lo que vino después.
+// Borrador por n-gramas: se busca el final de lo escrito (4, 3 o 2 tokens) en lo anterior y se propone lo que vino
+// después.  Si el final aparece varias veces, se toma lo que vino después más a menudo (no solo la última vez), y se
+// sigue token a token mientras la mayoría esté clara.  Así acierta más en textos que se repiten con variaciones.
 std::vector<int32_t> Charla::proponer(int32_t t, int max) const {
     std::vector<int32_t> d;
     const std::vector<int32_t> & h = en_memoria_;   // `t` va al final de la historia aunque aún no esté
-    const long n = (long) h.size() + 1;
-    auto en = [&](long i) { return i == n - 1 ? t : h[(size_t) i]; };
-    if (n < 4 || max <= 0) return d;
-    const long ventana = std::max<long>(0, n - 4096);
-    for (int largo = 3; largo >= 2 && d.empty(); --largo) {
-        for (long j = n - 2; j >= ventana + largo - 1; --j) {
-            bool igual = true;
-            for (int q = 0; q < largo && igual; ++q) igual = en(j - q) == en(n - 1 - q);
-            if (!igual) continue;
-            for (long i = j + 1; i < n && (int) d.size() < max; ++i) d.push_back(en(i));   // lo que vino después
-            break;
+    const long n0 = (long) h.size() + 1;
+    if (n0 < 4 || max <= 0) return d;
+    const long ventana = std::max<long>(0, n0 - 4096);
+    // en(i): la historia, luego `t` y luego lo ya propuesto
+    auto en = [&](long i) -> int32_t {
+        if (i < n0 - 1) return h[(size_t) i];
+        if (i == n0 - 1) return t;
+        return d[(size_t) (i - n0)];
+    };
+    std::vector<std::pair<int32_t, int>> cuenta;
+    while ((int) d.size() < max) {
+        const long n = n0 + (long) d.size();
+        int32_t mejor = -1;
+        for (int largo = 4; largo >= 2 && mejor < 0; --largo) {
+            if (n < largo + 1) continue;
+            cuenta.clear();
+            int vistas = 0;
+            for (long j = n - 2; j >= ventana + largo - 1 && vistas < 64; --j) {
+                bool igual = true;
+                for (int q = 0; q < largo && igual; ++q) igual = en(j - q) == en(n - 1 - q);
+                if (!igual) continue;
+                ++vistas;
+                const int32_t sig = en(j + 1);
+                auto it = std::find_if(cuenta.begin(), cuenta.end(), [&](const auto & c) { return c.first == sig; });
+                if (it == cuenta.end()) cuenta.push_back({sig, 1});
+                else ++it->second;
+            }
+            if (!vistas) continue;
+            // el que más veces vino después; con empate, el más reciente (está antes en `cuenta`)
+            auto it = std::max_element(cuenta.begin(), cuenta.end(), [](const auto & x, const auto & y) { return x.second < y.second; });
+            // Solo si está claro: la mitad o más de las veces (o una sola vez vista).
+            if (2 * it->second >= vistas) mejor = it->first;
+            else if (d.empty()) mejor = cuenta.front().first;  // al menos uno: lo que vino la última vez
         }
+        if (mejor < 0) break;
+        d.push_back(mejor);
     }
-    if ((int) d.size() > max) d.resize((size_t) max);
     return d;
 }
 
@@ -430,8 +456,8 @@ void Charla::avanzar(int32_t t, std::vector<float> & lg, ResultadoCharla & r) {
         if (b.toks.front() == t) {   // acierto: su K/V y los logits de después ya están calculados
             ++r.aceptados;
             ++b.acertados;
-            lg.assign(b.lg.begin(), b.lg.begin() + V);
-            b.lg.erase(b.lg.begin(), b.lg.begin() + V);
+            lg.assign(b.lg.begin() + (long) (b.fila * V), b.lg.begin() + (long) ((b.fila + 1) * V));
+            ++b.fila;  // sin borrar del principio (movería todas las filas que quedan)
             b.toks.erase(b.toks.begin());
             en_memoria_.push_back(t);
             if (b.toks.empty()) {
@@ -454,15 +480,33 @@ void Charla::avanzar(int32_t t, std::vector<float> & lg, ResultadoCharla & r) {
     if (espec_ && k_borr_ > 0 && !recurrente_) {
         if (b.espera > 0) --b.espera;
         else {
-            // ⚡ Cuántos proponer según lo que se viene acertando: comprobar tokens que casi nunca valen cuesta (y
-            // en un MoE, cada uno trae sus expertos).  Con aciertos de a por token, la racha esperada es a/(1-a).
-            const float a = std::min(b.tasa, 0.95f);
-            const int largo = std::clamp((int) std::lround(a / (1.0f - a)) + 1, 1, k_borr_);
-            d = proponer(t, std::min(largo, n_ctx_ - 2 - st_.n_pos));
+            // ⚡ Cuántos proponer: los que más tokens den por tiempo.  Con aciertos `a` por token propuesto, L
+            // propuestos dan de media 1 + a + a² + … + a^L tokens y cuestan 1 + c·L (c: lo que cuesta cada token de
+            // más al comprobarlo, medido; en un MoE cada uno trae sus expertos y c es alto).  Si ni uno compensa, no
+            // se propone nada.
+            const double a = std::min(b.tasa, 0.95f);
+            const double c = b.coste >= 0 ? b.coste : (m_->hp().n_expertos > 1 ? 0.5 : 0.15);
+            int largo = 0;
+            double mejor = 1.0, suma = 1.0, pot = 1.0;
+            for (int L = 1; L <= k_borr_; ++L) {
+                pot *= a;
+                suma += pot;
+                const double rinde = suma / (1.0 + c * L);
+                if (rinde > mejor * 1.02) { mejor = rinde; largo = L; }
+            }
+            // Si ahora no compensa, cada 16 tokens se prueba con uno para volver a medir aciertos y coste.
+            if (largo == 0 && ++b.sin_probar >= 16) largo = 1;
+            if (largo > 0) {
+                b.sin_probar = 0;
+                d = proponer(t, std::min(largo, n_ctx_ - 2 - st_.n_pos));
+            }
         }
     }
     if (d.empty()) {
+        const auto t0 = Reloj::now();
         m_->evaluar(st_, &t, 1, lg, false);
+        const double ms = seg_desde(t0) * 1000.0;
+        b.ms_uno = b.ms_uno > 0 ? 0.8 * b.ms_uno + 0.2 * ms : ms;
         en_memoria_.push_back(t);
         return;
     }
@@ -470,10 +514,16 @@ void Charla::avanzar(int32_t t, std::vector<float> & lg, ResultadoCharla & r) {
     lote.push_back(t);
     lote.insert(lote.end(), d.begin(), d.end());
     std::vector<float> todo;
+    const auto t0 = Reloj::now();
     m_->evaluar(st_, lote.data(), (int) lote.size(), todo, true);
+    if (b.ms_uno > 0) {  // coste de cada token de más, en tokens solos
+        const double c = std::max(0.0, (seg_desde(t0) * 1000.0 / b.ms_uno - 1.0) / (double) d.size());
+        b.coste = b.coste >= 0 ? 0.8 * b.coste + 0.2 * c : c;
+    }
     lg.assign(todo.begin(), todo.begin() + V);
     b.toks = d;
     b.lg.assign(todo.begin() + V, todo.end());
+    b.fila = 0;
     b.acertados = 0;
     b.n_lote = (int) d.size();
     r.propuestos += (int) d.size();

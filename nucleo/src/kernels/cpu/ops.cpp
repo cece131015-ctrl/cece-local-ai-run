@@ -8,7 +8,28 @@
 #include <algorithm>
 #include <cstring>
 
+#if defined(_MSC_VER) && (defined(_M_X64) || defined(_M_IX86))
+#include <xmmintrin.h>
+#endif
+
 namespace cece::nucleo {
+
+// ⚡ Pide a la caché, por adelantado, lo que se leerá enseguida: los bytes que vienen ~1,5 KB (o una fila) después de
+// esta fila.  Con filas cortas (los expertos de un MoE: 400-600 bytes) el procesador no llega a adivinarlo solo y
+// espera a la memoria en cada fila; así el cálculo de una fila tapa la espera de las siguientes (1,5-2x en el banco).
+// Pedir de más no falla nunca: si la dirección no existe, el procesador lo ignora.
+static inline void adelantar(const uint8_t * fila, size_t bytes) {
+    const uint8_t * p = fila + std::max<size_t>(1536, bytes);
+    for (size_t o = 0; o < bytes; o += 64) {
+#if defined(_MSC_VER) && (defined(_M_X64) || defined(_M_IX86))
+        _mm_prefetch((const char *) (p + o), _MM_HINT_T0);
+#elif defined(__GNUC__) || defined(__clang__)
+        __builtin_prefetch(p + o, 0, 3);
+#else
+        (void) p;
+#endif
+    }
+}
 
 namespace {
 bool usar_avx2() {
@@ -19,10 +40,21 @@ bool usar_avx2() {
     return false;
 #endif
 }
+bool usar_avx512() {
+#if defined(CECE_HAY_SIMD_AVX512)
+    static const bool si = cpu_con_avx512();
+    return si;
+#else
+    return false;
+#endif
+}
 }  // namespace
 
 float producto(const float * a, const float * b, int64_t n) {
 #if defined(CECE_HAY_SIMD_AVX2)
+#if defined(CECE_HAY_SIMD_AVX512)
+    if (usar_avx512()) return avx512::producto(a, b, n);
+#endif
     if (usar_avx2()) return avx2::producto(a, b, n);
 #endif
     // Cuatro acumuladores: el compilador lo convierte en SIMD y no espera a cada suma.
@@ -61,6 +93,49 @@ bool kernels_activos() {
 }  // namespace
 
 FnMatmulGpu g_matmul_gpu = nullptr;
+
+void matmul_varios(Hilos & h, const Peso * const * w, float * const * y, int nw, const float * x) {
+    // Solo si todas tienen kernel cuantizado en la CPU y las mismas columnas; si no, una a una.
+    bool juntos = nw > 1 && kernels_activos();
+    std::vector<const KernelTipo *> k((size_t) nw);
+    for (int i = 0; i < nw && juntos; ++i) {
+        k[i] = kernel_para(w[i]->tipo);
+        juntos = k[i] && !w[i]->gpu && w[i]->ne[0] == w[0]->ne[0] && w[i]->ne[0] % info_tipo(k[i]->tipo_vec).bloque == 0;
+    }
+    if (!juntos) {
+        for (int i = 0; i < nw; ++i) matmul(h, *w[i], x, w[i]->ne[0], y[i], w[i]->ne[1], 1);
+        return;
+    }
+    const int64_t cols = w[0]->ne[0];
+    // La entrada, cuantizada una vez por cada formato de entrada distinto (Q8_0, Q8_K...).
+    std::vector<std::vector<uint8_t>> xq((size_t) nw);
+    std::vector<const uint8_t *> xp((size_t) nw);
+    for (int i = 0; i < nw; ++i) {
+        int igual = -1;
+        for (int j = 0; j < i; ++j) if (k[j]->tipo_vec == k[i]->tipo_vec) { igual = j; break; }
+        if (igual >= 0) { xp[i] = xp[igual]; continue; }
+        xq[i].resize(bytes_fila(k[i]->tipo_vec, cols));
+        k[i]->cuantizar(x, xq[i].data(), cols);
+        xp[i] = xq[i].data();
+    }
+    std::vector<int64_t> ini((size_t) nw + 1, 0);
+    std::vector<size_t> bw((size_t) nw);
+    for (int i = 0; i < nw; ++i) {
+        ini[i + 1] = ini[i] + w[i]->ne[1];
+        bw[i] = bytes_fila(w[i]->tipo, cols);
+    }
+    h.para(ini[nw], [&](int64_t a, int64_t b, int) {
+        int i = (int) (std::upper_bound(ini.begin(), ini.end(), a) - ini.begin()) - 1;
+        for (int64_t r = a; r < b; ++r) {
+            while (r >= ini[i + 1]) ++i;
+            const uint8_t * fr = w[i]->fila(r - ini[i]);
+            adelantar(fr, bw[i]);
+            float s;
+            k[i]->dot((int) cols, &s, 0, fr, 0, xp[i], 0, 1);
+            y[i][r - ini[i]] = s;
+        }
+    }, 16);
+}
 
 void matmul(Hilos & h, const Peso & w, const float * x, int64_t ld_x, float * y, int64_t ld_y, int n_tok,
             int64_t matriz, int64_t r0, int64_t filas) {
@@ -102,9 +177,11 @@ void matmul(Hilos & h, const Peso & w, const float * x, int64_t ld_x, float * y,
         } else {
             k->cuantizar(x, xqp, cols);
         }
+        const size_t bw = bytes_fila(w.tipo, cols);
         h.para(filas, [&](int64_t a, int64_t b, int) {
             for (int64_t r = a; r < b; ++r) {
                 const uint8_t * fr = w.fila(r0 + r, matriz);
+                adelantar(fr, bw);
                 for (int t = 0; t < n_tok; ++t) {
                     float s;
                     k->dot((int) cols, &s, 0, fr, 0, xqp + t * qb, 0, 1);
@@ -165,6 +242,7 @@ void Entrada::preparar(Hilos & h, Tipo tipo_peso, const float * x, int64_t ld, i
     idx_ = idx;
     ld_ = ld;
     cols_ = cols;
+    bw_ = bytes_fila(tipo_peso, cols);
     n_ = n;
     k_ = nullptr;
     kb_ = nullptr;
@@ -200,6 +278,7 @@ void Entrada::preparar(Hilos & h, Tipo tipo_peso, const float * x, int64_t ld, i
 
 float Entrada::dot(const Peso & w, const uint8_t * fila, int t) const {
     if (k_) {
+        if (t == 0) adelantar(fila, bw_);
         float s;
         k_->dot((int) cols_, &s, 0, fila, 0, q_.data() + (size_t) t * qb_, 0, 1);
         return s;
@@ -287,6 +366,9 @@ void rms_norm(const float * x, const float * w, float * y, int64_t n, float eps)
 
 void softmax(float * x, int64_t n) {
 #if defined(CECE_HAY_SIMD_AVX2)
+#if defined(CECE_HAY_SIMD_AVX512)
+    if (usar_avx512()) return avx512::softmax(x, n);
+#endif
     if (usar_avx2()) return avx2::softmax(x, n);
 #endif
     float m = -INFINITY;
@@ -372,6 +454,9 @@ void atencion(const float * q, const float * K, int64_t ld_k, const float * V, i
 void atencion_grupo(const float * const * qs, const int64_t * npos, int nq, const float * K, int64_t ld_k, const float * V,
                     int64_t ld_v, int64_t d_k, int64_t d_v, float escala, float * const * sal, float * p) {
 #if defined(CECE_HAY_SIMD_AVX2)
+#if defined(CECE_HAY_SIMD_AVX512)
+    if (usar_avx512()) return avx512::atencion_grupo(qs, npos, nq, K, ld_k, V, ld_v, d_k, d_v, escala, sal, p);
+#endif
     if (usar_avx2()) return avx2::atencion_grupo(qs, npos, nq, K, ld_k, V, ld_v, d_k, d_v, escala, sal, p);
 #endif
     for (int i = 0; i < nq; ++i) atencion(qs[i], K, ld_k, V, ld_v, npos[i], d_k, d_v, escala, sal[i], p);

@@ -9,7 +9,10 @@
 #include <algorithm>
 #include <cmath>
 
-namespace cece::nucleo::avx2 {
+#ifndef CECE_NS_SIMD
+#define CECE_NS_SIMD avx2  // simd_avx512.cpp lo compila otra vez como avx512
+#endif
+namespace cece::nucleo::CECE_NS_SIMD {
 namespace {
 
 // ---- COPIA de ggml-cpu/vec.h (MIT): exp de 8 floats
@@ -113,6 +116,9 @@ void atencion_grupo(const float * const * qs, const int64_t * npos, int nq, cons
         for (int i = 0; i < c; ++i) lim = std::max(lim, npos[i0 + i]);
         for (int64_t j = 0; j < lim; ++j) {
             const float * kj = K + j * ld_k;
+            // ⚡ La fila de K que toca dentro de 8: con filas salteadas (cabezas de K intercaladas) el procesador no la
+            // pide solo y esperaría a la memoria en cada fila.
+            for (int64_t d = 0; d < d_k; d += 16) _mm_prefetch((const char *) (kj + 8 * ld_k + d), _MM_HINT_T0);
             __m256 a0 = _mm256_setzero_ps(), a1 = _mm256_setzero_ps(), a2 = _mm256_setzero_ps(), a3 = _mm256_setzero_ps();
             int64_t d = 0;
             for (; d + 8 <= d_k; d += 8) {
@@ -142,6 +148,8 @@ void atencion_grupo(const float * const * qs, const int64_t * npos, int nq, cons
                 for (int u = 0; u < 4; ++u) acc[i][u] = _mm256_setzero_ps();
             for (int64_t j = 0; j < lim; ++j) {
                 const float * vj = V + j * ld_v + d;
+                _mm_prefetch((const char *) (vj + 16 * ld_v), _MM_HINT_T0);
+                _mm_prefetch((const char *) (vj + 16 * ld_v + 16), _MM_HINT_T0);
                 const __m256 v0 = _mm256_loadu_ps(vj), v1 = _mm256_loadu_ps(vj + 8), v2 = _mm256_loadu_ps(vj + 16), v3 = _mm256_loadu_ps(vj + 24);
                 for (int i = 0; i < c; ++i) {
                     if (j >= npos[i0 + i]) continue;
@@ -217,4 +225,4 @@ void cuantizar_q8_K(const float * x, void * vy, int64_t k) {
     }
 }
 
-}  // namespace cece::nucleo::avx2
+}  // namespace cece::nucleo::CECE_NS_SIMD

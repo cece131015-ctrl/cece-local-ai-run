@@ -8,6 +8,8 @@
 #include "hardware.hpp"
 #include "lector_llama.hpp"
 
+#include <nlohmann/json.hpp>
+
 #include <memory>
 
 namespace cece {
@@ -179,13 +181,59 @@ class MotorCece {
     std::string modo_leer_ = "cece", aviso_leer_;
     double vel_llama_ = 0, vel_cece_ = 0;  // tok/s medidos al leer prompts (media móvil)
     int lecturas_ = 0, fallos_lector_ = 0;
+    int n_llama_ = 0, n_cece_ = 0;  // lecturas medidas (de 64 tokens o más) en esta sesión
+    // Lo medido se guarda por modelo (perfiles/<modelo>.lectura): la próxima vez, --leer auto empieza con el más
+    // rápido, y si el propio le saca más de un 15 % a llama.cpp ni siquiera se abre llama.cpp (ahorra RAM y carga).
+    // Con otra versión del motor o otro equipo (SIMD, hilos) se vuelve a medir.
+    fs::path archivo_lectura_;
+    std::string firma_lectura_;
+
+    void cargar_velocidades() {
+        std::string txt;
+        if (archivo_lectura_.empty() || !leer_archivo(archivo_lectura_, txt)) return;
+        try {
+            const nlohmann::json j = nlohmann::json::parse(txt);
+            if (j.value("firma", "") != firma_lectura_) return;
+            vel_llama_ = j.value("llama", 0.0);
+            vel_cece_ = j.value("cece", 0.0);
+            n_llama_ = std::min(2, j.value("n_llama", 0));
+            n_cece_ = std::min(2, j.value("n_cece", 0));
+        } catch (...) {
+        }
+    }
+    void guardar_velocidades() {
+        // Se guardan también cuántas medidas hay: la decisión se toma con dos de cada uno (la primera de cada motor
+        // lee con la caché fría), aunque lleguen en sesiones distintas.
+        if (archivo_lectura_.empty()) return;
+        nlohmann::json j;
+        j["firma"] = firma_lectura_;
+        j["llama"] = vel_llama_;
+        j["cece"] = vel_cece_;
+        j["n_llama"] = n_llama_;
+        j["n_cece"] = n_cece_;
+        std::error_code ec;
+        fs::create_directories(archivo_lectura_.parent_path(), ec);
+        escribir_archivo(archivo_lectura_, j.dump());
+    }
 
     void preparar_lector(const InfoModelo & m, const Plan & p, const OpcionesCece & oc) {
         lector_.reset();
         modo_leer_ = "cece";
         aviso_leer_.clear();
+        lee_propio_ya_ = false;
+        vel_llama_ = vel_cece_ = 0;
+        n_llama_ = n_cece_ = 0;
+        archivo_lectura_ = carpeta_datos() / "perfiles" / (m.archivos.at(0).stem().string() + ".lectura");
+        firma_lectura_ = std::string("3.1 · ") + ch_->descripcion() + " · ctx " + std::to_string(ch_->contexto());
+        cargar_velocidades();
         if (oc.leer == "cece") return;
         const bool forzado = oc.leer == "llama";
+        if (!forzado && n_llama_ >= 2 && n_cece_ >= 2 && vel_cece_ > 1.15 * vel_llama_) {
+            modo_leer_ = "cece";
+            aviso_leer_.clear();
+            lee_propio_ya_ = true;  // medido otras veces: el propio lee más rápido en este equipo
+            return;
+        }
         uint64_t ram_total = 0, ram_libre = 0;
         leer_ram(ram_total, ram_libre);
         std::string por_que;
@@ -209,13 +257,19 @@ class MotorCece {
         modo_leer_ = forzado ? "llama" : "auto";
         ch_->usar_lector([this](const std::vector<int32_t> & pr, int desde, int hasta, nucleo::Estado & st) {
             if (modo_leer_ == "cece") return false;
-            if (modo_leer_ == "auto" && vel_llama_ > 0 && vel_cece_ > 0) {
-                // Lee el más rápido; cada 12 lecturas prueba el otro por si ha cambiado (gráfica, prompts largos...).
-                const bool llama_mejor = vel_llama_ >= vel_cece_;
-                const bool probar = ++lecturas_ % 12 == 0;
-                if (llama_mejor == probar) return false;
-            } else if (modo_leer_ == "auto" && vel_llama_ > 0 && vel_cece_ == 0 && hasta - desde >= 64) {
-                return false;  // segunda lectura larga: la hace el propio para poder comparar
+            if (modo_leer_ == "auto") {
+                const bool largo = hasta - desde >= 64;
+                if (largo && (n_llama_ < 2 || n_cece_ < 2)) {
+                    // Midiendo: se turnan (llama.cpp, el propio, llama.cpp, el propio) hasta tener dos de cada uno.
+                    if (n_cece_ < n_llama_) return false;
+                } else if (vel_llama_ > 0 && vel_cece_ > 0) {
+                    // Lee el más rápido; cada 12 lecturas prueba el otro por si ha cambiado (gráfica, prompts largos...).
+                    const bool llama_mejor = vel_llama_ >= vel_cece_;
+                    const bool probar = largo && ++lecturas_ % 12 == 0;
+                    if (llama_mejor == probar) return false;
+                } else if (!largo) {
+                    return false;  // prompts cortos sin medidas: el propio (abrir la lectura de llama.cpp no compensa)
+                }
             }
             if (lector_->leer(pr, desde, hasta, st)) { fallos_lector_ = 0; return true; }
             // No pudo (formato inesperado, sin sitio...): lee el propio; tras 3 fallos seguidos se deja de intentar.
@@ -227,11 +281,21 @@ class MotorCece {
     }
 
     void apuntar_lectura(const nucleo::ResultadoCharla & x) {
-        if (x.leidos < 16) return;
-        auto media = [](double & v, double nuevo) { v = v > 0 ? v * 0.6 + nuevo * 0.4 : nuevo; };
-        if (x.lector_externo) { if (lector_ && lector_->tok_s() > 0) media(vel_llama_, lector_->tok_s()); }
-        else if (lector_ && x.lectura_tok_s > 0) media(vel_cece_, x.lectura_tok_s);
+        if (x.leidos < 64) return;
+        // La segunda medida sustituye a la primera (caché fría); luego, media móvil.
+        auto media = [](double & v, int & n, double nuevo) {
+            v = n <= 1 ? nuevo : v * 0.6 + nuevo * 0.4;
+            ++n;
+        };
+        if (x.lector_externo) { if (lector_ && lector_->tok_s() > 0) media(vel_llama_, n_llama_, lector_->tok_s()); }
+        else if (lector_ && x.lectura_tok_s > 0) media(vel_cece_, n_cece_, x.lectura_tok_s);
+        guardar_velocidades();
     }
+    bool lee_propio_ya_ = false;
+
+  public:
+    // Por qué --leer auto lee con el propio sin probar llama.cpp (ya se midió antes en este equipo).
+    bool lectura_ya_medida() const { return lee_propio_ya_; }
 };
 
 }  // namespace cece

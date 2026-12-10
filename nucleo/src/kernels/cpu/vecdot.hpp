@@ -37,6 +37,7 @@ bool producto_tiny(Tipo a, int64_t m, int64_t n, int64_t k, const void * A, int6
 // nullptr si el formato no tiene núcleo de bloques, la CPU no tiene AVX2 o CECE_NUCLEO_SIN_REPACK está puesto.
 const KernelBloque * kernel_bloque(Tipo t);
 const char * simd_activo();
-bool cpu_con_avx2();  // AVX2 + FMA + F16C (y no apagado al compilar)
+bool cpu_con_avx2();    // AVX2 + FMA + F16C (y no apagado al compilar)
+bool cpu_con_avx512();  // AVX-512 F/BW/DQ/VL + VNNI (y no apagado con CECE_SIN_AVX512)
 
 }  // namespace cece::nucleo

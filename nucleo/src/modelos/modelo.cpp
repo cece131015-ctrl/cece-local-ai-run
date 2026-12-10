@@ -527,6 +527,10 @@ void Modelo::atencion_normal(int il, Estado & st, const float * hn, int n, float
             std::memcpy(k.data() + (size_t) t * dk, f + dq, (size_t) dk * 4);
             std::memcpy(v.data() + (size_t) t * dv, f + dq + dk, (size_t) dv * 4);
         }
+    } else if (n == 1) {  // al escribir: q, k y v en un solo reparto
+        const Peso * pw[3] = {&c.wq, &c.wk, &c.wv};
+        float * py[3] = {q.data(), k.data(), v.data()};
+        matmul_varios(hilos_, pw, py, 3, hn);
     } else {
         matmul(hilos_, c.wq, hn, E, q.data(), dq, n);
         matmul(hilos_, c.wk, hn, E, k.data(), dk, n);
@@ -607,20 +611,40 @@ void Modelo::atencion_normal(int il, Estado & st, const float * hn, int n, float
                     }
             }
         });
-    } else
-    hilos_.para((int64_t) n * nh, [&](int64_t a, int64_t b, int) {
-        std::vector<float> p((size_t) (st.n_pos + n));
-        for (int64_t i = a; i < b; ++i) {
-            const int t = (int) (i / nh), hh = (int) (i % nh), kvh = hh / grupo;
-            const float * qh = q.data() + (size_t) t * dq + (size_t) hh * paso_q;
-            float * oh = o.data() + ((size_t) t * nh + hh) * hdv;
-            atencion(qh, K + (size_t) kvh * hd, dk, V + (size_t) kvh * hdv, dv, st.n_pos + t + 1, hd, hdv, escala, oh, p.data());
-            if (con_puerta) {
-                const float * gate = qh + hd;
-                for (int j = 0; j < hdv; ++j) oh[j] *= sigmoide(gate[j]);
+    } else {
+        // ⚡ Un token: las cabezas de cada grupo GQA van juntas, así cada fila de K y V se lee una vez por grupo y no
+        // una por cabeza (con 8 cabezas por grupo, 8 veces menos memoria; con contextos largos es lo que más pesa).
+        // Si hay más hilos que grupos, cada grupo se parte para que trabajen todos.
+        int sub = grupo;
+        while (sub > 1 && (int64_t) nkv * ((grupo + sub - 1) / sub) < hilos_.n()) sub = (sub + 1) / 2;
+        const int partes = (grupo + sub - 1) / sub;
+        hilos_.para((int64_t) nkv * partes, [&](int64_t a, int64_t b, int) {
+            std::vector<const float *> qs;
+            std::vector<float *> os;
+            std::vector<int64_t> np;
+            std::vector<float> p;
+            for (int64_t it = a; it < b; ++it) {
+                const int kvh = (int) (it / partes), h0 = kvh * grupo + (int) (it % partes) * sub,
+                          h1 = std::min((kvh + 1) * grupo, h0 + sub);
+                qs.clear();
+                os.clear();
+                np.clear();
+                for (int hh = h0; hh < h1; ++hh) {
+                    qs.push_back(q.data() + (size_t) hh * paso_q);
+                    os.push_back(o.data() + (size_t) hh * hdv);
+                    np.push_back(st.n_pos + 1);
+                }
+                p.resize(qs.size() * (size_t) (st.n_pos + 1));
+                atencion_grupo(qs.data(), np.data(), (int) qs.size(), K + (size_t) kvh * hd, dk, V + (size_t) kvh * hdv, dv, hd, hdv,
+                               escala, os.data(), p.data());
+                if (con_puerta)
+                    for (size_t i = 0; i < qs.size(); ++i) {
+                        const float * gate = qs[i] + hd;
+                        for (int j = 0; j < hdv; ++j) os[i][j] *= sigmoide(gate[j]);
+                    }
             }
-        }
-    });
+        }, 1);
+    }
     matmul(hilos_, c.wo, o.data(), (int64_t) nh * hdv, sal, h.n_embd, n);
     suma(sal, c.bo, n, h.n_embd);
 }
