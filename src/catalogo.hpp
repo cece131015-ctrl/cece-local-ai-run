@@ -102,7 +102,7 @@ inline json cargar_catalogo() {
         if (viejo != nuevo)
             for (auto & m : cat["modelos"]) {
                 if (!m.contains("instalado") || !m["instalado"].is_object()) continue;
-                for (const char * k : {"archivo", "mtp"}) {
+                for (const char * k : {"archivo", "mtp", "original"}) {
                     if (!m["instalado"].contains(k) || !m["instalado"][k].is_string()) continue;
                     const std::string r = m["instalado"][k].get<std::string>();
                     if (!empieza(r, viejo) || fs::exists(ruta(r), ec)) continue;
@@ -126,6 +126,19 @@ inline bool guardar_catalogo(const json & cat) { return escribir_archivo(ruta_ca
 
 inline std::string normalizar(const std::string & s);
 
+// Nombre con el que se usa un .gguf suelto: el del archivo, sin «-00001-of-00003» si es la primera parte de uno partido.
+inline std::string nombre_suelto(const fs::path & p) {
+    std::string n = p.stem().string();
+    const size_t k = n.size();
+    if (k > 15 && n.compare(k - 15, 1, "-") == 0 && n.compare(k - 9, 4, "-of-") == 0) {
+        bool cifras = true;
+        for (size_t i : {k - 14, k - 13, k - 12, k - 11, k - 10, k - 5, k - 4, k - 3, k - 2, k - 1})
+            cifras = cifras && std::isdigit((unsigned char) n[i]);
+        if (cifras) n.resize(k - 15);
+    }
+    return n;
+}
+
 // Los .gguf que hay en la carpeta Modelos y no están en el catálogo (los que el usuario deja ahí a mano).  De un modelo
 // partido solo cuenta el primer trozo; las cabezas MTP sueltas no son modelos.
 inline std::vector<fs::path> modelos_sueltos(const json & cat) {
@@ -133,7 +146,7 @@ inline std::vector<fs::path> modelos_sueltos(const json & cat) {
     std::vector<std::string> conocidos;
     for (const auto & m : cat["modelos"])
         if (m.contains("instalado") && m["instalado"].is_object())
-            for (const char * k : {"archivo", "mtp"})
+            for (const char * k : {"archivo", "mtp", "original"})
                 if (m["instalado"].contains(k) && m["instalado"][k].is_string())
                     conocidos.push_back(normalizar(m["instalado"][k].get<std::string>()));
     std::error_code ec;

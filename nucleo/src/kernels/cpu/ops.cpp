@@ -191,9 +191,11 @@ void matmul(Hilos & h, const Peso & w, const float * x, int64_t ld_x, float * y,
         }, minimo);
         return;
     }
-    // Resto (F16, BF16...): cada hilo convierte una fila a float una vez y la usa con todos los tokens.
-    static thread_local std::vector<float> buf;
+    // Resto (F16, BF16...): cada hilo convierte una fila a float una vez y la usa con todos los tokens.  El búfer se
+    // declara dentro del reparto: un thread_local de la función solo se construye (y se libera al acabar el hilo) en
+    // el hilo que pasa por su declaración; los demás usaban uno sin construir que no se liberaba nunca.
     h.para(filas, [&](int64_t a, int64_t b, int) {
+        static thread_local std::vector<float> buf;
         if ((int64_t) buf.size() < cols) buf.resize((size_t) cols);
         for (int64_t r = a; r < b; ++r) {
             descuantizar(w.tipo, w.fila(r0 + r, matriz), buf.data(), cols);
@@ -362,6 +364,16 @@ void rms_norm(const float * x, const float * w, float * y, int64_t n, float eps)
     const float escala = 1.0f / std::sqrt((float) (s / (double) n) + eps);
     if (w) for (int64_t i = 0; i < n; ++i) y[i] = x[i] * escala * w[i];
     else for (int64_t i = 0; i < n; ++i) y[i] = x[i] * escala;
+}
+
+void silu_por(const float * g, const float * u, float * d, int64_t n) {
+#if defined(CECE_HAY_SIMD_AVX2)
+#if defined(CECE_HAY_SIMD_AVX512)
+    if (usar_avx512()) return avx512::silu_por(g, u, d, n);
+#endif
+    if (usar_avx2()) return avx2::silu_por(g, u, d, n);
+#endif
+    for (int64_t i = 0; i < n; ++i) d[i] = silu(g[i]) * u[i];
 }
 
 void softmax(float * x, int64_t n) {

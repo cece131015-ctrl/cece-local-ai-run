@@ -876,7 +876,7 @@ void Modelo::ffn_densa(const Peso & g, const Peso & u, const Peso & d, const flo
     };
     sesgo(a.data(), bg, F);
     sesgo(b.data(), bu, F);
-    for (size_t i = 0; i < a.size(); ++i) a[i] = silu(a[i]) * b[i];
+    for (int t = 0; t < n; ++t) silu_por(a.data() + (size_t) t * F, b.data() + (size_t) t * F, a.data() + (size_t) t * F, F);
     matmul(hilos_, d, a.data(), F, sal, E, n);
     sesgo(sal, bd, E);
 }
@@ -1346,8 +1346,8 @@ void Modelo::moe(int il, const float * hn, int n, float * sal, const float * res
                     const int m = (int) por_exp[g_ids[q]].size();
                     act[q].resize((size_t) m * Fg[q]);
                     for (int i = 0; i < m; ++i)
-                        for (int64_t f = 0; f < Fg[q]; ++f)
-                            act[q][(size_t) i * Fg[q] + f] = silu(gu[q][(size_t) i * 2 * Fg[q] + f]) * gu[q][(size_t) i * 2 * Fg[q] + Fg[q] + f];
+                        silu_por(gu[q].data() + (size_t) i * 2 * Fg[q], gu[q].data() + (size_t) i * 2 * Fg[q] + Fg[q],
+                                 act[q].data() + (size_t) i * Fg[q], Fg[q]);
                     ys[q].resize((size_t) m * E);
                     tareas.push_back({&g_ve[q].down, act[q].data(), Fg[q], ys[q].data(), E, m});
                 }
@@ -1405,7 +1405,7 @@ void Modelo::moe(int il, const float * hn, int n, float * sal, const float * res
                     for (size_t i = 0; i < m; ++i) {
                         const float * g = gu.data() + (size_t) off_act[j] * 2 + i * 2 * F[j];
                         float * d = act.data() + (size_t) off_act[j] + i * F[j];
-                        for (int64_t f = 0; f < F[j]; ++f) d[f] = silu(g[f]) * g[F[j] + f];
+                        silu_por(g, g + F[j], d, F[j]);
                     }
                 }
                 // down: cada hilo se queda con unas filas de la salida y suma la aportación de todos los expertos.
@@ -1505,7 +1505,7 @@ void Modelo::moe_cpu_lote(const PorExperto & por_exp_, const std::vector<int> & 
             for (size_t i = 0; i < m; ++i) {
                 const float * g = gu.data() + (size_t) off_act[j] * 2 + i * 2 * F[j];
                 float * d = act.data() + (size_t) off_act[j] + i * F[j];
-                for (int64_t f = 0; f < F[j]; ++f) d[f] = silu(g[f]) * g[F[j] + f];
+                silu_por(g, g + F[j], d, F[j]);
             }
         }
     });

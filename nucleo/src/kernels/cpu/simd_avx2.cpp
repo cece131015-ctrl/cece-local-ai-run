@@ -80,6 +80,19 @@ float producto(const float * a, const float * b, int64_t n) {
     return s;
 }
 
+// SiLU(g)·u de 8 en 8 (ggml_v_silu de ggml-cpu/vec.h): x / (1 + e^-x) con la exponencial vectorial.  Mismo código de
+// 256 bits con y sin AVX-512, para que las dos versiones den los mismos números.
+void silu_por(const float * g, const float * u, float * d, int64_t n) {
+    const __m256 uno = _mm256_set1_ps(1.0f), menos = _mm256_set1_ps(-0.0f);
+    int64_t i = 0;
+    for (; i + 8 <= n; i += 8) {
+        const __m256 x = _mm256_loadu_ps(g + i);
+        const __m256 s = _mm256_div_ps(x, _mm256_add_ps(uno, ggml_v_expf(_mm256_xor_ps(x, menos))));
+        _mm256_storeu_ps(d + i, _mm256_mul_ps(s, _mm256_loadu_ps(u + i)));
+    }
+    for (; i < n; ++i) d[i] = g[i] / (1.0f + std::exp(-g[i])) * u[i];
+}
+
 void softmax(float * x, int64_t n) {
     float m = -INFINITY;
     for (int64_t i = 0; i < n; ++i) m = std::max(m, x[i]);
@@ -105,6 +118,100 @@ void softmax(float * x, int64_t n) {
 
 // Varias consultas que comparten la misma K/V (cabezas de un grupo GQA y varios tokens): cada fila de K y de V se
 // lee una vez para todas.  npos[i]: posiciones que ve la consulta i (causal).  p: nq * max(npos) floats.
+#if defined(__AVX512F__)
+namespace {
+// 16 vectores (uno por fila, 16 sumas parciales cada uno) -> un vector con la suma de cada fila, en orden.  Sumar
+// "en árbol" así cuesta ~3 instrucciones por fila (sumar cada vector por separado, ~8).
+inline __m512 sumar16(const __m512 * v) {
+    __m512 s1[8], s2[4];
+    for (int i = 0; i < 8; ++i)  // por bloque de 128 bits: [a0+a2, b0+b2, a1+a3, b1+b3]
+        s1[i] = _mm512_add_ps(_mm512_unpacklo_ps(v[2 * i], v[2 * i + 1]), _mm512_unpackhi_ps(v[2 * i], v[2 * i + 1]));
+    for (int i = 0; i < 4; ++i) {  // por bloque: las 4 filas 4i..4i+3
+        const __m512d a = _mm512_castps_pd(s1[2 * i]), b = _mm512_castps_pd(s1[2 * i + 1]);
+        s2[i] = _mm512_add_ps(_mm512_castpd_ps(_mm512_unpacklo_pd(a, b)), _mm512_castpd_ps(_mm512_unpackhi_pd(a, b)));
+    }
+    // y los 4 bloques de 128 bits de cada s2[i], sumados en el bloque i del resultado
+    const __m512 u01 = _mm512_add_ps(_mm512_shuffle_f32x4(s2[0], s2[1], _MM_SHUFFLE(2, 0, 2, 0)),
+                                     _mm512_shuffle_f32x4(s2[0], s2[1], _MM_SHUFFLE(3, 1, 3, 1)));
+    const __m512 u23 = _mm512_add_ps(_mm512_shuffle_f32x4(s2[2], s2[3], _MM_SHUFFLE(2, 0, 2, 0)),
+                                     _mm512_shuffle_f32x4(s2[2], s2[3], _MM_SHUFFLE(3, 1, 3, 1)));
+    return _mm512_add_ps(_mm512_shuffle_f32x4(u01, u23, _MM_SHUFFLE(2, 0, 2, 0)), _mm512_shuffle_f32x4(u01, u23, _MM_SHUFFLE(3, 1, 3, 1)));
+}
+}  // namespace
+
+// ⚡ AVX-512: las puntuaciones salen de 16 filas de K a la vez (16 acumuladores de 16 floats por consulta y una suma
+// en árbol al final), sin sumar cada producto por separado; la salida recorre V con 64 valores por consulta en
+// registros.  Unas 2-3 veces menos instrucciones que con AVX2.
+void atencion_grupo(const float * const * qs, const int64_t * npos, int nq, const float * K, int64_t ld_k, const float * V,
+                    int64_t ld_v, int64_t d_k, int64_t d_v, float escala, float * const * sal, float * p) {
+    int64_t maxp = 0;
+    for (int i = 0; i < nq; ++i) maxp = std::max(maxp, npos[i]);
+    const int64_t dk16 = d_k & ~(int64_t) 15;
+    const __mmask16 resto_k = (__mmask16) ((1u << (d_k - dk16)) - 1u);
+    const __m512 vesc = _mm512_set1_ps(escala);
+    for (int64_t j0 = 0; j0 < maxp; j0 += 16) {
+        const int64_t cnt = std::min<int64_t>(16, maxp - j0);
+        const float * filas[16];
+        for (int r = 0; r < 16; ++r) filas[r] = K + (j0 + std::min<int64_t>(r, cnt - 1)) * ld_k;  // las de más repiten la última
+        // las 16 filas siguientes, pedidas ya a la memoria
+        if (j0 + 16 < maxp)
+            for (int64_t r = j0 + 16; r < std::min<int64_t>(maxp, j0 + 32); ++r)
+                for (int64_t d = 0; d < d_k; d += 16) _mm_prefetch((const char *) (K + r * ld_k + d), _MM_HINT_T0);
+        for (int i = 0; i < nq; ++i) {
+            if (j0 >= npos[i]) continue;
+            const float * q = qs[i];
+            __m512 acc[16];
+            for (int r = 0; r < 16; ++r) acc[r] = _mm512_setzero_ps();
+            int64_t d = 0;
+            for (; d < dk16; d += 16) {
+                const __m512 qv = _mm512_loadu_ps(q + d);
+                for (int r = 0; r < 16; ++r) acc[r] = _mm512_fmadd_ps(qv, _mm512_loadu_ps(filas[r] + d), acc[r]);
+            }
+            if (resto_k) {
+                const __m512 qv = _mm512_maskz_loadu_ps(resto_k, q + d);
+                for (int r = 0; r < 16; ++r) acc[r] = _mm512_fmadd_ps(qv, _mm512_maskz_loadu_ps(resto_k, filas[r] + d), acc[r]);
+            }
+            const __m512 sc = _mm512_mul_ps(sumar16(acc), vesc);
+            const int64_t validas = std::min<int64_t>(cnt, npos[i] - j0);
+            _mm512_mask_storeu_ps(p + i * maxp + j0, (__mmask16) ((1u << validas) - 1u), sc);
+        }
+    }
+    for (int i = 0; i < nq; ++i) softmax(p + i * maxp, npos[i]);
+    // salida: 64 valores de 4 consultas en registros (16 acumuladores), recorriendo las filas de V
+    for (int i0 = 0; i0 < nq; i0 += 4) {
+        const int c = std::min(4, nq - i0);
+        int64_t lim = 0;
+        for (int i = 0; i < c; ++i) lim = std::max(lim, npos[i0 + i]);
+        for (int64_t d = 0; d < d_v; d += 64) {
+            const int64_t w = std::min<int64_t>(64, d_v - d);
+            __mmask16 m[4];
+            for (int u = 0; u < 4; ++u) {
+                const int64_t x = std::max<int64_t>(0, std::min<int64_t>(16, w - 16 * u));
+                m[u] = (__mmask16) (x >= 16 ? 0xffffu : ((1u << x) - 1u));
+            }
+            __m512 acc[4][4];
+            for (int i = 0; i < 4; ++i)
+                for (int u = 0; u < 4; ++u) acc[i][u] = _mm512_setzero_ps();
+            for (int64_t j = 0; j < lim; ++j) {
+                const float * vj = V + j * ld_v + d;
+                _mm_prefetch((const char *) (vj + 16 * ld_v), _MM_HINT_T0);
+                if (w > 16) _mm_prefetch((const char *) (vj + 16 * ld_v + 16), _MM_HINT_T0);
+                if (w > 32) _mm_prefetch((const char *) (vj + 16 * ld_v + 32), _MM_HINT_T0);
+                if (w > 48) _mm_prefetch((const char *) (vj + 16 * ld_v + 48), _MM_HINT_T0);
+                __m512 v[4];
+                for (int u = 0; u < 4; ++u) v[u] = _mm512_maskz_loadu_ps(m[u], vj + 16 * u);
+                for (int i = 0; i < c; ++i) {
+                    if (j >= npos[i0 + i]) continue;
+                    const __m512 pj = _mm512_set1_ps(p[(i0 + i) * maxp + j]);
+                    for (int u = 0; u < 4; ++u) acc[i][u] = _mm512_fmadd_ps(pj, v[u], acc[i][u]);
+                }
+            }
+            for (int i = 0; i < c; ++i)
+                for (int u = 0; u < 4; ++u) _mm512_mask_storeu_ps(sal[i0 + i] + d + 16 * u, m[u], acc[i][u]);
+        }
+    }
+}
+#else
 void atencion_grupo(const float * const * qs, const int64_t * npos, int nq, const float * K, int64_t ld_k, const float * V,
                     int64_t ld_v, int64_t d_k, int64_t d_v, float escala, float * const * sal, float * p) {
     int64_t maxp = 0;
@@ -171,6 +278,7 @@ void atencion_grupo(const float * const * qs, const int64_t * npos, int nq, cons
             }
     }
 }
+#endif
 
 // Q8_K como quantize_row_q8_K_ref de ggml (el que usa x86) pero con AVX2: mismos bytes (misma escala, redondeo al
 // par más cercano y el mismo "max" con signo: el primero con el mayor valor absoluto).

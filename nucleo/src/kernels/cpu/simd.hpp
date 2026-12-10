@@ -18,6 +18,7 @@ void softmax(float * x, int64_t n);
 void atencion_grupo(const float * const * qs, const int64_t * npos, int nq, const float * K, int64_t ld_k, const float * V,
                     int64_t ld_v, int64_t d_k, int64_t d_v, float escala, float * const * sal, float * p);
 void cuantizar_q8_K(const float * x, void * y, int64_t k);  // mismos bytes que quantize_row_q8_K_ref
+void silu_por(const float * g, const float * u, float * d, int64_t n);
 }  // namespace avx2
 namespace avx512 {
 float producto(const float * a, const float * b, int64_t n);
@@ -25,5 +26,6 @@ void softmax(float * x, int64_t n);
 void atencion_grupo(const float * const * qs, const int64_t * npos, int nq, const float * K, int64_t ld_k, const float * V,
                     int64_t ld_v, int64_t d_k, int64_t d_v, float escala, float * const * sal, float * p);
 void cuantizar_q8_K(const float * x, void * y, int64_t k);
+void silu_por(const float * g, const float * u, float * d, int64_t n);
 }  // namespace avx512
 }  // namespace cece::nucleo

@@ -81,6 +81,7 @@ cece-local-ai-run analizar qwen3.8-flash-next    qué necesita y cómo lo repart
 cece-local-ai-run actualizar                     pone al día repos y cuantizaciones del catálogo
 cece-local-ai-run equipo                         la GPU, la RAM y la CPU que ve el motor
 cece-local-ai-run bench qwen3.8-flash-next       mide los tok/s de verdad en tu equipo
+cece-local-ai-run comprimir qwen4-35b-a3b Q4_K_M  pasa un modelo BF16/F16 a menos bits (el original se queda)
 cece-local-ai-run config                         ajustes por defecto (también: cece config contexto 16384)
 cece-local-ai-run actualizar programa            pone al día el programa y sus herramientas
 ```
@@ -88,6 +89,62 @@ cece-local-ai-run actualizar programa            pone al día el programa y sus 
 Dentro del chat: `/nuevo`, `/chats`, `/abrir N`, `/borrar N`, `/sistema TEXTO`, `/pensar no|bajo|medio|alto|xmax|N`,
 `/temp 0.7`, `/plan`, `/salir`. Termina una línea con `\` para escribir varias líneas. **Ctrl+C** corta una respuesta;
 si no hay respuesta en marcha, sale guardando el chat y su contexto.
+
+## 🗜️ 3.2: comprimir modelos y leer más rápido
+
+**Comprimir un modelo** (cuantizarlo) sin salir del programa, con el cuantizador de llama.cpp:
+
+```
+cece-local-ai-run comprimir qwen4-35b-a3b                     # BF16 → Q4_K_M (lo recomendado)
+cece-local-ai-run comprimir qwen4-35b-a3b Q6_K --borrar-original
+```
+
+- De un modelo del catálogo coge la copia más precisa que haya en `Modelos/<id>/` (por ejemplo la BF16 descargada),
+  mira que quepa en el disco, escribe en `Modelos/<id>/<CUANT>/` y lo deja instalado: `chat <id>` ya usa el comprimido.
+- El original se queda (bórralo con `--borrar-original`). También vale un `.gguf` cualquiera: `comprimir archivo.gguf Q5_K_M`.
+- Tipos: Q8_0, Q6_K, Q5_K_M, Q5_K_S, Q4_K_M, Q4_K_S, IQ4_XS, IQ4_NL, MXFP4_MOE, Q4_0, Q3_K_L, Q3_K_M, Q3_K_S, Q2_K.
+  IQ1/IQ2 necesitan una matriz de importancia: esos, mejor descargarlos ya hechos con `instalar`.
+- Un modelo que dejes en la carpeta de su id (`Modelos/qwen4-35b-a3b/BF16/…`, también partido en trozos) cuenta ya como
+  instalado: sale con ✓ en `modelos` y se usa por su id.
+
+| Banco (2 núcleos, MoE de 1 GB Q4_K_M, prompt 512, 128 tokens; mediana y mejor de 6, misma tanda) | Leer prompt | Escribir |
+| --- | --- | --- |
+| llama.cpp b12931 | 257 tok/s (mejor 308) | 27 tok/s (mejor 31) |
+| cece 3.2, sin especulativa | 310 tok/s (mejor 356) | 50 tok/s (mejor 58) |
+| **cece 3.2** | **320 tok/s (mejor 363)** | **57 tok/s (mejor 65)** |
+| cece 3.2, `--leer auto` (lo normal) | 314 tok/s (mejor 341) | 61 tok/s (mejor 71) |
+
+Con el motor propio solo y alternando 3.1 y 3.2 en la misma tanda (8 veces cada uno): leer 312 → 333 tok/s (+7 %).
+Escribir queda igual (48 → 53, dentro del ruido).
+
+**¿Y 90 tok/s escribiendo?** En esta máquina no se puede. Cada token lee ~274 MB: salida 128 MB, expertos 105 MB,
+atención y K/V 41 MB. La memoria da 20-25 GB/s con 2 núcleos, así que el techo es de 73-91 tok/s aunque todo fuera
+perfecto, y el motor ya va a ~85 % de ese techo. La especulativa solo suma cuando el texto se repite: en este banco,
+1,1-1,3 veces. En un equipo con más ancho de banda de memoria (DDR5 de dos canales, más núcleos), el techo sube en
+proporción.
+
+Qué cambió en el motor:
+
+- **Atención con AVX-512:** las puntuaciones salen de 16 filas de K a la vez, sumadas en árbol al final, y la salida
+  lleva 64 valores por consulta en registros. El núcleo de la atención al leer el prompt baja un 21 %. El error frente a
+  un cálculo en double es de 2·10⁻⁷, el mismo que con AVX2. Los logits ya no salen bit a bit iguales que con AVX2 (las
+  sumas van en otro orden), pero con y sin especulativa el texto sigue siendo idéntico.
+- **Comprobar pocos tokens fila a fila:** con menos de 16 tokens (los 2-9 que comprueba la especulativa, o un experto
+  con pocos tokens) ya no se reordenan los pesos para el núcleo de bloques. Comprobar 4-6 tokens cuesta ~15-20 % menos.
+- **SiLU vectorial** (8 a la vez, la de ggml) en los expertos y en la FFN densa.
+
+Errores arreglados:
+
+- Un búfer `thread_local` de la multiplicación con pesos F16/BF16 se usaba sin construir en los hilos de trabajo y no
+  se liberaba nunca. Era comportamiento indefinido; lo encontró AddressSanitizer.
+- Los modelos puestos en `Modelos/<id>/` no se encontraban por su id.
+- La lista de modelos sueltos enseñaba solo el tamaño de la primera parte de un modelo partido, y con el nombre
+  «…-00001-of-00003». Ahora sale el tamaño total y el nombre sin el sufijo, que también vale para usarlo.
+- `--leer auto` guardaba sus medidas con la firma de la 3.1. Ahora vuelve a medir con la versión nueva.
+
+Comprobado: los cuatro modelos de prueba dan lo mismo que llama.cpp (diferencia ≤ 1,2·10⁻⁷, IGUAL), con lote y token a
+token. AddressSanitizer, UBSan y ThreadSanitizer salen limpios (con cocina de expertos, adivino y especulativa), y
+`pruebas/probar.py` pasa entero.
 
 ## ⚡ 3.1: más rápido leyendo y escribiendo (mezcla de los dos)
 

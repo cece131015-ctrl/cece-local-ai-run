@@ -69,8 +69,10 @@ class Entrada {
     const float * fila_x(int t) const { return x_ + (idx_ ? idx_[t] : t) * ld_; }
 };
 
-// Desde cuántos tokens compensa reordenar los pesos para el núcleo de bloques (leer el prompt).
-constexpr int kTokBloques = 4;
+// Desde cuántos tokens compensa reordenar los pesos para el núcleo de bloques (leer el prompt).  Con menos (los 2-9
+// que comprueba la escritura especulativa, o un experto con pocos tokens) reordenar cuesta más de lo que ahorra y va
+// mejor fila a fila (medido: comprobar 4-6 tokens, ~20 % menos).
+constexpr int kTokBloques = 16;
 
 // Gancho del cocinero (GPU): si está puesto y el peso está en la gráfica, matmul lo calcula allí.
 using FnMatmulGpu = bool (*)(const Peso & w, const float * x, int64_t ld_x, float * y, int64_t ld_y, int n_tok,
@@ -99,6 +101,8 @@ struct Rope {
 };
 
 inline float silu(float x) { return x / (1.0f + std::exp(-x)); }
+// d[i] = silu(g[i]) * u[i] (vectorial si la CPU puede).  Para que dos caminos den lo mismo, llamarla con las mismas filas.
+void silu_por(const float * g, const float * u, float * d, int64_t n);
 inline float sigmoide(float x) { return 1.0f / (1.0f + std::exp(-x)); }
 inline float softplus(float x) { return x > 20.0f ? x : std::log1p(std::exp(x)); }
 void softmax(float * x, int64_t n);

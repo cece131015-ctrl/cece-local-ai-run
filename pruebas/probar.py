@@ -306,6 +306,21 @@ def main():
         shutil.copy(hib, dest / "qwen3next-moe.gguf")
         p("modelo puesto a mano en Modelos", ["modelos"], ["En la carpeta Modelos", "qwen3next-moe"])
         p("chat con el modelo puesto a mano (híbrido)", ["chat", "qwen3next-moe", "--motor", "cece", "--max", "4", "--sin-revisar"], ["tok/s"], entrada="hola\n")
+        # 🗜️ comprimir: un modelo en float dejado en la carpeta de un modelo del catálogo (Modelos/<id>/F32/) cuenta como instalado
+        # y se comprime a 8 bits; el original se queda y el comprimido pasa a ser el instalado.
+        dcat = datos / "Modelos" / "qwen3.6-35b-a3b" / "F32"
+        dcat.mkdir(parents=True, exist_ok=True)
+        shutil.copy(densa, dcat / "Qwen3.6-35B-A3B-F32.gguf")  # llama-dense va en F32
+        p("modelo del catálogo puesto en su carpeta", ["modelos"], ["qwen3.6-35b-a3b", "f32"])
+        p("comprimir a Q8_0", ["comprimir", "qwen3.6-35b-a3b", "Q8_0", "--si"], ["Comprimido", "Q8_0"], timeout=900)
+        comprobar("comprimido en Modelos/<id>/Q8_0 y el original sigue",
+                  0 if (datos / "Modelos" / "qwen3.6-35b-a3b" / "Q8_0" / "Qwen3.6-35B-A3B-Q8_0.gguf").is_file()
+                  and (dcat / "Qwen3.6-35B-A3B-F32.gguf").is_file() else 1,
+                  str(sorted(nombres_en(datos / "Modelos" / "qwen3.6-35b-a3b"))), 0)
+        p("comprimido instalado", ["modelos"], ["Q8_0"])
+        p("comprimir: ya está en esos bits", ["comprimir", str(datos / "Modelos" / "qwen3.6-35b-a3b" / "Q8_0" / "Qwen3.6-35B-A3B-Q8_0.gguf"),
+                                               "Q8_0", "--si"], ["no lo hace más pequeño"], rc=1)
+        p("comprimir: tipo desconocido", ["comprimir", "qwen3.6-35b-a3b", "Q9_9"], ["No sé comprimir"], rc=1)
         real = m / "prueba-moe-F16.gguf"  # tokenizador de verdad: el chat va por el motor propio, no por llama.cpp
         if real.is_file():
             p("instalar el MoE de prueba", ["instalar", str(real), "--si"], ["Entendido"])

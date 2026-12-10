@@ -115,7 +115,7 @@ inline int cpu_take(const CpuBusRates& r, double blob, int n, const std::vector<
 }  // namespace cece::prefill
 // ==================================================================================================================================================
 
-static const char * kVersion = "3.1.0";
+static const char * kVersion = "3.2.0";
 static bool g_verbose = false;
 
 // ------------------------------------------------------------------ argumentos
@@ -179,6 +179,8 @@ static void ayuda() {
         "  config [clave valor]          ajustes por defecto (contexto, motor, leer, adivino-extra, pensar...) · alias: cece\n"
         "  completar powershell|bash     autocompletado con Tab\n"
         "  %susar%s <modelo>                 modelo por defecto · %sdesinstalar%s <modelo>\n"
+        "  %scomprimir%s <modelo> [Q4_K_M]   cuantiza un modelo BF16/F16/F32 a menos bits (Q8_0, Q6_K, Q5_K_M, Q4_K_M, IQ4_XS, Q3_K_M...)\n"
+        "        El original se queda (--borrar-original lo quita) y el comprimido queda instalado.\n"
         "  %splugins%s                       herramientas de la IA, en cualquier lenguaje: plugins nuevo <nombre> [--lenguajes python,javascript]\n"
         "        · plugins probar <herramienta> [texto=hola | '{json}'] · plugins lenguajes · plugins carpeta · plugins restaurar\n\n"
         "  Gráficas: --backend cuda|rocm|sycl|vulkan|metal · --gpu 0,1 · --cpu (sin GPU) · equipo --medir\n"
@@ -197,7 +199,8 @@ static void ayuda() {
         "     Modelos/       todos los modelos (también los .gguf que dejes ahí)  · CECE_MODELOS\n"
         "     UserAndChats/  chats, recuerdos (memoria) y datos del usuario        · CECE_USUARIO\n",
         NEGRITA, kVersion, RESET, CECE_LLAMA_TAG, CIAN, RESET, CIAN, RESET, CIAN, RESET, CIAN, RESET, CIAN, RESET, CIAN,
-        RESET, CIAN, RESET, CIAN, RESET, CIAN, RESET, CIAN, RESET, CIAN, RESET, CIAN, RESET, CIAN, RESET, ruta_txt(carpeta_datos()).c_str());
+        RESET, CIAN, RESET, CIAN, RESET, CIAN, RESET, CIAN, RESET, CIAN, RESET, CIAN, RESET, CIAN, RESET, CIAN, RESET,
+        ruta_txt(carpeta_datos()).c_str());
 }
 
 static bool preguntar(const std::string & q, const Args & a) {
@@ -221,6 +224,7 @@ static json cargar_config() {
 static void guardar_config(const json & c) { escribir_archivo(carpeta_usuario() / "config.json", c.dump(2)); }
 
 static bool resolver_modelo(const std::string & nombre_in, fs::path & archivo, std::string & id, bool & existe_en_catalogo);
+static double bits_de_tipo(const std::string & t_in);
 static int cmd_completar(const Args & a);
 static int actualizar_programa(const Args & a);
 
@@ -408,10 +412,10 @@ static int cmd_config(const Args & a) {
 static int cmd_completar(const Args & a) {
     const std::string sh = a.sueltos.empty() ? "powershell" : minus(a.sueltos[0]);
     static const char * kOrdenesTab[] = {"chat", "chats", "bench", "analizar", "instalar", "buscar", "modelos", "equipo", "graficas",
-                                         "actualizar", "usar", "desinstalar", "perfil", "plugins", "config", "completar", "ayuda"};
+                                         "actualizar", "usar", "desinstalar", "comprimir", "perfil", "plugins", "config", "completar", "ayuda"};
     static const char * kOtras[] = {"--continuar", "--verbose", "--si", "--prompt", "--gen", "--rep", "--cuant", "--elegir", "--medir",
                                     "--todos", "--externo-dir", "--externo-config", "--margen-vram", "--repetitivo", "--sin-mtp",
-                                    "--kv-f16", "--sin-especulativa", "--version"};
+                                    "--kv-f16", "--sin-especulativa", "--version", "--borrar-original"};
     std::vector<std::string> ordenes(std::begin(kOrdenesTab), std::end(kOrdenesTab)), opciones(std::begin(kOtras), std::end(kOtras)),
         claves;
     std::vector<std::pair<std::string, std::string>> valores;  // clave/opción → valores separados por espacios
@@ -464,6 +468,7 @@ static int cmd_completar(const Args & a) {
             "    elseif ($orden -eq 'plugins' -and $i -eq 2) { $lista = @('lista','nuevo','probar','lenguajes','carpeta','restaurar') }\n"
             "    elseif ($orden -eq 'actualizar' -and $i -eq 2) { $lista = @('programa','--todos') }\n"
             "    elseif ($orden -eq 'completar' -and $i -eq 2) { $lista = @('powershell','bash') }\n"
+            "    elseif ($orden -in @('comprimir','cuantizar') -and $i -eq 3) { $lista = @('Q8_0','Q6_K','Q5_K_M','Q5_K_S','Q4_K_M','Q4_K_S','IQ4_XS','IQ4_NL','MXFP4_MOE','Q4_0','Q3_K_L','Q3_K_M','Q3_K_S','Q2_K') }\n"
             "    $lista | Where-Object { $_ -like \"$palabra*\" } | ForEach-Object {\n"
             "        [System.Management.Automation.CompletionResult]::new($_, $_, 'ParameterValue', $_)\n"
             "    }\n"
@@ -497,6 +502,7 @@ static int cmd_completar(const Args & a) {
             "        plugins) [[ $COMP_CWORD -eq 2 ]] && COMPREPLY=($(compgen -W \"lista nuevo probar lenguajes carpeta restaurar\" -- \"$cur\"));;\n"
             "        actualizar) [[ $COMP_CWORD -eq 2 ]] && COMPREPLY=($(compgen -W \"programa --todos\" -- \"$cur\"));;\n"
             "        completar) [[ $COMP_CWORD -eq 2 ]] && COMPREPLY=($(compgen -W \"powershell bash\" -- \"$cur\"));;\n"
+            "        comprimir|cuantizar) [[ $COMP_CWORD -eq 3 ]] && COMPREPLY=($(compgen -W \"Q8_0 Q6_K Q5_K_M Q5_K_S Q4_K_M Q4_K_S IQ4_XS IQ4_NL MXFP4_MOE Q4_0 Q3_K_L Q3_K_M Q3_K_S Q2_K\" -- \"$cur\"));;\n"
             "    esac\n"
             "}\n"
             "complete -F _cece_completar cece-local-ai-run cece\n",
@@ -665,7 +671,7 @@ static Instalado instalar(const std::string & spec_in, const Args & a, const Equ
         const fs::path p = fs::absolute(ruta(spec), ec);
         const InfoModelo m = leer_gguf(p);
         if (!m.ok) { std::printf("%s✗ %s%s\n", ROJO, m.error.c_str(), RESET); return res; }
-        json ent = {{"id", slug(p.stem().string(), 48)}, {"nombre", m.nombre.empty() ? p.stem().string() : m.nombre},
+        json ent = {{"id", slug(nombre_suelto(p), 48)}, {"nombre", m.nombre.empty() ? nombre_suelto(p) : m.nombre},
                     {"tipo", m.es_moe() ? "MoE" : "denso"}, {"repo", ""}, {"buscar", ""}, {"nota", "archivo local"}};
         if (json * x = buscar_entrada(cat, ent["id"])) ent = *x;
         ent["instalado"] = {{"cuant", m.tipo_principal}, {"archivo", ruta_txt(p)}, {"bytes", m.bytes_total}, {"fecha", ahora()}};
@@ -844,20 +850,68 @@ static Instalado instalar(const std::string & spec_in, const Args & a, const Equ
 }
 
 // Ruta del modelo a partir de un nombre del catálogo o de un archivo.
+// Los .gguf de un modelo en su carpeta Modelos/<id>/ (de un modelo partido, el primer trozo; sin cabezas MTP ni mmproj).
+// mas_preciso: el de más bits (para comprimir); si no, el más reciente.
+static fs::path gguf_en_carpeta(const std::string & id, bool mas_preciso) {
+    std::error_code ec;
+    fs::path mejor;
+    double mejor_bits = -1;
+    fs::file_time_type mejor_t{};
+    const fs::path dir = carpeta_modelos() / ruta(id);
+    if (id.empty() || !fs::is_directory(dir, ec)) return mejor;
+    fs::recursive_directory_iterator it(dir, fs::directory_options::skip_permission_denied, ec), fin;
+    for (; !ec && it != fin; it.increment(ec)) {
+        std::error_code e2;
+        if (!it->is_regular_file(e2)) continue;
+        const std::string n = minus(it->path().filename().string());
+        if (!termina(n, ".gguf") || empieza(n, "mtp") || contiene(n, "-mtp-") || contiene(n, "mtp-only") || contiene(n, "mmproj")) continue;
+        if (contiene(n, "-of-") && !contiene(n, "-00001-of-")) continue;
+        if (mas_preciso) {
+            const InfoModelo m = leer_gguf(it->path());
+            if (!m.ok || m.solo_mtp) continue;
+            const double b = bits_de_tipo(m.tipo_principal);
+            if (b > mejor_bits) { mejor_bits = b; mejor = it->path(); }
+        } else {
+            const auto t = it->last_write_time(e2);
+            if (mejor.empty() || t > mejor_t) { mejor_t = t; mejor = it->path(); }
+        }
+    }
+    return mejor;
+}
+
+// Un modelo del catálogo sin instalar cuyo .gguf está en su carpeta (Modelos/<id>/, puesto a mano o descargado por
+// fuera) queda instalado: así «modelos» lo marca con ✓ y «chat <id>» lo encuentra.  Devuelve si cambió algo.
+static bool adoptar_de_carpetas(json & cat) {
+    bool cambio = false;
+    std::error_code ec;
+    for (auto & m : cat["modelos"]) {
+        if (m.contains("instalado") && fs::exists(ruta(m["instalado"].value("archivo", "")), ec)) continue;
+        const fs::path p = gguf_en_carpeta(m.value("id", ""), false);
+        if (p.empty()) continue;
+        const InfoModelo info = leer_gguf(p);
+        if (!info.ok || info.solo_mtp) continue;  // p. ej. una descarga partida a la que aún le faltan trozos
+        m["instalado"] = {{"cuant", info.tipo_principal}, {"archivo", ruta_txt(p)}, {"bytes", info.bytes_total}, {"fecha", ahora()}};
+        if (!info.mtp_aparte.empty()) m["instalado"]["mtp"] = ruta_txt(info.mtp_aparte);
+        cambio = true;
+    }
+    return cambio;
+}
+
 static bool resolver_modelo(const std::string & nombre_in, fs::path & archivo, std::string & id, bool & existe_en_catalogo) {
     std::error_code ec;
     existe_en_catalogo = false;
     std::string nombre = nombre_in;
     if (nombre.empty()) nombre = cargar_config().value("modelo", "");
     if (nombre.empty()) {  // sin modelo por defecto: el primero instalado
-        const json cat = cargar_catalogo();  // (variable con nombre: el temporal no viviría lo bastante)
+        json cat = cargar_catalogo();  // (variable con nombre: el temporal no viviría lo bastante)
+        if (adoptar_de_carpetas(cat)) guardar_catalogo(cat);
         for (const auto & x : cat["modelos"])
             if (x.contains("instalado")) { nombre = x.value("id", ""); break; }
     }
     if (nombre.empty()) return false;
     if (fs::exists(ruta(nombre), ec) && !fs::is_directory(ruta(nombre), ec)) {
         archivo = ruta(nombre);
-        id = slug(archivo.stem().string(), 48);
+        id = slug(nombre_suelto(archivo), 48);
         return true;
     }
     json cat = cargar_catalogo();
@@ -865,18 +919,28 @@ static bool resolver_modelo(const std::string & nombre_in, fs::path & archivo, s
     if (ent == nullptr) {  // un .gguf que dejaste a mano en la carpeta Modelos
         const std::string n = normalizar(nombre);
         for (const auto & p : modelos_sueltos(cat))
-            if (normalizar(p.stem().string()) == n) {
+            if (normalizar(nombre_suelto(p)) == n || normalizar(p.stem().string()) == n) {
                 archivo = p;
-                id = slug(p.stem().string(), 48);
+                id = slug(nombre_suelto(p), 48);
                 return true;
             }
         return false;
     }
     existe_en_catalogo = true;
     id = (*ent)["id"];
-    if (!ent->contains("instalado")) return false;
-    archivo = ruta((*ent)["instalado"].value("archivo", ""));
-    return fs::exists(archivo, ec);
+    if (ent->contains("instalado")) {
+        archivo = ruta((*ent)["instalado"].value("archivo", ""));
+        if (fs::exists(archivo, ec)) return true;
+    }
+    // Sin instalar (o el archivo ya no está): un .gguf que dejaste en su carpeta, Modelos/<id>/, también vale.
+    if (adoptar_de_carpetas(cat)) {
+        guardar_catalogo(cat);
+        if (const json * e2 = buscar_entrada(cat, id); e2 && e2->contains("instalado")) {
+            archivo = ruta((*e2)["instalado"].value("archivo", ""));
+            return fs::exists(archivo, ec);
+        }
+    }
+    return false;
 }
 
 // ------------------------------------------------------------------ chat
@@ -1305,7 +1369,8 @@ static int conversar(M & motor, const Args & a, const InfoModelo & m, const Equi
 
 // ------------------------------------------------------------------ otras órdenes
 static int cmd_modelos() {
-    const json cat = cargar_catalogo();
+    json cat = cargar_catalogo();
+    if (adoptar_de_carpetas(cat)) guardar_catalogo(cat);
     const std::string def = cargar_config().value("modelo", "");
     std::printf("\n%s📚 Catálogo%s %s(%s)%s\n", NEGRITA, RESET, TENUE, ruta_txt(ruta_catalogo()).c_str(), RESET);
     for (const auto & m : cat["modelos"]) {
@@ -1322,8 +1387,10 @@ static int cmd_modelos() {
     if (!sueltos.empty()) {
         std::printf("\n%s📁 En la carpeta Modelos%s %s(%s)%s\n", NEGRITA, RESET, TENUE, ruta_txt(carpeta_modelos()).c_str(), RESET);
         for (const auto & p : sueltos) {
+            const InfoModelo info = leer_gguf(p);  // de un modelo partido, todas las partes
             std::error_code ec;
-            std::printf(" %s✓ %-40s%s %s%s%s\n", VERDE, p.stem().string().c_str(), RESET, TENUE, gb(fs::file_size(p, ec)).c_str(), RESET);
+            std::printf(" %s✓ %-40s%s %s%s%s\n", VERDE, nombre_suelto(p).c_str(), RESET, TENUE,
+                        gb(info.ok ? info.bytes_total : fs::file_size(p, ec)).c_str(), RESET);
         }
         std::printf("   %sSe usan por su nombre:%s cece-local-ai-run chat <nombre>\n", TENUE, RESET);
     }
@@ -1856,6 +1923,202 @@ static int cmd_actualizar(const Args & a) {
     return 0;
 }
 
+// 🗜️ comprimir: cuantiza un modelo (de BF16/F16/F32, o de 8 bits) a menos bits con el cuantizador de llama.cpp.
+// El original no se toca (salvo con --borrar-original) y el comprimido queda instalado en Modelos/<id>/<CUANT>/.
+struct TipoComprimir {
+    const char * nombre;
+    llama_ftype ftype;
+    double bpw;  // bits por peso aproximados del archivo final (para el tamaño y el espacio en disco)
+    const char * nota;
+};
+static const TipoComprimir kTiposComprimir[] = {
+    {"Q8_0", LLAMA_FTYPE_MOSTLY_Q8_0, 8.5, "casi igual que el original"},
+    {"Q6_K", LLAMA_FTYPE_MOSTLY_Q6_K, 6.56, "muy cerca del original"},
+    {"Q5_K_M", LLAMA_FTYPE_MOSTLY_Q5_K_M, 5.69, "muy buena calidad"},
+    {"Q5_K_S", LLAMA_FTYPE_MOSTLY_Q5_K_S, 5.54, ""},
+    {"Q4_K_M", LLAMA_FTYPE_MOSTLY_Q4_K_M, 4.89, "el equilibrio recomendado"},
+    {"Q4_K_S", LLAMA_FTYPE_MOSTLY_Q4_K_S, 4.58, ""},
+    {"IQ4_XS", LLAMA_FTYPE_MOSTLY_IQ4_XS, 4.25, "algo más pequeño que Q4_K_S"},
+    {"IQ4_NL", LLAMA_FTYPE_MOSTLY_IQ4_NL, 4.5, ""},
+    {"MXFP4_MOE", LLAMA_FTYPE_MOSTLY_MXFP4_MOE, 4.25, "expertos en MXFP4 (modelos MoE)"},
+    {"Q4_0", LLAMA_FTYPE_MOSTLY_Q4_0, 4.5, ""},
+    {"Q3_K_L", LLAMA_FTYPE_MOSTLY_Q3_K_L, 4.27, ""},
+    {"Q3_K_M", LLAMA_FTYPE_MOSTLY_Q3_K_M, 3.91, "pierde algo de calidad"},
+    {"Q3_K_S", LLAMA_FTYPE_MOSTLY_Q3_K_S, 3.5, ""},
+    {"Q2_K", LLAMA_FTYPE_MOSTLY_Q2_K, 3.35, "pierde bastante calidad"},
+    {"F16", LLAMA_FTYPE_MOSTLY_F16, 16, ""},
+    {"BF16", LLAMA_FTYPE_MOSTLY_BF16, 16, ""},
+};
+static double bits_de_tipo(const std::string & t_in) {
+    const std::string t = minus(t_in);
+    if (t == "f32") return 32;
+    if (t == "f16" || t == "bf16") return 16;
+    for (const auto & x : kTiposComprimir) if (minus(x.nombre) == t) return x.bpw;
+    if (empieza(t, "q8")) return 8.5;
+    if (empieza(t, "q6")) return 6.56;
+    if (empieza(t, "q5")) return 5.5;
+    if (empieza(t, "q4") || empieza(t, "iq4") || empieza(t, "mxfp4")) return 4.5;
+    if (empieza(t, "q3") || empieza(t, "iq3")) return 3.5;
+    return 2.5;
+}
+
+// Para enseñar el avance: llama.cpp escribe una línea «[  12/ 733] blk.0.attn_k.weight …» por tensor.
+static std::atomic<int> g_comp_hecho{0}, g_comp_total{0};
+static int cmd_comprimir(const Args & a) {
+    if (a.sueltos.empty()) {
+        std::printf("Uso: cece-local-ai-run comprimir <modelo|archivo.gguf> [CUANT] [--hilos N] [--borrar-original] [--si]\n"
+                    "     CUANT (por defecto Q4_K_M):");
+        for (const auto & x : kTiposComprimir) std::printf(" %s", x.nombre);
+        std::printf("\n");
+        return 1;
+    }
+    std::string spec = a.sueltos[0], cuant = a.sueltos.size() > 1 ? a.sueltos[1] : a.str("--cuant", "Q4_K_M");
+    if (const size_t dp = spec.rfind(':'); a.sueltos.size() < 2 && dp != std::string::npos && dp > 1 && !fs::exists(ruta(spec))) {
+        cuant = spec.substr(dp + 1);  // modelo:CUANT (pero no C:\… en Windows)
+        spec = spec.substr(0, dp);
+    }
+    const TipoComprimir * tipo = nullptr;
+    for (const auto & x : kTiposComprimir) if (minus(x.nombre) == minus(cuant)) tipo = &x;
+    if (tipo == nullptr) {
+        std::printf("%s✗ No sé comprimir a «%s».%s Elige:", ROJO, cuant.c_str(), RESET);
+        for (const auto & x : kTiposComprimir) std::printf(" %s", x.nombre);
+        std::printf("\n   (IQ1/IQ2 necesitan una matriz de importancia: descárgalos ya hechos con «instalar».)\n");
+        return 1;
+    }
+    fs::path origen;
+    std::string id;
+    bool en_cat = false;
+    if (!resolver_modelo(spec, origen, id, en_cat)) {
+        std::printf("%s✗ «%s» no está instalado ni es un .gguf que exista.%s\n", ROJO, spec.c_str(), RESET);
+        return 1;
+    }
+    if (en_cat) {  // del modelo del catálogo se comprime la copia más precisa que haya (la original, si está)
+        const fs::path p = gguf_en_carpeta(id, true);
+        if (!p.empty() && bits_de_tipo(leer_gguf(p).tipo_principal) > bits_de_tipo(leer_gguf(origen).tipo_principal)) origen = p;
+    }
+    else {  // un .gguf suelto dentro de Modelos/<carpeta>/…: el comprimido va a la misma carpeta
+        std::error_code e;
+        const fs::path rel = fs::relative(fs::weakly_canonical(origen, e), fs::weakly_canonical(carpeta_modelos(), e), e);
+        if (!e && !rel.empty() && rel.begin()->string() != ".." && std::distance(rel.begin(), rel.end()) > 1) id = rel.begin()->string();
+    }
+    const InfoModelo m = leer_gguf(origen);
+    if (!m.ok) { std::printf("%s✗ %s%s\n", ROJO, m.error.c_str(), RESET); return 1; }
+    const double bits_orig = bits_de_tipo(m.tipo_principal);
+    if (bits_orig <= tipo->bpw + 0.05) {
+        std::printf("%s✗ El modelo ya está en %s (%.1f bits por peso): comprimirlo a %s no lo hace más pequeño.%s\n", ROJO,
+                    m.tipo_principal.c_str(), bits_orig, tipo->nombre, RESET);
+        return 1;
+    }
+    const uint64_t estimado = (uint64_t) ((double) m.bytes_total * tipo->bpw / bits_orig);
+    // Nombre: el del original sin «-00001-of-00003» y con la cuantización en lugar de BF16/F16/F32.
+    std::string base = origen.stem().string();
+    {
+        static const std::regex trozo("-[0-9]{5}-of-[0-9]{5}$");
+        base = std::regex_replace(base, trozo, "");
+        static const std::regex prec("([-_.])(BF16|bf16|F16|f16|F32|f32|Q8_0|q8_0)(?=$|[-_.])");
+        const std::string nuevo = std::regex_replace(base, prec, std::string("$1") + tipo->nombre);
+        base = nuevo == base ? base + "-" + tipo->nombre : nuevo;
+    }
+    if (id.empty()) id = slug(base, 48);
+    const fs::path dir = carpeta_modelos() / id / tipo->nombre;
+    const fs::path destino = dir / ruta(base + ".gguf");
+    fs::path parcial = destino;
+    parcial += ".parte";
+    std::error_code ec;
+    fs::create_directories(dir, ec);
+    const uint64_t libre = disco_libre(dir);
+    std::printf("🗜️  %s%s%s · %s → %s%s%s\n", NEGRITA, m.nombre.empty() ? id.c_str() : m.nombre.c_str(), RESET, m.tipo_principal.c_str(),
+                CIAN, tipo->nombre, RESET);
+    std::printf("   %s ahora · unos %s comprimido · %s libres en el disco\n", gb(m.bytes_total).c_str(), gb(estimado).c_str(), gb(libre).c_str());
+    std::printf("   %sDestino: %s%s\n", TENUE, ruta_txt(destino).c_str(), RESET);
+    if (libre < estimado + estimado / 50 + (1ULL << 30)) {
+        std::printf("%s✗ No cabe: hacen falta unos %s libres.%s\n", ROJO, gb(estimado + estimado / 50 + (1ULL << 30)).c_str(), RESET);
+        return 1;
+    }
+    if (fs::exists(destino, ec) && !preguntar("Ya existe ese archivo. ¿Rehacerlo?", a)) return 0;
+    if (!preguntar(fmt("¿Comprimir a %s?", tipo->nombre), a)) return 0;
+
+    llama_model_quantize_params qp = llama_model_quantize_default_params();
+    qp.ftype = tipo->ftype;
+    qp.nthread = (int) a.num("--hilos", 0);
+    qp.allow_requantize = bits_orig < 16;  // de 8 bits a menos (se avisa: pierde algo más que desde BF16)
+    if (qp.allow_requantize)
+        std::printf("%s⚠️  El original ya está comprimido (%s): desde BF16 saldría algo mejor.%s\n", AMARILLO, m.tipo_principal.c_str(), RESET);
+    g_comp_hecho = 0;
+    g_comp_total = 0;
+    llama_log_set([](ggml_log_level nivel, const char * texto, void *) {
+        int i = 0, n = 0;
+        if (texto && std::sscanf(texto, "[%d/%d]", &i, &n) == 2 && n > 0) {
+            const int antes = g_comp_total > 0 ? (int) (100.0 * g_comp_hecho / g_comp_total) : -1;
+            g_comp_total = n;
+            g_comp_hecho = i;
+            if ((int) (100.0 * i / n) != antes || i == n) {
+                std::printf("\r   %3d %% · tensor %d de %d   ", (int) (100.0 * i / n), i, n);
+                std::fflush(stdout);
+            }
+        } else if (g_verbose || nivel == GGML_LOG_LEVEL_ERROR) std::fputs(texto, stderr);
+    }, nullptr);
+    const auto t0 = std::chrono::steady_clock::now();
+    const uint32_t rc = llama_model_quantize(ruta_txt(origen).c_str(), ruta_txt(parcial).c_str(), &qp);
+    llama_log_set([](ggml_log_level nivel, const char * texto, void *) {
+        if (g_verbose || nivel == GGML_LOG_LEVEL_ERROR) std::fputs(texto, stderr);
+    }, nullptr);
+    std::printf("\n");
+    if (rc != 0 || !fs::exists(parcial, ec)) {
+        fs::remove(parcial, ec);
+        std::printf("%s✗ No se pudo comprimir (código %u). Vuelve a probar con --verbose para ver el motivo.%s\n", ROJO, rc, RESET);
+        return 1;
+    }
+    fs::remove(destino, ec);
+    fs::rename(parcial, destino, ec);
+    if (ec) { std::printf("%s✗ No pude renombrar %s: %s%s\n", ROJO, ruta_txt(parcial).c_str(), ec.message().c_str(), RESET); return 1; }
+    const double seg = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+    const InfoModelo nuevo = leer_gguf(destino);
+    std::printf("%s✓ Comprimido en %.0f min: %s (%s).%s\n", VERDE, seg / 60, ruta_txt(destino.filename()).c_str(), gb(nuevo.bytes_total).c_str(), RESET);
+
+    // Queda instalado (el que se usa al chatear con ese modelo).
+    json cat = cargar_catalogo();
+    json * ent = buscar_entrada(cat, id);
+    if (ent == nullptr) {
+        cat["modelos"].push_back({{"id", id}, {"nombre", m.nombre.empty() ? base : m.nombre}, {"tipo", m.es_moe() ? "MoE" : "denso"},
+                                  {"repo", ""}, {"buscar", ""}, {"nota", "comprimido con cece-local-ai-run"}});
+        ent = &cat["modelos"].back();
+    }
+    (*ent)["instalado"] = {{"cuant", tipo->nombre}, {"archivo", ruta_txt(destino)}, {"bytes", nuevo.bytes_total}, {"fecha", ahora()},
+                           {"original", ruta_txt(origen)}};
+    if (!m.mtp_aparte.empty()) (*ent)["instalado"]["mtp"] = ruta_txt(m.mtp_aparte);
+    guardar_catalogo(cat);
+
+    if (a.tiene("--borrar-original")) {
+        // Solo lo que está dentro de la carpeta Modelos (un archivo tuyo de otra carpeta no se borra).
+        const fs::path mod = fs::weakly_canonical(carpeta_modelos(), ec);
+        auto dentro = [&](const fs::path & p) {
+            std::error_code e;
+            const fs::path c = fs::weakly_canonical(p, e);
+            auto i = mod.begin(), j = c.begin();
+            for (; i != mod.end() && j != c.end(); ++i, ++j)
+                if (minus(i->string()) != minus(j->string())) return false;
+            return i == mod.end() && !e;
+        };
+        uint64_t liberado = 0;
+        for (const auto & p : m.archivos)
+            if (p != destino && dentro(p)) {
+                liberado += fs::file_size(p, ec);
+                fs::remove(p, ec);
+            }
+        if (liberado) {
+            fs::remove(origen.parent_path(), ec);  // su carpeta, si quedó vacía (si no, no se borra)
+            std::printf("   🧹 Original borrado: %s libres de nuevo.\n", gb(liberado).c_str());
+            (*ent)["instalado"].erase("original");
+            guardar_catalogo(cat);
+        }
+        else std::printf("   %sEl original está fuera de la carpeta Modelos: no lo borro.%s\n", TENUE, RESET);
+    } else std::printf("   %sEl original sigue en %s (bórralo con --borrar-original si ya no lo quieres).%s\n", TENUE,
+                       ruta_txt(origen.parent_path()).c_str(), RESET);
+    std::printf("   Pruébalo: %scece-local-ai-run chat %s%s\n", CIAN, id.c_str(), RESET);
+    return 0;
+}
+
 static int cmd_desinstalar(const Args & a) {
     if (a.sueltos.empty()) { std::printf("Uso: cece-local-ai-run desinstalar <modelo>\n"); return 1; }
     json cat = cargar_catalogo();
@@ -1894,7 +2157,7 @@ int main(int argc, char ** argv) {
         static const char * kOrdenes[] = {"chat", "chats", "bench", "analizar", "instalar", "install", "buscar", "modelos", "equipo",
                                           "graficas", "gráficas", "controladores", "actualizar", "update", "usar", "desinstalar",
                                           "perfil", "perfiles", "plugins", "plugin", "config", "configurar", "ajustes",
-                                          "completar"};
+                                          "completar", "comprimir", "cuantizar"};
         bool conocida = false;
         for (const char * o : kOrdenes) conocida |= a.orden == o;
         if (!conocida) {
@@ -1929,6 +2192,11 @@ int main(int argc, char ** argv) {
 
     ggml_backend_load_all();
     llama_backend_init();
+    if (a.orden == "comprimir" || a.orden == "cuantizar") {
+        const int rc = cmd_comprimir(a);
+        llama_backend_free();
+        return rc;
+    }
     PreferenciasGpu pref;
     std::string bks = a.str("--backend", std::getenv("CECE_BACKEND") ? std::getenv("CECE_BACKEND") : "");
     for (auto & b : partir(bks, ',')) if (!recortar(b).empty()) pref.backends.push_back(recortar(b));
