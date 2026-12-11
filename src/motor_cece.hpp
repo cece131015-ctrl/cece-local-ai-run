@@ -41,6 +41,7 @@ class MotorCece {
     bool especulativa() const { return espec_; }
     const std::string & aviso_especulativa() const { return aviso_; }
     std::string descripcion() const { return ch_ ? ch_->descripcion() : ""; }
+    std::string aviso_contexto() const { return ch_ ? ch_->aviso_contexto() : ""; }
 
     bool cargar(const InfoModelo & m, Plan & p, std::string & err, const OpcionesCece & oc = {}) {
         try {
@@ -56,6 +57,11 @@ class MotorCece {
             o.trozo_prompt = oc.lote;
             o.especulativa = oc.especulativa;
             o.borrador = oc.borrador;
+            {   // la caché K/V (en float) como mucho en el 40 % de la RAM libre, como con llama.cpp
+                uint64_t total = 0, libre = 0;
+                leer_ram(total, libre);
+                o.ram_kv_max = (uint64_t) ((double) libre * 0.4);
+            }
             espec_ = oc.especulativa;
             // Perfil de expertos de este modelo (#477): qué expertos usa más, para tenerlos listos la próxima vez.
             if (oc.perfil) o.perfil = carpeta_datos() / "perfiles" / (m.archivos.at(0).stem().string() + ".perfil");
@@ -225,7 +231,7 @@ class MotorCece {
         vel_llama_ = vel_cece_ = 0;
         n_llama_ = n_cece_ = 0;
         archivo_lectura_ = carpeta_datos() / "perfiles" / (m.archivos.at(0).stem().string() + ".lectura");
-        firma_lectura_ = std::string("3.5 · ") + ch_->descripcion() + " · ctx " + std::to_string(ch_->contexto());
+        firma_lectura_ = std::string("3.6 · ") + ch_->descripcion() + " · ctx " + std::to_string(ch_->contexto());
         cargar_velocidades();
         if (oc.leer == "cece") return;
         const bool forzado = oc.leer == "llama";

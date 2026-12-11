@@ -39,6 +39,8 @@ struct OpcionesCharla {
     // comprueban esos tokens de golpe, leyendo los pesos una sola vez.  La respuesta no cambia, solo cuesta menos.
     bool especulativa = true;
     int borrador = 6;            // tokens como mucho por comprobación (0 = apagado)
+    // Bytes como mucho para la caché K/V (0 = sin límite): si el contexto pedido no cabe, se reduce y se avisa.
+    uint64_t ram_kv_max = 0;
 };
 
 struct MuestreoCharla {
@@ -91,6 +93,8 @@ class Charla {
 
     MuestreoCharla muestreo;
     int contexto() const { return n_ctx_; }
+    // Si el contexto pedido no cabía en la memoria y se redujo: por qué (vacío si no).
+    const std::string & aviso_contexto() const { return aviso_contexto_; }
     Modelo & modelo() { return *m_; }
     const Tokenizador & tokenizador() const { return *tok_; }
     Cocina * cocina() { return cocina_.get(); }
@@ -122,6 +126,7 @@ class Charla {
     std::string aviso_gpu_;
     Estado st_;
     int n_ctx_ = 0;
+    std::string aviso_contexto_;
     std::string huella_;
     int trozo_ = 0;  // --lote: tokens por trozo del prompt (0 = automático)
     std::vector<int32_t> en_memoria_, generados_;  // tokens que ya están en la caché, en orden

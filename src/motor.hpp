@@ -192,36 +192,76 @@ struct Control {
     }
 };
 
-// 💭 Cuánto piensa el modelo antes de responder.  Por defecto (alto) piensa todo lo que necesite: no se corta.  Solo
-// si el contexto se va a acabar se cierra el razonamiento, para que quede sitio para la respuesta (y se avisa).  Con
-// bajo, medio o un número, el presupuesto cierra el razonamiento (con una frase para que el modelo responda ya).  El
-// nivel también se pasa a la plantilla (reasoning_effort) para los modelos que lo entienden.
+// 💭 Cuánto piensa el modelo antes de responder: el nivel da los tokens de razonamiento como mucho.
+//   bajo = 1024 · medio = 4096 · alto = 12000 (por defecto) · extra = 20000 · max = 56000 · un número = esos tokens
+//   personalizado: eliges los tokens de entrada (prompt e historial) y de salida (razonar + responder)
+// Al llegar al presupuesto, el razonamiento se cierra con una frase y el modelo responde.  Cada nivel abre el chat con
+// contexto de sobra para su razonamiento (si no se pidió --contexto y la memoria da): si no cabe, piensa hasta donde
+// quepa y se avisa.  El nivel también se pasa a la plantilla (reasoning_effort) para los modelos que lo entienden.
 //
 // 🧠 xmax: sin límite y pensando MÁS de lo que el modelo pensaría solo.  Cuando intenta cerrar el razonamiento, el
 // motor cambia ese cierre por "Wait, …" y el modelo repasa lo que ha pensado ("budget forcing", del trabajo s1:
 // alargar el razonamiento así mejora las respuestas difíciles).  Lo hace hasta `repasos()` veces; además pide a la
 // plantilla el esfuerzo máximo, le indica que razone paso a paso y comprueba, y deja medio contexto para pensar.
 struct NivelPensar {
-    std::string nombre = "alto";  // no, bajo, medio, alto, xmax o un número de tokens
+    std::string nombre = "alto";  // no, bajo, medio, alto, extra, max, xmax, personalizado o un número de tokens
+    int entrada = 0, salida = 0;  // personalizado: tokens para leer y para escribir (0: sin elegir)
+    static constexpr int kBajo = 1024, kMedio = 4096, kAlto = 12000, kExtra = 20000, kMax = 56000;
+    static constexpr const char * kNiveles = "no, bajo (1024), medio (4096), alto (12000), extra (20000), max (56000), xmax, "
+                                             "personalizado (--entrada N --salida N) o un número de tokens";
     static bool es_numero(const std::string & n) {
         return !n.empty() && n.size() < 8 && std::all_of(n.begin(), n.end(), [](char c) { return c >= '0' && c <= '9'; });
     }
     bool activo() const { return nombre != "no"; }
     bool xmax() const { return nombre == "xmax"; }
+    bool personalizado() const { return nombre == "personalizado"; }
+    // Personalizado: de la salida, lo que se guarda para la respuesta (el resto es para razonar).
+    int respuesta_personalizada() const { return std::clamp(salida / 4, 256, 4096); }
+    // Tokens de razonamiento como mucho (-1: sin límite).
     int presupuesto() const {
         if (es_numero(nombre)) return std::atoi(nombre.c_str());
-        return nombre == "bajo" ? 1024 : nombre == "medio" ? 4096 : -1;
+        if (nombre == "bajo") return kBajo;
+        if (nombre == "medio") return kMedio;
+        if (nombre == "alto") return kAlto;
+        if (nombre == "extra") return kExtra;
+        if (nombre == "max") return kMax;
+        if (personalizado()) return salida > 0 ? std::max(0, salida - respuesta_personalizada()) : -1;
+        return -1;
     }
     int repasos() const { return xmax() ? 2 : 0; }
+    // Tokens que puede escribir cada respuesta (0: sin límite propio; solo personalizado lo fija).
+    int max_salida() const { return personalizado() ? salida : 0; }
+    // Contexto que necesita el nivel (0: el normal).  Su razonamiento + unos 6000 tokens para el prompt y la respuesta;
+    // personalizado, entrada + salida; xmax, 32768.
+    uint32_t contexto() const {
+        if (!activo()) return 0;
+        if (personalizado()) return entrada > 0 && salida > 0 ? (uint32_t) (entrada + salida) : 0;
+        if (xmax()) return 32768;
+        const int p = presupuesto();
+        if (p <= kMedio) return 8192;
+        return (uint32_t) ((p + 6144 + 1023) / 1024 * 1024);
+    }
     const char * esfuerzo() const {
-        if (es_numero(nombre)) return presupuesto() <= 1024 ? "low" : presupuesto() <= 4096 ? "medium" : "high";
-        if (nombre == "bajo") return "low";
-        if (nombre == "medio") return "medium";
-        if (nombre == "alto" || xmax()) return "high";
-        return nullptr;
+        if (!activo()) return nullptr;
+        if (xmax()) return "high";
+        const int p = presupuesto();
+        if (p < 0) return "high";
+        return p <= kBajo ? "low" : p <= kMedio ? "medium" : "high";
     }
     static bool valido(const std::string & n) {
-        return n == "no" || n == "bajo" || n == "medio" || n == "alto" || n == "xmax" || es_numero(n);
+        return n == "no" || n == "bajo" || n == "medio" || n == "alto" || n == "extra" || n == "max" || n == "xmax" ||
+               n == "personalizado" || es_numero(n);
+    }
+    // Lo que significa el nivel, para mostrarlo.
+    std::string explicar() const {
+        if (!activo()) return "responde directamente";
+        if (xmax()) return "sin límite, razona a fondo y repasa antes de responder";
+        if (personalizado()) {
+            if (entrada <= 0 || salida <= 0) return "personalizado: falta elegir --entrada N y --salida N";
+            return std::to_string(entrada) + " tokens de entrada y " + std::to_string(salida) + " de salida (razona hasta " +
+                   std::to_string(presupuesto()) + ")";
+        }
+        return "razona hasta " + std::to_string(presupuesto()) + " tokens";
     }
     static constexpr const char * kInstruccionXmax =
         "Think deeply and step by step before answering. Consider several approaches, check every step, look for "
@@ -346,8 +386,16 @@ class Motor {
         size_t fin_usuario = 0;
         const uint32_t n_ctx = contexto();
         // xmax deja medio contexto libre para pensar (los mensajes viejos se olvidan antes).
-        const uint32_t reserva = nivel.xmax() ? n_ctx / 2
-                                              : (uint32_t) std::min<int>(max_tokens > 0 ? max_tokens : 2048, (int) n_ctx / 4);
+        const uint32_t reserva_base = nivel.xmax() ? n_ctx / 2
+                                                   : (uint32_t) std::min<int>(max_tokens > 0 ? max_tokens : 2048, (int) n_ctx / 4);
+        // Sitio para escribir: personalizado, su salida; si el modelo razona, el razonamiento entero y algo para
+        // responder (los mensajes viejos se olvidan antes; como mucho la mitad del contexto).
+        auto reserva_para = [&](bool razona) {
+            if (nivel.personalizado() && nivel.salida > 0) return (uint32_t) std::min<int>(nivel.salida, (int) n_ctx - 256);
+            if (razona && nivel.activo() && nivel.presupuesto() > 0 && max_tokens <= 0)
+                return std::max(reserva_base, (uint32_t) std::min<int>(nivel.presupuesto() + 1024, (int) n_ctx / 2));
+            return reserva_base;
+        };
         std::string sistema_final = sistema;
         if (nivel.xmax()) sistema_final = sistema.empty() ? NivelPensar::kInstruccionXmax
                                                           : sistema + "\n\n" + NivelPensar::kInstruccionXmax;
@@ -366,12 +414,13 @@ class Motor {
         for (;;) {
             if (!renderizar(historial, sistema_final, nivel, params, r.error)) return r;
             prompt = tokenizar(params.prompt, fin_usuario);
+            const uint32_t reserva = reserva_para(params.supports_thinking);
             // Cuando hay que olvidar, se olvida de sobra (hasta dejar el 60% del contexto): así se relee el chat una
             // vez cada muchos turnos y no en todos.
             const size_t meta = recortando ? (size_t) n_ctx * 6 / 10 : (size_t) n_ctx;
             if (prompt.size() + reserva <= meta) break;
             if (historial.size() <= 1) {
-                if (prompt.size() + reserva <= n_ctx) break;
+                if (prompt.size() + std::min(reserva, reserva_base) <= n_ctx) break;  // un solo mensaje: piensa lo que quepa
                 r.error = fmt("el mensaje no cabe en el contexto (%zu tokens de %u); usa --contexto mayor", prompt.size(), n_ctx);
                 return r;
             }

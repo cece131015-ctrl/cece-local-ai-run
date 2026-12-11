@@ -105,6 +105,29 @@ Charla::Charla(const fs::path & ruta, const OpcionesCharla & o) {
     m_ = std::make_unique<Modelo>(ruta, o.hilos);
     tok_ = std::make_unique<Tokenizador>(m_->gguf());
     n_ctx_ = std::max(256, std::min(o.contexto, m_->hp().n_ctx_entreno > 0 ? m_->hp().n_ctx_entreno : o.contexto));
+    if (o.ram_kv_max > 0) {
+        // La caché K/V de este motor va en float: cada token de contexto cuesta esto en todas las capas.
+        const Hparams & hp = m_->hp();
+        uint64_t por_token = 0;
+        for (int il = 0; il < hp.n_capas; ++il) {
+            if (hp.recurrente[il]) continue;
+            const Capa & c = m_->capa(il);
+            if (c.mla && !c.wk_b.vacio()) por_token += (uint64_t) (hp.kv_lora + hp.n_rot);
+            else if (c.mla) por_token += (uint64_t) hp.n_cabezas[il] * (hp.hd_k_mla + hp.hd_v_mla);
+            else por_token += (uint64_t) hp.n_cabezas_kv[il] * (hp.hd_k + hp.hd_v);
+        }
+        por_token *= sizeof(float);
+        if (por_token > 0 && (uint64_t) n_ctx_ * por_token > o.ram_kv_max) {
+            const int cabe = (int) std::max<uint64_t>(2048, o.ram_kv_max / por_token / 1024 * 1024);
+            if (cabe < n_ctx_) {
+                char b[200];
+                std::snprintf(b, sizeof b, "contexto de %d tokens en vez de %d: su memoria (%.1f GB) no cabe en la RAM libre",
+                              cabe, n_ctx_, (double) n_ctx_ * (double) por_token / 1e9);
+                aviso_contexto_ = b;
+                n_ctx_ = cabe;
+            }
+        }
+    }
     trozo_ = o.trozo_prompt;
     espec_ = o.especulativa;
     k_borr_ = std::max(0, std::min(o.borrador, 16));
@@ -620,7 +643,11 @@ ResultadoCharla Charla::responder(const std::vector<MensajeCharla> & historial, 
             r.error = std::string("plantilla del modelo: ") + e.what();
             return r;
         }
-        const int reserva = std::max(256, max_tokens > 0 ? max_tokens : n_ctx_ / 4);
+        int reserva = std::max(256, max_tokens > 0 ? max_tokens : n_ctx_ / 4);
+        // Sitio para pensar: el presupuesto entero y algo para responder (como mucho la mitad del contexto; sin
+        // presupuesto, la mitad).  Así los mensajes viejos se olvidan antes y el razonamiento no se queda sin sitio.
+        if (pensar.activo && max_tokens <= 0 && tok_cierre_ >= 0)  // (solo los modelos que razonan)
+            reserva = std::max(reserva, pensar.presupuesto > 0 ? std::min(pensar.presupuesto + 1024, n_ctx_ / 2) : n_ctx_ / 2);
         if ((int) prompt.size() + reserva <= n_ctx_ || h.size() <= 1) break;
         olvidados += 2;
     }

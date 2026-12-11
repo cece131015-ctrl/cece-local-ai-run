@@ -86,9 +86,21 @@ cece-local-ai-run config                         ajustes por defecto (también: 
 cece-local-ai-run actualizar programa            pone al día el programa y sus herramientas
 ```
 
-Dentro del chat: `/nuevo`, `/chats`, `/abrir N`, `/borrar N`, `/sistema TEXTO`, `/pensar no|bajo|medio|alto|xmax|N`,
+Dentro del chat: `/nuevo`, `/chats`, `/abrir N`, `/borrar N`, `/sistema TEXTO`, `/pensar no|bajo|medio|alto|extra|max|xmax|N`, `/pensar personalizado ENTRADA SALIDA`,
 `/temp 0.7`, `/plan`, `/salir`. Termina una línea con `\` para escribir varias líneas. **Ctrl+C** corta una respuesta;
 si no hay respuesta en marcha, sale guardando el chat y su contexto.
+
+## 💭 3.6: niveles de razonamiento y personalizado
+
+- Niveles: `bajo` = 1.024 tokens, `medio` = 4.096, `alto` = 12.000 (por defecto), `extra` = 20.000, `max` = 56.000,
+  `xmax` (sin límite y repasa) y `no`.
+- `personalizado`: eliges los tokens de entrada (leer) y de salida (escribir), con `--entrada N --salida N` o
+  `/pensar personalizado ENTRADA SALIDA`.
+- Cada nivel abre el chat con contexto suficiente para su razonamiento, si el modelo y la memoria dan. Si no, lo dice y
+  piensa hasta donde quepa.
+- Con un modelo que razona, se deja sitio para el razonamiento entero: los mensajes viejos se olvidan antes.
+- El motor propio ya no puede pedir más memoria de la que hay para el contexto: su caché va como mucho al 40 % de la
+  RAM libre, como con llama.cpp.
 
 ## 🧠 3.5: adivino más certero, piensa sin cortes y misma calidad
 
@@ -109,13 +121,9 @@ anterior. Lleva un margen por capa y ensancha el margen cuando el token se sale 
 - **La adivinanza nunca cambia el resultado.** Solo adelanta la carga de expertos; los que se usan los elige siempre el
   enrutador de verdad. Si faltó alguno, se espera a que llegue.
 
-**Piensa todo lo que haga falta.**
-
-- `--pensar` vale ahora `alto` por defecto: el razonamiento no tiene límite. Antes, con `medio`, se cortaba a los
-  4096 tokens.
-- Solo se cierra si el contexto se va a acabar, para que quepa la respuesta. Entonces lo avisa: «razonamiento cerrado
-  tras N tokens: se acababa el contexto».
-- `--pensar medio` vuelve a lo de antes.
+**Piensa todo lo que haga falta.** El razonamiento ya no se corta antes de su nivel. Solo se cierra si el contexto
+se va a acabar, para que quepa la respuesta, y entonces lo avisa: «razonamiento cerrado tras N tokens: se acababa el
+contexto». (Desde la 3.6 cada nivel tiene sus tokens: mira «Niveles de razonamiento» más abajo.)
 
 **Misma calidad con la aceleración** (lo comprueban las pruebas):
 
@@ -382,7 +390,7 @@ cece-local-ai-run completar powershell | Out-String | Invoke-Expression   # Tab 
 ```
 
 Se guarda en `UserAndChats\config.json`. Lo que escribas en cada orden manda sobre lo guardado (`--contexto 4096`, o
-`--adivino si` para los ajustes de sí/no). Claves: motor, leer, contexto, pensar, temp, max, hilos, sistema, adivino,
+`--adivino si` para los ajustes de sí/no). Claves: motor, leer, contexto, pensar, entrada, salida, temp, max, hilos, sistema, adivino,
 adivino-extra, expertos-gpu, expertos-ram, ram-expertos, vram, gpu, cpu, backend, kv, especulativa, borrador, lote,
 carga, plugins, memoria, perfil, revisar, color, equipo. En bash/zsh: `source <(cece-local-ai-run completar bash)`.
 
@@ -707,10 +715,31 @@ usados (cientos de MB en chats largos).
   (que los duplicaría en la RAM). `--carga dio` para forzarlo.
 
 **Pensar**
-- **Niveles de razonamiento:** `--pensar no|bajo|medio|alto` o un número de tokens (`/pensar` en el chat). Por defecto
-  (desde la 3.5), **alto**: sin límite; solo se cierra si el contexto se va a acabar, para que quepa la respuesta.
-  `medio` = hasta 4.096 tokens y `bajo` = 1.024: al llegar, el motor cierra el `<think>` con una frase y el modelo
-  responde. El nivel también se pasa a la plantilla (`reasoning_effort`) para los modelos que lo entienden.
+- **Niveles de razonamiento** (`--pensar NIVEL`, `/pensar NIVEL` en el chat o `cece config pensar NIVEL`). Cada
+  nivel son los tokens que puede pensar como mucho; al llegar, el motor cierra el `<think>` con una frase y el modelo
+  responde.
+
+  | Nivel | Tokens de razonamiento | Contexto con el que abre el chat |
+  | --- | --- | --- |
+  | `bajo` | 1.024 | 8.192 |
+  | `medio` | 4.096 | 8.192 |
+  | `alto` (por defecto) | 12.000 | 18.432 |
+  | `extra` | 20.000 | 26.624 |
+  | `max` | 56.000 | 62.464 |
+  | un número | esos tokens | los tokens + 6.144 |
+  | `personalizado` | eliges la entrada y la salida | entrada + salida |
+  | `xmax` | sin límite y repasa (ver abajo) | 32.768 |
+  | `no` | responde directamente | el normal |
+
+  - **personalizado:** `--pensar personalizado --entrada 8000 --salida 16000`, o solo `--entrada` y `--salida`, o
+    `/pensar personalizado 8000 16000` en el chat. La entrada son los tokens para leer (prompt e historial): si el chat
+    crece, se olvidan los mensajes más antiguos. La salida son los tokens que escribe cada respuesta (razonar y
+    responder): de ella, una cuarta parte (entre 256 y 4.096) se guarda para la respuesta y el resto es para pensar.
+  - **El contexto se ajusta solo** al nivel si no pides `--contexto`, sin pasar de lo que admite el modelo ni del
+    40 % de la RAM libre para su memoria (la del motor propio va en float y ocupa más). Si no llega, el chat lo dice y
+    el modelo piensa hasta donde quepa; un personalizado que no cabe se reduce en proporción.
+  - El nivel también se pasa a la plantilla (`reasoning_effort`: low hasta 1.024, medium hasta 4.096, high a partir de
+    ahí) para los modelos que lo entienden.
 - **xmax** (`--pensar xmax` o `/pensar xmax`): sin límite de tokens y **pensando más** de lo que el modelo pensaría
   solo:
   - cuando el modelo intenta cerrar el razonamiento (`</think>`), el motor cambia ese cierre por

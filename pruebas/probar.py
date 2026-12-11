@@ -160,7 +160,7 @@ def main():
     p("config: poner un número", ["config", "contexto", "2048"], ["contexto = 2048"])
     p("config: poner si/no", ["config", "adivino", "NO"], ["adivino = no"])
     p("config: poner con «poner»", ["config", "poner", "motor", "mixto"], ["motor = mixto"])
-    p("config: valor que no vale", ["config", "pensar", "mucho"], ["vale no,bajo,medio,alto,xmax"], rc=1)
+    p("config: valor que no vale", ["config", "pensar", "mucho"], ["vale no,bajo,medio,alto,extra,max,xmax,personalizado"], rc=1)
     p("config: número que no vale", ["config", "hilos", "muchos"], ["número"], rc=1)
     p("config: clave que no existe", ["config", "nada", "1"], ["No conozco el ajuste"], rc=1)
     p("config: ver", ["config"], ["Ajustes por defecto", "contexto", "2048", "mixto", "config.json"])
@@ -290,6 +290,12 @@ def main():
         p("analizar", ["analizar", "llama-moe"], ["Plan"])
         p("chat, motor propio", ["chat", "llama-moe", "--motor", "cece", "--max", "6", "--sin-revisar"], ["tok/s", "Chat guardado"], entrada="hola\n")
         p("chat, llama.cpp", ["chat", "llama-moe", "--motor", "llama", "--max", "6", "--sin-revisar"], ["tok/s"], entrada="hola\n")
+        # 💭 Niveles de razonamiento: personalizado (entrada y salida) y cambiar de nivel en el chat.
+        p("chat: pensar personalizado", ["chat", "llama-moe", "--motor", "cece", "--max", "4", "--sin-revisar", "--entrada", "1000",
+          "--salida", "800"], ["personalizado: 1000 tokens de entrada y 800 de salida"], entrada="hola\n")
+        p("chat: /pensar max y personalizado", ["chat", "llama-moe", "--motor", "cece", "--max", "4", "--sin-revisar", "--pensar", "bajo"],
+          ["bajo: razona hasta 1024", "Razonamiento max: razona hasta 56000", "Razonamiento personalizado"],
+          entrada="/pensar max\n/pensar personalizado 2000 3000\nhola\n")
         p("chat, reparto de expertos", ["chat", "llama-moe", "--motor", "cece", "--max", "4", "--sin-revisar", "--expertos-gpu", "2"],
           ["Expertos por capa", "tok/s"], entrada="hola\n")
         p("chat: /recordar y /plugins", ["chat", "llama-moe", "--motor", "cece", "--max", "4", "--sin-revisar"], ["Anotado", "hora_actual"],

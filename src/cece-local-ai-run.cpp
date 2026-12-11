@@ -21,6 +21,7 @@
 #include "llama.h"
 
 #include <map>
+#include <sstream>
 
 using namespace cece;
 
@@ -115,7 +116,7 @@ inline int cpu_take(const CpuBusRates& r, double blob, int n, const std::vector<
 }  // namespace cece::prefill
 // ==================================================================================================================================================
 
-static const char * kVersion = "3.5.0";
+static const char * kVersion = "3.6.0";
 static bool g_verbose = false;
 
 // ------------------------------------------------------------------ argumentos
@@ -162,7 +163,7 @@ static const PerfilEquipo * g_perfil = nullptr;  // --equipo ID
 static void ayuda() {
     std::printf(
         "%s👨‍🍳 cece-local-ai-run %s%s · motor propio (nucleo) + llama.cpp %s de respaldo\n\n"
-        "  %schat%s [modelo] [--continuar N|ultimo] [--contexto 8192] [--sistema \"...\"] [--pensar no|bajo|medio|alto|xmax]\n"
+        "  %schat%s [modelo] [--continuar N|ultimo] [--contexto 8192] [--sistema \"...\"] [--pensar NIVEL]\n"
         "        Conversa en la terminal. Los chats se guardan solos.\n"
         "  %smodelos%s                      el catálogo (✓ = instalado)\n"
         "  %sinstalar%s <modelo>             del catálogo, hf:usuario/repo[:CUANT], una URL o un .gguf tuyo\n"
@@ -193,8 +194,11 @@ static void ayuda() {
         "                --adivino-extra N · --sin-perfil (no recordar los expertos más usados) · --sin-revisar (gráficas)\n"
         "  llama.cpp: --kv auto|q8|f16 · --margen-vram 0.6 · --verbose\n"
         "  Velocidad: --especulativa auto|mtp|ngram|no (o --sin-especulativa) · --borrador N · --lote N (prompt)\n"
-        "             --carga auto|mmap|ram|dio · --pensar alto (por defecto: piensa todo lo que necesite; bajo = 1024\n"
-        "             tokens, medio = 4096, xmax = sin límite + razona a fondo + repasa antes de responder + contexto 32768)\n"
+        "             --carga auto|mmap|ram|dio\n"
+        "  Razonar: --pensar bajo = 1024 tokens · medio = 4096 · alto = 12000 (por defecto) · extra = 20000 · max = 56000\n"
+        "           · N = esos tokens · no · xmax = sin límite + razona a fondo + repasa antes de responder (contexto 32768)\n"
+        "           · personalizado --entrada N --salida N: tokens para leer (prompt e historial) y para escribir (razonar +\n"
+        "           responder).  Cada nivel abre el chat con contexto de sobra para pensar (si la memoria da).\n"
         "  Datos en %s (cámbialo con CECE_HOME):\n"
         "     Modelos/       todos los modelos (también los .gguf que dejes ahí)  · CECE_MODELOS\n"
         "     UserAndChats/  chats, recuerdos (memoria) y datos del usuario        · CECE_USUARIO\n",
@@ -240,7 +244,9 @@ static const Ajuste kAjustes[] = {
     {"motor", "--motor", "auto|externo|cece|llama|mixto", "motor (mixto: llama.cpp lee el prompt y el propio escribe)"},
     {"leer", "--leer", "auto|llama|cece", "quién lee el prompt con el motor propio"},
     {"contexto", "--contexto", "num", "tokens de contexto del chat"},
-    {"pensar", "--pensar", "no|bajo|medio|alto|xmax", "cuánto razona antes de responder"},
+    {"pensar", "--pensar", "no|bajo|medio|alto|extra|max|xmax|personalizado", "cuánto razona antes de responder"},
+    {"entrada", "--entrada", "num", "pensar personalizado: tokens para leer (prompt e historial)"},
+    {"salida", "--salida", "num", "pensar personalizado: tokens para escribir (razonar + responder)"},
     {"temp", "--temp", "num", "temperatura (0 = siempre lo más probable)"},
     {"max", "--max", "num", "tokens máximos por respuesta (0 = sin límite)"},
     {"hilos", "--hilos", "num", "hilos de la CPU (0 = todos)"},
@@ -955,7 +961,9 @@ static void mostrar_historial(const Chat & c, size_t ultimos = 6) {
 }
 
 static void ayuda_chat() {
-    std::printf("%s  /nuevo · /chats · /abrir N · /borrar N · /sistema TEXTO · /pensar no|bajo|medio|alto|xmax · /temp X · /plan · /salir\n"
+    std::printf("%s  /nuevo · /chats · /abrir N · /borrar N · /sistema TEXTO · /pensar NIVEL · /temp X · /plan · /salir\n"
+                "  💭 /pensar bajo (1024) · medio (4096) · alto (12000) · extra (20000) · max (56000) · xmax · no · N\n"
+                "     · personalizado ENTRADA SALIDA (tokens para leer y para escribir)\n"
                 "  🔌 /plugins (herramientas que la IA puede usar; --sin-plugins las quita)\n"
                 "  🧠 /recordar TEXTO · /memoria · /olvidar N|todo  (o escribe «recuerda que…» / «olvida que…»)\n"
                 "  Termina una línea con \\ para escribir varias líneas. Ctrl+C corta una respuesta; sin respuesta en\n"
@@ -1002,6 +1010,32 @@ template <class M> static void recuperar_contexto(M & motor, const Chat & chat) 
 
 template <class M>
 static int conversar(M & motor, const Args & a, const InfoModelo & m, const Equipo & e, Plan & plan, Chat & chat, const std::string & id);
+
+// 💭 El nivel de razonamiento pedido: --sin-pensar, --pensar NIVEL y, si es personalizado, --entrada y --salida.
+static NivelPensar nivel_pensar(const Args & a, bool avisar) {
+    NivelPensar nivel;
+    if (a.tiene("--sin-pensar")) {
+        nivel.nombre = "no";
+        return nivel;
+    }
+    if (a.tiene("--pensar")) {
+        const std::string n = minus(a.str("--pensar"));
+        if (NivelPensar::valido(n)) nivel.nombre = n;
+        else if (avisar) std::printf("%s⚠ --pensar acepta %s; uso «alto»%s\n", AMARILLO, NivelPensar::kNiveles, RESET);
+    }
+    nivel.entrada = (int) std::max(0.0, a.num("--entrada", 0));
+    nivel.salida = (int) std::max(0.0, a.num("--salida", 0));
+    // --entrada / --salida solas ya piden el personalizado
+    if (!a.tiene("--pensar") && (nivel.entrada > 0 || nivel.salida > 0)) nivel.nombre = "personalizado";
+    if (nivel.personalizado() && (nivel.entrada <= 0 || nivel.salida <= 0)) {
+        if (avisar)
+            std::printf("%s⚠ --pensar personalizado necesita --entrada N y --salida N (tokens para leer y para escribir); uso "
+                        "4096 y 12000%s\n", AMARILLO, RESET);
+        if (nivel.entrada <= 0) nivel.entrada = 4096;
+        if (nivel.salida <= 0) nivel.salida = 12000;
+    }
+    return nivel;
+}
 
 // --motor externo | cece | llama | auto.  Auto: externo si hay copia lista y sabe el modelo; si no, el propio; llama.cpp de respaldo.
 static OpcionesExterno opciones_externo(const Args & a) {
@@ -1083,8 +1117,14 @@ static int cmd_chat(const Args & a, const Equipo & e) {
         id = ruta_txt(fs::absolute(archivo, ec));
     }
     Opciones opc = opciones_motor(a);
-    // xmax piensa mucho: si no se pidió otro contexto, 32768 tokens (o lo que permita el modelo y la memoria).
-    if (minus(a.str("--pensar")) == "xmax" && !a.tiene("--contexto")) opc.contexto = 32768;
+    // 💭 Cada nivel de razonamiento abre el chat con el contexto que necesita (si no se pidió otro): personalizado,
+    // entrada + salida; los demás, su razonamiento y sitio para el prompt y la respuesta.  Si la memoria no da, el
+    // plan lo reduce y el chat lo avisa.
+    {
+        const NivelPensar nivel = nivel_pensar(a, false);
+        if (!a.tiene("--contexto") && nivel.contexto() > 0)
+            opc.contexto = nivel.personalizado() ? nivel.contexto() : std::max<uint32_t>(opc.contexto, nivel.contexto());
+    }
     Plan plan = planificar(m, e, opc);
     instalar_ctrl_c();
     if (usar_motor_externo(a, m)) {
@@ -1105,6 +1145,7 @@ static int cmd_chat(const Args & a, const Equipo & e) {
         if (motor.cargar(m, plan, err, opciones_cece(a, &m, &e))) {
             std::printf("   %s%s%s\n", TENUE, motor.descripcion().c_str(), RESET);
             if (!motor.aviso_especulativa().empty()) std::printf("   %s⚠ %s%s\n", AMARILLO, motor.aviso_especulativa().c_str(), RESET);
+            if (!motor.aviso_contexto().empty()) std::printf("   %s⚠ %s%s\n", AMARILLO, motor.aviso_contexto().c_str(), RESET);
             contar_lector(motor);
             if (a.tiene("--temp")) { motor.muestreo.temp = (float) a.num("--temp", 0.7); motor.rehacer_muestreo(); }
             return conversar(motor, a, m, e, plan, chat, id);
@@ -1126,20 +1167,42 @@ template <class M>
 static int conversar(M & motor, const Args & a, const InfoModelo & m, const Equipo & e, Plan & plan, Chat & chat, const std::string & id) {
     chat.modelo = id;
     if (a.tiene("--sistema")) chat.sistema = a.str("--sistema");
-    NivelPensar nivel;
-    if (a.tiene("--sin-pensar")) nivel.nombre = "no";
-    else if (a.tiene("--pensar")) {
-        const std::string n = minus(a.str("--pensar"));
-        if (NivelPensar::valido(n)) nivel.nombre = n;
-        else std::printf("%s⚠ --pensar acepta no, bajo, medio, alto, xmax o un número de tokens; uso «alto»%s\n", AMARILLO, RESET);
-    }
-    const int max_tokens = (int) a.num("--max", 0);
-    // 🧠 Memoria a largo plazo: común a todos los modelos y chats (--sin-memoria la desactiva en esta sesión).
+    NivelPensar nivel = nivel_pensar(a, true);
+    const int max_pedido = (int) a.num("--max", 0);
+    int max_tokens = max_pedido > 0 ? max_pedido : nivel.max_salida();  // personalizado: su salida
+    // ¿Cabe el razonamiento del nivel en el contexto que hay?  Personalizado: si no cabe, entrada y salida se reducen
+    // en proporción.  Los demás piensan hasta donde quepa (el motor cierra el razonamiento a tiempo para responder).
+    const uint32_t ctx_pedido = a.tiene("--contexto") ? (uint32_t) a.num("--contexto", 0) : nivel.contexto();
+    auto avisar_contexto = [&]() {
+        const uint32_t hace_falta = nivel.contexto(), hay = motor.contexto();
+        if (hace_falta == 0 || hay + 512 >= hace_falta) return;
+        // Lo que se podría tener: lo que pide el nivel, sin pasar de lo que admite el modelo.
+        const uint64_t maximo = m.contexto_entrenado;
+        const uint32_t alcanzable = maximo > 0 ? (uint32_t) std::min<uint64_t>(hace_falta, maximo) : hace_falta;
+        const std::string reabrir = nivel.personalizado() ? fmt("--entrada %d --salida %d", nivel.entrada, nivel.salida)
+                                                          : "--pensar " + nivel.nombre;
+        const std::string por_que = hay + 512 >= alcanzable ? fmt("el modelo admite como mucho %llu", (unsigned long long) maximo)
+                                    : alcanzable <= ctx_pedido ? std::string("la memoria libre no da para más")
+                                    : fmt("el chat se abrió con %u; ábrelo con %s para tener hasta %u, si la memoria da", hay,
+                                          reabrir.c_str(), alcanzable);
+        if (nivel.personalizado()) {
+            const double f = (double) hay / (double) (nivel.entrada + nivel.salida);
+            nivel.entrada = std::max(256, (int) (nivel.entrada * f));
+            nivel.salida = std::max(256, (int) hay - nivel.entrada);
+            if (max_pedido <= 0) max_tokens = nivel.salida;
+            std::printf("%s  ⚠ personalizado: caben %u tokens (%s); queda en %d de entrada y %d de salida (razona hasta %d).%s\n",
+                        AMARILLO, hay, por_que.c_str(), nivel.entrada, nivel.salida, nivel.presupuesto(), RESET);
+        } else {
+            std::printf("%s  ⚠ %s necesita unos %u tokens de contexto y hay %u (%s): pensará hasta donde quepa.%s\n", AMARILLO,
+                        nivel.nombre.c_str(), hace_falta, hay, por_que.c_str(), RESET);
+        }
+    };    // 🧠 Memoria a largo plazo: común a todos los modelos y chats (--sin-memoria la desactiva en esta sesión).
     const bool con_memoria = !a.tiene("--sin-memoria");
     std::vector<DatoMemoria> memoria = con_memoria ? cargar_memoria() : std::vector<DatoMemoria>{};
-    std::printf("\n%s💬 %s%s · contexto %u · %s/ayuda%s para los comandos\n", NEGRITA,
+    std::printf("\n%s💬 %s%s · contexto %u · 💭 %s: %s · %s/ayuda%s para los comandos\n", NEGRITA,
                 m.nombre.empty() ? ruta_txt(m.archivos.at(0).filename()).c_str() : m.nombre.c_str(),
-                RESET, motor.contexto(), CIAN, RESET);
+                RESET, motor.contexto(), nivel.nombre.c_str(), nivel.explicar().c_str(), CIAN, RESET);
+    avisar_contexto();
     // 🔌 Plugins: herramientas que la IA puede pedir (siempre te pregunta antes de ejecutarlas).
     const std::vector<HerramientaPlugin> plugins = a.tiene("--sin-plugins") ? std::vector<HerramientaPlugin>{} : cargar_plugins();
     bool plugins_todo = false;
@@ -1249,20 +1312,29 @@ static int conversar(M & motor, const Args & a, const InfoModelo & m, const Equi
                 } else std::printf("%s✗ No encuentro ese chat%s\n", ROJO, RESET);
             } else if (cmd == "/sistema") { chat.sistema = arg; std::printf("%s✓ Instrucciones de sistema puestas.%s\n", VERDE, RESET); }
             else if (cmd == "/pensar") {
-                std::string n = minus(arg);
+                // /pensar NIVEL · /pensar personalizado ENTRADA SALIDA · /pensar N
+                std::istringstream ss(arg);
+                std::string n;
+                ss >> n;
+                n = minus(n);
                 if (n == "off") n = "no";
                 if (n == "on" || n == "si" || n == "sí") n = "alto";
                 if (NivelPensar::valido(n)) {
-                    nivel.nombre = n;
-                    const int pres = nivel.presupuesto();
-                    std::printf("%s✓ Razonamiento: %s%s.%s\n", VERDE, n.c_str(),
-                                n == "no" ? " (responde directamente)"
-                                : nivel.xmax() ? " (sin límite, razona a fondo y repasa antes de responder)"
-                                : pres < 0 ? " (sin límite)" : fmt(" (hasta %d tokens)", pres).c_str(), RESET);
-                    if (nivel.xmax() && motor.contexto() < 16384)
-                        std::printf("%s  El contexto es de %u tokens y puede quedarse corto: abre el chat con --pensar xmax "
-                                    "(usa 32768) o --contexto 32768.%s\n", AMARILLO, motor.contexto(), RESET);
-                } else std::printf("%sUsa /pensar no, bajo, medio, alto, xmax o un número de tokens (ahora: %s).%s\n", AMARILLO, nivel.nombre.c_str(), RESET);
+                    NivelPensar nuevo;
+                    nuevo.nombre = n;
+                    if (nuevo.personalizado()) {
+                        ss >> nuevo.entrada >> nuevo.salida;
+                        if (nuevo.entrada <= 0 || nuevo.salida <= 0) {
+                            std::printf("%sUsa /pensar personalizado ENTRADA SALIDA (por ejemplo: /pensar personalizado 8000 "
+                                        "16000).%s\n", AMARILLO, RESET);
+                            continue;
+                        }
+                    }
+                    nivel = nuevo;
+                    max_tokens = max_pedido > 0 ? max_pedido : nivel.max_salida();
+                    std::printf("%s✓ Razonamiento %s: %s.%s\n", VERDE, n.c_str(), nivel.explicar().c_str(), RESET);
+                    avisar_contexto();
+                } else std::printf("%sUsa /pensar %s (ahora: %s).%s\n", AMARILLO, NivelPensar::kNiveles, nivel.nombre.c_str(), RESET);
             }
             else if (cmd == "/temp") { motor.muestreo.temp = (float) std::atof(arg.c_str()); motor.rehacer_muestreo(); std::printf("%s✓ temperatura %.2f%s\n", VERDE, motor.muestreo.temp, RESET); }
             else if (cmd == "/plan") {
@@ -1314,10 +1386,12 @@ static int conversar(M & motor, const Args & a, const InfoModelo & m, const Equi
         const bool guardado = guardar_chat(chat);
         std::string extra;
         if (r.propuestos > 0) extra += fmt(" · ⚡ %d/%d adivinados", r.aceptados, r.propuestos);
-        if (r.razon_recortada) extra += fmt(" · 💭 razonamiento cerrado a los %d tokens (/pensar alto o xmax: sin límite)", nivel.presupuesto());
+        if (r.razon_recortada)
+            extra += fmt(" · 💭 razonamiento cerrado a los %d tokens (nivel %s; /pensar extra, max o xmax para pensar más)",
+                         nivel.presupuesto(), nivel.nombre.c_str());
         if (r.razon_sin_sitio)
             extra += fmt(" · 💭 razonamiento cerrado tras %d tokens: se acababa el contexto (%u); para que piense más, abre el "
-                         "chat con --contexto mayor", r.tokens_razon, plan.cp.n_ctx);
+                         "chat con --contexto mayor", r.tokens_razon, motor.contexto());
         if (nivel.xmax() && r.tokens_razon > 0)
             extra += fmt(" · 🧠 xmax: %d tokens pensando%s", r.tokens_razon, r.repasos ? fmt(", %d repaso%s", r.repasos, r.repasos == 1 ? "" : "s").c_str() : "");
         if (g_verbose) extra += fmt(" · prompt: %d leídos a %.0f tok/s%s, %d reutilizados", r.leidos, r.lectura_tok_s,
