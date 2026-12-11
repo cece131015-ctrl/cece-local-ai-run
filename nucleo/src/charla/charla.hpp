@@ -98,6 +98,7 @@ class Charla {
     int contexto() const { return n_ctx_; }
     // Si el contexto pedido no cabía en la memoria y se redujo: por qué (vacío si no).
     const std::string & aviso_contexto() const { return aviso_contexto_; }
+    const std::string & aviso_memoria() const { return aviso_memoria_; }
     Modelo & modelo() { return *m_; }
     const Tokenizador & tokenizador() const { return *tok_; }
     Cocina * cocina() { return cocina_.get(); }
@@ -129,7 +130,7 @@ class Charla {
     std::string aviso_gpu_;
     Estado st_;
     int n_ctx_ = 0;
-    std::string aviso_contexto_;
+    std::string aviso_contexto_, aviso_memoria_;
     std::string huella_;
     int trozo_ = 0;  // --lote: tokens por trozo del prompt (0 = automático)
     std::vector<int32_t> en_memoria_, generados_;  // tokens que ya están en la caché, en orden

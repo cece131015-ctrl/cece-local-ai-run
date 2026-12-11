@@ -93,8 +93,10 @@ bool kernels_activos() {
 }  // namespace
 
 FnMatmulGpu g_matmul_gpu = nullptr;
+FnMatmulGpuVarios g_matmul_gpu_varios = nullptr;
 
 void matmul_varios(Hilos & h, const Peso * const * w, float * const * y, int nw, const float * x) {
+    if (nw > 1 && w[0]->gpu && g_matmul_gpu_varios && g_matmul_gpu_varios(w, y, nw, x, 1)) return;  // un solo envío
     // Solo si todas tienen kernel cuantizado en la CPU y las mismas columnas; si no, una a una.
     bool juntos = nw > 1 && kernels_activos();
     std::vector<const KernelTipo *> k((size_t) nw);

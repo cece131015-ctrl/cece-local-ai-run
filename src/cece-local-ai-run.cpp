@@ -116,7 +116,7 @@ inline int cpu_take(const CpuBusRates& r, double blob, int n, const std::vector<
 }  // namespace cece::prefill
 // ==================================================================================================================================================
 
-static const char * kVersion = "3.7.0";
+static const char * kVersion = "3.8.0";
 static bool g_verbose = false;
 
 // ------------------------------------------------------------------ argumentos
@@ -134,6 +134,12 @@ struct Args {
         return it == v.end() ? d : std::atof(it->second.c_str());
     }
 };
+
+// 🎯 --precision estricta: el texto sale igual que con llama.cpp.  Calcula llama.cpp (el motor propio y el externo
+// hacen las mismas cuentas enteras pero suman los decimales en otro orden y, con modelos comprimidos, alguna vez eligen
+// otro token cuando dos empatan), la memoria K/V va en 16 bits como en llama.cpp de serie (nunca en 8) y solo se usan
+// atajos que no cambian ni un número (la especulativa da el mismo texto con y sin ella).
+static bool precision_estricta(const Args & a) { return minus(a.str("--precision", "normal")) == "estricta"; }
 
 static Args leer_args(const std::vector<std::string> & a) {
     static const char * banderas[] = {"--si", "--verbose", "--sin-color", "--sin-pensar", "--cpu", "--kv-f16", "--elegir",
@@ -187,6 +193,7 @@ static void ayuda() {
         "  Gráficas: --backend cuda|rocm|sycl|vulkan|metal · --gpu 0,1 · --cpu (sin GPU) · equipo --medir\n"
         "  Motor: --motor auto|externo|cece|llama|mixto (auto: externo, si no el propio, llama.cpp de respaldo) · --externo-dir D --externo-config J · --temp 0.7 · --max 4096 · --hilos N\n"
         "         --leer auto|llama|cece  quién lee el prompt con el motor propio (llama: llama.cpp lee y el propio escribe)\n"
+        "  Precisión: --precision normal|estricta  (estricta: el mismo texto que llama.cpp; calcula llama.cpp y K/V en 16 bits)\n"
         "  %sperfil%s [16-32|5090-128]  equipos de referencia: qué modelo, qué cuantización y cuántos tok/s esperar\n"
         "        --equipo ID  limita VRAM/RAM a las de ese perfil y elige su modelo y cuantización (chat, bench, analizar)\n"
         "  Motor propio: --ram-expertos GB (cocina en RAM) · --vram GB · --gpu N|0,1|todas · --sin-adivino\n"
@@ -243,6 +250,7 @@ struct Ajuste {
 static const Ajuste kAjustes[] = {
     {"motor", "--motor", "auto|externo|cece|llama|mixto", "motor (mixto: llama.cpp lee el prompt y el propio escribe)"},
     {"leer", "--leer", "auto|llama|cece", "quién lee el prompt con el motor propio"},
+    {"precision", "--precision", "normal|estricta", "estricta: el mismo texto que llama.cpp (calcula llama.cpp, K/V en 16 bits)"},
     {"contexto", "--contexto", "num", "tokens de contexto del chat"},
     {"pensar", "--pensar", "no|bajo|medio|alto|extra|max|xmax|personalizado", "cuánto razona antes de responder"},
     {"entrada", "--entrada", "num", "pensar personalizado: tokens para leer (prompt e historial)"},
@@ -547,7 +555,9 @@ static OpcionesCece opciones_cece(const Args & a, const InfoModelo * m = nullptr
         const double por_experto = (double) m->bytes_expertos / total;  // bytes de un experto en todas las capas
         const double densos = (double) m->bytes_densos(), margen = 1.5 * GiB;    // KV, cálculo y búferes
         const double vram = (e && !a.tiene("--cpu")) ? (double) e->vram_libre() * 0.9 : 0;
-        const double ram = e ? (double) e->ram_libre * 0.85 : 0;
+        // En la RAM, antes que los expertos: los pesos densos si no van a la gráfica, y la K/V y el cálculo (margen).
+        const double densos_ram = vram > densos + margen ? 0 : densos;
+        const double ram = e ? std::max(0.0, (double) e->ram_libre * 0.85 - densos_ram - margen) : 0;
         std::string notas;
         int en_gpu = total / 2;
         if (a.tiene("--expertos-gpu")) en_gpu = std::clamp((int) a.num("--expertos-gpu", 0), 0, total);
@@ -570,7 +580,9 @@ static OpcionesCece opciones_cece(const Args & a, const InfoModelo * m = nullptr
         // adivino, que aquí solo añadirían trabajo): es lo más rápido.  Si no, la cocina guarda los que quepan (+3 %
         // por el relleno de cada experto, para que quepan todos los que se calcularon).
         const bool holgados = en_gpu == 0 && e && (double) m->bytes_expertos < 0.5 * (double) e->ram_libre;
-        o.ram_expertos_gb = holgados ? 0 : std::max(0.25, bytes_ram * 1.03 / GiB);
+        // Si no caben todos en la RAM, el tamaño lo decide el núcleo (0 = automático), que ya sabe lo que ocupa la K/V.
+        const bool no_caben = e && ram > 0 && en_ram * por_experto > ram;
+        o.ram_expertos_gb = holgados || no_caben ? 0 : std::max(0.25, bytes_ram * 1.03 / GiB);
         if (en_gpu > 0) o.vram_gb = (densos + en_gpu * por_experto + margen) / GiB;
         // Sin gráfica dedicada no se apaga la GPU del núcleo: puede usar una integrada o su propio Vulkan para lo denso.
         if (en_gpu > 0)
@@ -601,6 +613,7 @@ static Opciones opciones_motor(const Args & a) {
     Opciones o;
     o.contexto = (uint32_t) std::max(512.0, a.num("--contexto", 8192));
     o.kv = a.tiene("--kv-f16") ? "f16" : a.str("--kv", "auto");
+    if (precision_estricta(a)) o.kv = "f16";  // como llama.cpp de serie: la K/V en 8 bits cambia los números
     o.forzar_cpu = a.tiene("--cpu");
     o.margen_vram_gb = a.num("--margen-vram", 0.6);
     o.especulativo = a.tiene("--sin-especulativa") ? "no" : a.str("--especulativa", "auto");
@@ -1047,6 +1060,10 @@ static OpcionesExterno opciones_externo(const Args & a) {
 static bool usar_motor_externo(const Args & a, const InfoModelo & m) {
     const std::string q = a.tiene("--motor") ? minus(a.str("--motor")) : "auto";
     if (q != "auto" && q != "externo") return false;
+    if (precision_estricta(a)) {
+        if (q == "externo") std::printf("%s⚠ Precisión estricta: calcula llama.cpp, no el motor externo.%s\n", AMARILLO, RESET);
+        return false;
+    }
     std::string por_que;
     if (!motor_externo_sabe(m)) {
         if (q == "externo") std::printf("%s⚠ El motor externo no sabe ejecutar «%s»: sigo con otro motor.%s\n", AMARILLO, m.arch.c_str(), RESET);
@@ -1069,10 +1086,45 @@ static void contar_lector(const MotorCece & motor) {
                     motor.velocidad_lectura_cece(), motor.velocidad_lectura_llama(), RESET);
 }
 
+// 🎯 Dice que va con precisión estricta (o que el valor no existe).
+static void avisar_precision(const Args & a) {
+    if (!a.tiene("--precision")) return;
+    const std::string v = minus(a.str("--precision"));
+    if (v == "estricta")
+        std::printf("%s🎯 Precisión estricta: calcula llama.cpp y la memoria K/V va en 16 bits (el mismo texto que llama.cpp)%s%s\n", TENUE,
+                    minus(a.str("--kv", "auto")) == "q8" ? " · --kv q8 no se usa" : "", RESET);
+    else if (v != "normal")
+        std::printf("%s⚠ --precision %s no existe (normal o estricta): uso normal.%s\n", AMARILLO, v.c_str(), RESET);
+}
+
+// ¿Lo va a ejecutar el motor propio?  Sin avisar de nada: solo para no medir con llama.cpp lo que no va a usar.
+static bool previsto_propio(const Args & a, const InfoModelo & m) {
+    if (precision_estricta(a)) return false;
+    const std::string q = a.tiene("--motor") ? minus(a.str("--motor")) : "auto";
+    if (q != "auto" && q != "cece" && q != "mixto") return false;
+    if (!motor_cece_sabe(m)) return false;
+    if (q == "auto" && motor_externo_sabe(m) && externo_disponible(opciones_externo(a))) return false;
+    return true;
+}
+
+// Planifica; si lo va a ejecutar el motor propio, sin medir con llama.cpp (ver g_sin_medir_llama).
+static Plan planificar_para(const Args & a, const InfoModelo & m, const Equipo & e, const Opciones & o, bool & sin_medir) {
+    sin_medir = previsto_propio(a, m);
+    g_sin_medir_llama = sin_medir;
+    Plan p = planificar(m, e, o);
+    g_sin_medir_llama = false;
+    return p;
+}
+
 // --motor cece | llama | auto (auto: el propio si sabe ejecutar esa arquitectura).
 static bool usar_motor_cece(const Args & a, const InfoModelo & m) {
     const std::string q = a.tiene("--motor") ? minus(a.str("--motor")) : "auto";
     if (q == "llama" || q == "llama.cpp") return false;
+    if (precision_estricta(a)) {
+        if (q == "cece" || q == "mixto")
+            std::printf("%s⚠ Precisión estricta: calcula llama.cpp (el motor propio suma los decimales en otro orden).%s\n", AMARILLO, RESET);
+        return false;
+    }
     const bool sabe = motor_cece_sabe(m);
     if ((q == "cece" || q == "mixto") && !sabe)
         std::printf("%s⚠ El motor propio aún no sabe ejecutar «%s»: uso llama.cpp.%s\n", AMARILLO, m.arch.c_str(), RESET);
@@ -1125,7 +1177,9 @@ static int cmd_chat(const Args & a, const Equipo & e) {
         if (!a.tiene("--contexto") && nivel.contexto() > 0)
             opc.contexto = nivel.personalizado() ? nivel.contexto() : std::max<uint32_t>(opc.contexto, nivel.contexto());
     }
-    Plan plan = planificar(m, e, opc);
+    bool sin_medir = false;
+    Plan plan = planificar_para(a, m, e, opc, sin_medir);
+    avisar_precision(a);
     instalar_ctrl_c();
     if (usar_motor_externo(a, m)) {
         MotorExterno motor;
@@ -1146,6 +1200,7 @@ static int cmd_chat(const Args & a, const Equipo & e) {
             std::printf("   %s%s%s\n", TENUE, motor.descripcion().c_str(), RESET);
             if (!motor.aviso_especulativa().empty()) std::printf("   %s⚠ %s%s\n", AMARILLO, motor.aviso_especulativa().c_str(), RESET);
             if (!motor.aviso_contexto().empty()) std::printf("   %s⚠ %s%s\n", AMARILLO, motor.aviso_contexto().c_str(), RESET);
+            if (!motor.aviso_memoria().empty()) std::printf("   %s⚠ %s%s\n", AMARILLO, motor.aviso_memoria().c_str(), RESET);
             contar_lector(motor);
             if (a.tiene("--temp")) { motor.muestreo.temp = (float) a.num("--temp", 0.7); motor.rehacer_muestreo(); }
             return conversar(motor, a, m, e, plan, chat, id);
@@ -1153,6 +1208,7 @@ static int cmd_chat(const Args & a, const Equipo & e) {
         // Cualquier modelo: si el motor propio no puede con este, sigue llama.cpp.
         std::printf("%s⚠ %s → sigo con llama.cpp%s\n", AMARILLO, err.c_str(), RESET);
     }
+    if (sin_medir) plan = planificar(m, e, opc);  // ahora sí lo ejecuta llama.cpp: con sus medidas
     imprimir_plan(m, e, plan);
     Motor motor;
     std::string err;
@@ -1527,12 +1583,15 @@ static int cmd_bench(const Args & a, const Equipo & e) {
     const int n_prompt = std::max(1, (int) a.num("--prompt", 512)), n_gen = std::max(1, (int) a.num("--gen", 128));
     const int reps = std::clamp((int) a.num("--rep", 3), 1, 50);
     o.contexto = std::max<uint32_t>(o.contexto, (uint32_t) (n_prompt + n_gen + 64));
-    Plan plan = planificar(m, e, o);
+    bool sin_medir = false;
+    Plan plan = planificar_para(a, m, e, o, sin_medir);
+    avisar_precision(a);
     instalar_ctrl_c();
     if (usar_motor_cece(a, m)) {
         MotorCece motor;
         if (motor.cargar(m, plan, err, opciones_cece(a, &m, &e))) {
             std::printf("\n%s🧠 Motor propio:%s %s\n", NEGRITA, RESET, motor.descripcion().c_str());
+            if (!motor.aviso_memoria().empty()) std::printf("   %s⚠ %s%s\n", AMARILLO, motor.aviso_memoria().c_str(), RESET);
             contar_lector(motor);
             const int r = medir_con(motor, a, n_prompt, n_gen, reps);
             if (!motor.estadisticas().empty()) std::printf("   %s%s%s\n", TENUE, motor.estadisticas().c_str(), RESET);
@@ -1541,6 +1600,7 @@ static int cmd_bench(const Args & a, const Equipo & e) {
         std::printf("%s⚠ %s → sigo con llama.cpp%s\n", AMARILLO, err.c_str(), RESET);
         err.clear();
     }
+    if (sin_medir) plan = planificar(m, e, o);  // ahora sí lo ejecuta llama.cpp: con sus medidas
     imprimir_plan(m, e, plan);
     Motor motor;
     if (!motor.cargar(m, plan, err)) { std::printf("%s✗ %s%s\n", ROJO, err.c_str(), RESET); return 1; }

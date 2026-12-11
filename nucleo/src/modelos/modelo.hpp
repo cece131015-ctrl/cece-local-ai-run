@@ -50,7 +50,12 @@ class FuenteExpertos {
     // ¿Se puede usar ya sin esperar?
     virtual bool listo(int capa, int e) { (void) capa; (void) e; return true; }
     // Pone el experto también en la gráfica (si hay cocinero y sitio) y lo apunta en `v`.  false: se hace en la CPU.
+    // Si hay que subirlo, la copia queda pendiente: tomar_subidas() se la da al hilo de la gráfica, que la hace en el
+    // mismo envío que el cálculo; así la CPU calcula sus expertos a la vez en vez de esperar al bus.
     virtual bool en_gpu(int capa, int e, VistaExperto & v) { (void) capa; (void) e; (void) v; return false; }
+    virtual std::vector<SubidaGpu> tomar_subidas() { return {}; }
+    // Decide de una vez, en orden de experto, cuáles de estos calcula la gráfica (en_gpu lo cumple después).
+    virtual void decidir_gpu(int capa, const std::vector<int> & exps) { (void) capa; (void) exps; }
     // Leer el prompt: `filas[i]` tokens van al experto exps[i] de esta capa.  La fuente puede decidir qué
     // expertos que no están en la VRAM se suben a la gráfica y cuáles calcula la CPU.  `hilos`: los de la CPU.
     virtual void plan_prompt(int capa, const std::vector<int> & exps, const std::vector<int> & filas, int hilos) {
@@ -180,6 +185,10 @@ class Modelo {
     bool adivino_ = false, adivino_sincrono_ = false;
     Cocinero * gpu_ = nullptr;
     int adivino_extra_ = 0;
+    // 👨‍🍳 Hilo fijo de la gráfica: sube y calcula sus expertos mientras la CPU calcula los suyos (antes se creaba un
+    // hilo por capa y token: eso cuesta decenas de microsegundos cada vez).
+    class Trabajador;
+    std::unique_ptr<Trabajador> trab_gpu_;
 
     void leer_hparams();
     void leer_pesos();

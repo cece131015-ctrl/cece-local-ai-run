@@ -42,6 +42,7 @@ class MotorCece {
     const std::string & aviso_especulativa() const { return aviso_; }
     std::string descripcion() const { return ch_ ? ch_->descripcion() : ""; }
     std::string aviso_contexto() const { return ch_ ? ch_->aviso_contexto() : ""; }
+    std::string aviso_memoria() const { return ch_ ? ch_->aviso_memoria() : ""; }
 
     bool cargar(const InfoModelo & m, Plan & p, std::string & err, const OpcionesCece & oc = {}) {
         try {
@@ -231,7 +232,7 @@ class MotorCece {
         vel_llama_ = vel_cece_ = 0;
         n_llama_ = n_cece_ = 0;
         archivo_lectura_ = carpeta_datos() / "perfiles" / (m.archivos.at(0).stem().string() + ".lectura");
-        firma_lectura_ = std::string("3.7 · ") + ch_->descripcion() + " · ctx " + std::to_string(ch_->contexto());
+        firma_lectura_ = std::string("3.8 · ") + ch_->descripcion() + " · ctx " + std::to_string(ch_->contexto());
         cargar_velocidades();
         if (oc.leer == "cece") return;
         const bool forzado = oc.leer == "llama";

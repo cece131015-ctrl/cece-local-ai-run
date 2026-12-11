@@ -18,6 +18,14 @@ namespace cece::nucleo {
 struct BuferGpu;
 
 // Un peso del modelo tal como está en el GGUF: filas de `ne[0]` valores, `ne[1]` filas, `ne[2]` matrices (expertos).
+// Una copia de la RAM a la VRAM (un trozo de un experto que se sube a la gráfica).
+struct SubidaGpu {
+    BuferGpu * b;
+    uint64_t off;
+    const void * datos;
+    uint64_t bytes;
+};
+
 struct Peso {
     Tipo tipo = Tipo::F32;
     int64_t ne[4] = {1, 1, 1, 1};
@@ -91,6 +99,10 @@ constexpr int kTokBloques = 16;
 using FnMatmulGpu = bool (*)(const Peso & w, const float * x, int64_t ld_x, float * y, int64_t ld_y, int n_tok,
                              int64_t matriz, int64_t r0, int64_t filas);
 extern FnMatmulGpu g_matmul_gpu;
+// Varias matrices por la misma entrada (n_tok filas seguidas) en un solo envío a la gráfica; cada salida, con tantas
+// columnas como filas tiene su matriz.  false si no están todas en la misma gráfica.
+using FnMatmulGpuVarios = bool (*)(const Peso * const * w, float * const * y, int nw, const float * x, int n_tok);
+extern FnMatmulGpuVarios g_matmul_gpu_varios;
 
 // Una fila de un peso convertida a float (embeddings, normas, sesgos).
 void fila_f32(const Peso & w, int64_t r, float * dst, int64_t matriz = 0);

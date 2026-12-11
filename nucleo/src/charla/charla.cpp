@@ -193,11 +193,46 @@ Charla::Charla(const fs::path & ruta, const OpcionesCharla & o) {
         const bool hace_falta = o.cocina == 1 || o.ram_expertos_gb > 0 || cocinero_principal_ ||
                                 (double) bytes_exp > 0.5 * (double) ram_libre_bytes();
         if (hace_falta) {
-            cocina_ = std::make_unique<Cocina>(*m_, (uint64_t) (o.ram_expertos_gb * 1073741824.0));
+            // 🧮 La caché de expertos nunca se come la RAM que hace falta para lo demás: los pesos densos que se quedan
+            // en la RAM (si no van a la gráfica), la K/V (ya reservada, así que ya no cuenta como libre) y un margen
+            // para el cálculo y el sistema.  Si no, con modelos más grandes que la RAM el sistema mata el programa.
+            uint64_t pedido = (uint64_t) (o.ram_expertos_gb * 1073741824.0);
+            {
+                uint64_t total = 0;
+                for (const InfoTensor & t : m_->gguf().tensores()) total += t.bytes;
+                const uint64_t densos = total > bytes_exp ? total - bytes_exp : 0;
+                const bool densos_en_gpu = cocinero_principal_ && cocinero_principal_->limite() > densos + densos / 8;
+                const uint64_t libre = ram_libre_bytes();
+                // Margen medido con un modelo más grande que la RAM: con menos, el sistema empieza a echar de la RAM
+                // los pesos densos y hay que volver a leerlos del SSD en cada token (4 veces más lento).
+                const uint64_t margen = std::max<uint64_t>(2ull << 30, libre / 4);
+                const uint64_t reservado = (densos_en_gpu ? 0 : densos) + margen;
+                const uint64_t tope = libre > reservado + (256ull << 20) ? libre - reservado : (256ull << 20);
+                // Automático: todos los expertos si caben; si no, toda la RAM que sobra (la copia de los expertos que
+                // guarda la caché de archivos se devuelve al sistema, así que esta es la única: cuanto más grande, menos
+                // se lee del SSD).
+                const uint64_t quiero = pedido ? pedido : bytes_exp + bytes_exp / 32 + (64ull << 20);
+                if (quiero > tope) {
+                    if (pedido) {
+                        char b[240];
+                        std::snprintf(b, sizeof b, "caché de expertos de %.1f GB en vez de %.1f: el resto de la RAM libre hace falta para "
+                                                   "los pesos densos, la memoria del contexto y el cálculo", tope / 1073741824.0, pedido / 1073741824.0);
+                        aviso_memoria_ = b;
+                    }
+                    pedido = tope;
+                } else {
+                    pedido = quiero;
+                }
+            }
+            cocina_ = std::make_unique<Cocina>(*m_, pedido);
             m_->usar_fuente(cocina_.get());
             m_->usar_adivino(o.adivino, o.adivino_extra);
         }
     }
+    // Perfil de expertos de otras veces: los más usados empiezan a venir a la RAM ya, sin esperar turno: mientras
+    // tanto se suben a la gráfica los pesos densos (los dos leen del archivo a la vez).
+    perfil_ = o.perfil;
+    if (cocina_ && !perfil_.empty()) cocina_->cargar_perfil(perfil_);
     if (o.gpu != -2) {
         std::string err;
         if (cocinero_principal_) {
@@ -216,9 +251,6 @@ Charla::Charla(const fs::path & ruta, const OpcionesCharla & o) {
             if (aviso_gpu_.empty()) aviso_gpu_ = "no se pudo usar la gráfica";
         }
     }
-    // Perfil de expertos de otras veces: los más usados empiezan a subir a la RAM ya.
-    perfil_ = o.perfil;
-    if (cocina_ && !perfil_.empty()) cocina_->cargar_perfil(perfil_);
     rng_.seed(std::random_device{}());
     if (tok_->bos() >= 0) bos_txt_ = tok_->pieza(tok_->bos(), true);
     const int64_t eos = m_->gguf().entero("tokenizer.ggml.eos_token_id", -1);

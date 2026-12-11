@@ -78,6 +78,7 @@ int main(int argc, char ** argv) {
         if (!std::strcmp(argv[i], "--uno")) uno = true;
         else if (!std::strcmp(argv[i], "--adivino")) adiv = true;
         else if (!std::strcmp(argv[i], "--ggml")) usar_kernels(false, true, true);  // sin los núcleos de filas (comparar)
+        else if (!std::strcmp(argv[i], "--ggml-puro")) usar_kernels(false, false, false);  // solo vec_dot de ggml
         else if (!std::strcmp(argv[i], "--comparar-nucleos")) comparar = true;
         else if (!std::strcmp(argv[i], "--cocina") && i + 1 < argc) cocina_mb = std::atof(argv[++i]);
         else if (!std::strcmp(argv[i], "--generar") && i + 1 < argc) generar = std::atoi(argv[++i]);
@@ -142,10 +143,12 @@ int main(int argc, char ** argv) {
                     m.rendimiento.ms_atencion / m.rendimiento.tokens, m.rendimiento.ms_ffn / m.rendimiento.tokens,
                     m.rendimiento.ms_salida / m.rendimiento.tokens, (unsigned long long) m.rendimiento.tokens);
         std::printf("generados %d tokens en %.2f s (%.2f tok/s):", generar, s, generar / s);
-        for (size_t i = 4 + previo; i < sal.size() && i < 40 + (size_t) previo; ++i) std::printf(" %d", sal[i]);
+        for (size_t i = 4 + previo; i < sal.size(); ++i) std::printf(" %d", sal[i]);
         std::printf("\n");
         if (cocina) std::printf("%s\n", cocina->estadisticas().resumen().c_str());
         if (adiv) std::printf("%s\n", m.resumen_adivino().c_str());
+        if (coc) std::printf("gráfica: %.1f envíos por token (%llu en total), %.0f ms esperando\n", (double) coc->est.envios / std::max(1, generar + 1),
+                             (unsigned long long) coc->est.envios, coc->est.ms_esperando);
         return 0;
     }
     const int32_t toks[] = {1, 5, 9, 23, 77, 3, 64, 100};

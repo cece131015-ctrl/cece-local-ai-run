@@ -84,8 +84,16 @@ struct Medida {
     bool cabe = false;
 };
 
+// Si el modelo lo va a ejecutar el motor propio, no se mide con llama.cpp: tarda (con modelos gigantes, segundos) y,
+// si esta versión de llama.cpp no sabe preparar alguna operación del modelo, se cerraría el programa entero.
+inline bool g_sin_medir_llama = false;
+
 inline Medida medir_una(const InfoModelo & m, const llama_model_params & mp, const llama_context_params & cp, uint64_t margen) {
     Medida r;
+    if (g_sin_medir_llama) {
+        r.error = "lo ejecuta el motor propio";
+        return r;
+    }
     g_silenciar_llama = true;
     try {
         const auto filas = common_fit_measure({ruta_txt(m.archivos.at(0))}, &mp, &cp, nullptr, nullptr, GGML_LOG_LEVEL_ERROR);
@@ -291,8 +299,11 @@ inline Plan planificar(const InfoModelo & m, const Equipo & e, const Opciones & 
                 p.mp.tensor_buft_overrides = nullptr;
             }
         }
-        // Denso, o el tronco del MoE no cabe: llama.cpp ajusta capas y expertos a la VRAM (--fit).
-        if (!hecho) {
+        // Denso, o el tronco del MoE no cabe: llama.cpp ajusta capas y expertos a la VRAM (--fit).  (No si lo ejecuta el
+        // motor propio, que reparte a su manera.)
+        if (!hecho && g_sin_medir_llama) {
+            p.modo = "lo reparte el motor propio";
+        } else if (!hecho) {
             p.overrides.assign(llama_max_tensor_buft_overrides(), {nullptr, nullptr});
             p.reparto.assign(llama_max_devices(), 0.0f);
             std::vector<size_t> margenes(llama_max_devices(), (size_t) margen);

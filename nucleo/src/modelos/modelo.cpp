@@ -12,6 +12,7 @@
 #include <cmath>
 #include <cstdlib>
 #include <cstring>
+#include <functional>
 #include <map>
 #include <numeric>
 #include <stdexcept>
@@ -52,6 +53,64 @@ class FuenteDirecta : public FuenteExpertos {
 };
 
 }  // namespace
+
+// 👨‍🍳 Hilo fijo para la gráfica: hace un encargo cada vez; esperar() lo espera (y pasa su error, si lo hubo).
+class Modelo::Trabajador {
+  public:
+    Trabajador() : h_([this] { bucle(); }) {}
+    ~Trabajador() {
+        {
+            std::lock_guard<std::mutex> l(mu_);
+            fin_ = true;
+        }
+        cv_.notify_all();
+        h_.join();
+    }
+    void encargar(std::function<void()> f) {
+        {
+            std::lock_guard<std::mutex> l(mu_);
+            tarea_ = std::move(f);
+            hay_ = true;
+        }
+        cv_.notify_all();
+    }
+    void esperar() {
+        std::unique_lock<std::mutex> l(mu_);
+        cv_.wait(l, [&] { return !hay_; });
+        if (error_) {
+            std::exception_ptr e = error_;
+            error_ = nullptr;
+            std::rethrow_exception(e);
+        }
+    }
+
+  private:
+    void bucle() {
+        std::unique_lock<std::mutex> l(mu_);
+        for (;;) {
+            cv_.wait(l, [&] { return hay_ || fin_; });
+            if (!hay_) return;
+            std::function<void()> f = std::move(tarea_);
+            l.unlock();
+            try {
+                f();
+            } catch (...) {
+                l.lock();
+                error_ = std::current_exception();
+                l.unlock();
+            }
+            l.lock();
+            hay_ = false;
+            cv_.notify_all();
+        }
+    }
+    std::mutex mu_;
+    std::condition_variable cv_;
+    std::function<void()> tarea_;
+    bool hay_ = false, fin_ = false;
+    std::exception_ptr error_;
+    std::thread h_;  // el último: arranca cuando lo demás ya existe
+};
 
 struct Modelo::HiloAdivino {
     cece::adivino::LatestLookaheadMailbox<TrabajoAdivino> buzon;
@@ -349,9 +408,10 @@ uint64_t Modelo::usar_gpus(const std::vector<Cocinero *> & cs, uint64_t reserva)
     uint64_t subidos = 0;
     auto lista = [](Capa & cp) {
         return std::vector<Peso *>{&cp.wq, &cp.wk, &cp.wv, &cp.wqkv, &cp.wo, &cp.wq_a, &cp.wq_b, &cp.wkv_a, &cp.wkv_b,
-                                   &cp.ssm_z, &cp.ssm_beta, &cp.ssm_alpha, &cp.ssm_out, &cp.ssm_in, &cp.ssm_ba, &cp.ffn_gate,
+                                   &cp.ssm_z, &cp.ssm_out, &cp.ssm_in, &cp.ffn_gate,
                                    &cp.ffn_up, &cp.ffn_down, &cp.gate_sh, &cp.up_sh, &cp.down_sh};
     };
+    // (ssm_beta, ssm_alpha y ssm_ba, de pocas filas, se quedan en la CPU: un envío a la gráfica cuesta más que calcularlas.)
     auto bytes = [](const Peso & w) { return w.vacio() ? 0 : (uint64_t) w.nb2 * (uint64_t) w.ne[2]; };
     // Cada gráfica se lleva una parte de las capas según lo que le cabe (la primera, menos lo de los expertos).
     std::vector<double> cabe(cs.size());
@@ -554,9 +614,13 @@ void Modelo::atencion_normal(int il, Estado & st, const float * hn, int n, float
         float * py[3] = {q.data(), k.data(), v.data()};
         matmul_varios(hilos_, pw, py, 3, hn);
     } else {
-        matmul(hilos_, c.wq, hn, E, q.data(), dq, n);
-        matmul(hilos_, c.wk, hn, E, k.data(), dk, n);
-        matmul(hilos_, c.wv, hn, E, v.data(), dv, n);
+        const Peso * pw[3] = {&c.wq, &c.wk, &c.wv};
+        float * py[3] = {q.data(), k.data(), v.data()};
+        if (!(c.wq.gpu && g_matmul_gpu_varios && g_matmul_gpu_varios(pw, py, 3, hn, n))) {  // en la gráfica: un envío
+            matmul(hilos_, c.wq, hn, E, q.data(), dq, n);
+            matmul(hilos_, c.wk, hn, E, k.data(), dk, n);
+            matmul(hilos_, c.wv, hn, E, v.data(), dv, n);
+        }
     }
     auto suma = [](float * f, const std::vector<float> & b, int n_tok, int d) {
         if (b.empty()) return;
@@ -680,16 +744,23 @@ void Modelo::atencion_mla(int il, Estado & st, const float * hn, int n, float * 
     const int nh = h.n_cabezas[il], hk = h.hd_k_mla, hv = h.hd_v_mla, rot = h.n_rot, nope = hk - rot, lora = h.kv_lora;
     const int64_t E = h.n_embd;
     std::vector<float> q((size_t) n * nh * hk);
+    std::vector<float> kvpe((size_t) n * (lora + rot));
+    // q (o su primera mitad) y kv_a leen la misma entrada: en la gráfica van en un solo envío.
+    auto dos = [&](const Peso & a, float * ya, int64_t da, const Peso & b, float * yb, int64_t db) {
+        const Peso * pw[2] = {&a, &b};
+        float * py[2] = {ya, yb};
+        if (a.gpu && g_matmul_gpu_varios && g_matmul_gpu_varios(pw, py, 2, hn, n)) return;
+        matmul(hilos_, a, hn, E, ya, da, n);
+        matmul(hilos_, b, hn, E, yb, db, n);
+    };
     if (!c.wq.vacio()) {
-        matmul(hilos_, c.wq, hn, E, q.data(), (int64_t) nh * hk, n);
+        dos(c.wq, q.data(), (int64_t) nh * hk, c.wkv_a, kvpe.data(), lora + rot);
     } else {
         std::vector<float> qa((size_t) n * h.q_lora), qn((size_t) n * h.q_lora);
-        matmul(hilos_, c.wq_a, hn, E, qa.data(), h.q_lora, n);
+        dos(c.wq_a, qa.data(), h.q_lora, c.wkv_a, kvpe.data(), lora + rot);
         for (int t = 0; t < n; ++t) rms_norm(qa.data() + (size_t) t * h.q_lora, c.q_a_norm.data(), qn.data() + (size_t) t * h.q_lora, h.q_lora, h.eps);
         matmul(hilos_, c.wq_b, qn.data(), h.q_lora, q.data(), (int64_t) nh * hk, n);
     }
-    std::vector<float> kvpe((size_t) n * (lora + rot));
-    matmul(hilos_, c.wkv_a, hn, E, kvpe.data(), lora + rot, n);
 
     // kq_scale con la corrección de YaRN (deepseek2.cpp)
     const float attn_org = h.yarn_atencion * (1.0f + 0.1f * std::log(1.0f / h.rope_escala));
@@ -830,8 +901,12 @@ void Modelo::deltanet(int il, Estado & st, const float * hn, int n, float * sal)
     std::vector<float> qkv((size_t) n * canales), z((size_t) n * h.ssm_interno), beta((size_t) n * nv), alfa((size_t) n * nv);
     const int r = nv / nk;  // cabezas v por cada cabeza q/k
     if (c.ssm_in.vacio()) {
-        matmul(hilos_, c.wqkv, hn, E, qkv.data(), canales, n);
-        matmul(hilos_, c.ssm_z, hn, E, z.data(), h.ssm_interno, n);
+        const Peso * pw[2] = {&c.wqkv, &c.ssm_z};
+        float * py[2] = {qkv.data(), z.data()};
+        if (!(c.wqkv.gpu && g_matmul_gpu_varios && g_matmul_gpu_varios(pw, py, 2, hn, n))) {  // en la gráfica: un envío
+            matmul(hilos_, c.wqkv, hn, E, qkv.data(), canales, n);
+            matmul(hilos_, c.ssm_z, hn, E, z.data(), h.ssm_interno, n);
+        }
     } else {
         // Qwen3-Next (formato antiguo): por cada cabeza k van juntos [q | k | v (r cabezas) | z (r cabezas)].
         const int por = 2 * hk + 2 * hv * r;
@@ -938,6 +1013,21 @@ void Modelo::deltanet(int il, Estado & st, const float * hn, int n, float * sal)
 void Modelo::ffn_densa(const Peso & g, const Peso & u, const Peso & d, const float * hn, int n, float * sal,
                        const std::vector<float> * bg, const std::vector<float> * bu, const std::vector<float> * bd) {
     const int64_t E = hp_.n_embd, F = g.ne[1];
+    auto vacio = [](const std::vector<float> * v) { return !v || v->empty(); };
+    // Las tres en la misma gráfica y sin sesgos: gate·up → activación → down en un solo envío.
+    if (Cocinero * c = dueno_de(g); c && dueno_de(u) == c && dueno_de(d) == c && vacio(bg) && vacio(bu) && vacio(bd)) {
+        Cocinero::TareaFfn t;
+        t.gate = &g;
+        t.up = &u;
+        t.down = &d;
+        t.x = hn;
+        t.ld_x = E;
+        t.m = n;
+        t.y = sal;
+        t.ld_y = E;
+        c->ffn({t});
+        return;
+    }
     std::vector<float> a((size_t) n * F), b((size_t) n * F);
     matmul(hilos_, g, hn, E, a.data(), F, n);
     matmul(hilos_, u, hn, E, b.data(), F, n);
@@ -1295,6 +1385,7 @@ void Modelo::moe(int il, const float * hn, int n, float * sal, const float * res
         for (size_t i = 0; i < usados.size(); ++i) filas[i] = (int) por_exp[usados[i]].size();
         fuente_->plan_prompt(il, usados, filas, hilos_.n());
     }
+    if (gpu_) fuente_->decidir_gpu(il, usados);  // antes de calcular y en orden: no depende de quién llegue antes
 
     // Experto(s) compartido(s): primero, porque el adivino los usa (como la cocina).
     std::vector<float> compartido;
@@ -1394,41 +1485,34 @@ void Modelo::moe(int il, const float * hn, int n, float * sal, const float * res
             tanda = t_cpu;
             ve = v_cpu;
         }
-        std::thread hilo_gpu;
+        bool en_gpu_ahora = false;
         if (!g_ids.empty()) {
             if (sal_gpu.empty() && !hu.activos()) sal_gpu.assign((size_t) n * E, 0.0f);
-            hilo_gpu = std::thread([&, g_ids, g_ve]() {
+            if (!trab_gpu_) trab_gpu_ = std::make_unique<Trabajador>();
+            en_gpu_ahora = true;
+            trab_gpu_->encargar([&, g_ids, g_ve]() {
+                // ⚡ Un solo envío: los expertos que llegan a la VRAM, y gate·up → activación → down de todos.
                 const size_t ng = g_ids.size();
-                std::vector<std::vector<float>> xin(ng), gu(ng), act(ng), ys(ng);
-                std::vector<int64_t> Fg(ng);
-                std::vector<Cocinero::Tarea> tareas;
+                std::vector<std::vector<float>> xin(ng), ys(ng);
+                std::vector<Cocinero::TareaFfn> tareas(ng);
                 for (size_t q = 0; q < ng; ++q) {
                     const VistaExperto & v = g_ve[q];
                     const auto & lista = por_exp[g_ids[q]];
                     const int m = (int) lista.size();
                     xin[q].resize((size_t) m * E);
                     for (int i = 0; i < m; ++i) std::memcpy(xin[q].data() + (size_t) i * E, hn + (size_t) lista[i].first * E, (size_t) E * 4);
-                    Fg[q] = !v.gate_up.vacio() ? v.gate_up.ne[1] / 2 : v.gate.ne[1];
-                    gu[q].resize((size_t) m * 2 * Fg[q]);
-                    if (!v.gate_up.vacio()) {
-                        tareas.push_back({&v.gate_up, xin[q].data(), E, gu[q].data(), 2 * Fg[q], m});
-                    } else {
-                        tareas.push_back({&v.gate, xin[q].data(), E, gu[q].data(), 2 * Fg[q], m});
-                        tareas.push_back({&v.up, xin[q].data(), E, gu[q].data() + Fg[q], 2 * Fg[q], m});
-                    }
-                }
-                gpu_->matvec(tareas);
-                tareas.clear();
-                for (size_t q = 0; q < ng; ++q) {
-                    const int m = (int) por_exp[g_ids[q]].size();
-                    act[q].resize((size_t) m * Fg[q]);
-                    for (int i = 0; i < m; ++i)
-                        silu_por(gu[q].data() + (size_t) i * 2 * Fg[q], gu[q].data() + (size_t) i * 2 * Fg[q] + Fg[q],
-                                 act[q].data() + (size_t) i * Fg[q], Fg[q]);
                     ys[q].resize((size_t) m * E);
-                    tareas.push_back({&g_ve[q].down, act[q].data(), Fg[q], ys[q].data(), E, m});
+                    Cocinero::TareaFfn & t = tareas[q];
+                    if (!v.gate_up.vacio()) t.gate_up = &v.gate_up;
+                    else { t.gate = &v.gate; t.up = &v.up; }
+                    t.down = &v.down;
+                    t.x = xin[q].data();
+                    t.ld_x = E;
+                    t.m = m;
+                    t.y = ys[q].data();
+                    t.ld_y = E;
                 }
-                gpu_->matvec(tareas);
+                gpu_->ffn(tareas, fuente_->tomar_subidas());
                 for (size_t q = 0; q < ng; ++q) {
                     const auto & lista = por_exp[g_ids[q]];
                     for (size_t i = 0; i < lista.size(); ++i) {
@@ -1504,7 +1588,7 @@ void Modelo::moe(int il, const float * hn, int n, float * sal, const float * res
                 }, 16);
             }
         }
-        if (hilo_gpu.joinable()) hilo_gpu.join();
+        if (en_gpu_ahora) trab_gpu_->esperar();
         for (int e2 : pedidos) fuente_->soltar(il, e2);
     }
     if (hu.activos())

@@ -90,6 +90,40 @@ Dentro del chat: `/nuevo`, `/chats`, `/abrir N`, `/borrar N`, `/sistema TEXTO`, 
 `/temp 0.7`, `/plan`, `/salir`. Termina una línea con `\` para escribir varias líneas. **Ctrl+C** corta una respuesta;
 si no hay respuesta en marcha, sale guardando el chat y su contexto.
 
+## 🎯 3.8: precisión estricta, gráfica y RAM a la vez, y modelos gigantes sin cierres
+
+- **Precisión estricta** (`--precision estricta`, o `config precision estricta`): el texto sale igual que con
+  llama.cpp, porque calcula llama.cpp. La memoria K/V va siempre en 16 bits, como en llama.cpp de serie (nunca en 8),
+  y solo se usan atajos que no cambian ni un número: la especulativa da el mismo texto con y sin ella.
+  - Sin esa opción, el motor propio hace las mismas cuentas enteras que llama.cpp. Con pesos F16/F32 da los mismos
+    200 tokens que llama.cpp en todas las arquitecturas probadas. Con pesos comprimidos suma los decimales en otro
+    orden (diferencias de 1e-7), y en un empate puede elegir otro token, igual que llama.cpp consigo mismo al cambiar
+    flash attention o la K/V.
+- **La gráfica y la RAM calculan a la vez, sin esperar turno:**
+  - Los expertos que llegan a la VRAM se suben desde el hilo de la gráfica, en el mismo envío que el cálculo.
+    Mientras tanto, la CPU calcula los suyos (antes la CPU esperaba a que acabara la subida).
+  - Hay un hilo fijo para la gráfica (antes se creaba uno por capa y token).
+  - Cada FFN (experto, compartido o capa densa) va en un solo envío: gate·up, activación (shader nuevo) y down.
+  - q, k y v (y las proyecciones de DeltaNet y MLA) también van juntas: la mitad de envíos por token (111 → 56 en el
+    banco MoE).
+  - Mientras se suben a la gráfica los pesos densos, la RAM ya va trayendo los expertos más usados.
+- **Mismo texto en cada ejecución con gráfica:** qué expertos calcula la gráfica se decide de una vez por capa, en
+  orden, sin depender de cuál llegó antes a la RAM ni del perfil de otras veces.
+- **Modelos gigantes (DeepSeek, Kimi, Qwen) más grandes que la RAM:**
+  - Antes, la caché de expertos podía comerse casi toda la RAM y el sistema cerraba el programa.
+  - Ahora deja sitio para los pesos densos, la memoria del contexto y un margen. Se avisa si pediste más de lo que cabe.
+  - Si el modelo lo ejecuta el motor propio, ya no se mide con llama.cpp: arranca antes y no se cierra con modelos que
+    esta versión de llama.cpp no sabe preparar.
+  - Medido aquí con un «mini-Kimi» (deepseek2 con MLA, 80 expertos, 8,8 GB en 7,7 GB de RAM libre, solo CPU):
+
+    | | Escribir | Leer |
+    |---|---|---|
+    | antes | se cerraba (sin memoria) | — |
+    | llama.cpp b12931 | 7,0 tok/s | 26 tok/s |
+    | cece 3.8 | 7,3 tok/s | 31 tok/s |
+
+  Con modelos que no caben en la RAM, la velocidad la marca el SSD.
+
 ## ⚡ 3.7: escritura especulativa siempre activada, también en modelos híbridos
 
 - **Va sola, sin pedir nada**, con los dos motores. Antes el motor propio la apagaba en los modelos con capas
@@ -408,7 +442,7 @@ cece-local-ai-run completar powershell | Out-String | Invoke-Expression   # Tab 
 ```
 
 Se guarda en `UserAndChats\config.json`. Lo que escribas en cada orden manda sobre lo guardado (`--contexto 4096`, o
-`--adivino si` para los ajustes de sí/no). Claves: motor, leer, contexto, pensar, entrada, salida, temp, max, hilos, sistema, adivino,
+`--adivino si` para los ajustes de sí/no). Claves: motor, leer, precision, contexto, pensar, entrada, salida, temp, max, hilos, sistema, adivino,
 adivino-extra, expertos-gpu, expertos-ram, ram-expertos, vram, gpu, cpu, backend, kv, especulativa, borrador, lote,
 carga, plugins, memoria, perfil, revisar, color, equipo. En bash/zsh: `source <(cece-local-ai-run completar bash)`.
 

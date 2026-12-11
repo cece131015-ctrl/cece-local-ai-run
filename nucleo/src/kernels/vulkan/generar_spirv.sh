@@ -23,4 +23,9 @@ echo "struct ShaderMatvec { int tipo; const uint32_t * codigo; size_t bytes; con
 echo "static const ShaderMatvec kShadersMatvec[] = {" >> $salida
 for t in 0 1 2 3 6 7 8 10 11 12 13 14 20 23 30 39; do echo "    {$t, kMatvec$t, sizeof(kMatvec$t), kMatmul$t, sizeof(kMatmul$t)}," >> $salida; done
 echo "};" >> $salida
-echo "listo: $salida"
+# La activación de los expertos (silu.comp) va aparte, en spirv_silu.h.
+glslc -O --target-env=vulkan1.0 silu.comp -o /tmp/silu.spv
+{ echo "// spirv_silu.h - generado por generar_spirv.sh a partir de silu.comp (no editar a mano)"; echo "#pragma once"
+  echo "#include <cstdint>"; echo "static const uint32_t kSilu[] = {"
+  od -An -v -tx4 /tmp/silu.spv | awk '{for(i=1;i<=NF;i++) printf "0x%s,", $i; print ""}'; echo "};"; } > spirv_silu.h
+echo "listo: $salida y spirv_silu.h"

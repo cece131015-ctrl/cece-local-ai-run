@@ -62,6 +62,8 @@ class Cocina : public FuenteExpertos {
     void elegidos(int capa, const std::vector<int> & expertos) override;
     bool listo(int capa, int e) override;
     bool en_gpu(int capa, int e, VistaExperto & v) override;
+    void decidir_gpu(int capa, const std::vector<int> & exps) override;
+    std::vector<SubidaGpu> tomar_subidas() override;
     void plan_prompt(int capa, const std::vector<int> & exps, const std::vector<int> & filas, int hilos) override;
     // 👨‍🍳 Huecos para expertos en la VRAM (se llenan desde la RAM, copiando el procesador).  Devuelve cuántos.
     int usar_gpu(Cocinero * c, uint64_t bytes);
@@ -115,6 +117,14 @@ class Cocina : public FuenteExpertos {
     Cocinero * cocinero_ = nullptr;
     std::vector<HuecoGpu> gpu_;
     std::unordered_map<uint64_t, int> donde_gpu_;
+    std::vector<SubidaGpu> subidas_;  // copias a la VRAM pendientes (las hace el hilo de la gráfica)
+    struct DecisionGpu {
+        int hueco = -1;     // -1: la CPU
+        bool subir = false;  // hay que copiarlo a ese hueco antes de calcular
+    };
+    std::unordered_map<uint64_t, DecisionGpu> decision_gpu_;
+    std::vector<std::vector<float>> calor_gpu_;  // como calor_, pero solo de esta sesión (decide quién calcula)
+    DecisionGpu decidir_una(int capa, int e);
     uint64_t reloj_gpu_ = 0, ronda_gpu_ = 0;
     int subidas_paso_ = 0, presupuesto_subidas_ = 1 << 30;
     // Plan para leer el prompt (plan del prompt): +1 = a la gráfica aunque no quede presupuesto, -1 = lo hace la CPU.

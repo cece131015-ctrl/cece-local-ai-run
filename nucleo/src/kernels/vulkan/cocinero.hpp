@@ -29,6 +29,7 @@ std::vector<InfoGpu> listar_gpus_vulkan(std::string * error = nullptr);
 
 struct BuferGpu;  // memoria en la gráfica
 
+
 class Cocinero {
   public:
     // indice < 0: la mejor (dedicada > integrada > software).  limite_vram 0: ~85% de la VRAM.
@@ -62,6 +63,20 @@ class Cocinero {
     // Calcula todas las tareas en un solo envío y espera.
     void matvec(const std::vector<Tarea> & tareas);
 
+    // Una FFN entera (un experto, el compartido o la de una capa densa) sobre m tokens: gate·up → silu → down.
+    struct TareaFfn {
+        const Peso * gate_up = nullptr;  // fusionado (primero gate, luego up); si no, gate y up
+        const Peso * gate = nullptr, * up = nullptr, * down = nullptr;
+        const float * x = nullptr;  // m filas de entrada
+        int64_t ld_x = 0;
+        int m = 0;
+        float * y = nullptr;  // m filas de salida (sin pesar)
+        int64_t ld_y = 0;
+    };
+    // ⚡ Todo en un solo envío: primero las subidas pendientes (expertos que llegan a la VRAM), luego gate·up de todas,
+    // la activación y down.  Antes eran un envío por subida y dos por experto, con la CPU haciendo la activación.
+    void ffn(const std::vector<TareaFfn> & tareas, const std::vector<SubidaGpu> & subidas = {});
+
     struct Estadisticas {
         uint64_t envios = 0, tareas = 0, bytes_subidos = 0, gemm = 0;
         double ms_esperando = 0;
@@ -75,6 +90,9 @@ class Cocinero {
     uint64_t usada_ = 0, limite_ = 0;
     double bus_bytes_ms_ = 0;
 };
+
+// La gráfica donde está ese peso (nullptr si no está en ninguna).
+Cocinero * dueno_de(const Peso & w);
 
 // Conecta el cocinero a los kernels de CPU: matmul() usa la GPU para los pesos que estén allí.
 void usar_cocinero(Cocinero * c);

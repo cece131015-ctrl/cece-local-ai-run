@@ -162,6 +162,9 @@ def main():
     p("config: poner con «poner»", ["config", "poner", "motor", "mixto"], ["motor = mixto"])
     p("config: valor que no vale", ["config", "pensar", "mucho"], ["vale no,bajo,medio,alto,extra,max,xmax,personalizado"], rc=1)
     p("config: número que no vale", ["config", "hilos", "muchos"], ["número"], rc=1)
+    p("config: precisión estricta", ["config", "precision", "estricta"], ["precision = estricta"])
+    p("config: precisión que no vale", ["config", "precision", "exacta"], ["normal,estricta"], rc=1)
+    p("config: quitar precisión", ["config", "quitar", "precision"], ["vuelve a lo normal"])
     p("config: clave que no existe", ["config", "nada", "1"], ["No conozco el ajuste"], rc=1)
     p("config: ver", ["config"], ["Ajustes por defecto", "contexto", "2048", "mixto", "config.json"])
     p("config: ver una", ["config", "contexto"], ["2048"])
@@ -353,6 +356,15 @@ def main():
             comprobar("mixto: lo leyó llama.cpp", 0, str(hm), 0, ["llama.cpp"], no_espera=["'cece'"])
             comprobar("motor propio: misma salida en cada repetición", 0, str(hc), 0,
                       [] if len(hc) >= 2 and hc[0][0] == hc[1][0] else ["(las huellas cambian)"])
+            # 🎯 Precisión estricta: el mismo texto que llama.cpp (calcula llama.cpp, K/V en 16 bits, nunca en 8).
+            b_est = ["bench", "prueba-moe-F16", "--prompt", "32", "--gen", "24", "--rep", "1", "--sin-revisar"]
+            s_est = p("precisión estricta: calcula llama.cpp", b_est + ["--precision", "estricta", "--motor", "cece", "--kv", "q8"],
+                      ["Precisión estricta", "K/V va en 16 bits", "--kv q8 no se usa", "media"], no_espera=["Motor propio:"], timeout=900)
+            s_lla = p("precisión estricta: referencia llama.cpp", b_est + ["--motor", "llama", "--kv", "f16"], ["media"], timeout=900)
+            he, hl = huellas(s_est), huellas(s_lla)
+            comprobar("precisión estricta: mismo texto que llama.cpp", 0, f"estricta {he} · llama.cpp {hl}", 0,
+                      [hl[0][0]] if hl else ["(sin huellas de llama.cpp)"])
+            p("precisión que no existe", b_est + ["--precision", "rara", "--motor", "cece", "--leer", "cece"], ["no existe", "media"], timeout=900)
             p("mixto: --motor mixto en el chat", ["chat", "prueba-moe-F16", "--motor", "mixto", "--max", "6", "--sin-revisar", "--verbose",
               "--sin-plugins", "--sin-memoria"], ["Motor mixto", "por llama.cpp", "tok/s"], entrada="hola, cuéntame algo sobre los gatos y los perros\n")
             p("config motor mixto se aplica", ["config", "motor", "mixto"], ["motor = mixto"])
