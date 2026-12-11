@@ -22,7 +22,7 @@ inline bool motor_cece_sabe(const InfoModelo & m) {
 struct OpcionesCece {
     double ram_expertos_gb = 0;  // 0 = la mitad de la RAM libre
     bool adivino = true;
-    int adivino_extra = 4;
+    int adivino_extra = 0;  // fijos de más; los dudosos ya los añade el adivino solo
     int gpu = -1;                // -1 automático (todas las dedicadas), -2 ninguna, -3 todas
     std::vector<int> gpus;       // una lista concreta (--gpu 0,1)
     double vram_gb = 0;          // 0 = automático
@@ -224,7 +224,7 @@ class MotorCece {
         vel_llama_ = vel_cece_ = 0;
         n_llama_ = n_cece_ = 0;
         archivo_lectura_ = carpeta_datos() / "perfiles" / (m.archivos.at(0).stem().string() + ".lectura");
-        firma_lectura_ = std::string("3.2 · ") + ch_->descripcion() + " · ctx " + std::to_string(ch_->contexto());
+        firma_lectura_ = std::string("3.3 · ") + ch_->descripcion() + " · ctx " + std::to_string(ch_->contexto());
         cargar_velocidades();
         if (oc.leer == "cece") return;
         const bool forzado = oc.leer == "llama";

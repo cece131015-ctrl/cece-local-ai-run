@@ -115,7 +115,7 @@ inline int cpu_take(const CpuBusRates& r, double blob, int n, const std::vector<
 }  // namespace cece::prefill
 // ==================================================================================================================================================
 
-static const char * kVersion = "3.2.0";
+static const char * kVersion = "3.3.0";
 static bool g_verbose = false;
 
 // ------------------------------------------------------------------ argumentos
@@ -246,7 +246,7 @@ static const Ajuste kAjustes[] = {
     {"hilos", "--hilos", "num", "hilos de la CPU (0 = todos)"},
     {"sistema", "--sistema", "texto", "mensaje de sistema de los chats nuevos"},
     {"adivino", "--sin-adivino", "si/no", "adivino de expertos (modelos MoE)"},
-    {"adivino-extra", "--adivino-extra", "num", "expertos de más que adivina por token"},
+    {"adivino-extra", "--adivino-extra", "num", "expertos fijos de más por token (los dudosos ya los añade el adivino)"},
     {"expertos-gpu", "--expertos-gpu", "num", "expertos por capa en la gráfica"},
     {"expertos-ram", "--expertos-ram", "num", "expertos por capa en la RAM"},
     {"ram-expertos", "--ram-expertos", "num", "GB de RAM para la cocina de expertos"},
@@ -518,7 +518,7 @@ static OpcionesCece opciones_cece(const Args & a, const InfoModelo * m = nullptr
     OpcionesCece o;
     o.ram_expertos_gb = a.num("--ram-expertos", 0);
     o.adivino = !a.tiene("--sin-adivino");
-    o.adivino_extra = std::clamp((int) a.num("--adivino-extra", 4), 0, 64);
+    o.adivino_extra = std::clamp((int) a.num("--adivino-extra", 0), 0, 64);
     if (a.tiene("--cpu")) o.gpu = -2;
     else if (a.tiene("--gpu")) {
         const std::string g = minus(a.str("--gpu"));

@@ -210,20 +210,34 @@ class Modelo {
     // 🔮 Pistas del adivino, además del enrutador de la capa siguiente: los expertos que eligió el token anterior y
     // los más usados últimamente.  Cuánto pesa cada pista lo aprende solo, token a token (perceptrón por parejas:
     // cada experto elegido que no se adivinó contra cada adivinado que sobró).
+    // Dos adivinanzas por capa: temprana (L+1 desde la capa anterior, antes de sus expertos) y afinada (L+1 con la capa
+    // anterior ya entera).  La temprana da más tiempo pero se equivoca más: solo pide los expertos de los que está
+    // segura (a más de medio error típico por encima del K-ésimo).  La afinada pide los K y los dudosos (a menos de
+    // `margen` errores típicos por debajo), y el margen se ajusta para no dejar fuera más de 1 de cada 2000 elegidos.
+    // El error típico de cada una se mide por capa al enrutar de verdad.
+    enum TipoAdivino { kTemprano = 0, kAfinado = 1, kTiposAdivino = 2 };
     struct PistasAdivino {
         std::mutex mu;
-        std::vector<std::vector<uint8_t>> anterior;  // [capa][experto] elegido en el token anterior
-        std::vector<std::vector<float>> calor;       // [capa][experto] uso reciente (media móvil, 0..1)
-        float w_anterior = 0.3f, w_calor = 0.3f;     // en desviaciones típicas de la puntuación del enrutador
-        std::vector<std::vector<int>> temprano, fino;  // [capa] lo adivinado en este paso
-        std::vector<uint64_t> paso_temprano, paso_fino;
         uint64_t paso = 0;
-        std::vector<std::vector<float>> delta_atencion;  // [capa] lo que sumó su atención en el token anterior
-        uint64_t elegidos = 0, en_temprano = 0, en_fino = 0, en_union = 0, n_temprano = 0, n_fino = 0, medidas = 0;
+        // [capa] lo que sumó su atención en cada token del último lote, que empezaba en la posición delta_pos.  Para
+        // adivinar el token de la posición p se usa la fila p-1 (tras comprobar borradores, la del último aceptado).
+        std::vector<std::vector<float>> delta_atencion;
+        std::vector<int64_t> delta_pos, delta_n;  // [capa]
+        int64_t pos = 0;  // posición del primer token del lote que se está evaluando
+        std::vector<std::vector<int>> pred[kTiposAdivino];        // [tipo][capa] lo adivinado en este paso
+        std::vector<std::vector<float>> puntos[kTiposAdivino];    // [tipo][capa] sus puntuaciones (escala de comparar)
+        std::vector<uint64_t> paso_pred[kTiposAdivino];           // [tipo][capa] paso en que se adivinó
+        std::vector<float> var[kTiposAdivino];                    // [tipo][capa] varianza del error de las puntuaciones
+        float margen = 2.0f;  // se empieza holgado y se va ajustando
+        uint64_t elegidos = 0, medidas = 0, en[kTiposAdivino] = {}, n_pred[kTiposAdivino] = {}, en_union = 0, n_union = 0;
     } pistas_;
-    void elegir_adivinados(int objetivo, const float * xn, int n, int K, std::vector<int> & pred, Hilos & hh);
+    // K = expertos por token (los del modelo + los fijos de más).  Para varios tokens, la unión.  Con n == 1 apunta la
+    // adivinanza en las pistas (para medirla y aprender).
+    void elegir_adivinados(int objetivo, const float * xn, int n, int K, std::vector<int> & pred, Hilos & hh, TipoAdivino tipo);
     void afinar_adivino(int objetivo, const float * x, int n);
-    void aprender_adivino(int il, const int * sel, int k);
+    void aprender_adivino(int il, const int * sel, int k, int n, const float * puntos_verdad);
+    // La atención de `capa` en el token anterior al lote que se evalúa (vacío si no se sabe).
+    std::vector<float> delta_previo(int capa);
 };
 
 }  // namespace cece::nucleo

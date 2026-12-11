@@ -460,6 +460,7 @@ void Modelo::evaluar(Estado & st, const int32_t * tokens, int n, std::vector<flo
     if (adivino_) {
         std::lock_guard<std::mutex> l(pistas_.mu);
         ++pistas_.paso;
+        pistas_.pos = st.n_pos;
     }
     std::vector<float> x((size_t) (n * E)), hn((size_t) (n * E)), sal((size_t) (n * E));
     for (int t = 0; t < n; ++t) {
@@ -476,10 +477,18 @@ void Modelo::evaluar(Estado & st, const int32_t * tokens, int n, std::vector<flo
         else if (c.mla) atencion_mla(il, st, hn.data(), n, sal.data());
         else atencion_normal(il, st, hn.data(), n, sal.data());
         for (int64_t i = 0; i < n * E; ++i) x[i] += sal[i];
-        if (adivino_ && n == 1 && c.moe) {  // para afinar la adivinanza de esta capa en el token siguiente
+        if (adivino_ && c.moe) {  // para afinar la adivinanza de esta capa en los tokens siguientes
+            constexpr int kMaxFilas = 16;  // de un prompt largo basta con las últimas
+            const int desde = std::max(0, n - kMaxFilas);
             std::lock_guard<std::mutex> l(pistas_.mu);
-            if (pistas_.delta_atencion.size() < capas_.size()) pistas_.delta_atencion.resize(capas_.size());
-            pistas_.delta_atencion[il].assign(sal.begin(), sal.begin() + E);
+            if (pistas_.delta_atencion.size() < capas_.size()) {
+                pistas_.delta_atencion.resize(capas_.size());
+                pistas_.delta_pos.assign(capas_.size(), 0);
+                pistas_.delta_n.assign(capas_.size(), 0);
+            }
+            pistas_.delta_atencion[il].assign(sal.begin() + (size_t) desde * E, sal.begin() + (size_t) n * E);
+            pistas_.delta_pos[il] = st.n_pos + desde;
+            pistas_.delta_n[il] = n - desde;
         }
         rendimiento.ms_atencion += ms_desde(t0);
         t0 = Reloj::now();
@@ -946,8 +955,8 @@ void Modelo::enrutar(int il, const float * hn, int n, std::vector<int> & sel, st
     }
 }
 
-// 🔮 Adivino (RouterLookahead v2 externo): con el residuo tras la atención (+ el experto compartido), normalizado
-// con la ganancia de la capa objetivo, se prueba el enrutador de las capas L+1 y L+2.  Lo de L+2 solo si confía.
+// 🔮 Adivino temprano (en su propio hilo): con el residuo tras la atención (+ el experto compartido) y la atención que
+// tuvo la capa siguiente en el token anterior, se prueba el enrutador de L+1 y se piden los expertos seguros.
 void Modelo::encargar_adivino(int il, const float * residuo, const float * compartido, int n) {
     if (!hilo_adivino_) {
         hilo_adivino_ = std::make_unique<HiloAdivino>();
@@ -985,16 +994,14 @@ void Modelo::adivinar(int il, const float * residuo, const float * compartido, i
     for (int t = 0; t < n; ++t)
         cece::adivino::build_lookahead_residual_input(residuo + (size_t) t * E, compartido ? compartido + (size_t) t * E : nullptr,
                                                      xp.data() + (size_t) t * E, E, 1.0f);
+    // (Antes también se adivinaba L+2, pero acertaba poco: traía más de lo que servía.)
     int objetivo = il;
-    for (int lejos = 1; lejos <= 2; ++lejos) {
-        do ++objetivo; while (objetivo < h.n_capas && !capas_[objetivo].moe);
-        if (objetivo >= h.n_capas) break;
+    do ++objetivo; while (objetivo < h.n_capas && !capas_[objetivo].moe);
+    if (objetivo >= h.n_capas) return;
+    {
         const Capa & co = capas_[objetivo];
-        std::vector<float> delta;  // la atención de la capa objetivo en el token anterior (ver afinar_adivino)
-        if (lejos == 1 && !std::getenv("CECE_SIN_DELTA_T")) {
-            std::lock_guard<std::mutex> l(pistas_.mu);
-            if ((size_t) objetivo < pistas_.delta_atencion.size()) delta = pistas_.delta_atencion[objetivo];
-        }
+        // la atención de la capa objetivo en el token anterior (ver afinar_adivino)
+        const std::vector<float> delta = delta_previo(objetivo);
         std::vector<float> xd((size_t) E);
         for (int t = 0; t < n; ++t) {
             const float * xt = xp.data() + (size_t) t * E;
@@ -1004,95 +1011,88 @@ void Modelo::adivinar(int il, const float * residuo, const float * compartido, i
             }
             rms_norm(xt, co.ffn_norm.data(), xn.data() + (size_t) t * E, E, h.eps);
         }
-        const int k = co.n_usados + adivino_extra_;
         std::vector<int> pred;
-        const bool sencillo = co.router.tipo == Tipo::F32 && co.sesgo_seleccion.empty() && h.n_grupos <= 1 &&
-                              (h.puerta == Puerta::Softmax || h.puerta == Puerta::Sigmoide);
-        if (lejos == 1) {
-            elegir_adivinados(objetivo, xn.data(), n, k, pred, hh);
-            if (n == 1) {
-                std::lock_guard<std::mutex> l(pistas_.mu);
-                if (pistas_.temprano.size() < capas_.size()) {
-                    pistas_.temprano.resize(capas_.size());
-                    pistas_.paso_temprano.assign(capas_.size(), 0);
-                }
-                pistas_.temprano[objetivo] = pred;
-                pistas_.paso_temprano[objetivo] = pistas_.paso;
-            }
-        } else if (sencillo) {
-            for (int t = 0; t < n; ++t) {
-                const cece::adivino::LookaheadPrediction pr = cece::adivino::predict_router_topk_f32(
-                    objetivo, lejos, xn.data() + (size_t) t * E, (const float *) co.router.datos,
-                    co.router_b.empty() ? nullptr : co.router_b.data(), E, co.router.ne[1], k, h.puerta == Puerta::Sigmoide);
-                for (size_t i = 0; i < pr.experts.size(); ++i)
-                    if (lejos == 1 || i < (size_t) co.n_usados || pr.confidences[i] * k >= 1.0f) pred.push_back((int) pr.experts[i]);
-            }
-        } else {
-            std::vector<float> w2;
-            enrutar(objetivo, xn.data(), n, pred, w2, lejos == 1 ? k : co.n_usados, &hh);
-        }
-        std::sort(pred.begin(), pred.end());
-        pred.erase(std::unique(pred.begin(), pred.end()), pred.end());
-        fuente_->anticipar(objetivo, pred, lejos);
+        elegir_adivinados(objetivo, xn.data(), n, co.n_usados + adivino_extra_, pred, hh, kTemprano);
+        fuente_->anticipar(objetivo, pred, 1);
     }
 }
 
-// 🔮 Elige K expertos por token para la capa `objetivo`: puntuación del enrutador (en desviaciones típicas) + lo que
-// pesen las pistas (elegido por el token anterior, uso reciente).  Para varios tokens, la unión.
-void Modelo::elegir_adivinados(int objetivo, const float * xn, int n, int K, std::vector<int> & pred, Hilos & hh) {
+// Escala en la que se comparan las puntuaciones del enrutador: con softmax, el logaritmo de la probabilidad (las
+// diferencias entre expertos son las de los logits, que no cambian de escala de un token a otro); si no, tal cual.
+static void escala_margen(Puerta puerta, const float * selp, float * z, int ne) {
+    for (int e = 0; e < ne; ++e)
+        z[e] = puerta == Puerta::Softmax ? (selp[e] > 0.0f ? std::log(selp[e]) : -INFINITY) : selp[e];
+}
+
+// 🔮 Elige expertos para la capa `objetivo` con el enrutador de esa capa (ver PistasAdivino): la afinada, los K más los
+// dudosos; la temprana y la lejana, solo los seguros.  Mientras no se sabe cuánto se equivoca una adivinanza en esa
+// capa, los K.
+void Modelo::elegir_adivinados(int objetivo, const float * xn, int n, int K, std::vector<int> & pred, Hilos & hh, TipoAdivino tipo) {
     std::vector<int> sel;
     std::vector<float> w, puntos;
     enrutar(objetivo, xn, n, sel, w, K, &hh, &puntos);
-    const int ne = (int) capas_[objetivo].router.ne[1];
-    K = std::min(K, ne);
-    float wa = 0, wc = 0;
-    std::vector<uint8_t> ant;
-    std::vector<float> cal;
+    const Capa & co = capas_[objetivo];
+    const int ne = (int) co.router.ne[1];
+    const int k = std::min(co.n_usados, ne);
+    float var = 0, m = 0;
     {
         std::lock_guard<std::mutex> l(pistas_.mu);
-        if ((size_t) objetivo < pistas_.anterior.size() && !pistas_.anterior[objetivo].empty()) {
-            wa = pistas_.w_anterior;
-            wc = pistas_.w_calor;
-            ant = pistas_.anterior[objetivo];
-            cal = pistas_.calor[objetivo];
-        }
+        if ((size_t) objetivo < pistas_.var[tipo].size()) var = pistas_.var[tipo][objetivo];
+        m = tipo == kAfinado ? pistas_.margen : -0.5f;  // seguros: por encima del K-ésimo
     }
+    const bool con_error = var > 0.0f && k > 0;
     pred.clear();
-    if (ant.empty()) {  // aún sin pistas: lo que diga el enrutador
-        pred = sel;
-    } else {
-        std::vector<float> s((size_t) ne);
-        std::vector<int> idx((size_t) ne);
-        for (int t = 0; t < n; ++t) {
-            const float * p = puntos.data() + (size_t) t * ne;
-            double suma = 0, suma2 = 0, minimo = INFINITY;
-            int finitos = 0;
+    std::vector<float> z((size_t) ne), orden((size_t) ne), z0;
+    std::vector<int> p0;  // lo del primer token (es lo que se mide: con varios, el resto usa una atención más vieja)
+    for (int t = 0; t < n; ++t) {
+        const size_t antes = pred.size();
+        escala_margen(hp_.puerta, puntos.data() + (size_t) t * ne, z.data(), ne);
+        if (t == 0) z0 = z;
+        if (!con_error || (tipo == kAfinado && K > k)) pred.insert(pred.end(), sel.begin() + (size_t) t * K, sel.begin() + (size_t) (t + 1) * K);
+        if (con_error) {
+            orden = z;
+            std::nth_element(orden.begin(), orden.begin() + (k - 1), orden.end(), std::greater<float>());
+            const float umbral = orden[(size_t) k - 1] - m * std::sqrt(var);
             for (int e = 0; e < ne; ++e)
-                if (std::isfinite(p[e])) { suma += p[e]; suma2 += (double) p[e] * p[e]; minimo = std::min<double>(minimo, p[e]); ++finitos; }
-            const double media = finitos ? suma / finitos : 0;
-            const double dt = finitos ? std::sqrt(std::max(1e-12, suma2 / finitos - media * media)) : 1;
-            for (int e = 0; e < ne; ++e) {
-                const double z = ((std::isfinite(p[e]) ? p[e] : minimo - dt) - media) / dt;  // grupos descartados: al fondo
-                s[e] = (float) z + wa * ant[e] + wc * cal[e];
-            }
-            std::iota(idx.begin(), idx.end(), 0);
-            std::partial_sort(idx.begin(), idx.begin() + K, idx.end(), [&](int a, int b) { return s[a] > s[b] || (s[a] == s[b] && a < b); });
-            pred.insert(pred.end(), idx.begin(), idx.begin() + K);
+                if (std::isfinite(z[e]) && z[e] >= umbral) pred.push_back(e);
+            if (tipo == kAfinado)  // los K siempre (con empates o error, el umbral podría dejar alguno fuera)
+                pred.insert(pred.end(), sel.begin() + (size_t) t * K, sel.begin() + (size_t) t * K + k);
         }
+        if (t == 0) p0.assign(pred.begin() + (long) antes, pred.end());
     }
     std::sort(pred.begin(), pred.end());
     pred.erase(std::unique(pred.begin(), pred.end()), pred.end());
+    if (n <= 4) {  // (los lotes más grandes son el prompt: no se miden)
+        std::sort(p0.begin(), p0.end());
+        p0.erase(std::unique(p0.begin(), p0.end()), p0.end());
+        std::lock_guard<std::mutex> l(pistas_.mu);
+        auto & P = pistas_.pred[tipo];
+        if (P.size() < capas_.size()) {
+            P.resize(capas_.size());
+            pistas_.puntos[tipo].resize(capas_.size());
+            pistas_.paso_pred[tipo].assign(capas_.size(), 0);
+        }
+        P[objetivo] = std::move(p0);
+        pistas_.puntos[tipo][objetivo] = std::move(z0);
+        pistas_.paso_pred[tipo][objetivo] = pistas_.paso;
+    }
+}
+
+std::vector<float> Modelo::delta_previo(int capa) {
+    std::lock_guard<std::mutex> l(pistas_.mu);
+    if ((size_t) capa >= pistas_.delta_atencion.size()) return {};
+    const int64_t E = hp_.n_embd, fila = pistas_.pos - 1 - pistas_.delta_pos[capa];
+    if (fila < 0 || fila >= pistas_.delta_n[capa]) return {};
+    const auto & d = pistas_.delta_atencion[capa];
+    if ((int64_t) d.size() < (fila + 1) * E) return {};
+    return std::vector<float>(d.begin() + fila * E, d.begin() + (fila + 1) * E);
 }
 
 void Modelo::afinar_adivino(int objetivo, const float * x, int n) {
     const int64_t E = hp_.n_embd;
     const Capa & co = capas_[objetivo];
     std::vector<float> xn((size_t) n * E), xd((size_t) E);
-    std::vector<float> delta;
-    if (!std::getenv("CECE_SIN_DELTA")) {
-        std::lock_guard<std::mutex> l(pistas_.mu);
-        if ((size_t) objetivo < pistas_.delta_atencion.size()) delta = pistas_.delta_atencion[objetivo];
-    }
+    const std::vector<float> delta = delta_previo(objetivo);
     for (int t = 0; t < n; ++t) {
         // Lo que le llega al enrutador es residuo + atención de su capa: la atención aún no está, se usa la del token
         // anterior en esa capa (cambia poco de un token al siguiente).
@@ -1104,89 +1104,89 @@ void Modelo::afinar_adivino(int objetivo, const float * x, int n) {
         rms_norm(xt, co.ffn_norm.data(), xn.data() + (size_t) t * E, E, hp_.eps);
     }
     std::vector<int> pred;
-    elegir_adivinados(objetivo, xn.data(), n, co.n_usados + adivino_extra_, pred, hilos_);
-    if (n == 1) {
-        std::lock_guard<std::mutex> l(pistas_.mu);
-        if (pistas_.fino.size() < capas_.size()) {
-            pistas_.fino.resize(capas_.size());
-            pistas_.paso_fino.assign(capas_.size(), 0);
-        }
-        pistas_.fino[objetivo] = pred;
-        pistas_.paso_fino[objetivo] = pistas_.paso;
-    }
+    elegir_adivinados(objetivo, xn.data(), n, co.n_usados + adivino_extra_, pred, hilos_, kAfinado);
     fuente_->anticipar(objetivo, pred, 1);
 }
 
-// Tras enrutar de verdad una capa (un solo token): se mide lo adivinado, se ajusta el peso de las pistas y se
-// apuntan las pistas para el token siguiente.
-void Modelo::aprender_adivino(int il, const int * sel, int k) {
-    const int ne = (int) capas_[il].router.ne[1];
+// Tras enrutar de verdad una capa (un solo token): se mide cada adivinanza (cuántos de los elegidos estaban y cuántos
+// de los adivinados se usaron), el error de sus puntuaciones y, con los fallos de la afinada, se ajusta su margen.
+void Modelo::aprender_adivino(int il, const int * sel, int k, int n, const float * puntos_verdad) {
     std::lock_guard<std::mutex> l(pistas_.mu);
-    if (pistas_.anterior.size() < capas_.size()) {
-        pistas_.anterior.resize(capas_.size());
-        pistas_.calor.resize(capas_.size());
+    bool hay[kTiposAdivino];
+    bool alguna = false;
+    for (int t = 0; t < kTiposAdivino; ++t) {
+        hay[t] = (size_t) il < pistas_.pred[t].size() && pistas_.paso_pred[t][il] == pistas_.paso;
+        alguna = alguna || hay[t];
     }
-    auto & ant = pistas_.anterior[il];
-    auto & cal = pistas_.calor[il];
-    const bool primera = ant.empty();
-    if (primera) {
-        ant.assign((size_t) ne, 0);
-        cal.assign((size_t) ne, 0.0f);
-    }
-    const bool hay_t = (size_t) il < pistas_.temprano.size() && pistas_.paso_temprano[il] == pistas_.paso;
-    const bool hay_f = (size_t) il < pistas_.fino.size() && pistas_.paso_fino[il] == pistas_.paso;
+    if (!alguna) return;
     auto esta = [](const std::vector<int> & v, int e) { return std::binary_search(v.begin(), v.end(), e); };
-    if ((hay_t || hay_f) && !primera) {
-        static const std::vector<int> nada;
-        const std::vector<int> & T = hay_t ? pistas_.temprano[il] : nada;
-        const std::vector<int> & F = hay_f ? pistas_.fino[il] : nada;
-        ++pistas_.medidas;
-        pistas_.elegidos += (uint64_t) k;
-        pistas_.n_temprano += T.size();
-        pistas_.n_fino += F.size();
-        for (int i = 0; i < k; ++i) {
-            const bool et = esta(T, sel[i]), ef = esta(F, sel[i]);
-            pistas_.en_temprano += et;
-            pistas_.en_fino += ef;
-            pistas_.en_union += et || ef;
+    // De un lote, cada experto distinto cuenta una vez (como al traerlos).
+    std::vector<int> elegidos(sel, sel + (size_t) n * k);
+    std::sort(elegidos.begin(), elegidos.end());
+    elegidos.erase(std::unique(elegidos.begin(), elegidos.end()), elegidos.end());
+    ++pistas_.medidas;
+    pistas_.elegidos += elegidos.size();
+    std::vector<int> u;
+    for (int t = 0; t < kTiposAdivino; ++t)
+        if (hay[t]) {
+            const auto & P = pistas_.pred[t][il];
+            pistas_.n_pred[t] += P.size();
+            u.insert(u.end(), P.begin(), P.end());
+            for (int e : elegidos) pistas_.en[t] += esta(P, e);
         }
-        // Aprender con la adivinanza afinada (o la temprana si no la hubo).
-        const std::vector<int> & P = hay_f ? F : T;
-        std::vector<int> fallos, sobras;
-        for (int i = 0; i < k; ++i) if (!esta(P, sel[i])) fallos.push_back(sel[i]);
-        for (int e : P) if (std::find(sel, sel + k, e) == sel + k) sobras.push_back(e);
-        if (!fallos.empty() && !sobras.empty()) {
-            double da = 0, dc = 0;
-            for (int m : fallos)
-                for (int s : sobras) {
-                    da += (double) ant[m] - ant[s];
-                    dc += (double) cal[m] - cal[s];
-                }
-            const double norma = (double) fallos.size() * sobras.size();
-            constexpr double eta = 0.05;
-            pistas_.w_anterior = (float) std::clamp(pistas_.w_anterior + eta * da / norma, 0.0, 3.0);
-            pistas_.w_calor = (float) std::clamp(pistas_.w_calor + eta * dc / norma, 0.0, 3.0);
-        }
+    std::sort(u.begin(), u.end());
+    u.erase(std::unique(u.begin(), u.end()), u.end());
+    pistas_.n_union += u.size();
+    for (int e : elegidos) pistas_.en_union += esta(u, e);
+    if (!puntos_verdad) return;
+    const int ne = (int) capas_[il].router.ne[1];
+    std::vector<float> zv((size_t) ne);
+    escala_margen(hp_.puerta, puntos_verdad, zv.data(), ne);
+    for (int t = 0; t < kTiposAdivino; ++t) {
+        if (!hay[t]) continue;
+        // Error de las puntuaciones adivinadas, sin el desplazamiento común a todos los expertos de ese token.
+        const std::vector<float> & zp = pistas_.puntos[t][il];
+        if ((int) zp.size() != ne) continue;
+        double s1 = 0, s2 = 0;
+        int c = 0;
+        for (int e = 0; e < ne; ++e)
+            if (std::isfinite(zp[e]) && std::isfinite(zv[e])) {
+                const double d = (double) zp[e] - zv[e];
+                s1 += d;
+                s2 += d * d;
+                ++c;
+            }
+        if (c < 2) continue;
+        double var = std::max(0.0, s2 / c - (s1 / c) * (s1 / c));
+        if (pistas_.var[t].size() < capas_.size()) pistas_.var[t].assign(capas_.size(), 0.0f);
+        float & v = pistas_.var[t][il];
+        // Media móvil; un token raro (un cambio brusco de tema) cuenta como mucho 4 veces la varianza que ya había.
+        if (v > 0.0f) var = std::min(var, 4.0 * v);
+        v = v <= 0.0f ? (float) var : (float) (0.9 * v + 0.1 * var);
     }
-    std::fill(ant.begin(), ant.end(), (uint8_t) 0);
-    for (float & c : cal) c *= 0.95f;
-    for (int i = 0; i < k; ++i) {
-        ant[sel[i]] = 1;
-        cal[sel[i]] += 0.05f;
+    if (hay[kAfinado]) {
+        // Margen: sube con cada fallo y baja un poco con cada acierto; se equilibra con 1 fallo por cada 2000 elegidos
+        // (99,95 % de los expertos adivinados a tiempo).
+        int fallos = 0;
+        for (int e : elegidos) fallos += !esta(pistas_.pred[kAfinado][il], e);
+        constexpr float subida = 0.05f, objetivo_fallos = 0.0005f;
+        pistas_.margen = std::clamp(pistas_.margen + (fallos ? subida * fallos : -subida * objetivo_fallos * (float) elegidos.size()),
+                                    0.25f, 6.0f);
     }
 }
 
 std::string Modelo::resumen_adivino() {
     std::lock_guard<std::mutex> l(pistas_.mu);
     if (!pistas_.elegidos) return "";
-    auto pc = [&](uint64_t a) { return 100.0 * (double) a / (double) pistas_.elegidos; };
+    auto pc = [&](uint64_t a, uint64_t b) { return b ? 100.0 * (double) a / (double) b : 0.0; };
     const double m = (double) std::max<uint64_t>(1, pistas_.medidas);
-    char b[320];
+    char b[480];
     std::snprintf(b, sizeof b,
-                  "adivino por token: temprano %.1f%% (%.1f expertos), afinado %.1f%% (%.1f), juntos %.1f%% · pistas aprendidas: "
-                  "token anterior %.2f, uso reciente %.2f",
-                  pc(pistas_.en_temprano), pistas_.n_temprano / m, pc(pistas_.en_fino), pistas_.n_fino / m, pc(pistas_.en_union),
-                  pistas_.w_anterior, pistas_.w_calor);
+                  "adivino por token: temprano %.1f%% (%.1f expertos, acierta %.1f%%), afinado %.2f%% (%.1f, acierta %.1f%%), juntos "
+                  "%.2f%% (acierta %.1f%%) · margen %.2f",
+                  pc(pistas_.en[kTemprano], pistas_.elegidos), pistas_.n_pred[kTemprano] / m, pc(pistas_.en[kTemprano], pistas_.n_pred[kTemprano]),
+                  pc(pistas_.en[kAfinado], pistas_.elegidos), pistas_.n_pred[kAfinado] / m, pc(pistas_.en[kAfinado], pistas_.n_pred[kAfinado]),
+                  pc(pistas_.en_union, pistas_.elegidos), pc(pistas_.en_union, pistas_.n_union), pistas_.margen);
     return b;
 }
 
@@ -1202,9 +1202,11 @@ void Modelo::moe(int il, const float * hn, int n, float * sal, const float * res
     const int64_t E = h.n_embd;
     std::vector<int> sel;
     std::vector<float> w;
-    enrutar(il, hn, n, sel, w);
+    std::vector<float> puntos_verdad;
+    const bool medir = adivino_ && n <= 4;  // de varios tokens se mide el primero
+    enrutar(il, hn, n, sel, w, 0, nullptr, medir ? &puntos_verdad : nullptr);
     const int k = c.n_usados;
-    if (adivino_ && n == 1) aprender_adivino(il, sel.data(), k);
+    if (medir) aprender_adivino(il, sel.data(), k, 1, puntos_verdad.data());
 
     // Agrupa los tokens por experto: cada experto se pide una vez y se usa con todos sus tokens.
     std::vector<std::vector<std::pair<int, float>>> por_exp((size_t) c.router.ne[1]);

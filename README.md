@@ -90,6 +90,42 @@ Dentro del chat: `/nuevo`, `/chats`, `/abrir N`, `/borrar N`, `/sistema TEXTO`, 
 `/temp 0.7`, `/plan`, `/salir`. Termina una línea con `\` para escribir varias líneas. **Ctrl+C** corta una respuesta;
 si no hay respuesta en marcha, sale guardando el chat y su contexto.
 
+## 🔮 3.3: adivino casi exacto
+
+El adivino trae de antemano los expertos que va a usar cada capa (sirve cuando no caben todos en la RAM: `--ram-expertos`).
+Ahora casi nunca falla y apenas trae de más:
+
+| Banco (MoE de 64 expertos, 8 por token), 400 tokens | Adivina de lo elegido | De lo que adivina, acierta | Expertos por capa |
+| --- | --- | --- | --- |
+| 3.2 (`--adivino-extra 4`, el valor de entonces) | 98,4 % | ~65 % | 12 |
+| **3.3, token a token** | **99,95 %** | **95 %** | 8,3 |
+| 3.3, con la escritura especulativa (lo que ve la cocina) | 99,9 % | 87 % | — |
+
+- **Margen por dudas en vez de expertos fijos de más.** La afinada pide los 8 del enrutador y además solo los dudosos:
+  los que quedan a menos de `margen` errores típicos del octavo. El error típico se mide en cada capa, comparando lo
+  adivinado con lo que elige de verdad. El margen se ajusta solo: sube con cada fallo y baja poco a poco, hasta fallar
+  1 de cada 2000.
+- **La temprana solo pide lo seguro** (a más de medio error típico por encima del octavo). Da más tiempo para traerlo y
+  acierta el 97 %. Lo que falte lo pide la afinada.
+- **Errores arreglados:** las «pistas» aprendidas (token anterior, uso reciente) estropeaban la afinada: bajaba del 99 %
+  al 92 %. Ya no se usan. La adivinanza de dos capas por delante (L+2) acertaba solo el 63-75 % y llenaba la cocina de
+  expertos que no servían; ya no se hace. Tras comprobar borradores, el adivino usaba la atención del último borrador,
+  aunque se hubiera rechazado; ahora usa la del último token aceptado. Y el primer token tras leer el prompt ya tiene
+  esa atención.
+- `--adivino-extra` sigue existiendo (expertos fijos de más), pero ahora vale 0 por defecto.
+
+**Velocidad, en la misma tanda** (mediana y mejor de 6):
+
+| | Leer prompt | Escribir |
+| --- | --- | --- |
+| llama.cpp b12931 | 287 tok/s (mejor 292) | 29 tok/s (mejor 35) |
+| cece 3.3, sin especulativa | 341 tok/s (mejor 361) | 55 tok/s (mejor 63) |
+| **cece 3.3** | **340 tok/s (mejor 361)** | **64 tok/s (mejor 73)** |
+
+145 tok/s escribiendo no es posible en esta máquina: con 2 núcleos y 20-25 GB/s de memoria, el techo de este modelo
+es de 73-91 tok/s (ver 3.2). Con la cocina a 400 MB (la mitad de los expertos en RAM) escribe igual de rápido que con
+todo en RAM.
+
 ## 🗜️ 3.2: comprimir modelos y leer más rápido
 
 **Comprimir un modelo** (cuantizarlo) sin salir del programa, con el cuantizador de llama.cpp:
@@ -201,7 +237,7 @@ idéntico lea quien lea (misma huella, también en las pruebas automáticas de W
 cuantizados cambia algún decimal (llama.cpp guarda la K/V en F16) y el texto puede separarse a la larga, como entre
 dos programas distintos.
 
-**Adivino: 95 % de los expertos con `--adivino-extra 4` (ahora el valor por defecto).** Tres cambios:
+**Adivino: 95 % de los expertos con `--adivino-extra 4` (el valor por defecto hasta la 3.2).** Tres cambios:
 
 1. **Afinado:** al terminar cada capa, la siguiente se adivina otra vez con el residuo completo (lo que de verdad le
    llega salvo su atención). Lo que falte se trae mientras se calcula esa atención.
