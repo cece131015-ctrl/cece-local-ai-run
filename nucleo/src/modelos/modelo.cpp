@@ -776,6 +776,50 @@ void Modelo::atencion_mla(int il, Estado & st, const float * hn, int n, float * 
 }
 
 // Gated DeltaNet de Qwen3.5 (delta-net-base.cpp + ggml_ssm_conv + ggml_gated_delta_net).
+// Un paso de la regla delta para la cabeza `hh` con el token `t` (f: su fila de la convolución ya normalizada).  Lo
+// usan deltanet() y volver_atras(): así rehacer unos tokens da exactamente el mismo estado.
+void Modelo::paso_delta(float * M, const float * f, int t, int hh, int kh, const float * beta, const float * alfa, float * delta) const {
+    const Hparams & h = hp_;
+    const int hk = h.ssm_estado, nk = h.ssm_grupos, nv = h.ssm_dt_rango, hv = h.ssm_interno / nv;
+    const float * kd = f + (size_t) (nk + kh) * hk;
+    const float * vd = f + (size_t) 2 * nk * hk + (size_t) hh * hv;
+    const float bt = beta[(size_t) t * nv + hh];
+    const float dec = std::exp(alfa[(size_t) t * nv + hh]);
+    for (int64_t i = 0; i < (int64_t) hv * hv; ++i) M[i] *= dec;
+    for (int j = 0; j < hv; ++j) delta[j] = (vd[j] - producto(M + (size_t) j * hv, kd, hv)) * bt;
+    for (int j = 0; j < hv; ++j) {
+        float * fila = M + (size_t) j * hv;
+        const float d = delta[j];
+        for (int i = 0; i < hv; ++i) fila[i] += kd[i] * d;
+    }
+}
+
+void Modelo::volver_atras(Estado & st, int quedan) {
+    Estado::Deshacer & dh = st.deshacer;
+    if (dh.n <= 0) return;
+    const Hparams & h = hp_;
+    const int hk = h.ssm_estado, nk = h.ssm_grupos, nv = h.ssm_dt_rango, hv = h.ssm_interno / nv, Kc = h.ssm_conv;
+    const int canales = h.ssm_interno + 2 * nk * hk;
+    quedan = std::clamp(quedan, 0, dh.n);
+    for (int il = 0; il < h.n_capas; ++il) {
+        if (!capas_[il].recurrente || (size_t) il >= dh.ssm0.size() || dh.ssm0[il].empty()) continue;
+        // convolución: las K-1 filas de la ventana que acaban en el último token que queda
+        std::memcpy(st.conv[il].data(), dh.ventana[il].data() + (size_t) quedan * canales, (size_t) (Kc - 1) * canales * 4);
+        st.ssm[il] = dh.ssm0[il];
+        const std::vector<float> & conv = dh.conv[il];
+        hilos_.para(nv, [&](int64_t a, int64_t b, int) {
+            std::vector<float> delta((size_t) hv);
+            for (int64_t hh = a; hh < b; ++hh) {
+                float * M = st.ssm[il].data() + (size_t) hh * hv * hv;
+                const int kh = h.gdn_intercalado ? (int) (hh / (nv / nk)) : (int) (hh % nk);
+                for (int t = 0; t < quedan; ++t)
+                    paso_delta(M, conv.data() + (size_t) t * canales, t, (int) hh, kh, dh.beta[il].data(), dh.alfa[il].data(), delta.data());
+            }
+        });
+    }
+    dh.n = 0;
+}
+
 void Modelo::deltanet(int il, Estado & st, const float * hn, int n, float * sal) {
     const Hparams & h = hp_;
     const Capa & c = capas_[il];
@@ -839,6 +883,17 @@ void Modelo::deltanet(int il, Estado & st, const float * hn, int n, float * sal)
         }
     }, 64);
     std::memcpy(st.conv[il].data(), ventana.data() + (size_t) n * canales, (size_t) (Kc - 1) * canales * 4);
+    Estado::Deshacer & dh = st.deshacer;
+    const bool apuntar = dh.activo && n > 1;
+    if (apuntar) {
+        const size_t nc = (size_t) h.n_capas;
+        for (auto * v : {&dh.ssm0, &dh.ventana, &dh.conv, &dh.beta, &dh.alfa}) if (v->size() < nc) v->resize(nc);
+        dh.n = n;
+        dh.ventana[il] = ventana;
+        dh.beta[il] = beta;
+        dh.alfa[il] = alfa;
+        dh.ssm0[il] = st.ssm[il];  // el estado de antes del lote
+    }
     // Normas L2 de q y k: x / sqrt(sum(x²) + eps)
     for (int t = 0; t < n; ++t) {
         float * f = conv.data() + (size_t) t * canales;
@@ -850,6 +905,7 @@ void Modelo::deltanet(int il, Estado & st, const float * hn, int n, float * sal)
             for (int i = 0; i < hk; ++i) x[i] *= esc;
         }
     }
+    if (apuntar) dh.conv[il] = conv;
     // Regla delta por cabeza de v.  Estado guardado traspuesto: M[j*S + i] = S[i][j].
     std::vector<float> out((size_t) n * nv * hv);
     const float escala = 1.0f / std::sqrt((float) hv);
@@ -861,17 +917,7 @@ void Modelo::deltanet(int il, Estado & st, const float * hn, int n, float * sal)
             for (int t = 0; t < n; ++t) {
                 const float * f = conv.data() + (size_t) t * canales;
                 const float * qd = f + (size_t) kh * hk;
-                const float * kd = f + (size_t) (nk + kh) * hk;
-                const float * vd = f + (size_t) 2 * nk * hk + (size_t) hh * hv;
-                const float bt = beta[(size_t) t * nv + hh];
-                const float dec = std::exp(alfa[(size_t) t * nv + hh]);
-                for (int64_t i = 0; i < (int64_t) hv * hv; ++i) M[i] *= dec;
-                for (int j = 0; j < hv; ++j) delta[j] = (vd[j] - producto(M + (size_t) j * hv, kd, hv)) * bt;
-                for (int j = 0; j < hv; ++j) {
-                    float * fila = M + (size_t) j * hv;
-                    const float d = delta[j];
-                    for (int i = 0; i < hv; ++i) fila[i] += kd[i] * d;
-                }
+                paso_delta(M, f, t, (int) hh, kh, beta.data(), alfa.data(), delta.data());
                 float * o = out.data() + ((size_t) t * nv + hh) * hv;
                 for (int j = 0; j < hv; ++j) o[j] = producto(M + (size_t) j * hv, qd, hv) * escala;
             }

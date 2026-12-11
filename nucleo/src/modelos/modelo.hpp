@@ -115,6 +115,13 @@ struct Estado {
     int n_ctx = 0, n_pos = 0;
     std::vector<std::vector<float>> k, v;          // por capa: [n_ctx][dim]
     std::vector<std::vector<float>> conv, ssm;     // por capa recurrente
+    // ⚡ Para volver atrás en las capas recurrentes tras comprobar un borrador de la escritura especulativa: con
+    // `activo`, cada capa recurrente apunta su estado de antes del lote y lo que usó con cada token (ver volver_atras).
+    struct Deshacer {
+        bool activo = false;
+        int n = 0;  // tokens del último lote apuntado
+        std::vector<std::vector<float>> ssm0, ventana, conv, beta, alfa;  // por capa
+    } deshacer;
 };
 
 struct Rendimiento {
@@ -130,6 +137,9 @@ class Modelo {
     ~Modelo();
 
     const Hparams & hp() const { return hp_; }
+    // Deja las capas recurrentes como estaban tras los primeros `quedan` tokens del último lote apuntado (Estado::
+    // deshacer): el estado de antes del lote y esos tokens otra vez, con las mismas cuentas (sale idéntico bit a bit).
+    void volver_atras(Estado & st, int quedan);
     Gguf & gguf() { return *g_; }
     const Capa & capa(int i) const { return capas_[i]; }
     Hilos & hilos() { return hilos_; }
@@ -180,6 +190,7 @@ class Modelo {
     void atencion_normal(int il, Estado & st, const float * h, int n, float * sal);
     void atencion_mla(int il, Estado & st, const float * h, int n, float * sal);
     void deltanet(int il, Estado & st, const float * h, int n, float * sal);
+    void paso_delta(float * M, const float * f, int t, int hh, int kh, const float * beta, const float * alfa, float * delta) const;
     void ffn_densa(const Peso & g, const Peso & u, const Peso & d, const float * h, int n, float * sal,
                    const std::vector<float> * bg = nullptr, const std::vector<float> * bu = nullptr,
                    const std::vector<float> * bd = nullptr);

@@ -90,6 +90,24 @@ Dentro del chat: `/nuevo`, `/chats`, `/abrir N`, `/borrar N`, `/sistema TEXTO`, 
 `/temp 0.7`, `/plan`, `/salir`. Termina una línea con `\` para escribir varias líneas. **Ctrl+C** corta una respuesta;
 si no hay respuesta en marcha, sale guardando el chat y su contexto.
 
+## ⚡ 3.7: escritura especulativa siempre activada, también en modelos híbridos
+
+- **Va sola, sin pedir nada**, con los dos motores. Antes el motor propio la apagaba en los modelos con capas
+  recurrentes (Qwen3.5, Qwen3.6, Qwen3-Next: DeltaNet + atención). Ahora también se usa con ellos.
+- **Mismo texto, token a token.** Si un token propuesto falla, el estado de las capas recurrentes vuelve atrás:
+  se recupera el de antes de comprobar y se rehacen solo los tokens aceptados, con las mismas cuentas. Al acabar cada
+  respuesta se deshace lo que quedó sin confirmar. `charla-prueba modelo.gguf --especulativa-igual` lo comprueba,
+  también proponiendo en cada token para forzar muchos rechazos.
+- **Medido aquí** (híbrido de prueba qwen35moe, 2 núcleos, misma huella con y sin):
+
+  | | Escribir |
+  |---|---|
+  | sin especulativa | ~155 tok/s |
+  | con especulativa (por defecto) | ~285 tok/s |
+
+  Cuánto sube depende de cuánto se repita el texto; si no compensa, propone menos o nada.
+- Se sigue pudiendo apagar con `--sin-especulativa` o `--especulativa no`.
+
 ## 💭 3.6: niveles de razonamiento y personalizado
 
 - Niveles: `bajo` = 1.024 tokens, `medio` = 4.096, `alto` = 12.000 (por defecto), `extra` = 20.000, `max` = 56.000,
@@ -655,7 +673,7 @@ Cambios de la 2.4:
   respuesta) cómo siguió la última vez la misma frase y se comprueban esos tokens de golpe, leyendo los pesos una vez.
   Con las mismas probabilidades de siempre: solo se aceptan tokens que el modelo habría elegido. Si falla, deja de
   intentarlo un rato (cada vez más largo), así que cuesta poco cuando no acierta. Se apaga con `--sin-especulativa`;
-  `--borrador N` cambia los tokens por comprobación (6 por defecto). No se usa con capas recurrentes (Qwen3.5+).
+  `--borrador N` cambia los tokens por comprobación (6 por defecto). Desde la 3.7 también con capas recurrentes.
 - **Muestreo sin ordenar todo el vocabulario** (los k mejores de una pasada, en vez de ordenar 150 000 logits por token).
 
 **Medido aquí** (banco MoE de 1 GB, 2 núcleos, solo CPU, tandas intercaladas; esta máquina varía hasta ±20 %):

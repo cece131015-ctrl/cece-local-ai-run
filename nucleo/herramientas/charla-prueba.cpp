@@ -1,6 +1,7 @@
 // charla-prueba: plantilla + tokens + 32 tokens voraces con el motor propio (para comparar con llama.cpp).
 //   charla-prueba modelo.gguf --especulativa-igual   el texto sale idéntico con y sin escritura especulativa, voraz y
-//                                                    al azar (temperatura 0,8, misma semilla)
+//                                                    al azar (temperatura 0,8, misma semilla); también proponiendo
+//                                                    en cada token (muchos rechazos que deshacer)
 #include "../src/charla/charla.hpp"
 #include <cstdio>
 #include <cstring>
@@ -12,12 +13,13 @@ using namespace cece::nucleo;
 static int especulativa_igual(const char * modelo) {
     bool todo = true;
     for (float temp : {0.0f, 0.8f}) {
-        uint64_t huella[2] = {};
-        int propuestos = 0, aceptados = 0;
-        for (int esp = 0; esp < 2; ++esp) {
+        uint64_t huella[3] = {};
+        int propuestos[3] = {}, aceptados[3] = {};
+        for (int esp = 0; esp < 3; ++esp) {
             OpcionesCharla o;
             o.contexto = 1024;
-            o.especulativa = esp == 1;
+            o.especulativa = esp >= 1;
+            o.borrador_forzado = esp == 2;
             Charla ch(modelo, o);
             ch.muestreo.temp = temp;
             ch.muestreo.semilla = 1234;
@@ -26,11 +28,13 @@ static int especulativa_igual(const char * modelo) {
             int olv = 0;
             const auto r = ch.responder(h, "", PensarCharla{}, 200, olv, [](const std::string &, bool) { return true; });
             huella[esp] = r.huella;
-            if (esp) { propuestos = r.propuestos; aceptados = r.aceptados; }
+            propuestos[esp] = r.propuestos;
+            aceptados[esp] = r.aceptados;
         }
-        const bool igual = huella[0] == huella[1];
+        const bool igual = huella[0] == huella[1] && huella[0] == huella[2];
         todo = todo && igual;
-        std::printf("temperatura %.1f: %s (con especulativa: %d propuestos, %d aceptados)\n", temp, igual ? "IGUAL" : "DISTINTO", propuestos, aceptados);
+        std::printf("temperatura %.1f: %s (con especulativa: %d propuestos, %d aceptados; proponiendo siempre: %d, %d)\n", temp,
+                    igual ? "IGUAL" : "DISTINTO", propuestos[1], aceptados[1], propuestos[2], aceptados[2]);
     }
     return todo ? 0 : 2;
 }

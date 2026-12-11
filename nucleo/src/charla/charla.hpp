@@ -39,6 +39,9 @@ struct OpcionesCharla {
     // comprueban esos tokens de golpe, leyendo los pesos una sola vez.  La respuesta no cambia, solo cuesta menos.
     bool especulativa = true;
     int borrador = 6;            // tokens como mucho por comprobación (0 = apagado)
+    // Solo para pruebas: propone en cada token (lo que haya en lo escrito, aunque no compense), para que haya muchos
+    // rechazos y se compruebe que deshacer (también el estado de las capas recurrentes) sale exacto.
+    bool borrador_forzado = false;
     // Bytes como mucho para la caché K/V (0 = sin límite): si el contexto pedido no cabe, se reduce y se avisa.
     uint64_t ram_kv_max = 0;
 };
@@ -133,7 +136,8 @@ class Charla {
     LectorPrompt lector_;
     int lector_minimo_ = 16;
     bool leer_con_lector(const std::vector<int32_t> & prompt, size_t & i);  // true si lo leyó el otro motor
-    // Modelos con capas recurrentes: no se puede "volver atrás", así que se guarda una foto al terminar el prompt.
+    // Modelos con capas recurrentes: no se puede "volver atrás" (salvo lo justo tras comprobar un borrador), así que
+    // se guarda una foto al terminar el prompt.
     struct Foto {
         int n_pos = -1;
         std::vector<std::vector<float>> conv, ssm;
@@ -151,6 +155,7 @@ class Charla {
     void avanzar(int32_t t, std::vector<float> & lg, ResultadoCharla & r);
     // Borrador por n-gramas.  En `conf`, la seguridad de cada token propuesto: (veces que vino + 1) / (vistas + 2).
     std::vector<int32_t> proponer(int32_t t, int max, std::vector<float> * conf = nullptr) const;
+    void cerrar_borrador();
     struct Borrador {
         std::vector<int32_t> toks;   // lo adivinado que ya está en la caché K/V, sin confirmar
         std::vector<float> lg;       // logits tras cada token propuesto (desde la fila `fila`: las de antes ya se usaron)
@@ -166,7 +171,7 @@ class Charla {
         void aprender(float c, bool bien) { float & a = acierto[nivel(c)]; a = 0.9f * a + 0.1f * (bien ? 1.0f : 0.0f); }
         void soltar() { toks.clear(); lg.clear(); conf.clear(); fila = 0; }  // lo de la comprobación en curso
     } borr_;
-    bool espec_ = true;
+    bool espec_ = true, forzar_borr_ = false;
     int k_borr_ = 6;
     int preparar_memoria(const std::vector<int32_t> & prompt);  // devuelve cuántos tokens se reutilizan
     void hacer_foto();

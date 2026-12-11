@@ -328,6 +328,8 @@ def main():
                                                "Q8_0", "--si"], ["no lo hace más pequeño"], rc=1)
         p("comprimir: tipo desconocido", ["comprimir", "qwen3.6-35b-a3b", "Q9_9"], ["No sé comprimir"], rc=1)
         p("comprimir a Q4_K_M", ["comprimir", "qwen3.6-35b-a3b", "Q4_K_M", "--si"], ["Comprimido", "Q4_K_M"], timeout=900)
+        def huellas(salida):
+            return re.findall(r"\s([0-9a-f]{6,16})\s+(cece|llama\.cpp|-)\s*$", salida, re.M)
         real = m / "prueba-moe-F16.gguf"  # tokenizador de verdad: el chat va por el motor propio, no por llama.cpp
         if real.is_file():
             p("instalar el MoE de prueba", ["instalar", str(real), "--si"], ["Entendido"])
@@ -342,8 +344,6 @@ def main():
 
             # 🔀 Motor mixto: llama.cpp lee el prompt y el propio escribe.  Con pesos F16 el texto sale igual que si lee el
             # propio (misma huella), y repetir da lo mismo (la suma de expertos va en orden fijo).
-            def huellas(salida):
-                return re.findall(r"\s([0-9a-f]{6,16})\s+(cece|llama\.cpp|-)\s*$", salida, re.M)
             bench = ["bench", "prueba-moe-F16", "--motor", "cece", "--prompt", "48", "--gen", "16", "--rep", "2", "--sin-revisar", "--sin-especulativa"]
             s_cece = p("mixto: lee el propio", bench + ["--leer", "cece"], ["media"], timeout=900)
             s_mix = p("mixto: lee llama.cpp", bench + ["--leer", "llama"], ["Motor mixto", "llama.cpp", "media"], timeout=900)
@@ -364,6 +364,20 @@ def main():
             # 🔮 Adivino (con la cocina de expertos a la fuerza): dice cuánto acierta, temprano y afinado.
             p("adivino: estadísticas", ["bench", "prueba-moe-F16", "--motor", "cece", "--leer", "cece", "--prompt", "16", "--gen", "24", "--rep", "1",
               "--sin-revisar", "--sin-especulativa", "--ram-expertos", "0.01"], ["adivino por token", "afinado", "media"], timeout=900)
+        # ⚡ Híbrido (capas DeltaNet recurrentes + atención) con tokenizador de verdad: la especulativa va sola también
+        # aquí (al fallar, el estado recurrente vuelve atrás) y el texto es el mismo que sin ella.
+        hibr = m / "hibrido-prueba-F16.gguf"
+        if hibr.is_file():
+            p("instalar el híbrido de prueba", ["instalar", str(hibr), "--si"], ["Entendido"])
+            bench_h = ["bench", "hibrido-prueba-F16", "--motor", "cece", "--prompt", "48", "--gen", "48", "--rep", "1", "--sin-revisar"]
+            s_con = p("híbrido: especulativa activada sola", bench_h, ["especulativa sí", "media"], timeout=900)
+            s_sin = p("híbrido: sin especulativa", bench_h + ["--sin-especulativa"], ["especulativa no", "media"], timeout=900)
+            hc, hs = huellas(s_con), huellas(s_sin)
+            comprobar("híbrido: mismo texto con y sin especulativa", 0, f"con {hc} · sin {hs}", 0,
+                      [hs[0][0]] if hs else ["(sin huellas)"])
+            p("híbrido: chat de dos turnos con el motor propio", ["chat", "hibrido-prueba-F16", "--motor", "cece", "--max", "24",
+              "--sin-revisar", "--sin-plugins", "--sin-memoria"], ["Motor propio de cece", "tok/s"],
+              entrada="uno dos tres uno dos tres\notra vez\n", no_espera=["sigo con llama.cpp", "sigo con otro motor"])
         p("usar", ["usar", "llama-moe"], ["Modelo por defecto"])
         p("desinstalar", ["desinstalar", "phi3-dense", "--si"], ["Desinstalado"])
         if a.nucleo:
@@ -383,6 +397,9 @@ def main():
             if charla and (m / "prueba-moe-F16.gguf").is_file():
                 rc, s = correr([str(charla), str(m / "prueba-moe-F16.gguf"), "--especulativa-igual"], timeout=600)
                 comprobar("especulativa: mismo texto con y sin", rc, s, 0, ["IGUAL"], no_espera=["DISTINTO"])
+            if charla and (m / "hibrido-prueba-F16.gguf").is_file():
+                rc, s = correr([str(charla), str(m / "hibrido-prueba-F16.gguf"), "--especulativa-igual"], timeout=600)
+                comprobar("especulativa con capas recurrentes: mismo texto con y sin", rc, s, 0, ["IGUAL"], no_espera=["DISTINTO"])
             # ⚡ Núcleo de filas (AVX-512) = núcleos de ggml, con los pesos comprimidos de antes (Q8_0 y Q4_K_M: Q4_K y Q6_K).
             # Sin AVX-512 no hay nada que comparar y lo dice.
             for cuant in ("Q8_0", "Q4_K_M"):

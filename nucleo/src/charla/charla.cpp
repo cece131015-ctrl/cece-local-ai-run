@@ -130,6 +130,7 @@ Charla::Charla(const fs::path & ruta, const OpcionesCharla & o) {
     }
     trozo_ = o.trozo_prompt;
     espec_ = o.especulativa;
+    forzar_borr_ = o.borrador_forzado;
     k_borr_ = std::max(0, std::min(o.borrador, 16));
     if (const char * v = std::getenv("CECE_BORRADOR")) k_borr_ = std::max(0, std::min(16, std::atoi(v)));
     {   // huella del estado guardable: archivo, tamaño, fecha y forma del modelo
@@ -480,6 +481,17 @@ std::vector<int32_t> Charla::proponer(int32_t t, int max, std::vector<float> * c
     return d;
 }
 
+// Lo propuesto que aún no se ha confirmado se deshace: la posición vuelve atrás y, en los modelos con capas
+// recurrentes, su estado vuelve a ser el de tras el último token aceptado (el real + los aceptados).
+void Charla::cerrar_borrador() {
+    Borrador & b = borr_;
+    if (!b.toks.empty()) {
+        st_.n_pos -= (int) b.toks.size();
+        if (recurrente_) m_->volver_atras(st_, 1 + (int) b.fila);
+    }
+    b.soltar();
+}
+
 void Charla::avanzar(int32_t t, std::vector<float> & lg, ResultadoCharla & r) {
     const int V = m_->hp().n_vocab;
     Borrador & b = borr_;
@@ -494,14 +506,14 @@ void Charla::avanzar(int32_t t, std::vector<float> & lg, ResultadoCharla & r) {
             if (b.toks.empty()) b.soltar();
             return;
         }
-        // Fallo: se vuelve a la posición de antes del borrador (la caché que sobra se sobrescribe).
+        // Fallo: se vuelve a la posición de antes del borrador (la caché que sobra se sobrescribe; las capas
+        // recurrentes, a su estado tras el último token aceptado).
         b.aprender(b.conf[b.fila], false);
-        st_.n_pos -= (int) b.toks.size();
-        b.soltar();
+        cerrar_borrador();
     }
     std::vector<int32_t> d;
     std::vector<float> conf;
-    if (espec_ && k_borr_ > 0 && !recurrente_) {
+    if (espec_ && k_borr_ > 0) {
         // ⚡ Cuántos proponer: los que más tokens den por tiempo.  Cada token propuesto acierta según lo seguro que sea
         // (aprendido de los aciertos de antes, por niveles); L propuestos dan de media 1 + a1 + a1·a2 + … tokens y
         // cuestan lo medido para 1 + L tokens a la vez (en un MoE cada uno trae sus expertos).  Si ni uno compensa,
@@ -519,6 +531,14 @@ void Charla::avanzar(int32_t t, std::vector<float> & lg, ResultadoCharla & r) {
         }
         if (largo == 0 && !d.empty() && ++b.sin_probar >= 16) largo = 1;
         if (largo > 0) b.sin_probar = 0;
+        if (forzar_borr_) {  // pruebas: siempre algo que comprobar (lo último escrito si no hay nada mejor)
+            const int k = std::min(k_borr_, n_ctx_ - 2 - st_.n_pos);
+            for (size_t i = en_memoria_.size(); (int) d.size() < k && i-- > 0;) {
+                d.push_back(en_memoria_[i]);
+                conf.push_back(0.5f);
+            }
+            largo = (int) d.size();
+        }
         d.resize((size_t) largo);
         conf.resize((size_t) largo);
     }
@@ -535,7 +555,9 @@ void Charla::avanzar(int32_t t, std::vector<float> & lg, ResultadoCharla & r) {
     lote.insert(lote.end(), d.begin(), d.end());
     std::vector<float> todo;
     const auto t0 = Reloj::now();
+    st_.deshacer.activo = recurrente_;  // capas recurrentes: apuntar para poder volver atrás
     m_->evaluar(st_, lote.data(), (int) lote.size(), todo, true);
+    st_.deshacer.activo = false;
     if (b.ms_uno > 0) {  // coste de comprobar 1 + L tokens, en tokens solos
         const double c = std::max(1.0, seg_desde(t0) * 1000.0 / b.ms_uno);
         double & m = b.coste[d.size()];
@@ -741,6 +763,7 @@ ResultadoCharla Charla::responder(const std::vector<MensajeCharla> & historial, 
         }
         avanzar(t, lg, r);
     }
+    cerrar_borrador();  // lo propuesto que quedó sin confirmar no cuenta (ni en la caché ni en el estado recurrente)
     if (!utf8_pend.empty()) sep.meter(utf8_pend, emitir);
     sep.terminar(emitir);
     r.segundos = seg_desde(t0);
@@ -810,6 +833,7 @@ ResultadoCharla Charla::medir(int n_prompt, int n_gen) {
         ++r.tokens;
         r.huella = (r.huella ^ (uint64_t) (uint32_t) t) * 1099511628211ull;
     }
+    cerrar_borrador();
     r.segundos = seg_desde(t0);
     r.tok_s = r.segundos > 0 ? r.tokens / r.segundos : 0;
     return r;
