@@ -33,7 +33,7 @@ class Hilos {
     void iniciar(int n) {
         parar();
         if (n <= 0) n = (int) std::max(1u, std::thread::hardware_concurrency());
-        n_ = n;
+        n_ = std::min(n, 0xFFFF);
         salir_ = false;
         for (int i = 1; i < n_; ++i) trabajadores_.emplace_back([this, i] { bucle(i); });
     }
@@ -55,11 +55,15 @@ class Hilos {
         tarea_ = &fn;
         total_ = total;
         siguiente_.store(0, std::memory_order_relaxed);
-        activos_ = usar;
         pendientes_.store(usar - 1, std::memory_order_relaxed);
         {
+            // La generación lleva dentro cuántos hilos trabajan en ella: cada hilo lee las dos cosas de una vez.  (Si
+            // las leyera por separado, un hilo que no trabajaba en un reparto podría ver ya los hilos del siguiente,
+            // trabajar en él dos veces y restar de más: el que reparte volvería antes de que acaben los demás, que
+            // seguirían con datos que ya no existen.  Con 2 hilos no pasa nunca; con muchos, de vez en cuando.)
             std::lock_guard<std::mutex> l(m_);
-            generacion_.fetch_add(1, std::memory_order_release);
+            const uint64_t g = generacion_.load(std::memory_order_relaxed) >> 16;
+            generacion_.store(((g + 1) << 16) | (uint64_t) usar, std::memory_order_release);
         }
         if (dormidos_.load(std::memory_order_acquire) > 0) cv_.notify_all();
         dentro_ = true;
@@ -77,8 +81,7 @@ class Hilos {
     int64_t total_ = 0, trozo_ = 1;
     std::atomic<int64_t> siguiente_{0};
     std::atomic<int> pendientes_{0}, dormidos_{0};
-    std::atomic<uint64_t> generacion_{0};
-    int activos_ = 0;
+    std::atomic<uint64_t> generacion_{0};  // (número de reparto << 16) | hilos que trabajan en él
     std::atomic<bool> salir_{false};
     static inline thread_local bool dentro_ = false;
 
@@ -108,7 +111,7 @@ class Hilos {
             }
             if (salir_.load()) return;
             vista = generacion_.load(std::memory_order_acquire);
-            if (hilo >= activos_) continue;  // esta vez no hace falta este hilo
+            if (hilo >= (int) (vista & 0xFFFF)) continue;  // esta vez no hace falta este hilo
             dentro_ = true;
             trabajar(hilo);
             dentro_ = false;

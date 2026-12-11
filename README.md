@@ -123,6 +123,11 @@ si no hay respuesta en marcha, sale guardando el chat y su contexto.
     | cece 3.8 | 7,3 tok/s | 31 tok/s |
 
   Con modelos que no caben en la RAM, la velocidad la marca el SSD.
+- **Arreglado un cierre que pasaba de vez en cuando con muchos núcleos** (de los que se ven en un Ryzen de 16 hilos
+  o en un Mac). Si un hilo de la CPU se quedaba parado justo entre dos repartos, podía contar como hecho un trabajo
+  ajeno, y el programa seguía antes de que los demás acabaran. Con 2 hilos no pasa nunca. Ahora cada hilo lee de una
+  vez qué reparto es y cuántos trabajan en él. Forzando ese momento, antes fallaban 65 de cada 3000 repartos y ahora
+  ninguno.
 
 ## ⚡ 3.7: escritura especulativa siempre activada, también en modelos híbridos
 
