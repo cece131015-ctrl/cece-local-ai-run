@@ -282,6 +282,7 @@ void Entrada::preparar(Hilos & h, Tipo tipo_peso, const float * x, int64_t ld, i
     n_ = n;
     k_ = nullptr;
     kb_ = nullptr;
+    kf_ = nullptr;
     if (tipo_peso == Tipo::F32 || !kernels_activos()) return;
     const KernelTipo * k = kernel_para(tipo_peso);
     if (!k || cols % info_tipo(k->tipo_vec).bloque != 0) return;
@@ -295,21 +296,19 @@ void Entrada::preparar(Hilos & h, Tipo tipo_peso, const float * x, int64_t ld, i
         const KernelFilas * kf = kernel_filas(tipo_peso);
         if (kf && kf->tipo_vec == k->tipo_vec && cols % kf->multiplo == 0) {
             // Núcleo de filas: cada token, cuantizado como ggml y pasado al formato que lee el núcleo.
+            // Cada token, cuantizado como ggml, pasado al formato del núcleo y colocado en su tanda.
             kf_ = kf;
             const size_t q0 = qb_;
             qb_ = kf->bytes(cols);
             if (q_.size() < qb_ * (size_t) n) q_.resize(qb_ * (size_t) n);
-            uint8_t * q = q_.data();
             auto hacer = [&](int64_t a, int64_t b) {
-                static thread_local std::vector<uint8_t> tmp;
-                if (kf->preparar && tmp.size() < q0) tmp.resize(q0);
+                static thread_local std::vector<uint8_t> tmp, tmp2;
+                if (tmp.size() < q0) tmp.resize(q0);
+                if (tmp2.size() < qb_) tmp2.resize(qb_);
                 for (int64_t t = a; t < b; ++t) {
-                    if (kf->preparar) {
-                        k->cuantizar(fila_x((int) t), tmp.data(), cols);
-                        kf->preparar(tmp.data(), q + (size_t) t * qb_, cols);
-                    } else {
-                        k->cuantizar(fila_x((int) t), q + (size_t) t * qb_, cols);
-                    }
+                    k->cuantizar(fila_x((int) t), tmp.data(), cols);
+                    if (kf->preparar) kf->preparar(tmp.data(), tmp2.data(), cols);
+                    colocar((int) t, kf->preparar ? tmp2.data() : tmp.data());
                 }
             };
             if (n > 1 && (int64_t) n * cols >= 8192) h.para(n, [&](int64_t a, int64_t b, int) { hacer(a, b); });
@@ -342,10 +341,66 @@ void Entrada::preparar(Hilos & h, Tipo tipo_peso, const float * x, int64_t ld, i
     else hacer(0, unidades);
 }
 
+void Entrada::colocar(int t, const uint8_t * src) {
+    const size_t B = kf_->bloque, nb = qb_ / B;
+    const int ta = t / kTanda, u = t % kTanda, k = std::min(kTanda, n_ - ta * kTanda);
+    uint8_t * base = q_.data() + (size_t) ta * kTanda * qb_;
+    if (k == 1) {
+        std::memcpy(base, src, qb_);
+        return;
+    }
+    for (size_t i = 0; i < nb; ++i) std::memcpy(base + (i * (size_t) k + (size_t) u) * B, src + i * B, B);
+}
+
+size_t Entrada::preparar_tokens(Hilos & h, Tipo tipo_peso, const float * x, int64_t ld, int n, int64_t cols,
+                                std::vector<uint8_t> & dst) {
+    const KernelTipo * k = kernels_activos() ? kernel_para(tipo_peso) : nullptr;
+    const KernelFilas * kf = k ? kernel_filas(tipo_peso) : nullptr;
+    if (!kf || kf->tipo_vec != k->tipo_vec || cols % kf->multiplo != 0) return 0;
+    const size_t q0 = bytes_fila(k->tipo_vec, cols), qb = kf->bytes(cols);
+    if (dst.size() < qb * (size_t) n) dst.resize(qb * (size_t) n);
+    h.para(n, [&](int64_t a, int64_t b, int) {
+        static thread_local std::vector<uint8_t> tmp;
+        if (tmp.size() < q0) tmp.resize(q0);
+        for (int64_t t = a; t < b; ++t) {
+            uint8_t * o = dst.data() + (size_t) t * qb;
+            k->cuantizar(x + t * ld, kf->preparar ? tmp.data() : o, cols);
+            if (kf->preparar) kf->preparar(tmp.data(), o, cols);
+        }
+    });
+    return qb;
+}
+
+void Entrada::preparar_copia(Tipo tipo_peso, const uint8_t * base, size_t qb, const int * idx, int n, int64_t cols) {
+    tipo_ = tipo_peso;
+    k_ = kernel_para(tipo_peso);
+    kf_ = kernel_filas(tipo_peso);
+    kb_ = nullptr;
+    x_ = nullptr;
+    idx_ = nullptr;
+    n_ = n;
+    cols_ = cols;
+    ld_ = cols;
+    bw_ = bytes_fila(tipo_peso, cols);
+    qb_ = qb;
+    if (q_.size() < qb_ * (size_t) n) q_.resize(qb_ * (size_t) n);
+    for (int t = 0; t < n; ++t) colocar(t, base + (size_t) (idx ? idx[t] : t) * qb);
+}
+
 float Entrada::dot(const Peso & w, const uint8_t * fila, int t) const {
-    if (kf_) {
+    if (kf_) {  // el token t, sacado de su tanda
+        const int ta = t / kTanda, u = t % kTanda, k = std::min(kTanda, n_ - ta * kTanda);
+        const uint8_t * base = q_.data() + (size_t) ta * kTanda * qb_;
+        static thread_local std::vector<uint8_t> tmp;
+        const uint8_t * x = base;
+        if (k > 1) {
+            const size_t B = kf_->bloque, nb = qb_ / B;
+            if (tmp.size() < qb_) tmp.resize(qb_);
+            for (size_t i = 0; i < nb; ++i) std::memcpy(tmp.data() + i * B, base + (i * (size_t) k + (size_t) u) * B, B);
+            x = tmp.data();
+        }
         float s;
-        kf_->filas(cols_, fila, 0, 1, q_.data() + (size_t) t * qb_, qb_, 1, &s, 1);
+        kf_->tanda(cols_, fila, 0, 1, x, 1, &s, 1);
         return s;
     }
     if (k_) {
@@ -364,10 +419,14 @@ float Entrada::dot(const Peso & w, const uint8_t * fila, int t) const {
 void Entrada::filas(const Peso & w, const uint8_t * fila0, int64_t nf, float * y, int64_t ld_y) const {
     if (nf <= 0) return;
     if (kf_) {
-        // Con más de 8 tokens el núcleo pasa varias veces por las filas: de ~128 KB en ~128 KB, siguen en la caché L2.
-        const int64_t paso = n_ <= 8 ? nf : std::max<int64_t>(8, (int64_t) (131072 / std::max<size_t>(1, w.nb1)));
-        for (int64_t r = 0; r < nf; r += paso)
-            kf_->filas(cols_, fila0 + (size_t) r * w.nb1, w.nb1, (int) std::min(paso, nf - r), q_.data(), qb_, n_, y + r, ld_y);
+        // Con más de una tanda el núcleo pasa varias veces por las filas: de ~128 KB en ~128 KB, siguen en la caché L2.
+        const int64_t paso = n_ <= kTanda ? nf : std::max<int64_t>(8, (int64_t) (131072 / std::max<size_t>(1, w.nb1)));
+        for (int64_t r = 0; r < nf; r += paso) {
+            const int nr = (int) std::min(paso, nf - r);
+            for (int t0 = 0; t0 < n_; t0 += kTanda)
+                kf_->tanda(cols_, fila0 + (size_t) r * w.nb1, w.nb1, nr, q_.data() + (size_t) t0 * qb_, std::min(kTanda, n_ - t0),
+                           y + t0 * ld_y + r, ld_y);
+        }
         return;
     }
     for (int64_t r = 0; r < nf; ++r) {

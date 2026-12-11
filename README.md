@@ -90,6 +90,53 @@ Dentro del chat: `/nuevo`, `/chats`, `/abrir N`, `/borrar N`, `/sistema TEXTO`, 
 `/temp 0.7`, `/plan`, `/salir`. Termina una línea con `\` para escribir varias líneas. **Ctrl+C** corta una respuesta;
 si no hay respuesta en marcha, sale guardando el chat y su contexto.
 
+## 🧠 3.5: adivino más certero, piensa sin cortes y misma calidad
+
+**Adivino de expertos.** La adivinanza afinada usa la media de la atención de los últimos tokens, no solo la del
+anterior. Lleva un margen por capa y ensancha el margen cuando el token se sale de lo normal.
+
+| Texto | Antes: adivina / acierta | Ahora: adivina / acierta |
+| --- | --- | --- |
+| Prompt corto | 99,90 % / 83,6 % | 99,87 % / 94,4 % |
+| Prompt del banco | 99,88 % / 87,0 % | 99,89 % / 92,1 % |
+| Un token repetido | 99,95 % / 96,4 % | 99,94 % / 96,6 % |
+
+- Con la cocina a medias, el 100,0 % de los expertos que hacían falta ya estaban en la RAM.
+- Con el prompt corto, al traer menos expertos de sobra, escribió a 62 tok/s en vez de 28.
+- **100 % adivinado con un 99,5 % de acierto no se puede.** El enrutador de una capa depende de la atención de esa
+  misma capa, que aún no está calculada. Con lo que se sabe antes, ni eligiendo el mejor margen para cada token se
+  pasa del 89-97 % de acierto.
+- **La adivinanza nunca cambia el resultado.** Solo adelanta la carga de expertos; los que se usan los elige siempre el
+  enrutador de verdad. Si faltó alguno, se espera a que llegue.
+
+**Piensa todo lo que haga falta.**
+
+- `--pensar` vale ahora `alto` por defecto: el razonamiento no tiene límite. Antes, con `medio`, se cortaba a los
+  4096 tokens.
+- Solo se cierra si el contexto se va a acabar, para que quepa la respuesta. Entonces lo avisa: «razonamiento cerrado
+  tras N tokens: se acababa el contexto».
+- `--pensar medio` vuelve a lo de antes.
+
+**Misma calidad con la aceleración** (lo comprueban las pruebas):
+
+- La escritura especulativa da exactamente el mismo texto que sin ella, también al azar (temperatura 0,8, misma
+  semilla). Lo comprueba `charla-prueba modelo.gguf --especulativa-igual`.
+- Un token da el mismo resultado bit a bit solo o en una tanda.
+- Los núcleos AVX-512 dan las mismas sumas que ggml.
+- Ningún token se salta: cada token escrito sale del modelo con sus logits.
+
+**Velocidad.**
+
+- Al leer el prompt, cada token se cuantiza una vez (antes, una vez por experto).
+- La entrada se ordena para el núcleo una sola vez (antes, en cada llamada).
+- La atención va de 8 en 8 tokens.
+- En el motor, leer 512 tokens pasó de 1356 a ~1200-1250 ms (de 378 a 410-430 tok/s).
+- En el programa entero la diferencia con la 3.4 queda dentro de lo que varía la máquina (±8 %). Lee 390-430 tok/s.
+- Escribir no cambia: 56-59 tok/s sin especulativa, 68-70 con ella en respuestas de 128 tokens y ~100 en respuestas de
+  512 (el texto del banco se repite y la especulativa acierta mucho).
+- **450 leyendo y 150 escribiendo no se alcanzan en esta máquina.** Escribir está limitado por la memoria (~257 MB por
+  token a 22 GB/s, techo de unos 85 tok/s sin especulativa). Leer lo limitan los núcleos y los 2 núcleos de CPU.
+
 ## ⚡ 3.4: núcleos AVX-512 propios y escritura especulativa que aprende
 
 - **Núcleos propios para Q4_K, Q6_K, Q8_0 y Q5_0** (los formatos de un Q4_K_M), con AVX-512. Cada fila de pesos se
@@ -660,10 +707,10 @@ usados (cientos de MB en chats largos).
   (que los duplicaría en la RAM). `--carga dio` para forzarlo.
 
 **Pensar**
-- **Niveles de razonamiento:** `--pensar no|bajo|medio|alto` o un número de tokens (`/pensar` en el chat). Por defecto,
-  **medio**: hasta 4.096 tokens de razonamiento; al llegar, el motor cierra el `<think>` con una frase y el modelo
-  responde. `bajo` = 1.024, `alto` = sin límite. El nivel también se pasa a la plantilla (`reasoning_effort`) para los
-  modelos que lo entienden.
+- **Niveles de razonamiento:** `--pensar no|bajo|medio|alto` o un número de tokens (`/pensar` en el chat). Por defecto
+  (desde la 3.5), **alto**: sin límite; solo se cierra si el contexto se va a acabar, para que quepa la respuesta.
+  `medio` = hasta 4.096 tokens y `bajo` = 1.024: al llegar, el motor cierra el `<think>` con una frase y el modelo
+  responde. El nivel también se pasa a la plantilla (`reasoning_effort`) para los modelos que lo entienden.
 - **xmax** (`--pensar xmax` o `/pensar xmax`): sin límite de tokens y **pensando más** de lo que el modelo pensaría
   solo:
   - cuando el modelo intenta cerrar el razonamiento (`</think>`), el motor cambia ese cierre por

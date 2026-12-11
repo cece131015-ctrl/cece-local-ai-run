@@ -372,6 +372,11 @@ def main():
                 if nucleo and (m / f"ref-{nom}.bin").is_file():
                     rc, s = correr([str(nucleo), str(m / f"{nom}.gguf"), str(m / f"ref-{nom}.bin")], timeout=600)
                     comprobar(f"núcleo = llama.cpp ({nom})", rc, s, 0, ["IGUAL"])
+            # ⚡ La escritura especulativa no cambia el texto (voraz y al azar con la misma semilla).
+            charla = next((c for c in pathlib.Path(a.nucleo).rglob("charla-prueba*") if c.is_file() and c.suffix in ("", ".exe")), None)
+            if charla and (m / "prueba-moe-F16.gguf").is_file():
+                rc, s = correr([str(charla), str(m / "prueba-moe-F16.gguf"), "--especulativa-igual"], timeout=600)
+                comprobar("especulativa: mismo texto con y sin", rc, s, 0, ["IGUAL"], no_espera=["DISTINTO"])
             # ⚡ Núcleo de filas (AVX-512) = núcleos de ggml, con los pesos comprimidos de antes (Q8_0 y Q4_K_M: Q4_K y Q6_K).
             # Sin AVX-512 no hay nada que comparar y lo dice.
             for cuant in ("Q8_0", "Q4_K_M"):

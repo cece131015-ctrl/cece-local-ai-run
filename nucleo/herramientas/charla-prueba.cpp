@@ -1,9 +1,42 @@
 // charla-prueba: plantilla + tokens + 32 tokens voraces con el motor propio (para comparar con llama.cpp).
+//   charla-prueba modelo.gguf --especulativa-igual   el texto sale idéntico con y sin escritura especulativa, voraz y
+//                                                    al azar (temperatura 0,8, misma semilla)
 #include "../src/charla/charla.hpp"
 #include <cstdio>
+#include <cstring>
 #include <fstream>
 using namespace cece::nucleo;
+
+// ⚡ La escritura especulativa solo adelanta trabajo: cada token se elige con los mismos logits y el mismo número al
+// azar que sin ella, así que el texto tiene que salir igual token a token.
+static int especulativa_igual(const char * modelo) {
+    bool todo = true;
+    for (float temp : {0.0f, 0.8f}) {
+        uint64_t huella[2] = {};
+        int propuestos = 0, aceptados = 0;
+        for (int esp = 0; esp < 2; ++esp) {
+            OpcionesCharla o;
+            o.contexto = 1024;
+            o.especulativa = esp == 1;
+            Charla ch(modelo, o);
+            ch.muestreo.temp = temp;
+            ch.muestreo.semilla = 1234;
+            ch.muestreo.ignorar_fin = true;
+            std::vector<MensajeCharla> h = {{"user", "uno dos tres uno dos tres uno dos tres uno dos tres", ""}};
+            int olv = 0;
+            const auto r = ch.responder(h, "", PensarCharla{}, 200, olv, [](const std::string &, bool) { return true; });
+            huella[esp] = r.huella;
+            if (esp) { propuestos = r.propuestos; aceptados = r.aceptados; }
+        }
+        const bool igual = huella[0] == huella[1];
+        todo = todo && igual;
+        std::printf("temperatura %.1f: %s (con especulativa: %d propuestos, %d aceptados)\n", temp, igual ? "IGUAL" : "DISTINTO", propuestos, aceptados);
+    }
+    return todo ? 0 : 2;
+}
+
 int main(int argc, char ** argv) {
+    if (argc > 2 && !std::strcmp(argv[2], "--especulativa-igual")) return especulativa_igual(argv[1]);
     OpcionesCharla o;
     o.contexto = 512;
     Charla ch(argv[1], o);

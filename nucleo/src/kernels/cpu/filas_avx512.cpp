@@ -2,7 +2,8 @@
 //
 // Cada fila de pesos se desempaqueta a bytes una sola vez por tanda y cada token solo añade sus productos (vpmaddubsw
 // + vpdpwssd).  Sirve al escribir (1 token), al comprobar la escritura especulativa (2-9) y al leer el prompt (tandas
-// de 8 sobre trozos de filas que siguen en la caché L2).  Las sumas enteras son exactamente las de ggml (mismos bytes de entrada, mismos productos); solo cambia
+// de 8 sobre trozos de filas que siguen en la caché L2).  La entrada llega ya intercalada por tandas (Entrada lo hace
+// una vez al prepararla).  Las sumas enteras son exactamente las de ggml (mismos bytes de entrada, mismos productos); solo cambia
 // el orden en que se suman los floats de los bloques, como entre dos versiones de ggml.
 //
 // Formatos: Q4_K y Q6_K con la entrada en Q8_K (la de ggml); Q8_0 y Q5_0 con la entrada en Q8_0 preparada aquí
@@ -13,7 +14,6 @@
 
 #include <algorithm>
 #include <cstring>
-#include <vector>
 
 namespace cece::nucleo::avx512 {
 namespace {
@@ -28,7 +28,31 @@ static_assert(sizeof(BQ8K) == 292 && sizeof(BQ4K) == 144 && sizeof(BQ6K) == 210 
 // F16 -> float con F16C (en MSVC no existe _cvtsh_ss)
 inline float f16(uint16_t h) { return _mm_cvtss_f32(_mm_cvtph_ps(_mm_cvtsi32_si128((int) h))); }
 
-inline float suma(__m512 v) { return _mm512_reduce_add_ps(v); }
+// Las sumas finales de los NT acumuladores de una fila (un token cada uno), juntas: mitades de 512 a 256 bits, un árbol
+// de hadd para los 8 y las dos mitades de 128.  Cada token se suma siempre en el mismo orden,
+// ((x0+x1)+(x2+x3)) + ((x4+x5)+(x6+x7)), vaya solo o con otros: así un token da el mismo resultado bit a bit solo o en
+// una tanda (la escritura especulativa comprueba en tandas y tiene que dar lo mismo que sin ella).
+template <int NT>
+inline void guardar(const __m512 (&acc)[NT], float * y, int64_t ldy, int r) {
+    if constexpr (NT == 1) {
+        const __m256 h = _mm256_add_ps(_mm512_castps512_ps256(acc[0]), _mm512_extractf32x8_ps(acc[0], 1));
+        const __m256 a = _mm256_hadd_ps(h, h);
+        const __m256 b = _mm256_hadd_ps(a, a);
+        y[r] = _mm_cvtss_f32(_mm_add_ss(_mm256_castps256_ps128(b), _mm256_extractf128_ps(b, 1)));
+    } else {
+        __m256 h[8];
+        for (int t = 0; t < 8; ++t)
+            h[t] = t < NT ? _mm256_add_ps(_mm512_castps512_ps256(acc[t < NT ? t : 0]), _mm512_extractf32x8_ps(acc[t < NT ? t : 0], 1))
+                          : _mm256_setzero_ps();
+        const __m256 s01 = _mm256_hadd_ps(h[0], h[1]), s23 = _mm256_hadd_ps(h[2], h[3]);
+        const __m256 s45 = _mm256_hadd_ps(h[4], h[5]), s67 = _mm256_hadd_ps(h[6], h[7]);
+        const __m256 a = _mm256_hadd_ps(s01, s23), b = _mm256_hadd_ps(s45, s67);
+        const __m256 tot = _mm256_add_ps(_mm256_permute2f128_ps(a, b, 0x20), _mm256_permute2f128_ps(a, b, 0x31));
+        alignas(32) float v[8];
+        _mm256_store_ps(v, tot);
+        for (int t = 0; t < NT; ++t) y[t * ldy + r] = v[t];
+    }
+}
 
 // Pide a la caché la fila que viene `dist` bytes después (las filas de un experto son cortas: el procesador solo no
 // llega a adivinarlo).
@@ -93,7 +117,7 @@ void filas_q4_K(int64_t cols, const uint8_t * w, size_t bw, int nr, const uint8_
                 acc[t] = _mm512_fmadd_ps(f, _mm512_set1_ps(q->d), acc[t]);
             }
         }
-        for (int t = 0; t < NT; ++t) y[t * ldy + r] = suma(acc[t]);
+        guardar<NT>(acc, y, ldy, r);
     }
 }
 
@@ -146,7 +170,7 @@ void filas_q6_K(int64_t cols, const uint8_t * w, size_t bw, int nr, const uint8_
                 acc[t] = _mm512_fmadd_ps(_mm512_mul_ps(_mm512_cvtepi32_ps(s), dx), _mm512_set1_ps(q->d), acc[t]);
             }
         }
-        for (int t = 0; t < NT; ++t) y[t * ldy + r] = suma(acc[t]);
+        guardar<NT>(acc, y, ldy, r);
     }
 }
 
@@ -179,7 +203,7 @@ void filas_q8_0(int64_t cols, const uint8_t * w, size_t bw, int nr, const uint8_
                 acc[t] = _mm512_fmadd_ps(d, _mm512_cvtepi32_ps(s), acc[t]);
             }
         }
-        for (int t = 0; t < NT; ++t) y[t * ldy + r] = suma(acc[t]);
+        guardar<NT>(acc, y, ldy, r);
     }
 }
 
@@ -214,7 +238,7 @@ void filas_q5_0(int64_t cols, const uint8_t * w, size_t bw, int nr, const uint8_
                 acc[t] = _mm512_fmadd_ps(d, _mm512_cvtepi32_ps(s), acc[t]);
             }
         }
-        for (int t = 0; t < NT; ++t) y[t * ldy + r] = suma(acc[t]);
+        guardar<NT>(acc, y, ldy, r);
     }
 }
 
@@ -252,61 +276,35 @@ size_t bytes_q8_K(int64_t cols) { return (size_t) (cols / 256) * sizeof(BQ8K); }
 size_t bytes_q8_0(int64_t cols) { return (size_t) (cols / 64) * kParQ8; }
 size_t bytes_q5_0(int64_t cols) { return (size_t) (cols / 64) * kParQ5; }
 
-// Los tokens de cada tanda (hasta 8) se intercalan por bloque en un búfer del hilo: así el núcleo los encuentra a
-// distancias fijas y no gasta registros en punteros.
-template <void (*K1)(int64_t, const uint8_t *, size_t, int, const uint8_t *, float *, int64_t),
-          void (*K2)(int64_t, const uint8_t *, size_t, int, const uint8_t *, float *, int64_t),
-          void (*K3)(int64_t, const uint8_t *, size_t, int, const uint8_t *, float *, int64_t),
-          void (*K4)(int64_t, const uint8_t *, size_t, int, const uint8_t *, float *, int64_t),
-          void (*K5)(int64_t, const uint8_t *, size_t, int, const uint8_t *, float *, int64_t),
-          void (*K6)(int64_t, const uint8_t *, size_t, int, const uint8_t *, float *, int64_t),
-          void (*K7)(int64_t, const uint8_t *, size_t, int, const uint8_t *, float *, int64_t),
-          void (*K8)(int64_t, const uint8_t *, size_t, int, const uint8_t *, float *, int64_t)>
-void por_tandas(int64_t cols, const uint8_t * w, size_t bw, int nr, const uint8_t * xq, size_t qb, int nt, float * y, int64_t ldy,
-                size_t bloque) {
-    static thread_local std::vector<uint8_t> buf;
-    const size_t nb = qb / bloque;
-    for (int t0 = 0; t0 < nt; t0 += 8) {
-        const int k = std::min(8, nt - t0);
-        const uint8_t * x = xq + (size_t) t0 * qb;
-        if (k > 1) {
-            if (buf.size() < (size_t) k * qb) buf.resize((size_t) 8 * qb);
-            for (size_t i = 0; i < nb; ++i)
-                for (int t = 0; t < k; ++t) std::memcpy(buf.data() + (i * k + t) * bloque, x + (size_t) t * qb + i * bloque, bloque);
-            x = buf.data();
-        }
-        float * yy = y + t0 * ldy;
-        switch (k) {
-            case 1: K1(cols, w, bw, nr, x, yy, ldy); break;
-            case 2: K2(cols, w, bw, nr, x, yy, ldy); break;
-            case 3: K3(cols, w, bw, nr, x, yy, ldy); break;
-            case 4: K4(cols, w, bw, nr, x, yy, ldy); break;
-            case 5: K5(cols, w, bw, nr, x, yy, ldy); break;
-            case 6: K6(cols, w, bw, nr, x, yy, ldy); break;
-            case 7: K7(cols, w, bw, nr, x, yy, ldy); break;
-            default: K8(cols, w, bw, nr, x, yy, ldy); break;
-        }
+// Una tanda de k (1-8) tokens, ya intercalados por bloque (ver filas.hpp): así el núcleo los encuentra a distancias
+// fijas y no gasta registros en punteros.
+#define CECE_TANDA(nombre)                                                                                             \
+    void nombre##_tanda(int64_t cols, const uint8_t * w, size_t bw, int nr, const uint8_t * xq, int k, float * y,     \
+                        int64_t ldy) {                                                                                 \
+        switch (k) {                                                                                                   \
+            case 1: nombre<1>(cols, w, bw, nr, xq, y, ldy); break;                                                     \
+            case 2: nombre<2>(cols, w, bw, nr, xq, y, ldy); break;                                                     \
+            case 3: nombre<3>(cols, w, bw, nr, xq, y, ldy); break;                                                     \
+            case 4: nombre<4>(cols, w, bw, nr, xq, y, ldy); break;                                                     \
+            case 5: nombre<5>(cols, w, bw, nr, xq, y, ldy); break;                                                     \
+            case 6: nombre<6>(cols, w, bw, nr, xq, y, ldy); break;                                                     \
+            case 7: nombre<7>(cols, w, bw, nr, xq, y, ldy); break;                                                     \
+            default: nombre<8>(cols, w, bw, nr, xq, y, ldy); break;                                                    \
+        }                                                                                                              \
     }
-}
-#define CECE_FILAS(nombre, bloque)                                                                                     \
-    void nombre##_n(int64_t cols, const uint8_t * w, size_t bw, int nr, const uint8_t * xq, size_t qb, int nt, float * y, \
-                    int64_t ldy) {                                                                                     \
-        por_tandas<nombre<1>, nombre<2>, nombre<3>, nombre<4>, nombre<5>, nombre<6>, nombre<7>, nombre<8>>(           \
-            cols, w, bw, nr, xq, qb, nt, y, ldy, bloque);                                                              \
-    }
-CECE_FILAS(filas_q4_K, sizeof(BQ8K))
-CECE_FILAS(filas_q6_K, sizeof(BQ8K))
-CECE_FILAS(filas_q8_0, kParQ8)
-CECE_FILAS(filas_q5_0, kParQ5)
-#undef CECE_FILAS
+CECE_TANDA(filas_q4_K)
+CECE_TANDA(filas_q6_K)
+CECE_TANDA(filas_q8_0)
+CECE_TANDA(filas_q5_0)
+#undef CECE_TANDA
 
 }  // namespace
 
 const KernelFilas * filas_para(Tipo t) {
-    static const KernelFilas q4k {Tipo::Q8_K, 256, bytes_q8_K, nullptr, filas_q4_K_n};
-    static const KernelFilas q6k {Tipo::Q8_K, 256, bytes_q8_K, nullptr, filas_q6_K_n};
-    static const KernelFilas q80 {Tipo::Q8_0, 64, bytes_q8_0, preparar_q8_0, filas_q8_0_n};
-    static const KernelFilas q50 {Tipo::Q8_0, 64, bytes_q5_0, preparar_q5_0, filas_q5_0_n};
+    static const KernelFilas q4k {Tipo::Q8_K, 256, bytes_q8_K, sizeof(BQ8K), nullptr, filas_q4_K_tanda};
+    static const KernelFilas q6k {Tipo::Q8_K, 256, bytes_q8_K, sizeof(BQ8K), nullptr, filas_q6_K_tanda};
+    static const KernelFilas q80 {Tipo::Q8_0, 64, bytes_q8_0, kParQ8, preparar_q8_0, filas_q8_0_tanda};
+    static const KernelFilas q50 {Tipo::Q8_0, 64, bytes_q5_0, kParQ5, preparar_q5_0, filas_q5_0_tanda};
     switch (t) {
         case Tipo::Q4_K: return &q4k;
         case Tipo::Q6_K: return &q6k;

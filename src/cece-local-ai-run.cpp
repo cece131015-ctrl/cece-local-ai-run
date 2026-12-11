@@ -115,7 +115,7 @@ inline int cpu_take(const CpuBusRates& r, double blob, int n, const std::vector<
 }  // namespace cece::prefill
 // ==================================================================================================================================================
 
-static const char * kVersion = "3.4.0";
+static const char * kVersion = "3.5.0";
 static bool g_verbose = false;
 
 // ------------------------------------------------------------------ argumentos
@@ -193,8 +193,8 @@ static void ayuda() {
         "                --adivino-extra N · --sin-perfil (no recordar los expertos más usados) · --sin-revisar (gráficas)\n"
         "  llama.cpp: --kv auto|q8|f16 · --margen-vram 0.6 · --verbose\n"
         "  Velocidad: --especulativa auto|mtp|ngram|no (o --sin-especulativa) · --borrador N · --lote N (prompt)\n"
-        "             --carga auto|mmap|ram|dio · --pensar medio (bajo = 1024 tokens, medio = 4096, alto = sin límite,\n"
-        "             xmax = sin límite + razona a fondo + repasa antes de responder + contexto 32768)\n"
+        "             --carga auto|mmap|ram|dio · --pensar alto (por defecto: piensa todo lo que necesite; bajo = 1024\n"
+        "             tokens, medio = 4096, xmax = sin límite + razona a fondo + repasa antes de responder + contexto 32768)\n"
         "  Datos en %s (cámbialo con CECE_HOME):\n"
         "     Modelos/       todos los modelos (también los .gguf que dejes ahí)  · CECE_MODELOS\n"
         "     UserAndChats/  chats, recuerdos (memoria) y datos del usuario        · CECE_USUARIO\n",
@@ -1131,7 +1131,7 @@ static int conversar(M & motor, const Args & a, const InfoModelo & m, const Equi
     else if (a.tiene("--pensar")) {
         const std::string n = minus(a.str("--pensar"));
         if (NivelPensar::valido(n)) nivel.nombre = n;
-        else std::printf("%s⚠ --pensar acepta no, bajo, medio, alto, xmax o un número de tokens; uso «medio»%s\n", AMARILLO, RESET);
+        else std::printf("%s⚠ --pensar acepta no, bajo, medio, alto, xmax o un número de tokens; uso «alto»%s\n", AMARILLO, RESET);
     }
     const int max_tokens = (int) a.num("--max", 0);
     // 🧠 Memoria a largo plazo: común a todos los modelos y chats (--sin-memoria la desactiva en esta sesión).
@@ -1251,7 +1251,7 @@ static int conversar(M & motor, const Args & a, const InfoModelo & m, const Equi
             else if (cmd == "/pensar") {
                 std::string n = minus(arg);
                 if (n == "off") n = "no";
-                if (n == "on" || n == "si" || n == "sí") n = "medio";
+                if (n == "on" || n == "si" || n == "sí") n = "alto";
                 if (NivelPensar::valido(n)) {
                     nivel.nombre = n;
                     const int pres = nivel.presupuesto();
@@ -1315,6 +1315,9 @@ static int conversar(M & motor, const Args & a, const InfoModelo & m, const Equi
         std::string extra;
         if (r.propuestos > 0) extra += fmt(" · ⚡ %d/%d adivinados", r.aceptados, r.propuestos);
         if (r.razon_recortada) extra += fmt(" · 💭 razonamiento cerrado a los %d tokens (/pensar alto o xmax: sin límite)", nivel.presupuesto());
+        if (r.razon_sin_sitio)
+            extra += fmt(" · 💭 razonamiento cerrado tras %d tokens: se acababa el contexto (%u); para que piense más, abre el "
+                         "chat con --contexto mayor", r.tokens_razon, plan.cp.n_ctx);
         if (nivel.xmax() && r.tokens_razon > 0)
             extra += fmt(" · 🧠 xmax: %d tokens pensando%s", r.tokens_razon, r.repasos ? fmt(", %d repaso%s", r.repasos, r.repasos == 1 ? "" : "s").c_str() : "");
         if (g_verbose) extra += fmt(" · prompt: %d leídos a %.0f tok/s%s, %d reutilizados", r.leidos, r.lectura_tok_s,

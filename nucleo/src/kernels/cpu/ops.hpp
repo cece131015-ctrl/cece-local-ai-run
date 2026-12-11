@@ -47,6 +47,12 @@ class Entrada {
     // x: filas de `cols` floats separadas `ld`.  Con `idx`, el token i es la fila idx[i] de x.
     void preparar(Hilos & h, Tipo tipo_peso, const float * x, int64_t ld, int n, int64_t cols, const int * idx = nullptr,
                   bool bloques = false);
+    // ⚡ Con núcleo de filas: los n tokens de x, cuantizados y preparados una sola vez, seguidos en `dst` (devuelve los
+    // bytes de cada uno; 0 si para ese peso no hay núcleo de filas).  Luego cada experto copia los suyos con
+    // preparar_copia() en vez de cuantizarlos otra vez (un token va a varios expertos).
+    static size_t preparar_tokens(Hilos & h, Tipo tipo_peso, const float * x, int64_t ld, int n, int64_t cols,
+                                  std::vector<uint8_t> & dst);
+    void preparar_copia(Tipo tipo_peso, const uint8_t * base, size_t qb, const int * idx, int n, int64_t cols);
     float dot(const Peso & w, const uint8_t * fila, int t) const;
     // ⚡ y[t * ld_y + r] = fila r (desde `fila0`, a w.nb1 bytes) por el token t, para r < nf y todos los tokens: cada
     // fila se lee y desempaqueta una vez (núcleo de filas AVX-512 si lo hay; si no, dot() fila a fila).
@@ -54,7 +60,7 @@ class Entrada {
     // y[t * ld_y + r] = fila (f0 + r) del peso (matriz `matriz`) por el token t, para r < nf y todos los tokens.
     // Lo llama cada hilo con sus filas.
     void bloque(const Peso & w, int64_t matriz, int64_t f0, int64_t nf, float * y, int64_t ld_y) const;
-    bool lista() const { return x_ != nullptr; }
+    bool lista() const { return x_ != nullptr || kf_ != nullptr; }
     bool en_bloques() const { return kb_ != nullptr; }
     int tokens() const { return n_; }
     Tipo tipo_peso() const { return tipo_; }
@@ -63,7 +69,9 @@ class Entrada {
     Tipo tipo_ = Tipo::F32;
     const KernelTipo * k_ = nullptr;
     const KernelBloque * kb_ = nullptr;
-    const KernelFilas * kf_ = nullptr;  // con él, q_ va en su formato (qb_ bytes por token)
+    const KernelFilas * kf_ = nullptr;  // con él, q_ va en su formato (qb_ bytes por token), por tandas intercaladas
+    // Pone el token t (qb_ bytes en `src`) en su sitio de la tanda intercalada.
+    void colocar(int t, const uint8_t * src);
     const float * x_ = nullptr;
     const int * idx_ = nullptr;
     int64_t ld_ = 0, cols_ = 0;

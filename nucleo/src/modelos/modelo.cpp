@@ -461,6 +461,7 @@ void Modelo::evaluar(Estado & st, const int32_t * tokens, int n, std::vector<flo
         std::lock_guard<std::mutex> l(pistas_.mu);
         ++pistas_.paso;
         pistas_.pos = st.n_pos;
+        pistas_.rel = 1.0f;
     }
     std::vector<float> x((size_t) (n * E)), hn((size_t) (n * E)), sal((size_t) (n * E));
     for (int t = 0; t < n; ++t) {
@@ -486,8 +487,20 @@ void Modelo::evaluar(Estado & st, const int32_t * tokens, int n, std::vector<flo
                 pistas_.delta_pos.assign(capas_.size(), 0);
                 pistas_.delta_n.assign(capas_.size(), 0);
             }
-            pistas_.delta_atencion[il].assign(sal.begin() + (size_t) desde * E, sal.begin() + (size_t) n * E);
-            pistas_.delta_pos[il] = st.n_pos + desde;
+            // Media móvil: cada fila = (su atención + la media hasta la posición anterior) / 2.
+            const int64_t p0 = st.n_pos + desde, f_ant = p0 - 1 - pistas_.delta_pos[il];
+            std::vector<float> & d = pistas_.delta_atencion[il];
+            std::vector<float> ant;
+            if (f_ant >= 0 && f_ant < pistas_.delta_n[il] && (int64_t) d.size() >= (f_ant + 1) * E)
+                ant.assign(d.begin() + f_ant * E, d.begin() + (f_ant + 1) * E);
+            d.resize((size_t) (n - desde) * E);
+            for (int64_t r = 0; r < n - desde; ++r) {
+                const float * a = sal.data() + (size_t) (desde + r) * E;
+                const float * m = r > 0 ? d.data() + (size_t) (r - 1) * E : (ant.empty() ? nullptr : ant.data());
+                float * o = d.data() + (size_t) r * E;
+                for (int64_t i = 0; i < E; ++i) o[i] = m ? 0.5f * (a[i] + m[i]) : a[i];
+            }
+            pistas_.delta_pos[il] = p0;
             pistas_.delta_n[il] = n - desde;
         }
         rendimiento.ms_atencion += ms_desde(t0);
@@ -593,7 +606,7 @@ void Modelo::atencion_normal(int il, Estado & st, const float * hn, int n, float
     if (n > 1) {
         // Leer el prompt: por grupos de cabezas que comparten K/V y unos cuantos tokens, cada fila de la caché se lee
         // una vez para todas sus consultas.
-        constexpr int TT = 4;
+        constexpr int TT = 8;  // medido: 8 lee K/V la mitad de veces que 4 (-6 % en el núcleo de la atención); 16 no gana más
         const int64_t bloques_t = (n + TT - 1) / TT;
         hilos_.para((int64_t) nkv * bloques_t, [&](int64_t a, int64_t b, int) {
             std::vector<const float *> qs;
@@ -1042,7 +1055,12 @@ void Modelo::elegir_adivinados(int objetivo, const float * xn, int n, int K, std
     {
         std::lock_guard<std::mutex> l(pistas_.mu);
         if ((size_t) objetivo < pistas_.var[tipo].size()) var = pistas_.var[tipo][objetivo];
-        m = tipo == kAfinado ? pistas_.margen : -0.5f;  // seguros: por encima del K-ésimo
+        if (tipo == kAfinado) {
+            m = (size_t) objetivo < pistas_.margen.size() ? pistas_.margen[objetivo] : 2.0f;
+            m *= pistas_.rel;  // este token se está saliendo de lo normal: más margen
+        } else {
+            m = -0.5f;  // seguros: por encima del K-ésimo
+        }
     }
     const bool con_error = var > 0.0f && k > 0;
     pred.clear();
@@ -1164,18 +1182,22 @@ void Modelo::aprender_adivino(int il, const int * sel, int k, int n, const float
         double var = std::max(0.0, s2 / c - (s1 / c) * (s1 / c));
         if (pistas_.var[t].size() < capas_.size()) pistas_.var[t].assign(capas_.size(), 0.0f);
         float & v = pistas_.var[t][il];
+        if (t == kAfinado)  // para la capa siguiente de este mismo token
+            pistas_.rel = v > 0.0f ? std::clamp((float) std::sqrt(var / v), 0.25f, 4.0f) : 1.0f;
         // Media móvil; un token raro (un cambio brusco de tema) cuenta como mucho 4 veces la varianza que ya había.
         if (v > 0.0f) var = std::min(var, 4.0 * v);
         v = v <= 0.0f ? (float) var : (float) (0.9 * v + 0.1 * var);
     }
     if (hay[kAfinado]) {
-        // Margen: sube con cada fallo y baja un poco con cada acierto; se equilibra con 1 fallo por cada 2000 elegidos
-        // (99,95 % de los expertos adivinados a tiempo).
+        // Margen de esta capa: sube con cada fallo y baja un poco con cada acierto; se equilibra con 1 fallo por cada
+        // 2000 elegidos (99,95 % de los expertos adivinados a tiempo).  Uno por capa: unas capas se adivinan mucho
+        // mejor que otras y un margen común traía de más en todas.
         int fallos = 0;
         for (int e : elegidos) fallos += !esta(pistas_.pred[kAfinado][il], e);
         constexpr float subida = 0.05f, objetivo_fallos = 0.0005f;
-        pistas_.margen = std::clamp(pistas_.margen + (fallos ? subida * fallos : -subida * objetivo_fallos * (float) elegidos.size()),
-                                    0.25f, 6.0f);
+        if (pistas_.margen.size() < capas_.size()) pistas_.margen.resize(capas_.size(), 2.0f);
+        float & mg = pistas_.margen[il];
+        mg = std::clamp(mg + (fallos ? subida * fallos : -subida * objetivo_fallos * (float) elegidos.size()), 0.25f, 8.0f);
     }
 }
 
@@ -1184,13 +1206,16 @@ std::string Modelo::resumen_adivino() {
     if (!pistas_.elegidos) return "";
     auto pc = [&](uint64_t a, uint64_t b) { return b ? 100.0 * (double) a / (double) b : 0.0; };
     const double m = (double) std::max<uint64_t>(1, pistas_.medidas);
+    double margen_medio = 0;
+    for (float x : pistas_.margen) margen_medio += x;
+    margen_medio = pistas_.margen.empty() ? 2.0 : margen_medio / (double) pistas_.margen.size();
     char b[480];
     std::snprintf(b, sizeof b,
                   "adivino por token: temprano %.1f%% (%.1f expertos, acierta %.1f%%), afinado %.2f%% (%.1f, acierta %.1f%%), juntos "
-                  "%.2f%% (acierta %.1f%%) · margen %.2f",
+                  "%.2f%% (acierta %.1f%%) · margen medio %.2f",
                   pc(pistas_.en[kTemprano], pistas_.elegidos), pistas_.n_pred[kTemprano] / m, pc(pistas_.en[kTemprano], pistas_.n_pred[kTemprano]),
                   pc(pistas_.en[kAfinado], pistas_.elegidos), pistas_.n_pred[kAfinado] / m, pc(pistas_.en[kAfinado], pistas_.n_pred[kAfinado]),
-                  pc(pistas_.en_union, pistas_.elegidos), pc(pistas_.en_union, pistas_.n_union), pistas_.margen);
+                  pc(pistas_.en_union, pistas_.elegidos), pc(pistas_.en_union, pistas_.n_union), margen_medio);
     return b;
 }
 
@@ -1457,15 +1482,37 @@ void Modelo::moe_cpu_lote(const PorExperto & por_exp_, const std::vector<int> & 
     std::vector<std::vector<int>> toks((size_t) nt);
     for (int j = 0; j < nt; ++j)
         for (const auto & p : por_exp_[tanda[j]]) toks[j].push_back(p.first);
-    // entradas: gate(+up) y up si va aparte con otro formato
     std::vector<Entrada> en_g((size_t) nt), en_u((size_t) nt);
+    // entradas: gate(+up) y up si va aparte con otro formato.  ⚡ Con núcleo de filas, cada token se cuantiza una vez
+    // por formato y cada experto copia los suyos (un token va a K expertos: antes se cuantizaba K veces).
+    int n_tok = 0;
+    for (const auto & tk : toks) for (int t : tk) n_tok = std::max(n_tok, t + 1);
+    std::map<int, std::pair<std::vector<uint8_t>, size_t>> base;  // [tipo] los tokens preparados y sus bytes
+    auto preparada = [&](Tipo t) -> const std::pair<std::vector<uint8_t>, size_t> & {
+        auto it = base.find((int) t);
+        if (it == base.end()) {
+            it = base.emplace((int) t, std::pair<std::vector<uint8_t>, size_t>{}).first;
+            it->second.second = Entrada::preparar_tokens(hilos_, t, hn, E, n_tok, E, it->second.first);
+        }
+        return it->second;
+    };
+    for (int j = 0; j < nt; ++j) {
+        const VistaExperto & v = ve[j];
+        preparada(!v.gate_up.vacio() ? v.gate_up.tipo : v.gate.tipo);
+        if (v.gate_up.vacio()) preparada(v.up.tipo);
+    }
     hilos_.para(nt, [&](int64_t a, int64_t b, int) {
         for (int64_t j = a; j < b; ++j) {
             const VistaExperto & v = ve[j];
             const int m = (int) toks[j].size();
+            auto preparar = [&](Entrada & en, Tipo t) {
+                const auto & pb = base.at((int) t);
+                if (pb.second) en.preparar_copia(t, pb.first.data(), pb.second, toks[j].data(), m, E);
+                else en.preparar(hilos_, t, hn, E, m, E, toks[j].data(), true);
+            };
             const Tipo tg = !v.gate_up.vacio() ? v.gate_up.tipo : v.gate.tipo;
-            en_g[j].preparar(hilos_, tg, hn, E, m, E, toks[j].data(), true);
-            if (v.gate_up.vacio() && v.up.tipo != tg) en_u[j].preparar(hilos_, v.up.tipo, hn, E, m, E, toks[j].data(), true);
+            preparar(en_g[j], tg);
+            if (v.gate_up.vacio() && v.up.tipo != tg) preparar(en_u[j], v.up.tipo);
         }
     });
     // gate/up: trabajo en grupos de 8 filas de cada matriz

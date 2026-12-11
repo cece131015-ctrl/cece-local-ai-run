@@ -64,6 +64,7 @@ struct ResultadoCharla {
     bool lector_externo = false;        // el prompt lo leyó otro motor (motor mixto: llama.cpp lee, este escribe)
     double tok_s = 0, lectura_tok_s = 0, segundos = 0;
     bool parada = false, razon_recortada = false;
+    bool razon_sin_sitio = false;  // el razonamiento se cerró porque se acababa el contexto (para que quepa la respuesta)
     uint64_t huella = 1469598103934665603ull;  // FNV-1a de los tokens generados (para comparar salidas)
 };
 

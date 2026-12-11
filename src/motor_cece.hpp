@@ -122,6 +122,7 @@ class MotorCece {
         r.segundos = x.segundos;
         r.parada = x.parada;
         r.razon_recortada = x.razon_recortada;
+        r.razon_sin_sitio = x.razon_sin_sitio;
         r.tokens_razon = x.tokens_razon;
         r.repasos = x.repasos;
         r.propuestos = x.propuestos;
@@ -224,7 +225,7 @@ class MotorCece {
         vel_llama_ = vel_cece_ = 0;
         n_llama_ = n_cece_ = 0;
         archivo_lectura_ = carpeta_datos() / "perfiles" / (m.archivos.at(0).stem().string() + ".lectura");
-        firma_lectura_ = std::string("3.4 · ") + ch_->descripcion() + " · ctx " + std::to_string(ch_->contexto());
+        firma_lectura_ = std::string("3.5 · ") + ch_->descripcion() + " · ctx " + std::to_string(ch_->contexto());
         cargar_velocidades();
         if (oc.leer == "cece") return;
         const bool forzado = oc.leer == "llama";

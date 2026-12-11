@@ -10,14 +10,19 @@
 
 namespace cece::nucleo {
 
+// Los tokens van por tandas de hasta kTanda; dentro de una tanda de k tokens, intercalados por bloque: bloque 0 de
+// los k tokens, bloque 1 de los k... (cada bloque de un token ocupa `bloque` bytes).
+constexpr int kTanda = 8;
+
 struct KernelFilas {
     Tipo tipo_vec = Tipo::F32;  // la entrada se cuantiza primero a este formato, con el cuantizador de ggml (Q8_0 o Q8_K)
     int64_t multiplo = 0;       // las columnas tienen que ser múltiplo de esto
     size_t (*bytes)(int64_t cols) = nullptr;  // bytes de un token preparado
-    // de los bytes en tipo_vec a lo que lee filas() (nullptr: se usan tal cual)
+    size_t bloque = 0;                        // bytes de un bloque de un token preparado
+    // de los bytes en tipo_vec a lo que lee el núcleo (nullptr: se usan tal cual)
     void (*preparar)(const uint8_t * q, uint8_t * dst, int64_t cols) = nullptr;
-    // y[t * ldy + r] = fila r (a `bw` bytes una de otra) · token t, para r < nr y t < nt (tokens a `qb` bytes)
-    void (*filas)(int64_t cols, const uint8_t * w, size_t bw, int nr, const uint8_t * xq, size_t qb, int nt, float * y,
+    // y[t * ldy + r] = fila r (a `bw` bytes una de otra) · token t, para r < nr y t < k (1..kTanda); xq: la tanda
+    void (*tanda)(int64_t cols, const uint8_t * w, size_t bw, int nr, const uint8_t * xq, int k, float * y,
                   int64_t ldy) = nullptr;
 };
 

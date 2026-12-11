@@ -666,6 +666,9 @@ ResultadoCharla Charla::responder(const std::vector<MensajeCharla> & historial, 
     };
     t0 = Reloj::now();
     const int limite = max_tokens > 0 ? max_tokens : n_ctx_;
+    // 💭 Sin presupuesto se piensa todo lo que haga falta; solo si el contexto se va a acabar se cierra el razonamiento
+    // para que quepa la respuesta (si no, se cortaría a medias y sin responder).
+    const int sitio_respuesta = std::max(256, n_ctx_ / 8);
     while (r.tokens < limite && st_.n_pos < n_ctx_ - 1) {
         int32_t t;
         if (!forzados.empty()) {
@@ -675,15 +678,18 @@ ResultadoCharla Charla::responder(const std::vector<MensajeCharla> & historial, 
             t = muestrear(lg, recientes);
             if (sep.pensando()) {
                 ++r.tokens_razon;
-                // xmax: en vez de cerrar el razonamiento, repasarlo.
-                if (t == tok_cierre_ && repasos_quedan > 0 && !repaso.empty()) {
+                const bool sin_sitio = n_ctx_ - st_.n_pos <= sitio_respuesta;
+                // xmax: en vez de cerrar el razonamiento, repasarlo (si queda sitio para el repaso y la respuesta).
+                if (t == tok_cierre_ && repasos_quedan > 0 && !repaso.empty() &&
+                    n_ctx_ - st_.n_pos > sitio_respuesta + (int) repaso.size() + 256) {
                     --repasos_quedan;
                     ++r.repasos;
                     forzados = repaso;
                     t = forzados.front();
                     forzados.erase(forzados.begin());
-                } else if (pensar.presupuesto >= 0 && r.tokens_razon >= pensar.presupuesto && t != tok_cierre_) {
-                    r.razon_recortada = true;
+                } else if (t != tok_cierre_ && ((pensar.presupuesto >= 0 && r.tokens_razon >= pensar.presupuesto) || sin_sitio)) {
+                    if (pensar.presupuesto >= 0 && r.tokens_razon >= pensar.presupuesto) r.razon_recortada = true;
+                    else r.razon_sin_sitio = true;
                     forzados = cierre;
                     t = forzados.front();
                     forzados.erase(forzados.begin());

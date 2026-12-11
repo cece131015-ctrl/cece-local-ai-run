@@ -219,8 +219,9 @@ class Modelo {
     struct PistasAdivino {
         std::mutex mu;
         uint64_t paso = 0;
-        // [capa] lo que sumó su atención en cada token del último lote, que empezaba en la posición delta_pos.  Para
-        // adivinar el token de la posición p se usa la fila p-1 (tras comprobar borradores, la del último aceptado).
+        // [capa] lo que suma su atención, en media móvil (mitad el token, mitad lo de antes), hasta cada token del
+        // último lote, que empezaba en la posición delta_pos.  Para adivinar el token de la posición p se usa la fila
+        // p-1 (tras comprobar borradores, la del último aceptado).  La media acierta más que el último token solo.
         std::vector<std::vector<float>> delta_atencion;
         std::vector<int64_t> delta_pos, delta_n;  // [capa]
         int64_t pos = 0;  // posición del primer token del lote que se está evaluando
@@ -228,7 +229,10 @@ class Modelo {
         std::vector<std::vector<float>> puntos[kTiposAdivino];    // [tipo][capa] sus puntuaciones (escala de comparar)
         std::vector<uint64_t> paso_pred[kTiposAdivino];           // [tipo][capa] paso en que se adivinó
         std::vector<float> var[kTiposAdivino];                    // [tipo][capa] varianza del error de las puntuaciones
-        float margen = 2.0f;  // se empieza holgado y se va ajustando
+        std::vector<float> margen;  // [capa] de la afinada: se empieza holgado (2) y se ajusta en cada capa
+        // Cuánto se equivocó la afinada con este token en la última capa medida, frente a lo normal en esa capa: si
+        // este token se sale de lo habitual, la capa siguiente se adivina con más margen (los fallos van juntos).
+        float rel = 1.0f;
         uint64_t elegidos = 0, medidas = 0, en[kTiposAdivino] = {}, n_pred[kTiposAdivino] = {}, en_union = 0, n_union = 0;
     } pistas_;
     // K = expertos por token (los del modelo + los fijos de más).  Para varios tokens, la unión.  Con n == 1 apunta la

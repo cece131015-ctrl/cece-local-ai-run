@@ -40,6 +40,7 @@ struct Respuesta {
     double tok_s = 0, lectura_tok_s = 0, segundos = 0;
     bool parada = false;
     bool razon_recortada = false;      // el razonamiento llegó a su presupuesto y se cerró
+    bool razon_sin_sitio = false;      // se cerró porque se acababa el contexto (sin presupuesto)
     int tokens_razon = 0;
     int repasos = 0;                   // xmax: veces que el motor hizo repasar el razonamiento
     uint64_t huella = 1469598103934665603ull;  // FNV-1a de los tokens generados (para comparar salidas)
@@ -191,8 +192,9 @@ struct Control {
     }
 };
 
-// 💭 Cuánto piensa el modelo antes de responder.  Un modelo de razonamiento puede pensar miles de tokens: con poca
-// GPU eso son minutos.  El presupuesto cierra el razonamiento (con una frase para que el modelo responda ya) y el
+// 💭 Cuánto piensa el modelo antes de responder.  Por defecto (alto) piensa todo lo que necesite: no se corta.  Solo
+// si el contexto se va a acabar se cierra el razonamiento, para que quede sitio para la respuesta (y se avisa).  Con
+// bajo, medio o un número, el presupuesto cierra el razonamiento (con una frase para que el modelo responda ya).  El
 // nivel también se pasa a la plantilla (reasoning_effort) para los modelos que lo entienden.
 //
 // 🧠 xmax: sin límite y pensando MÁS de lo que el modelo pensaría solo.  Cuando intenta cerrar el razonamiento, el
@@ -200,7 +202,7 @@ struct Control {
 // alargar el razonamiento así mejora las respuestas difíciles).  Lo hace hasta `repasos()` veces; además pide a la
 // plantilla el esfuerzo máximo, le indica que razone paso a paso y comprueba, y deja medio contexto para pensar.
 struct NivelPensar {
-    std::string nombre = "medio";  // no, bajo, medio, alto, xmax o un número de tokens
+    std::string nombre = "alto";  // no, bajo, medio, alto, xmax o un número de tokens
     static bool es_numero(const std::string & n) {
         return !n.empty() && n.size() < 8 && std::all_of(n.begin(), n.end(), [](char c) { return c >= '0' && c <= '9'; });
     }
@@ -233,8 +235,9 @@ struct Repaso {
     std::vector<llama_token> seguir;   // "Wait, let me think…" ya tokenizado
     int quedan = 0, hechos = 0;
     std::function<bool()> pensando;    // ¿estamos dentro del razonamiento ahora mismo?
+    std::function<bool()> hay_sitio;   // ¿cabe otro repaso sin quitar sitio a la respuesta?
     bool toca(llama_token t) const {
-        return quedan > 0 && !seguir.empty() && pensando && pensando() &&
+        return quedan > 0 && !seguir.empty() && pensando && pensando() && (!hay_sitio || hay_sitio()) &&
                std::find(cierres.begin(), cierres.end(), t) != cierres.end();
     }
 };
@@ -380,7 +383,10 @@ class Motor {
         if (std::getenv("CECE_DEPURAR"))
             std::fprintf(stderr, "[plantilla] razona=%d inicio='%s' fines=%zu gen='%s'\n", (int) params.supports_thinking,
                          params.thinking_start_tag.c_str(), params.thinking_end_tags.size(), params.generation_prompt.c_str());
-        preparar_muestreo(params, nivel);
+        // Sin presupuesto, el razonamiento puede seguir mientras quede sitio para responder: se cierra solo si el
+        // contexto se va a acabar (si no, se cortaría a medias y sin respuesta).
+        const int sitio = std::max(0, (int) n_ctx - (int) prompt.size() - std::max(256, (int) n_ctx / 8));
+        preparar_muestreo(params, nivel, sitio);
 
         g_parar = false;
         g_generando = true;
@@ -429,13 +435,19 @@ class Motor {
             repaso.seguir = common_tokenize(vocab_, NivelPensar::kRepaso, false, false);
             repaso.quedan = nivel.repasos();
             repaso.pensando = [&sep]() { return sep.pensando(); };
+            // Un repaso solo si queda contexto para él y para la respuesta (el cierre por falta de sitio se respeta).
+            repaso.hay_sitio = [&r, &repaso, sitio]() { return r.tokens_razon + (int) repaso.seguir.size() + 256 < sitio; };
         }
         generar(max_tokens > 0 ? max_tokens : (int) n_ctx, params.additional_stops, r, [&](const std::string & trozo) {
             if (sep.pensando()) ++r.tokens_razon;
             sep.meter(trozo, emitir);
         }, repaso.cierres.empty() ? nullptr : &repaso);
         r.repasos = repaso.hechos;
-        r.razon_recortada = nivel.presupuesto() >= 0 && r.tokens_razon >= nivel.presupuesto();
+        const int tope = nivel.presupuesto() >= 0 ? std::min(nivel.presupuesto(), sitio) : sitio;
+        if (nivel.activo() && r.tokens_razon >= tope) {
+            if (nivel.presupuesto() >= 0 && nivel.presupuesto() <= sitio) r.razon_recortada = true;
+            else r.razon_sin_sitio = true;
+        }
         sep.terminar(emitir);
         if (en_razon_mostrado) std::printf("%s", RESET);
         g_generando = false;
@@ -577,8 +589,10 @@ class Motor {
     }
 
     // Muestreo de cada respuesta: el presupuesto de razonamiento depende de las etiquetas de la plantilla.
-    void preparar_muestreo(const common_chat_params & cp, const NivelPensar & nivel) {
-        construir_muestreo(&cp, nivel.activo() ? nivel.presupuesto() : -1);
+    // `sitio`: tokens que puede ocupar el razonamiento sin dejar la respuesta sin contexto.
+    void preparar_muestreo(const common_chat_params & cp, const NivelPensar & nivel, int sitio) {
+        const int p = nivel.presupuesto();
+        construir_muestreo(&cp, nivel.activo() ? (p >= 0 ? std::min(p, sitio) : sitio) : -1);
     }
 
     llama_model * model_ = nullptr, * model_dft_ = nullptr;
