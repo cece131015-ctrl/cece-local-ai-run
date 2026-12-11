@@ -25,7 +25,8 @@ struct BQ8_0 { uint16_t d; int8_t qs[32]; };
 struct BQ5_0 { uint16_t d; uint8_t qh[4]; uint8_t qs[16]; };
 static_assert(sizeof(BQ8K) == 292 && sizeof(BQ4K) == 144 && sizeof(BQ6K) == 210 && sizeof(BQ8_0) == 34 && sizeof(BQ5_0) == 22);
 
-inline float f16(uint16_t h) { return _cvtsh_ss(h); }
+// F16 -> float con F16C (en MSVC no existe _cvtsh_ss)
+inline float f16(uint16_t h) { return _mm_cvtss_f32(_mm_cvtph_ps(_mm_cvtsi32_si128((int) h))); }
 
 inline float suma(__m512 v) { return _mm512_reduce_add_ps(v); }
 
