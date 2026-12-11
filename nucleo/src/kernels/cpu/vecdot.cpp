@@ -4,8 +4,10 @@
 // fila del peso se multiplica sin pasar a float.  Hay dos copias de los kernels: la de AVX2 y la genérica; se
 // elige al arrancar según el procesador.
 #include "vecdot.hpp"
+#include "filas.hpp"
 #include "simd.hpp"
 
+#include <atomic>
 #include <cstdlib>
 
 #if defined(_MSC_VER)
@@ -79,6 +81,9 @@ DECL_G(gemv_q4_K_8x8_q8_K) DECL_G(gemv_q4_0_8x8_q8_0) DECL_G(gemv_iq4_nl_8x8_q8_
 #endif
 
 namespace cece::nucleo {
+
+// Qué familias de núcleos se usan (todas; las pruebas las apagan para comparar).
+static std::atomic<bool> g_filas{true}, g_bloques{true}, g_tiny{true};
 
 namespace {
 
@@ -258,7 +263,7 @@ bool tiny_sabe(Tipo a) {
         const char * no = std::getenv("CECE_NUCLEO_SIN_TINY");
         return no && *no && *no != '0';
     }();
-    if (apagado || !tabla().avx2) return false;
+    if (apagado || !tabla().avx2 || !g_tiny.load(std::memory_order_relaxed)) return false;
     return a == Tipo::Q8_0 || a == Tipo::Q4_0 || a == Tipo::Q5_0 || a == Tipo::IQ4_NL || a == Tipo::F32 || a == Tipo::F16;
 #else
     (void) a;
@@ -293,11 +298,25 @@ bool producto_tiny(Tipo a, int64_t m, int64_t n, int64_t k, const void * A, int6
 #endif
 }
 
+void usar_kernels(bool filas, bool bloques, bool tiny) {
+    g_filas.store(filas, std::memory_order_relaxed);
+    g_bloques.store(bloques, std::memory_order_relaxed);
+    g_tiny.store(tiny, std::memory_order_relaxed);
+}
+
+const KernelFilas * kernel_filas(Tipo t) {
+#if defined(CECE_HAY_AVX512) && defined(CECE_HAY_SIMD_AVX512)
+    if (tabla().avx512 && g_filas.load(std::memory_order_relaxed)) return avx512::filas_para(t);
+#endif
+    (void) t;
+    return nullptr;
+}
+
 const KernelBloque * kernel_bloque(Tipo t) {
     const uint32_t i = (uint32_t) t;
     if (i >= 64) return nullptr;
     const KernelBloque & b = tabla().b[i];
-    return b.gemm ? &b : nullptr;
+    return b.gemm && g_bloques.load(std::memory_order_relaxed) ? &b : nullptr;
 }
 
 }  // namespace cece::nucleo

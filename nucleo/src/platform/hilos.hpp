@@ -41,7 +41,9 @@ class Hilos {
     int n() const { return n_; }
 
     // Reparte [0, total) en trozos y llama fn(desde, hasta, hilo) en todos los hilos (también en el que llama).
-    void para(int64_t total, const std::function<void(int64_t, int64_t, int)> & fn, int64_t trozo_min = 1) {
+    // `por_hilo`: en cuántos trozos (como poco) se parte el trabajo de cada hilo; más trozos reparten mejor cuando unos
+    // cuestan más que otros (la atención con máscara causal, expertos con más tokens).
+    void para(int64_t total, const std::function<void(int64_t, int64_t, int)> & fn, int64_t trozo_min = 1, int por_hilo = 4) {
         if (total <= 0) return;
         const int usar = (int) std::min<int64_t>(n_, std::max<int64_t>(1, total / std::max<int64_t>(1, trozo_min)));
         if (usar <= 1 || dentro_) {  // también si se llama desde dentro de otro reparto
@@ -49,7 +51,7 @@ class Hilos {
             return;
         }
         // Trozos pequeños y reparto dinámico: un núcleo lento (E-core, otro programa) no frena a todos.
-        trozo_ = std::max<int64_t>(trozo_min, (total + usar * 4 - 1) / (usar * 4));
+        trozo_ = std::max<int64_t>(trozo_min, (total + (int64_t) usar * por_hilo - 1) / ((int64_t) usar * por_hilo));
         tarea_ = &fn;
         total_ = total;
         siguiente_.store(0, std::memory_order_relaxed);

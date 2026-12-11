@@ -107,6 +107,30 @@ void matmul_varios(Hilos & h, const Peso * const * w, float * const * y, int nw,
         return;
     }
     const int64_t cols = w[0]->ne[0];
+    bool filas = true;
+    for (int i = 0; i < nw && filas; ++i) {
+        const KernelFilas * kf = kernel_filas(w[i]->tipo);
+        filas = kf && kf->tipo_vec == k[i]->tipo_vec && cols % kf->multiplo == 0;
+    }
+    if (filas) {
+        // ⚡ Núcleo de filas: una entrada preparada por formato de peso y cada hilo recorre sus filas de cada matriz.
+        std::vector<Entrada> en((size_t) nw);
+        std::vector<int> de((size_t) nw);
+        for (int i = 0; i < nw; ++i) {
+            de[i] = i;
+            for (int j = 0; j < i; ++j) if (w[j]->tipo == w[i]->tipo) { de[i] = j; break; }
+            if (de[i] == i) en[i].preparar(h, w[i]->tipo, x, cols, 1, cols);
+        }
+        std::vector<int64_t> ini((size_t) nw + 1, 0);
+        for (int i = 0; i < nw; ++i) ini[i + 1] = ini[i] + w[i]->ne[1];
+        h.para(ini[nw], [&](int64_t a, int64_t b, int) {
+            for (int i = 0; i < nw; ++i) {
+                const int64_t ra = std::max(a, ini[i]), rb = std::min(b, ini[i + 1]);
+                if (ra < rb) en[de[i]].filas(*w[i], w[i]->fila(ra - ini[i]), rb - ra, y[i] + (ra - ini[i]), 1);
+            }
+        }, 16);
+        return;
+    }
     // La entrada, cuantizada una vez por cada formato de entrada distinto (Q8_0, Q8_K...).
     std::vector<std::vector<uint8_t>> xq((size_t) nw);
     std::vector<const uint8_t *> xp((size_t) nw);
@@ -153,7 +177,9 @@ void matmul(Hilos & h, const Peso & w, const float * x, int64_t ld_x, float * y,
         return;
     }
     const KernelTipo * k = kernels_activos() ? kernel_para(w.tipo) : nullptr;
-    if (n_tok >= kTokBloques && ((k && kernel_bloque(w.tipo)) || tiny_sabe(w.tipo))) {
+    const KernelFilas * kf = k ? kernel_filas(w.tipo) : nullptr;
+    if (kf && (kf->tipo_vec != k->tipo_vec || cols % kf->multiplo != 0)) kf = nullptr;
+    if (!kf && n_tok >= kTokBloques && ((k && kernel_bloque(w.tipo)) || tiny_sabe(w.tipo))) {
         // Leer el prompt: núcleo de 8 filas x 4 tokens (repack de ggml, pesos reordenados al vuelo) o tinyBLAS.
         static thread_local Entrada propia;  // la de este hilo (en el reparto, los otros usan esta, no la suya)
         Entrada & en = propia;
@@ -162,6 +188,14 @@ void matmul(Hilos & h, const Peso & w, const float * x, int64_t ld_x, float * y,
             const int64_t fa = a * 8, fb = std::min<int64_t>(filas, b * 8);
             en.bloque(w, matriz, r0 + fa, fb - fa, y + r0 + fa, ld_y);
         });
+        return;
+    }
+    if (kf) {
+        // ⚡ Núcleo de filas (AVX-512): cada fila se desempaqueta una vez para todos los tokens.
+        static thread_local Entrada propia;
+        Entrada & en = propia;
+        en.preparar(h, w.tipo, x, ld_x, n_tok, cols);
+        h.para(filas, [&](int64_t a, int64_t b, int) { en.filas(w, w.fila(r0 + a, matriz), b - a, y + r0 + a, ld_y); }, minimo);
         return;
     }
     if (k && cols % info_tipo(k->tipo_vec).bloque == 0) {
@@ -252,11 +286,41 @@ void Entrada::preparar(Hilos & h, Tipo tipo_peso, const float * x, int64_t ld, i
     const KernelTipo * k = kernel_para(tipo_peso);
     if (!k || cols % info_tipo(k->tipo_vec).bloque != 0) return;
     k_ = k;
+    kf_ = nullptr;
+    kb_ = nullptr;
     qb_ = bytes_fila(k->tipo_vec, cols);
-    if (q_.size() < qb_ * (size_t) n) q_.resize(qb_ * (size_t) n);
+    {
+        // ⚡ Con AVX-512, el núcleo de filas va mejor que el de bloques (repack) y que tinyBLAS con cualquier número de
+        // tokens (medido: leer el prompt, ~8 % más rápido; comprobar 2-8 tokens, 1,5-2,5x).
+        const KernelFilas * kf = kernel_filas(tipo_peso);
+        if (kf && kf->tipo_vec == k->tipo_vec && cols % kf->multiplo == 0) {
+            // Núcleo de filas: cada token, cuantizado como ggml y pasado al formato que lee el núcleo.
+            kf_ = kf;
+            const size_t q0 = qb_;
+            qb_ = kf->bytes(cols);
+            if (q_.size() < qb_ * (size_t) n) q_.resize(qb_ * (size_t) n);
+            uint8_t * q = q_.data();
+            auto hacer = [&](int64_t a, int64_t b) {
+                static thread_local std::vector<uint8_t> tmp;
+                if (kf->preparar && tmp.size() < q0) tmp.resize(q0);
+                for (int64_t t = a; t < b; ++t) {
+                    if (kf->preparar) {
+                        k->cuantizar(fila_x((int) t), tmp.data(), cols);
+                        kf->preparar(tmp.data(), q + (size_t) t * qb_, cols);
+                    } else {
+                        k->cuantizar(fila_x((int) t), q + (size_t) t * qb_, cols);
+                    }
+                }
+            };
+            if (n > 1 && (int64_t) n * cols >= 8192) h.para(n, [&](int64_t a, int64_t b, int) { hacer(a, b); });
+            else hacer(0, n);
+            return;
+        }
+    }
     const KernelBloque * kb = bloques && n >= kTokBloques ? kernel_bloque(tipo_peso) : nullptr;
     if (kb && (cols % kb->elems != 0 || kb->tipo_vec != k->tipo_vec)) kb = nullptr;
     kb_ = kb;
+    if (q_.size() < qb_ * (size_t) n) q_.resize(qb_ * (size_t) n);
     uint8_t * q = q_.data();
     const int n4 = kb ? n - n % 4 : 0;  // los grupos de 4 tokens van intercalados; el resto, normales
     auto hacer = [&](int64_t a, int64_t b) {
@@ -279,6 +343,11 @@ void Entrada::preparar(Hilos & h, Tipo tipo_peso, const float * x, int64_t ld, i
 }
 
 float Entrada::dot(const Peso & w, const uint8_t * fila, int t) const {
+    if (kf_) {
+        float s;
+        kf_->filas(cols_, fila, 0, 1, q_.data() + (size_t) t * qb_, qb_, 1, &s, 1);
+        return s;
+    }
     if (k_) {
         if (t == 0) adelantar(fila, bw_);
         float s;
@@ -292,7 +361,26 @@ float Entrada::dot(const Peso & w, const uint8_t * fila, int t) const {
     return producto(buf.data(), fila_x(t), cols_);
 }
 
+void Entrada::filas(const Peso & w, const uint8_t * fila0, int64_t nf, float * y, int64_t ld_y) const {
+    if (nf <= 0) return;
+    if (kf_) {
+        // Con más de 8 tokens el núcleo pasa varias veces por las filas: de ~128 KB en ~128 KB, siguen en la caché L2.
+        const int64_t paso = n_ <= 8 ? nf : std::max<int64_t>(8, (int64_t) (131072 / std::max<size_t>(1, w.nb1)));
+        for (int64_t r = 0; r < nf; r += paso)
+            kf_->filas(cols_, fila0 + (size_t) r * w.nb1, w.nb1, (int) std::min(paso, nf - r), q_.data(), qb_, n_, y + r, ld_y);
+        return;
+    }
+    for (int64_t r = 0; r < nf; ++r) {
+        const uint8_t * fila = fila0 + (size_t) r * w.nb1;
+        for (int t = 0; t < n_; ++t) y[t * ld_y + r] = dot(w, fila, t);
+    }
+}
+
 void Entrada::bloque(const Peso & w, int64_t matriz, int64_t f0, int64_t nf, float * y, int64_t ld_y) const {
+    if (kf_) {  // núcleo de filas: cada fila una vez por tanda de tokens
+        filas(w, w.fila(f0, matriz), nf, y, ld_y);
+        return;
+    }
     if (!kb_ && n_ >= 2 && nf > 0 && tiny_sabe(w.tipo)) {  // tinyBLAS: bloques de filas x tokens en registros
         const uint8_t * A = w.fila(f0, matriz);
         if (k_ && k_->tipo_vec == Tipo::Q8_0) {
@@ -407,7 +495,7 @@ float yarn_ramp(float low, float high, int i0) {
 }
 }  // namespace
 
-void Rope::aplicar(float * x, int64_t pos, int desplaza) const {
+void Rope::tabla(int64_t pos, float * cs) const {
     float corr[2];
     {
         float ini = yarn_corr_dim(n_dims, ctx_original, beta_rapido, base);
@@ -419,7 +507,6 @@ void Rope::aplicar(float * x, int64_t pos, int desplaza) const {
     }
     const float theta_escala = std::pow(base, -2.0f / n_dims);
     float theta = (float) pos;
-    float * v = x + desplaza;
     const int sect = secciones[0] + secciones[1] + secciones[2] + secciones[3];
     for (int i0 = 0; i0 < n_dims; i0 += 2) {
         const float ff = factores ? factores[i0 / 2] : 1.0f;
@@ -439,15 +526,29 @@ void Rope::aplicar(float * x, int64_t pos, int desplaza) const {
             th = theta_interp * (1 - mezcla) + theta_extrap * mezcla;
             mscale *= 1.0f + 0.1f * std::log(1.0f / escala_frec);
         }
-        const float c = std::cos(th) * mscale, s = std::sin(th) * mscale;
-        // normal: pares (i0, i0+1); neox: (i0/2, i0/2 + n_dims/2)
-        const bool mitades = neox || imrope;
+        cs[i0] = std::cos(th) * mscale;
+        cs[i0 + 1] = std::sin(th) * mscale;
+        theta *= theta_escala;
+    }
+}
+
+void Rope::aplicar_con(float * x, const float * cs, int desplaza) const {
+    float * v = x + desplaza;
+    // normal: pares (i0, i0+1); neox: (i0/2, i0/2 + n_dims/2)
+    const bool mitades = neox || imrope;
+    for (int i0 = 0; i0 < n_dims; i0 += 2) {
+        const float c = cs[i0], s = cs[i0 + 1];
         const int a = mitades ? i0 / 2 : i0, b = mitades ? i0 / 2 + n_dims / 2 : i0 + 1;
         const float x0 = v[a], x1 = v[b];
         v[a] = x0 * c - x1 * s;
         v[b] = x0 * s + x1 * c;
-        theta *= theta_escala;
     }
+}
+
+void Rope::aplicar(float * x, int64_t pos, int desplaza) const {
+    std::vector<float> cs((size_t) std::max(2, n_dims));
+    tabla(pos, cs.data());
+    aplicar_con(x, cs.data(), desplaza);
 }
 
 void atencion(const float * q, const float * K, int64_t ld_k, const float * V, int64_t ld_v, int64_t n_pos, int64_t d_k,

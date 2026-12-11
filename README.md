@@ -90,6 +90,49 @@ Dentro del chat: `/nuevo`, `/chats`, `/abrir N`, `/borrar N`, `/sistema TEXTO`, 
 `/temp 0.7`, `/plan`, `/salir`. Termina una línea con `\` para escribir varias líneas. **Ctrl+C** corta una respuesta;
 si no hay respuesta en marcha, sale guardando el chat y su contexto.
 
+## ⚡ 3.4: núcleos AVX-512 propios y escritura especulativa que aprende
+
+- **Núcleos propios para Q4_K, Q6_K, Q8_0 y Q5_0** (los formatos de un Q4_K_M), con AVX-512. Cada fila de pesos se
+  desempaqueta una vez y sirve para 1-8 tokens a la vez. Dan las mismas sumas que ggml: la diferencia relativa es menor
+  de 1e-6. Lo compruebas con `nucleo-prueba modelo.gguf --comparar-nucleos`, y las pruebas lo hacen solas.
+  - Comprobar 4 tokens de la escritura especulativa cuesta un 24 % menos.
+  - Leer el prompt va un 8-10 % más rápido.
+  - Sin AVX-512 se usan los de ggml, como antes.
+- **La escritura especulativa aprende cuánto acierta.**
+  - Cada token propuesto lleva su seguridad: cuántas veces vino después de lo mismo.
+  - El motor aprende cuánto acierta cada nivel de seguridad y cuánto cuesta comprobar 1 + L tokens. Con eso propone los
+    que más tokens dan por segundo.
+  - Si el texto no se repite, deja de proponer solo. Lo aprendido se guarda entre respuestas.
+- **RoPE una vez por token**, y no una vez por cabeza.
+- **Mejor reparto entre hilos** en la atención y en los expertos al leer el prompt.
+
+**Velocidad, en la misma tanda** (banco MoE, prompt 512, escribe 128; mediana y mejor de 6):
+
+| | Leer prompt | Escribir |
+| --- | --- | --- |
+| llama.cpp b12931 | 271 tok/s (mejor 286) | 26 tok/s (mejor 31) |
+| cece 3.4, sin especulativa | 317 tok/s (mejor 394) | 52 tok/s (mejor 59) |
+| **cece 3.4** | **331 tok/s (mejor 379)** | **67 tok/s (mejor 73)** |
+
+En esta tanda la máquina iba lenta: el mismo llama.cpp dio 287 en la tanda de la 3.3. Por eso 3.3 y 3.4 se midieron
+también por parejas, una justo detrás de la otra y leyendo con el motor propio (`--leer cece`):
+
+- Respuestas de 512 tokens: la 3.4 lee un 8 % más rápido y escribe un 7 % más rápido.
+- Respuestas de 128 tokens: quedan iguales (±3 %, lo que varía la máquina). La especulativa necesita algo de texto
+  para aprender.
+- Solo el motor, sin el resto del programa: leer va un 8-10 % más rápido y escribir un 6 % más rápido.
+
+En los ratos en que la máquina va rápida, la 3.4 lee 380-415 tok/s y escribe 73-85 tok/s.
+
+**120 tok/s escribiendo no se alcanza en esta máquina.** Cada token lee unos 257 MB:
+
+- 128 MB de la capa de salida (vocabulario de 152 000 palabras);
+- unos 100 MB de expertos;
+- 24 MB de atención.
+
+Con 22 GB/s de memoria, el techo es de unos 85 tok/s, y el motor llega al 70-80 % de ese techo. La escritura
+especulativa lo sube un 30-60 %, pero el texto del banco solo es previsible en un 75 % de los tokens.
+
 ## 🔮 3.3: adivino casi exacto
 
 El adivino trae de antemano los expertos que va a usar cada capa (sirve cuando no caben todos en la RAM: `--ram-expertos`).

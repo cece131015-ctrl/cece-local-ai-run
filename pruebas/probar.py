@@ -321,6 +321,7 @@ def main():
         p("comprimir: ya está en esos bits", ["comprimir", str(datos / "Modelos" / "qwen3.6-35b-a3b" / "Q8_0" / "Qwen3.6-35B-A3B-Q8_0.gguf"),
                                                "Q8_0", "--si"], ["no lo hace más pequeño"], rc=1)
         p("comprimir: tipo desconocido", ["comprimir", "qwen3.6-35b-a3b", "Q9_9"], ["No sé comprimir"], rc=1)
+        p("comprimir a Q4_K_M", ["comprimir", "qwen3.6-35b-a3b", "Q4_K_M", "--si"], ["Comprimido", "Q4_K_M"], timeout=900)
         real = m / "prueba-moe-F16.gguf"  # tokenizador de verdad: el chat va por el motor propio, no por llama.cpp
         if real.is_file():
             p("instalar el MoE de prueba", ["instalar", str(real), "--si"], ["Entendido"])
@@ -371,6 +372,13 @@ def main():
                 if nucleo and (m / f"ref-{nom}.bin").is_file():
                     rc, s = correr([str(nucleo), str(m / f"{nom}.gguf"), str(m / f"ref-{nom}.bin")], timeout=600)
                     comprobar(f"núcleo = llama.cpp ({nom})", rc, s, 0, ["IGUAL"])
+            # ⚡ Núcleo de filas (AVX-512) = núcleos de ggml, con los pesos comprimidos de antes (Q8_0 y Q4_K_M: Q4_K y Q6_K).
+            # Sin AVX-512 no hay nada que comparar y lo dice.
+            for cuant in ("Q8_0", "Q4_K_M"):
+                f = datos / "Modelos" / "qwen3.6-35b-a3b" / cuant / f"Qwen3.6-35B-A3B-{cuant}.gguf"
+                if nucleo and f.is_file():
+                    rc, s = correr([str(nucleo), str(f), "--comparar-nucleos"], timeout=600)
+                    comprobar(f"núcleo de filas = ggml ({cuant})", rc, s, 0, ["núcleo de filas"], no_espera=["DISTINTO"])
 
     # ------------------------------------------------------------------ sintaxis de todos los .ps1
     for nombre, cmd in ps:

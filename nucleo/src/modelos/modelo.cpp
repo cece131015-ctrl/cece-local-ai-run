@@ -559,16 +559,17 @@ void Modelo::atencion_normal(int il, Estado & st, const float * hn, int n, float
     float * V = st.v[il].data();
     // Normas por cabeza, RoPE y guardar K/V en la caché.
     hilos_.para(n, [&](int64_t a, int64_t b, int) {
-        std::vector<float> tmp((size_t) hd);
+        std::vector<float> tmp((size_t) hd), cs((size_t) std::max(2, rope.n_dims));
         for (int64_t t = a; t < b; ++t) {
             const int64_t pos = st.n_pos + t;
+            rope.tabla(pos, cs.data());  // una vez por token: vale para todas las cabezas
             for (int hh = 0; hh < nh; ++hh) {
                 float * qh = q.data() + (size_t) t * dq + (size_t) hh * paso_q;
                 if (!c.q_norm.empty()) {
                     rms_norm(qh, c.q_norm.data(), tmp.data(), hd, h.eps);
                     std::memcpy(qh, tmp.data(), (size_t) hd * 4);
                 }
-                rope.aplicar(qh, pos);
+                rope.aplicar_con(qh, cs.data());
                 if (h.temp_atencion != 0.0f && h.temp_suelo > 0) {  // temperatura de atención (Mistral3)
                     const float f = std::log(std::floor((float) pos / (float) h.temp_suelo) + 1.0f) * h.temp_atencion + 1.0f;
                     for (int i = 0; i < hd; ++i) qh[i] *= f;
@@ -580,7 +581,7 @@ void Modelo::atencion_normal(int il, Estado & st, const float * hn, int n, float
                     rms_norm(kh, c.k_norm.data(), tmp.data(), hd, h.eps);
                     std::memcpy(kh, tmp.data(), (size_t) hd * 4);
                 }
-                rope.aplicar(kh, pos);
+                rope.aplicar_con(kh, cs.data());
             }
             std::memcpy(K + (size_t) pos * dk, k.data() + (size_t) t * dk, (size_t) dk * 4);
             std::memcpy(V + (size_t) pos * dv, v.data() + (size_t) t * dv, (size_t) dv * 4);
@@ -619,7 +620,7 @@ void Modelo::atencion_normal(int il, Estado & st, const float * hn, int n, float
                         for (int j = 0; j < hdv; ++j) os[i][j] *= sigmoide(gate[j]);
                     }
             }
-        });
+        }, 1, 16);  // con máscara causal los últimos tokens cuestan más: trozos pequeños para repartir bien
     } else {
         // ⚡ Un token: las cabezas de cada grupo GQA van juntas, así cada fila de K y V se lee una vez por grupo y no
         // una por cabeza (con 8 cabezas por grupo, 8 veces menos memoria; con contextos largos es lo que más pesa).
@@ -697,7 +698,8 @@ void Modelo::atencion_mla(int il, Estado & st, const float * hn, int n, float * 
             rope.aplicar(dst + lora, pos);
         }
         // q_abs = wk_b(h) · q_nope ; Q = [q_abs | q_pe]
-        std::vector<float> Q((size_t) n * nh * dK);
+        std::vector<float> Q((size_t) n * nh * dK), cs((size_t) n * std::max(2, rope.n_dims));
+        for (int t = 0; t < n; ++t) rope.tabla(st.n_pos + t, cs.data() + (size_t) t * std::max(2, rope.n_dims));
         hilos_.para((int64_t) n * nh, [&](int64_t a, int64_t b, int) {
             std::vector<float> fila((size_t) nope);
             for (int64_t i = a; i < b; ++i) {
@@ -709,7 +711,7 @@ void Modelo::atencion_mla(int il, Estado & st, const float * hn, int n, float * 
                     Qh[j] = producto(fila.data(), qh, nope);
                 }
                 std::memcpy(Qh + lora, qh + nope, (size_t) rot * 4);
-                rope.aplicar(Qh + lora, st.n_pos + t);
+                rope.aplicar_con(Qh + lora, cs.data() + (size_t) t * std::max(2, rope.n_dims));
             }
         });
         // Atención (V = las primeras `lora` columnas de K) y descompresión con wv_b.
@@ -736,14 +738,16 @@ void Modelo::atencion_mla(int il, Estado & st, const float * hn, int n, float * 
         for (int t = 0; t < n; ++t) {
             const int64_t pos = st.n_pos + t;
             std::vector<float> kpe(kvpe.begin() + (size_t) t * (lora + rot) + lora, kvpe.begin() + (size_t) (t + 1) * (lora + rot));
-            rope.aplicar(kpe.data(), pos);
+            std::vector<float> cs((size_t) std::max(2, rope.n_dims));
+            rope.tabla(pos, cs.data());
+            rope.aplicar_con(kpe.data(), cs.data());
             for (int hh = 0; hh < nh; ++hh) {
                 const float * f = kv.data() + ((size_t) t * nh + hh) * (nope + hv);
                 float * kd = K + ((size_t) pos * nh + hh) * hk;
                 std::memcpy(kd, f, (size_t) nope * 4);
                 std::memcpy(kd + nope, kpe.data(), (size_t) rot * 4);
                 std::memcpy(V + ((size_t) pos * nh + hh) * hv, f + nope, (size_t) hv * 4);
-                rope.aplicar(q.data() + ((size_t) t * nh + hh) * hk, pos, nope);
+                rope.aplicar_con(q.data() + ((size_t) t * nh + hh) * hk, cs.data(), nope);
             }
         }
         hilos_.para((int64_t) n * nh, [&](int64_t a, int64_t b, int) {
@@ -1383,21 +1387,24 @@ void Modelo::moe(int il, const float * hn, int n, float * sal, const float * res
                         entradas[(int) ve[j].up.tipo].preparar(hilos_, ve[j].up.tipo, hn, E, n, E);
                 }
                 std::vector<float> gu((size_t) off_act[nt] * 2);  // por experto: [token][gate F | up F]
+                // Un solo token: cada hilo hace tramos seguidos de filas de cada experto (núcleo de filas).
                 hilos_.para(ini[nt], [&](int64_t a2, int64_t b2, int) {
                     int j = (int) (std::upper_bound(ini.begin(), ini.end(), a2) - ini.begin()) - 1;
-                    for (int64_t r = a2; r < b2; ++r) {
+                    for (int64_t r = a2; r < b2;) {
                         while (r >= ini[j + 1]) ++j;
-                        const int64_t fl = r - ini[j];
+                        const int64_t fin = std::min(b2, ini[j + 1]), fl = r - ini[j], fl_fin = fin - ini[j];
                         const VistaExperto & v = ve[j];
-                        const Peso * wp;
-                        const uint8_t * fila;
-                        if (!v.gate_up.vacio()) { wp = &v.gate_up; fila = v.gate_up.fila(fl); }
-                        else if (fl < F[j]) { wp = &v.gate; fila = v.gate.fila(fl); }
-                        else { wp = &v.up; fila = v.up.fila(fl - F[j]); }
-                        const Entrada & en = entradas.at((int) wp->tipo);
-                        const auto & lista = por_exp[tanda[j]];
                         float * base = gu.data() + (size_t) off_act[j] * 2;
-                        for (size_t i = 0; i < lista.size(); ++i) base[i * 2 * F[j] + fl] = en.dot(*wp, fila, lista[i].first);
+                        auto tramo = [&](const Peso & wp, int64_t desde, int64_t hasta, int64_t salida) {
+                            if (desde < hasta) entradas.at((int) wp.tipo).filas(wp, wp.fila(desde), hasta - desde, base + salida + desde, 1);
+                        };
+                        if (!v.gate_up.vacio()) {
+                            tramo(v.gate_up, fl, fl_fin, 0);
+                        } else {
+                            tramo(v.gate, fl, std::min(fl_fin, F[j]), 0);
+                            tramo(v.up, std::max(fl, F[j]) - F[j], fl_fin - F[j], F[j]);
+                        }
+                        r = fin;
                     }
                 }, 8);
                 // Activación SiLU(gate)·up, compacta: por experto [token][F]
@@ -1415,16 +1422,13 @@ void Modelo::moe(int il, const float * hn, int n, float * sal, const float * res
                 for (int j = 0; j < nt; ++j)
                     en_down[j].preparar(hilos_, ve[j].down.tipo, act.data() + off_act[j], F[j], (int) por_exp[tanda[j]].size(), F[j]);
                 hilos_.para(E, [&](int64_t a2, int64_t b2, int) {
-                    for (int j = 0; j < nt; ++j) {
+                    static thread_local std::vector<float> tmp;
+                    if ((int64_t) tmp.size() < b2 - a2) tmp.resize((size_t) (b2 - a2));
+                    for (int j = 0; j < nt; ++j) {  // por experto, en orden: cada salida suma igual que antes
                         const auto & lista = por_exp[tanda[j]];
-                        for (int64_t d = a2; d < b2; ++d) {
-                            const uint8_t * fila = ve[j].down.fila(d);
-                            for (size_t i = 0; i < lista.size(); ++i) {
-                                const float y = en_down[j].dot(ve[j].down, fila, (int) i);
-                                if (hu.activos()) hu.y[(size_t) hu.fila[tanda[j]][i] * E + d] = y;
-                                else sumar_experto(sal + (size_t) lista[i].first * E + d, &y, lista[i].second, 1);
-                            }
-                        }
+                        en_down[j].filas(ve[j].down, ve[j].down.fila(a2), b2 - a2, tmp.data(), b2 - a2);
+                        if (hu.activos()) std::memcpy(hu.y.data() + (size_t) hu.fila[tanda[j]][0] * E + a2, tmp.data(), (size_t) (b2 - a2) * sizeof(float));
+                        else sumar_experto(sal + (size_t) lista[0].first * E + a2, tmp.data(), lista[0].second, b2 - a2);
                     }
                 }, 16);
             }
@@ -1498,7 +1502,7 @@ void Modelo::moe_cpu_lote(const PorExperto & por_exp_, const std::vector<int> & 
             q.en->bloque(*q.w, 0, f0, f1 - f0, base + q.salida + f0, 2 * F[q.j]);
             g = fin;
         }
-    });
+    }, 1, 16);  // los expertos tienen distinto número de tokens: trozos pequeños para repartir bien
     // SiLU(gate)·up, compacta: por experto [token][F]
     std::vector<float> act((size_t) off_act[nt]);
     hilos_.para(nt, [&](int64_t a, int64_t b, int) {

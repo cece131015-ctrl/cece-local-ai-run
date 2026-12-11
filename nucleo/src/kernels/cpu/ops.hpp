@@ -7,6 +7,7 @@
 #include "../../platform/hilos.hpp"
 #include "../../quant/tipos.hpp"
 #include "vecdot.hpp"
+#include "filas.hpp"
 
 #include <cmath>
 #include <cstdint>
@@ -47,6 +48,9 @@ class Entrada {
     void preparar(Hilos & h, Tipo tipo_peso, const float * x, int64_t ld, int n, int64_t cols, const int * idx = nullptr,
                   bool bloques = false);
     float dot(const Peso & w, const uint8_t * fila, int t) const;
+    // ⚡ y[t * ld_y + r] = fila r (desde `fila0`, a w.nb1 bytes) por el token t, para r < nf y todos los tokens: cada
+    // fila se lee y desempaqueta una vez (núcleo de filas AVX-512 si lo hay; si no, dot() fila a fila).
+    void filas(const Peso & w, const uint8_t * fila0, int64_t nf, float * y, int64_t ld_y) const;
     // y[t * ld_y + r] = fila (f0 + r) del peso (matriz `matriz`) por el token t, para r < nf y todos los tokens.
     // Lo llama cada hilo con sus filas.
     void bloque(const Peso & w, int64_t matriz, int64_t f0, int64_t nf, float * y, int64_t ld_y) const;
@@ -59,6 +63,7 @@ class Entrada {
     Tipo tipo_ = Tipo::F32;
     const KernelTipo * k_ = nullptr;
     const KernelBloque * kb_ = nullptr;
+    const KernelFilas * kf_ = nullptr;  // con él, q_ va en su formato (qb_ bytes por token)
     const float * x_ = nullptr;
     const int * idx_ = nullptr;
     int64_t ld_ = 0, cols_ = 0;
@@ -69,9 +74,9 @@ class Entrada {
     const float * fila_x(int t) const { return x_ + (idx_ ? idx_[t] : t) * ld_; }
 };
 
-// Desde cuántos tokens compensa reordenar los pesos para el núcleo de bloques (leer el prompt).  Con menos (los 2-9
-// que comprueba la escritura especulativa, o un experto con pocos tokens) reordenar cuesta más de lo que ahorra y va
-// mejor fila a fila (medido: comprobar 4-6 tokens, ~20 % menos).
+// Sin núcleo de filas (sin AVX-512): desde cuántos tokens compensa reordenar los pesos para el núcleo de bloques (leer
+// el prompt).  Con menos (los 2-9 que comprueba la escritura especulativa, o un experto con pocos tokens) reordenar
+// cuesta más de lo que ahorra y va mejor fila a fila (medido: comprobar 4-6 tokens, ~20 % menos).
 constexpr int kTokBloques = 16;
 
 // Gancho del cocinero (GPU): si está puesto y el peso está en la gráfica, matmul lo calcula allí.
@@ -98,6 +103,10 @@ struct Rope {
     bool imrope = false;                // Qwen3.5: secciones intercaladas (texto: posiciones [p, p, p, 0])
     int secciones[4] = {0, 0, 0, 0};
     void aplicar(float * x, int64_t pos, int desplaza = 0) const;
+    // ⚡ El coseno y el seno de cada par para una posición (n_dims floats), para girar varias cabezas con una sola
+    // tabla: mismos números que aplicar().
+    void tabla(int64_t pos, float * cs) const;
+    void aplicar_con(float * x, const float * cs, int desplaza = 0) const;
 };
 
 inline float silu(float x) { return x / (1.0f + std::exp(-x)); }

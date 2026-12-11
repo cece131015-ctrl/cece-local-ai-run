@@ -87,7 +87,8 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64|amd64|i[3-6]86|x86)$")
     endif()
     if(CECE_NUCLEO_AVX512 AND _avx512_vale)
       set(_avx512_c ${Q}/avx512/quants_x86.c)
-      set(_avx512_cpp ${Q}/avx512/repack_x86.cpp ${Q}/avx512/sgemm_cece.cpp ${N}/kernels/cpu/simd_avx512.cpp)
+      set(_avx512_cpp ${Q}/avx512/repack_x86.cpp ${Q}/avx512/sgemm_cece.cpp ${N}/kernels/cpu/simd_avx512.cpp
+                      ${N}/kernels/cpu/filas_avx512.cpp)
       target_sources(cece-nucleo PRIVATE ${_avx512_c} ${_avx512_cpp})
       set_source_files_properties(${_avx512_c} PROPERTIES INCLUDE_DIRECTORIES ${Q}
                                   COMPILE_DEFINITIONS "${_avx512_def}" COMPILE_OPTIONS "${_avx512_cxx};${_forzar}")

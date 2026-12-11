@@ -10,6 +10,7 @@
 #include <functional>
 #include <memory>
 #include <random>
+#include <algorithm>
 #include <string>
 #include <vector>
 
@@ -142,18 +143,22 @@ class Charla {
     // Mete el token `t` (ya elegido) en la memoria y deja en `lg` los logits del siguiente.  Si lo que se había adivinado
     // coincide, no hay que calcular nada; si no, se calcula (con un borrador nuevo si hay con qué).
     void avanzar(int32_t t, std::vector<float> & lg, ResultadoCharla & r);
-    std::vector<int32_t> proponer(int32_t t, int max) const;
+    // Borrador por n-gramas.  En `conf`, la seguridad de cada token propuesto: (veces que vino + 1) / (vistas + 2).
+    std::vector<int32_t> proponer(int32_t t, int max, std::vector<float> * conf = nullptr) const;
     struct Borrador {
         std::vector<int32_t> toks;   // lo adivinado que ya está en la caché K/V, sin confirmar
         std::vector<float> lg;       // logits tras cada token propuesto (desde la fila `fila`: las de antes ya se usaron)
+        std::vector<float> conf;     // seguridad de cada token propuesto (para aprender cuánto acierta cada nivel)
         size_t fila = 0;
-        int acertados = 0;           // aciertos de la comprobación en curso
-        int espera = 0, castigo = 1; // tras un fallo total se deja de adivinar un rato, cada vez más largo
-        int n_lote = 0;              // cuántos se propusieron en la comprobación en curso
-        float tasa = 0.5f;           // aciertos por token propuesto (media móvil): decide cuántos proponer
+        // Lo aprendido (se guarda entre respuestas): cuánto aciertan los tokens según su seguridad (5 niveles) y lo que
+        // cuesta comprobar 1 + L tokens a la vez, en tokens solos.
+        float acierto[5] = {0.2f, 0.35f, 0.5f, 0.6f, 0.7f};
+        double coste[17] = {};       // 0: sin medir
         double ms_uno = 0;           // lo que tarda un token solo (media móvil)
-        double coste = -1;           // lo que cuesta cada token de más al comprobar, en tokens solos (-1: sin medir)
         int sin_probar = 0;          // tokens seguidos sin proponer porque no compensaba (cada 16 se prueba con uno)
+        static int nivel(float c) { return std::min(4, std::max(0, (int) (c * 5.0f))); }
+        void aprender(float c, bool bien) { float & a = acierto[nivel(c)]; a = 0.9f * a + 0.1f * (bien ? 1.0f : 0.0f); }
+        void soltar() { toks.clear(); lg.clear(); conf.clear(); fila = 0; }  // lo de la comprobación en curso
     } borr_;
     bool espec_ = true;
     int k_borr_ = 6;

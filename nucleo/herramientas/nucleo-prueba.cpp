@@ -1,19 +1,73 @@
 // nucleo-prueba: calcula logits con el motor propio y los compara con un archivo de referencia (llama.cpp).
-//   nucleo-prueba modelo.gguf [ref.bin] [--uno]   (--uno: token a token, para probar la caché)
+//   nucleo-prueba modelo.gguf [ref.bin] [--uno]   (--uno: token a token, para probar la caché; --ggml: sin los núcleos
+//   de filas AVX-512, para comparar)
+//   nucleo-prueba modelo.gguf --comparar-nucleos   núcleo de filas (AVX-512) contra los de ggml, con los pesos del modelo
 #include "../src/cocina/cocina.hpp"
 #include "../src/kernels/vulkan/cocinero.hpp"
 #include "../src/modelos/modelo.hpp"
+#include "../src/kernels/cpu/filas.hpp"
 #include <cstdlib>
 #include <string>
 #include <chrono>
 #include <memory>
+#include <random>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
 using namespace cece::nucleo;
+
+// ⚡ Núcleo de filas contra los de ggml con los pesos del modelo y entradas al azar (1, 3 y 9 tokens): las sumas enteras
+// son las mismas, solo cambia el orden de las sumas en float (diferencia relativa ~1e-7).
+static int comparar_nucleos(Modelo & m) {
+    std::mt19937 g(7);
+    std::normal_distribution<float> nd;
+    double peor = 0;
+    int hechas = 0;
+    Hilos h(1);
+    for (int il = 0; il < m.hp().n_capas; ++il) {
+        const Capa & c = m.capa(il);
+        const Peso * ps[] = {&c.wq, &c.wk, &c.wv, &c.wo, &c.ffn_gate, &c.ffn_up, &c.ffn_down, &c.gate_exps, &c.up_exps, &c.down_exps};
+        for (const Peso * w : ps) {
+            usar_kernels(true, true, true);
+            if (w->vacio() || w->gpu || !kernel_filas(w->tipo)) continue;
+            const int64_t cols = w->ne[0], filas = std::min<int64_t>(w->ne[1], 256), mat = w->ne[2] > 1 ? il % w->ne[2] : 0;
+            for (int nt : {1, 3, 9}) {
+                std::vector<float> x((size_t) (cols * nt)), a((size_t) (filas * nt)), b((size_t) (filas * nt));
+                for (auto & v : x) v = nd(g) * (float) (1 + g() % 4);
+                usar_kernels(true, true, true);
+                Entrada e1;
+                e1.preparar(h, w->tipo, x.data(), cols, nt, cols);
+                e1.filas(*w, w->fila(0, mat), filas, a.data(), filas);
+                usar_kernels(false, true, true);
+                Entrada e2;
+                e2.preparar(h, w->tipo, x.data(), cols, nt, cols);
+                for (int64_t r = 0; r < filas; ++r)
+                    for (int t = 0; t < nt; ++t) b[(size_t) (t * filas + r)] = e2.dot(*w, w->fila(r, mat), t);
+                double md = 0, mx = 0;
+                for (size_t i = 0; i < a.size(); ++i) {
+                    md = std::max(md, (double) std::fabs(a[i] - b[i]));
+                    mx = std::max(mx, (double) std::fabs(b[i]));
+                }
+                const double rel = md / std::max(1e-6, mx);
+                if (rel > 1e-5) std::printf("  capa %d, %s, %d tokens: diferencia %.3g (valores hasta %.3g)\n", il, info_tipo(w->tipo).nombre, nt, md, mx);
+                peor = std::max(peor, rel);
+                ++hechas;
+            }
+        }
+    }
+    usar_kernels(true, true, true);
+    if (!hechas) {
+        std::printf("núcleo de filas: nada que comparar (sin AVX-512 o sin pesos Q4_K/Q6_K/Q8_0/Q5_0)\n");
+        return 0;
+    }
+    const bool ok = peor < 1e-5;
+    std::printf("núcleo de filas: %d comparaciones con ggml, peor diferencia relativa %.2g -> %s\n", hechas, peor, ok ? "IGUAL" : "DISTINTO");
+    return ok ? 0 : 2;
+}
+
 int main(int argc, char ** argv) {
-    if (argc < 2) { std::fprintf(stderr, "uso: nucleo-prueba modelo.gguf [ref.bin] [--uno] [--adivino]\n"); return 1; }
-    bool uno = false, adiv = false;
+    if (argc < 2) { std::fprintf(stderr, "uso: nucleo-prueba modelo.gguf [ref.bin] [--uno] [--adivino] [--ggml] [--comparar-nucleos]\n"); return 1; }
+    bool uno = false, adiv = false, comparar = false;
     const char * ref = nullptr;
     const char * guardar = nullptr;
     double cocina_mb = -1;
@@ -23,6 +77,8 @@ int main(int argc, char ** argv) {
     for (int i = 2; i < argc; ++i) {
         if (!std::strcmp(argv[i], "--uno")) uno = true;
         else if (!std::strcmp(argv[i], "--adivino")) adiv = true;
+        else if (!std::strcmp(argv[i], "--ggml")) usar_kernels(false, true, true);  // sin los núcleos de filas (comparar)
+        else if (!std::strcmp(argv[i], "--comparar-nucleos")) comparar = true;
         else if (!std::strcmp(argv[i], "--cocina") && i + 1 < argc) cocina_mb = std::atof(argv[++i]);
         else if (!std::strcmp(argv[i], "--generar") && i + 1 < argc) generar = std::atoi(argv[++i]);
         else if (!std::strcmp(argv[i], "--extra") && i + 1 < argc) extra = std::atoi(argv[++i]);
@@ -35,6 +91,7 @@ int main(int argc, char ** argv) {
     }
     std::unique_ptr<Cocinero> coc;  // se destruye después de la cocina
     Modelo m(argv[1], hilos);
+    if (comparar) return comparar_nucleos(m);
     m.usar_adivino(adiv, extra);
     std::unique_ptr<Cocina> cocina;
     if (cocina_mb >= 0) {

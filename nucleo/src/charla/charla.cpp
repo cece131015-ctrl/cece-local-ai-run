@@ -406,8 +406,9 @@ size_t Charla::cargar_estado(const fs::path & archivo) {
 // Borrador por n-gramas: se busca el final de lo escrito (4, 3 o 2 tokens) en lo anterior y se propone lo que vino
 // después.  Si el final aparece varias veces, se toma lo que vino después más a menudo (no solo la última vez), y se
 // sigue token a token mientras la mayoría esté clara.  Así acierta más en textos que se repiten con variaciones.
-std::vector<int32_t> Charla::proponer(int32_t t, int max) const {
+std::vector<int32_t> Charla::proponer(int32_t t, int max, std::vector<float> * conf) const {
     std::vector<int32_t> d;
+    if (conf) conf->clear();
     const std::vector<int32_t> & h = en_memoria_;   // `t` va al final de la historia aunque aún no esté
     const long n0 = (long) h.size() + 1;
     if (n0 < 4 || max <= 0) return d;
@@ -422,6 +423,7 @@ std::vector<int32_t> Charla::proponer(int32_t t, int max) const {
     while ((int) d.size() < max) {
         const long n = n0 + (long) d.size();
         int32_t mejor = -1;
+        float seguro = 0.0f;
         for (int largo = 4; largo >= 2 && mejor < 0; --largo) {
             if (n < largo + 1) continue;
             cuenta.clear();
@@ -440,11 +442,17 @@ std::vector<int32_t> Charla::proponer(int32_t t, int max) const {
             // el que más veces vino después; con empate, el más reciente (está antes en `cuenta`)
             auto it = std::max_element(cuenta.begin(), cuenta.end(), [](const auto & x, const auto & y) { return x.second < y.second; });
             // Solo si está claro: la mitad o más de las veces (o una sola vez vista).
-            if (2 * it->second >= vistas) mejor = it->first;
-            else if (d.empty()) mejor = cuenta.front().first;  // al menos uno: lo que vino la última vez
+            if (2 * it->second >= vistas) {
+                mejor = it->first;
+                seguro = (float) (it->second + 1) / (float) (vistas + 2);
+            } else if (d.empty()) {  // al menos uno: lo que vino la última vez
+                mejor = cuenta.front().first;
+                seguro = (float) (cuenta.front().second + 1) / (float) (vistas + 2);
+            }
         }
         if (mejor < 0) break;
         d.push_back(mejor);
+        if (conf) conf->push_back(seguro);
     }
     return d;
 }
@@ -455,52 +463,41 @@ void Charla::avanzar(int32_t t, std::vector<float> & lg, ResultadoCharla & r) {
     if (!b.toks.empty()) {
         if (b.toks.front() == t) {   // acierto: su K/V y los logits de después ya están calculados
             ++r.aceptados;
-            ++b.acertados;
+            b.aprender(b.conf[b.fila], true);
             lg.assign(b.lg.begin() + (long) (b.fila * V), b.lg.begin() + (long) ((b.fila + 1) * V));
             ++b.fila;  // sin borrar del principio (movería todas las filas que quedan)
             b.toks.erase(b.toks.begin());
             en_memoria_.push_back(t);
-            if (b.toks.empty()) {
-                b.castigo = 1;
-                b.acertados = 0;
-                b.tasa = 0.75f * b.tasa + 0.25f;  // todo acertado
-            }
+            if (b.toks.empty()) b.soltar();
             return;
         }
         // Fallo: se vuelve a la posición de antes del borrador (la caché que sobra se sobrescribe).
+        b.aprender(b.conf[b.fila], false);
         st_.n_pos -= (int) b.toks.size();
-        b.toks.clear();
-        b.lg.clear();
-        if (b.acertados == 0) { b.espera = b.castigo; b.castigo = std::min(b.castigo * 2, 32); }
-        else b.castigo = 1;
-        b.tasa = 0.75f * b.tasa + 0.25f * (float) b.acertados / (float) std::max(1, b.n_lote);
-        b.acertados = 0;
+        b.soltar();
     }
     std::vector<int32_t> d;
+    std::vector<float> conf;
     if (espec_ && k_borr_ > 0 && !recurrente_) {
-        if (b.espera > 0) --b.espera;
-        else {
-            // ⚡ Cuántos proponer: los que más tokens den por tiempo.  Con aciertos `a` por token propuesto, L
-            // propuestos dan de media 1 + a + a² + … + a^L tokens y cuestan 1 + c·L (c: lo que cuesta cada token de
-            // más al comprobarlo, medido; en un MoE cada uno trae sus expertos y c es alto).  Si ni uno compensa, no
-            // se propone nada.
-            const double a = std::min(b.tasa, 0.95f);
-            const double c = b.coste >= 0 ? b.coste : (m_->hp().n_expertos > 1 ? 0.5 : 0.15);
-            int largo = 0;
-            double mejor = 1.0, suma = 1.0, pot = 1.0;
-            for (int L = 1; L <= k_borr_; ++L) {
-                pot *= a;
-                suma += pot;
-                const double rinde = suma / (1.0 + c * L);
-                if (rinde > mejor * 1.02) { mejor = rinde; largo = L; }
-            }
-            // Si ahora no compensa, cada 16 tokens se prueba con uno para volver a medir aciertos y coste.
-            if (largo == 0 && ++b.sin_probar >= 16) largo = 1;
-            if (largo > 0) {
-                b.sin_probar = 0;
-                d = proponer(t, std::min(largo, n_ctx_ - 2 - st_.n_pos));
-            }
+        // ⚡ Cuántos proponer: los que más tokens den por tiempo.  Cada token propuesto acierta según lo seguro que sea
+        // (aprendido de los aciertos de antes, por niveles); L propuestos dan de media 1 + a1 + a1·a2 + … tokens y
+        // cuestan lo medido para 1 + L tokens a la vez (en un MoE cada uno trae sus expertos).  Si ni uno compensa,
+        // no se propone nada; aun así, cada 16 tokens se prueba con uno para seguir aprendiendo.
+        d = proponer(t, std::min(k_borr_, n_ctx_ - 2 - st_.n_pos), &conf);
+        const double c0 = m_->hp().n_expertos > 1 ? 0.25 : 0.1;  // hasta medirlo: coste de cada token de más
+        int largo = 0;
+        double mejor = 1.0, suma = 1.0, pot = 1.0;
+        for (int L = 1; L <= (int) d.size(); ++L) {
+            pot *= b.acierto[Borrador::nivel(conf[L - 1])];
+            suma += pot;
+            const double coste = b.coste[L] > 0 ? b.coste[L] : 1.0 + c0 * L;
+            const double rinde = suma / coste;
+            if (rinde > mejor * 1.01) { mejor = rinde; largo = L; }
         }
+        if (largo == 0 && !d.empty() && ++b.sin_probar >= 16) largo = 1;
+        if (largo > 0) b.sin_probar = 0;
+        d.resize((size_t) largo);
+        conf.resize((size_t) largo);
     }
     if (d.empty()) {
         const auto t0 = Reloj::now();
@@ -516,16 +513,16 @@ void Charla::avanzar(int32_t t, std::vector<float> & lg, ResultadoCharla & r) {
     std::vector<float> todo;
     const auto t0 = Reloj::now();
     m_->evaluar(st_, lote.data(), (int) lote.size(), todo, true);
-    if (b.ms_uno > 0) {  // coste de cada token de más, en tokens solos
-        const double c = std::max(0.0, (seg_desde(t0) * 1000.0 / b.ms_uno - 1.0) / (double) d.size());
-        b.coste = b.coste >= 0 ? 0.8 * b.coste + 0.2 * c : c;
+    if (b.ms_uno > 0) {  // coste de comprobar 1 + L tokens, en tokens solos
+        const double c = std::max(1.0, seg_desde(t0) * 1000.0 / b.ms_uno);
+        double & m = b.coste[d.size()];
+        m = m > 0 ? 0.8 * m + 0.2 * c : c;
     }
     lg.assign(todo.begin(), todo.begin() + V);
     b.toks = d;
+    b.conf = conf;
     b.lg.assign(todo.begin() + V, todo.end());
     b.fila = 0;
-    b.acertados = 0;
-    b.n_lote = (int) d.size();
     r.propuestos += (int) d.size();
     en_memoria_.push_back(t);
 }
@@ -660,7 +657,7 @@ ResultadoCharla Charla::responder(const std::vector<MensajeCharla> & historial, 
     const std::vector<int32_t> repaso = pensar.texto_repaso.empty() ? std::vector<int32_t>{} : tok_->tokenizar(pensar.texto_repaso, true, false);
     int repasos_quedan = pensar.repasos;
     generados_.clear();
-    borr_ = Borrador{};
+    borr_.soltar();  // lo aprendido (aciertos y costes) se queda
     bool seguir = true;
     auto emitir = [&](const std::string & s, bool razon) {
         if (s.empty()) return;
@@ -772,7 +769,7 @@ ResultadoCharla Charla::medir(int n_prompt, int n_gen) {
     r.leidos = n_prompt;
     r.lectura_tok_s = tl > 0 ? n_prompt / tl : 0;
     en_memoria_ = p;
-    borr_ = Borrador{};
+    borr_.soltar();  // lo aprendido (aciertos y costes) se queda
     t0 = Reloj::now();
     for (int i = 0; i < n_gen && st_.n_pos < n_ctx_ - 1; ++i) {
         int32_t t = (int32_t) (std::max_element(lg.begin(), lg.end()) - lg.begin());
