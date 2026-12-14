@@ -607,9 +607,9 @@ static OpcionesCece opciones_cece(const Args & a, const InfoModelo * m = nullptr
     if (leer == "llama.cpp") leer = "llama";
     if (leer == "ik_llama" || leer == "ik_llama.cpp" || leer == "ik-llama") leer = "ik";
     if (leer == "propio" || leer == "nucleo") leer = "cece";
-    // --motor mixto: lee siempre el lector de fuera (ik_llama.cpp si está; si no, llama.cpp) y escribe el propio.
-    if (a.tiene("--motor") && minus(a.str("--motor")) == "mixto" && leer != "llama") leer = "ik";
-    if (leer != "ik" && leer != "llama" && leer != "cece" && leer != "auto") {
+    // --motor mixto: lee siempre el lector de fuera (ik_llama.cpp si está; si no, llama.cpp, sin avisar) y escribe el propio.
+    if (a.tiene("--motor") && minus(a.str("--motor")) == "mixto" && leer != "llama" && leer != "ik") leer = "externo";
+    if (leer != "ik" && leer != "llama" && leer != "cece" && leer != "auto" && leer != "externo") {
         std::printf("%s⚠ --leer %s no existe (ik, llama, cece o auto): uso auto.%s\n", AMARILLO, leer.c_str(), RESET);
         leer = "auto";
     }

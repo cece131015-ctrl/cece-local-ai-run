@@ -32,6 +32,7 @@ struct OpcionesCece {
     bool especulativa = true;    // comprobar de golpe lo que ya se escribió antes (n-gramas)
     int borrador = 6;
     std::string leer = "auto";   // 🔀 quién lee el prompt: ik (ik_llama.cpp) | llama (llama.cpp) | cece (el propio) | auto (el más rápido)
+                                 //    | externo (--motor mixto: ik_llama.cpp si está, si no llama.cpp)
 };
 
 class MotorCece {
@@ -236,7 +237,7 @@ class MotorCece {
         n_llama_ = n_cece_ = 0;
         if (oc.leer == "cece") return;
         // ¿Quién lee de fuera?  ik_llama.cpp si está compilado y sabe con este modelo; si no, llama.cpp.
-        const bool forzado = oc.leer == "llama" || oc.leer == "ik";
+        const bool forzado = oc.leer == "llama" || oc.leer == "ik" || oc.leer == "externo";  // externo: --motor mixto
         const bool probar_ik = oc.leer != "llama";
         lector_pedido_ = probar_ik && BibliotecaIk::una().ok ? "ik_llama.cpp" : "llama.cpp";
         archivo_lectura_ = carpeta_datos() / "perfiles" / (m.archivos.at(0).stem().string() + ".lectura");
@@ -250,7 +251,7 @@ class MotorCece {
         }
         uint64_t ram_total = 0, ram_libre = 0;
         leer_ram(ram_total, ram_libre);
-        const std::string pedido = oc.leer == "ik" ? "--leer ik" : oc.leer == "llama" ? "--leer llama" : "";
+        const std::string pedido = oc.leer == "ik" ? "--leer ik" : oc.leer == "llama" ? "--leer llama" : "--motor mixto";
         std::string por_que;
         if (ch_->recurrente()) por_que = "el modelo tiene capas recurrentes";
         else if (!lector_llama_sabe(m.arch)) por_que = "esta arquitectura (" + m.arch + ") aún no pasa su memoria entre motores";

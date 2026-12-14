@@ -101,6 +101,10 @@ option(CECE_IK "lector ik_llama.cpp (objetivo cece-ik, aparte)" ON)
 option(CECE_IK_NATIVO "lector ik_llama.cpp con los núcleos de esta CPU" ON)
 if(CECE_IK)
   include(ExternalProject)
+  cmake_host_system_information(RESULT _ik_hilos QUERY NUMBER_OF_LOGICAL_CORES)  # (su compilación no hereda el -j)
+  if(NOT _ik_hilos OR _ik_hilos LESS 1)
+    set(_ik_hilos 2)
+  endif()
   if(CMAKE_CONFIGURATION_TYPES)  # Visual Studio: el programa queda en bin/Release
     set(_ik_salida ${CMAKE_BINARY_DIR}/bin/Release)
   else()
@@ -111,7 +115,7 @@ if(CECE_IK)
     BINARY_DIR ${CMAKE_BINARY_DIR}/lector-ik
     CMAKE_ARGS -DCMAKE_BUILD_TYPE=Release -DCECE_IK_SALIDA=${_ik_salida} -DCECE_IK_NATIVO=${CECE_IK_NATIVO}
                -DCMAKE_C_COMPILER=${CMAKE_C_COMPILER} -DCMAKE_CXX_COMPILER=${CMAKE_CXX_COMPILER}
-    BUILD_COMMAND ${CMAKE_COMMAND} --build <BINARY_DIR> --config Release --target cece_ik
+    BUILD_COMMAND ${CMAKE_COMMAND} --build <BINARY_DIR> --config Release --target cece_ik --parallel ${_ik_hilos}
     INSTALL_COMMAND ""
     BUILD_ALWAYS TRUE
     EXCLUDE_FROM_ALL TRUE)
