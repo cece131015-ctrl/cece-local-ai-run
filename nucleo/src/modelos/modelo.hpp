@@ -174,6 +174,15 @@ class Modelo {
     // Evalúa `n` tokens desde la posición st.n_pos.  Escribe los logits de todos (o solo del último) en `logits`.
     void evaluar(Estado & st, const int32_t * tokens, int n, std::vector<float> & logits, bool todos = false);
 
+    // ⚡ Borrador propio (escritura especulativa sin modelo extra): el mismo modelo, con menos expertos por capa y solo
+    // las filas `candidatos` de la salida, propone el token que viene después de `token`.  Es aproximado a propósito:
+    // lo que proponga se comprueba después con el modelo entero de una vez, así que el texto no cambia.  Escribe la
+    // caché en la posición st.n_pos (la comprobación la sobrescribe) y no mueve st.n_pos.  `prob`: lo seguro que está
+    // (su probabilidad entre los candidatos).  Solo MoE sin capas recurrentes (sabe_borrador()).
+    bool sabe_borrador() const;
+    int expertos_borrador() const;
+    int32_t borrador(Estado & st, int32_t token, const std::vector<int32_t> & candidatos, float * prob = nullptr);
+
     Rendimiento rendimiento;
 
   private:
@@ -186,6 +195,10 @@ class Modelo {
     std::unique_ptr<FuenteExpertos> directa_;
     FuenteExpertos * fuente_ = nullptr;
     bool adivino_ = false, adivino_sincrono_ = false;
+    // Mientras calcula un borrador: menos expertos, solo las filas de `cand_borr_` y sin tocar al adivino.
+    bool en_borrador_ = false;
+    int k_borrador_ = 0;
+    const std::vector<int32_t> * cand_borr_ = nullptr;
     Cocinero * gpu_ = nullptr;
     int adivino_extra_ = 0;
     // 👨‍🍳 Hilo fijo de la gráfica: sube y calcula sus expertos mientras la CPU calcula los suyos (antes se creaba un

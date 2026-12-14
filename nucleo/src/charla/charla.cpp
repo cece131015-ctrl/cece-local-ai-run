@@ -133,6 +133,9 @@ Charla::Charla(const fs::path & ruta, const OpcionesCharla & o) {
     forzar_borr_ = o.borrador_forzado;
     k_borr_ = std::max(0, std::min(o.borrador, 16));
     if (const char * v = std::getenv("CECE_BORRADOR")) k_borr_ = std::max(0, std::min(16, std::atoi(v)));
+    propio_ = o.borrador_propio && m_->sabe_borrador();
+    forzar_propio_ = propio_ && o.borrador_propio_forzado;
+    if (const char * v = std::getenv("CECE_SIN_BORRADOR_PROPIO"); v && *v && *v != '0') propio_ = false;
     {   // huella del estado guardable: archivo, tamaño, fecha y forma del modelo
         std::error_code ec;
         std::string h = "cece-kv-2|" + ruta.string();
@@ -513,9 +516,103 @@ std::vector<int32_t> Charla::proponer(int32_t t, int max, std::vector<float> * c
     return d;
 }
 
+void Charla::ver_candidato(int32_t t) {
+    if (t < 0 || (size_t) t >= visto_.size() || visto_[(size_t) t]) return;
+    visto_[(size_t) t] = 1;
+    cand_.insert(std::lower_bound(cand_.begin(), cand_.end(), t), t);
+}
+
+const std::vector<int32_t> & Charla::candidatos(int32_t t) {
+    if (visto_.empty()) {
+        const int V = m_->hp().n_vocab;
+        visto_.assign((size_t) V, 0);
+        for (int i = 0; i < std::min(V, 8192); ++i) visto_[(size_t) i] = 1;
+        cand_.clear();
+        for (int i = 0; i < std::min(V, 8192); ++i) cand_.push_back(i);
+        cand_hasta_ = 0;
+    }
+    if (cand_hasta_ > en_memoria_.size()) cand_hasta_ = en_memoria_.size();  // la memoria se recortó: lo visto se queda
+    if (en_memoria_.size() - cand_hasta_ > 64) {  // muchos de golpe (un prompt): se marcan y se rehace la lista una vez
+        bool nuevos = false;
+        for (size_t i = cand_hasta_; i < en_memoria_.size(); ++i) {
+            const int32_t x = en_memoria_[i];
+            if (x >= 0 && (size_t) x < visto_.size() && !visto_[(size_t) x]) { visto_[(size_t) x] = 1; nuevos = true; }
+        }
+        if (nuevos) {
+            cand_.clear();
+            for (size_t i = 0; i < visto_.size(); ++i) if (visto_[i]) cand_.push_back((int32_t) i);
+        }
+    } else {
+        for (size_t i = cand_hasta_; i < en_memoria_.size(); ++i) ver_candidato(en_memoria_[i]);
+    }
+    cand_hasta_ = en_memoria_.size();
+    ver_candidato(t);
+    return cand_;
+}
+
+// ⚡ Borrador propio: el modelo con menos expertos propone un token tras otro.  Cada uno se queda si sube los tokens
+// por tiempo esperados: L propuestos dan de media 1 + a1 + a1·a2 + … tokens (a = lo que acierta su nivel de
+// seguridad) y cuestan L borradores más comprobar 1 + L tokens a la vez.  En cuanto proponer otro no compensa, para.
+// Cuántos proponer: mientras el siguiente suba los tokens por tiempo esperados.  L propuestos dan de media
+// 1 + a1 + a1·a2 + … tokens (a = lo que acierta su nivel de seguridad) y cuestan L borradores más comprobar 1 + L
+// tokens a la vez.  Antes de calcular otro se mira si subiría acertando lo de siempre: si no, no se calcula.
+void Charla::proponer_propio(int32_t t, int max, std::vector<int32_t> & d, std::vector<float> & conf) {
+    d.clear();
+    conf.clear();
+    Borrador & b = borr_;
+    if (max <= 0) return;
+    const double c0 = 0.25;  // hasta medirlo: coste de cada token de más al comprobar
+    auto coste_comprobar = [&](int L) { return b.coste[L] > 0 ? b.coste[L] : 1.0 + c0 * L; };
+    const double cb = b.ms_propio > 0 && b.ms_uno > 0 ? b.ms_propio / b.ms_uno : 0.45;  // un borrador, en tokens solos
+    const std::vector<int32_t> & cand = candidatos(t);
+    const int p0 = st_.n_pos;
+    double suma = 1.0, pot = 1.0, mejor = 0.0;
+    int largo = 0;
+    int32_t ult = t;
+    const auto t0 = Reloj::now();
+    int hechos = 0;
+    for (int j = 1; j <= max; ++j) {
+        if (j > 1 && (suma + pot * b.media_propio) / (j * cb + coste_comprobar(j)) <= mejor * 1.01) break;
+        st_.n_pos = p0 + j - 1;
+        float pr = 0;
+        const int32_t x = m_->borrador(st_, ult, cand, &pr);
+        ++hechos;
+        d.push_back(x);
+        conf.push_back(pr);
+        pot *= b.acierto_propio[Borrador::nivel(pr)];
+        suma += pot;
+        const double rinde = suma / (j * cb + coste_comprobar(j));
+        if (rinde > mejor * 1.01) {
+            mejor = rinde;
+            largo = j;
+        }
+        ult = x;
+    }
+    st_.n_pos = p0;
+    b.ms_borradores = seg_desde(t0) * 1000.0;
+    const double ms = b.ms_borradores / std::max(1, hechos);
+    b.ms_propio = b.ms_propio > 0 ? 0.8 * b.ms_propio + 0.2 * ms : ms;
+    d.resize((size_t) std::max(1, largo));
+    conf.resize(d.size());
+}
+
+// Una ronda de comprobación termina (todo lo propuesto aceptado, o un fallo): si la propuso el borrador propio, lo
+// que costó de verdad (borradores + comprobar) entre los tokens que dio.
+void Charla::cerrar_ronda() {
+    Borrador & b = borr_;
+    if (b.ronda_propia && b.servidos > 0) {
+        const double x = b.ms_ronda / b.servidos;
+        b.ms_por_token_propio = b.ms_por_token_propio > 0 ? 0.8 * b.ms_por_token_propio + 0.2 * x : x;
+    }
+    b.ronda_propia = false;
+    b.servidos = 0;
+    b.ms_ronda = 0;
+}
+
 // Lo propuesto que aún no se ha confirmado se deshace: la posición vuelve atrás y, en los modelos con capas
 // recurrentes, su estado vuelve a ser el de tras el último token aceptado (el real + los aceptados).
 void Charla::cerrar_borrador() {
+    cerrar_ronda();
     Borrador & b = borr_;
     if (!b.toks.empty()) {
         st_.n_pos -= (int) b.toks.size();
@@ -530,21 +627,26 @@ void Charla::avanzar(int32_t t, std::vector<float> & lg, ResultadoCharla & r) {
     if (!b.toks.empty()) {
         if (b.toks.front() == t) {   // acierto: su K/V y los logits de después ya están calculados
             ++r.aceptados;
-            b.aprender(b.conf[b.fila], true);
+            ++b.servidos;
+            b.aprender(b.conf[b.fila], true, b.propio[b.fila]);
             lg.assign(b.lg.begin() + (long) (b.fila * V), b.lg.begin() + (long) ((b.fila + 1) * V));
             ++b.fila;  // sin borrar del principio (movería todas las filas que quedan)
             b.toks.erase(b.toks.begin());
             en_memoria_.push_back(t);
-            if (b.toks.empty()) b.soltar();
+            if (b.toks.empty()) {
+                cerrar_ronda();
+                b.soltar();
+            }
             return;
         }
         // Fallo: se vuelve a la posición de antes del borrador (la caché que sobra se sobrescribe; las capas
         // recurrentes, a su estado tras el último token aceptado).
-        b.aprender(b.conf[b.fila], false);
+        b.aprender(b.conf[b.fila], false, b.propio[b.fila]);
         cerrar_borrador();
     }
     std::vector<int32_t> d;
     std::vector<float> conf;
+    double rinde_ngram = 1.0;  // tokens por tiempo que se esperan de lo que propongan los n-gramas (1: nada)
     if (espec_ && k_borr_ > 0) {
         // ⚡ Cuántos proponer: los que más tokens den por tiempo.  Cada token propuesto acierta según lo seguro que sea
         // (aprendido de los aciertos de antes, por niveles); L propuestos dan de media 1 + a1 + a1·a2 + … tokens y
@@ -563,6 +665,7 @@ void Charla::avanzar(int32_t t, std::vector<float> & lg, ResultadoCharla & r) {
         }
         if (largo == 0 && !d.empty() && ++b.sin_probar >= 16) largo = 1;
         if (largo > 0) b.sin_probar = 0;
+        rinde_ngram = largo > 0 ? mejor : 1.0;
         if (forzar_borr_) {  // pruebas: siempre algo que comprobar (lo último escrito si no hay nada mejor)
             const int k = std::min(k_borr_, n_ctx_ - 2 - st_.n_pos);
             for (size_t i = en_memoria_.size(); (int) d.size() < k && i-- > 0;) {
@@ -574,11 +677,30 @@ void Charla::avanzar(int32_t t, std::vector<float> & lg, ResultadoCharla & r) {
         d.resize((size_t) largo);
         conf.resize((size_t) largo);
     }
+    // ⚡ Borrador propio: se usa si lo que de verdad le cuesta cada token (borradores + comprobar, entre los tokens que
+    // dio, medido) es menos que la otra opción (lo que propongan los n-gramas, o un token solo).  Hasta medirlo se
+    // supone que sí; si deja de compensar se deja, y cada 32 tokens se prueba otra vez (el texto cambia).  (Sin saber lo
+    // que tarda un token solo no se puede comparar: el primero, y uno de cada 64, van solos.)
+    bool de_propio = false;
+    const bool medir_uno = !forzar_propio_ && (b.ms_uno <= 0 || ++b.sin_medir_uno >= 64);
+    const int max_propio = std::min(k_borr_, n_ctx_ - 2 - st_.n_pos);
+    if (espec_ && k_borr_ > 0 && propio_ && !forzar_borr_ && !medir_uno && max_propio > 0) {
+        const double ms_otro = b.ms_uno / rinde_ngram;
+        const double ms_propio = b.ms_por_token_propio > 0 ? b.ms_por_token_propio : 0.8 * b.ms_uno;
+        bool usar = forzar_propio_ || ms_propio < ms_otro * 0.97;
+        if (usar) b.sin_probar_propio = 0;
+        else if (++b.sin_probar_propio >= 32) usar = true, b.sin_probar_propio = 0;
+        if (usar) {
+            proponer_propio(t, max_propio, d, conf);
+            de_propio = !d.empty();
+        }
+    }
     if (d.empty()) {
         const auto t0 = Reloj::now();
         m_->evaluar(st_, &t, 1, lg, false);
         const double ms = seg_desde(t0) * 1000.0;
         b.ms_uno = b.ms_uno > 0 ? 0.8 * b.ms_uno + 0.2 * ms : ms;
+        b.sin_medir_uno = 0;
         en_memoria_.push_back(t);
         return;
     }
@@ -590,14 +712,19 @@ void Charla::avanzar(int32_t t, std::vector<float> & lg, ResultadoCharla & r) {
     st_.deshacer.activo = recurrente_;  // capas recurrentes: apuntar para poder volver atrás
     m_->evaluar(st_, lote.data(), (int) lote.size(), todo, true);
     st_.deshacer.activo = false;
+    const double ms_comprobar = seg_desde(t0) * 1000.0;
+    b.ronda_propia = de_propio;
+    b.ms_ronda = ms_comprobar + (de_propio ? b.ms_borradores : 0.0);
+    b.servidos = 1;
     if (b.ms_uno > 0) {  // coste de comprobar 1 + L tokens, en tokens solos
-        const double c = std::max(1.0, seg_desde(t0) * 1000.0 / b.ms_uno);
+        const double c = std::max(1.0, ms_comprobar / b.ms_uno);
         double & m = b.coste[d.size()];
         m = m > 0 ? 0.8 * m + 0.2 * c : c;
     }
     lg.assign(todo.begin(), todo.begin() + V);
     b.toks = d;
     b.conf = conf;
+    b.propio.assign(d.size(), de_propio ? 1 : 0);
     b.lg.assign(todo.begin() + V, todo.end());
     b.fila = 0;
     r.propuestos += (int) d.size();
@@ -859,9 +986,11 @@ ResultadoCharla Charla::medir(int n_prompt, int n_gen) {
     r.lectura_tok_s = tl > 0 ? n_prompt / tl : 0;
     en_memoria_ = p;
     borr_.soltar();  // lo aprendido (aciertos y costes) se queda
+    generados_.clear();
     t0 = Reloj::now();
     for (int i = 0; i < n_gen && st_.n_pos < n_ctx_ - 1; ++i) {
         int32_t t = (int32_t) (std::max_element(lg.begin(), lg.end()) - lg.begin());
+        generados_.push_back(t);
         avanzar(t, lg, r);
         ++r.tokens;
         r.huella = (r.huella ^ (uint64_t) (uint32_t) t) * 1099511628211ull;

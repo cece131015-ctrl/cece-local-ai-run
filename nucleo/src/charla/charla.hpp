@@ -39,6 +39,10 @@ struct OpcionesCharla {
     // comprueban esos tokens de golpe, leyendo los pesos una sola vez.  La respuesta no cambia, solo cuesta menos.
     bool especulativa = true;
     int borrador = 6;            // tokens como mucho por comprobación (0 = apagado)
+    // ⚡ Borrador propio (solo MoE sin capas recurrentes): cuando lo escrito no da pistas, el mismo modelo con menos
+    // expertos propone los tokens siguientes y se comprueban de golpe con el modelo entero.  El texto no cambia.
+    bool borrador_propio = true;
+    bool borrador_propio_forzado = false;  // solo pruebas: el borrador propio en cada token aunque no compense
     // Solo para pruebas: propone en cada token (lo que haya en lo escrito, aunque no compense), para que haya muchos
     // rechazos y se compruebe que deshacer (también el estado de las capas recurrentes) sale exacto.
     bool borrador_forzado = false;
@@ -164,16 +168,43 @@ class Charla {
         size_t fila = 0;
         // Lo aprendido (se guarda entre respuestas): cuánto aciertan los tokens según su seguridad (5 niveles) y lo que
         // cuesta comprobar 1 + L tokens a la vez, en tokens solos.
+        std::vector<uint8_t> propio; // 1 si ese token lo propuso el borrador propio (aprende en su tabla)
         float acierto[5] = {0.2f, 0.35f, 0.5f, 0.6f, 0.7f};
+        // Borrador propio: cuánto acierta según su probabilidad entre los candidatos (se empieza confiado: con menos
+        // expertos casi siempre sale lo mismo; si no, lo aprende en pocos tokens) y lo que tarda cada uno.
+        float acierto_propio[5] = {0.8f, 0.8f, 0.8f, 0.85f, 0.9f};
+        float media_propio = 0.8f;   // lo que acierta de media (para elegir entre él y los n-gramas antes de proponer)
         double coste[17] = {};       // 0: sin medir
         double ms_uno = 0;           // lo que tarda un token solo (media móvil)
+        double ms_propio = 0;        // lo que tarda un token del borrador propio (media móvil)
         int sin_probar = 0;          // tokens seguidos sin proponer porque no compensaba (cada 16 se prueba con uno)
+        int sin_probar_propio = 0;
+        int sin_medir_uno = 0;       // pasos desde el último token solo (cada 64 se mide otra vez lo que tarda)
+        // Lo que de verdad cuesta cada token con el borrador propio (media móvil de sus rondas: borradores + comprobar,
+        // entre los tokens que dio).  La ronda en curso: de quién es, lo que costó y los tokens que lleva dados.
+        double ms_por_token_propio = 0, ms_ronda = 0, ms_borradores = 0;
+        bool ronda_propia = false;
+        int servidos = 0;
         static int nivel(float c) { return std::min(4, std::max(0, (int) (c * 5.0f))); }
-        void aprender(float c, bool bien) { float & a = acierto[nivel(c)]; a = 0.9f * a + 0.1f * (bien ? 1.0f : 0.0f); }
-        void soltar() { toks.clear(); lg.clear(); conf.clear(); fila = 0; }  // lo de la comprobación en curso
+        void aprender(float c, bool bien, bool de_propio) {
+            float & a = (de_propio ? acierto_propio : acierto)[nivel(c)];
+            a = 0.9f * a + 0.1f * (bien ? 1.0f : 0.0f);
+            if (de_propio) media_propio = 0.95f * media_propio + 0.05f * (bien ? 1.0f : 0.0f);
+        }
+        void soltar() { toks.clear(); lg.clear(); conf.clear(); propio.clear(); fila = 0; }  // lo de la comprobación en curso
     } borr_;
-    bool espec_ = true, forzar_borr_ = false;
+    bool espec_ = true, forzar_borr_ = false, propio_ = false, forzar_propio_ = false;
     int k_borr_ = 6;
+    // Candidatos del borrador propio: los tokens que ya salieron en la conversación y los 8192 primeros del vocabulario
+    // (en los BPE, los más frecuentes van primero).  Ordenados, sin repetir.
+    std::vector<uint8_t> visto_;
+    std::vector<int32_t> cand_;
+    size_t cand_hasta_ = 0;  // tokens de en_memoria_ ya mirados
+    void ver_candidato(int32_t t);
+    const std::vector<int32_t> & candidatos(int32_t t);
+    // Propone hasta `max` tokens con el borrador propio (los que compensen, como poco uno) después de `t`.
+    void proponer_propio(int32_t t, int max, std::vector<int32_t> & d, std::vector<float> & conf);
+    void cerrar_ronda();
     int preparar_memoria(const std::vector<int32_t> & prompt);  // devuelve cuántos tokens se reutilizan
     void hacer_foto();
 };

@@ -489,7 +489,13 @@ def main():
                 rc, s = correr([str(nucleo), "--turnos"], timeout=600)
                 comprobar("turnos: Rust = C++", rc, s, 0, ["IGUAL"], no_espera=["DISTINTO"])
                 comprobar("turnos: compilados en Rust", 0, s, 0, ["(Rust)"], opcional=True)
-            # ⚡ La escritura especulativa no cambia el texto (voraz y al azar con la misma semilla).
+            # ⚡ El borrador propio no deja huella en la caché (MoE normal y MoE con MLA si está).
+            for nom in ("prueba-moe-F16", "llama-moe"):
+                if nucleo and (m / f"{nom}.gguf").is_file():
+                    rc, s = correr([str(nucleo), str(m / f"{nom}.gguf"), "--borrador-igual"], timeout=600)
+                    comprobar(f"borrador propio sin huella ({nom})", rc, s, 0, ["IGUAL"], no_espera=["DISTINTO"])
+            # ⚡ La escritura especulativa no cambia el texto (voraz y al azar con la misma semilla; también con el
+            # borrador propio en cada token).
             charla = next((c for c in pathlib.Path(a.nucleo).rglob("charla-prueba*") if c.is_file() and c.suffix in ("", ".exe")), None)
             if charla and (m / "prueba-moe-F16.gguf").is_file():
                 rc, s = correr([str(charla), str(m / "prueba-moe-F16.gguf"), "--especulativa-igual"], timeout=600)

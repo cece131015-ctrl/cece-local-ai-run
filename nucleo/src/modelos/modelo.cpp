@@ -456,6 +456,43 @@ uint64_t Modelo::usar_gpus(const std::vector<Cocinero *> & cs, uint64_t reserva)
     return subidos;
 }
 
+// ⚡ Borrador propio.  Con menos expertos por capa el modelo casi siempre elige el mismo token (medido en un MoE de 8 de
+// 64: con 3 expertos, ~96 % igual), y cuesta menos de la mitad; la salida, solo con las filas de los candidatos.
+bool Modelo::sabe_borrador() const {
+    for (const Capa & c : capas_) if (c.recurrente) return false;  // su estado no se puede sobrescribir después
+    return expertos_borrador() > 0;
+}
+
+// Expertos por capa del borrador: 3 de cada 8 (3 de 6, 2 de 4, 1 de 2); 0 si el modelo no tiene expertos.
+int Modelo::expertos_borrador() const {
+    int k = 0;
+    for (const Capa & c : capas_)
+        if (c.moe) k = std::max(k, c.n_usados);
+    if (k <= 1) return 0;
+    return std::max(1, std::min(k - 1, (3 * k + 7) / 8));
+}
+
+int32_t Modelo::borrador(Estado & st, int32_t token, const std::vector<int32_t> & candidatos, float * prob) {
+    if (candidatos.empty()) throw std::runtime_error("borrador sin candidatos");
+    struct Volver {
+        Modelo & m;
+        ~Volver() { m.en_borrador_ = false; m.cand_borr_ = nullptr; }
+    } volver{*this};
+    en_borrador_ = true;
+    k_borrador_ = expertos_borrador();
+    cand_borr_ = &candidatos;
+    std::vector<float> lg;
+    evaluar(st, &token, 1, lg, false);
+    size_t mejor = 0;
+    for (size_t i = 1; i < lg.size(); ++i) if (lg[i] > lg[mejor]) mejor = i;
+    if (prob) {
+        double s = 0;
+        for (float v : lg) s += std::exp((double) v - (double) lg[mejor]);
+        *prob = (float) (1.0 / s);
+    }
+    return candidatos[mejor];
+}
+
 Estado Modelo::nuevo_estado(int n_ctx) const {
     const Hparams & h = hp_;
     Estado st;
@@ -517,7 +554,8 @@ void Modelo::evaluar(Estado & st, const int32_t * tokens, int n, std::vector<flo
     if (st.n_pos + n > st.n_ctx) throw std::runtime_error("no cabe en el contexto");
     const int64_t E = h.n_embd;
     fuente_->nuevo_paso();
-    if (adivino_) {
+    const bool adivino = adivino_ && !en_borrador_;  // un borrador no cuenta para el adivino (ni aprende ni avisa)
+    if (adivino) {
         std::lock_guard<std::mutex> l(pistas_.mu);
         ++pistas_.paso;
         pistas_.pos = st.n_pos;
@@ -538,7 +576,7 @@ void Modelo::evaluar(Estado & st, const int32_t * tokens, int n, std::vector<flo
         else if (c.mla) atencion_mla(il, st, hn.data(), n, sal.data());
         else atencion_normal(il, st, hn.data(), n, sal.data());
         for (int64_t i = 0; i < n * E; ++i) x[i] += sal[i];
-        if (adivino_ && c.moe) {  // para afinar la adivinanza de esta capa en los tokens siguientes
+        if (adivino && c.moe) {  // para afinar la adivinanza de esta capa en los tokens siguientes
             constexpr int kMaxFilas = 16;  // de un prompt largo basta con las últimas
             const int desde = std::max(0, n - kMaxFilas);
             std::lock_guard<std::mutex> l(pistas_.mu);
@@ -574,12 +612,31 @@ void Modelo::evaluar(Estado & st, const int32_t * tokens, int n, std::vector<flo
         rendimiento.ms_ffn += ms_desde(t0);
         // 🔮 Afinar: con la capa ya entera, la siguiente se adivina otra vez con el residuo completo (lo que de verdad
         // le llega, salvo su atención).  Mucho más certero; lo que falte se trae mientras calcula la atención.
-        if (adivino_ && n <= 4 && il + 1 < h.n_capas && capas_[il + 1].moe) afinar_adivino(il + 1, x.data(), n);
+        if (adivino && n <= 4 && il + 1 < h.n_capas && capas_[il + 1].moe) afinar_adivino(il + 1, x.data(), n);
     }
     auto t0 = Reloj::now();
     const int desde = todos ? 0 : n - 1;
     const int cuantos = n - desde;
     for (int t = desde; t < n; ++t) rms_norm(x.data() + t * E, norm_salida_.data(), hn.data() + (t - desde) * E, E, h.eps);
+    if (en_borrador_ && cand_borr_) {
+        // Borrador: solo las filas de los candidatos (en tramos seguidos), del último token.
+        const std::vector<int32_t> & cd = *cand_borr_;
+        logits.assign(cd.size(), 0.0f);
+        Entrada en;
+        en.preparar(hilos_, salida_.tipo, hn.data(), E, 1, E);
+        hilos_.para((int64_t) cd.size(), [&](int64_t a, int64_t b, int) {
+            for (int64_t i = a; i < b;) {
+                int64_t j = i + 1;
+                while (j < b && cd[(size_t) j] == cd[(size_t) j - 1] + 1) ++j;
+                en.filas(salida_, salida_.fila(cd[(size_t) i]), j - i, logits.data() + i, 1);
+                i = j;
+            }
+        }, 256);
+        if (!sesgo_salida_.empty())
+            for (size_t i = 0; i < cd.size(); ++i) logits[i] += sesgo_salida_[(size_t) cd[i]];
+        rendimiento.ms_salida += ms_desde(t0);
+        return;  // st.n_pos no se mueve
+    }
     logits.assign((size_t) cuantos * h.n_vocab, 0.0f);
     matmul(hilos_, salida_, hn.data(), E, logits.data(), h.n_vocab, cuantos);
     if (!sesgo_salida_.empty())
@@ -1375,9 +1432,10 @@ void Modelo::moe(int il, const float * hn, int n, float * sal, const float * res
     std::vector<int> sel;
     std::vector<float> w;
     std::vector<float> puntos_verdad;
-    const bool medir = adivino_ && n <= 4;  // de varios tokens se mide el primero
-    enrutar(il, hn, n, sel, w, 0, nullptr, medir ? &puntos_verdad : nullptr);
-    const int k = c.n_usados;
+    const bool adivino = adivino_ && !en_borrador_;
+    const bool medir = adivino && n <= 4;  // de varios tokens se mide el primero
+    const int k = en_borrador_ && k_borrador_ > 0 ? std::min(k_borrador_, c.n_usados) : c.n_usados;
+    enrutar(il, hn, n, sel, w, k, nullptr, medir ? &puntos_verdad : nullptr);
     if (medir) aprender_adivino(il, sel.data(), k, 1, puntos_verdad.data());
 
     // Agrupa los tokens por experto: cada experto se pide una vez y se usa con todos sus tokens.
@@ -1409,7 +1467,7 @@ void Modelo::moe(int il, const float * hn, int n, float * sal, const float * res
         }
     }
     // Con lotes grandes (el prompt) se usan casi todos los expertos: no hace falta adivinar.
-    if (adivino_ && n <= 4) {
+    if (adivino && n <= 4) {
         if (adivino_sincrono_) adivinar(il, residuo, compartido.empty() ? nullptr : compartido.data(), n, hilos_);
         else encargar_adivino(il, residuo, compartido.empty() ? nullptr : compartido.data(), n);
     }

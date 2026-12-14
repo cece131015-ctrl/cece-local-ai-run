@@ -3,6 +3,8 @@
 //   de filas AVX-512, para comparar)
 //   nucleo-prueba modelo.gguf --comparar-nucleos   núcleo de filas (AVX-512) contra los de ggml, con los pesos del modelo
 //   nucleo-prueba --turnos                         los turnos de la gráfica y la RAM: Rust contra C++ (casos al azar)
+//   nucleo-prueba modelo.gguf --borrador-igual     el borrador propio no deja huella: tras borradores en las posiciones
+//                                                  siguientes, lo de verdad da los mismos logits bit a bit
 #include "../src/cocina/cocina.hpp"
 #include "../src/cocina/turnos.h"
 #include "../src/kernels/vulkan/cocinero.hpp"
@@ -118,7 +120,44 @@ static int comparar_turnos() {
     return distintos ? 2 : 0;
 }
 
+// ⚡ Borrador propio: escribe la caché en posiciones que después se calculan de verdad.  Comprueba que no queda nada de
+// él: con borradores delante (de 1 a 4 posiciones) o sin ellos, cada token da los mismos logits bit a bit.
+static int borrador_igual(const char * ruta) {
+    Modelo m(ruta, 2);
+    if (!m.sabe_borrador()) {
+        std::printf("%s: sin borrador propio (no tiene expertos o tiene capas recurrentes) IGUAL\n", nombre_arq(m.hp().arq));
+        return 0;
+    }
+    const int V = m.hp().n_vocab;
+    std::vector<int32_t> t;
+    for (int i = 0; i < 40; ++i) t.push_back((i * 7919 + 13) % V);
+    std::vector<int32_t> cand;
+    for (int i = 0; i < V; i += 3) cand.push_back(i);
+    Estado a = m.nuevo_estado(64), b = m.nuevo_estado(64);
+    std::vector<float> la, lb;
+    m.evaluar(a, t.data(), 8, la, false);
+    m.evaluar(b, t.data(), 8, lb, false);
+    for (int i = 8; i < 40; ++i) {
+        m.evaluar(a, &t[i], 1, la, false);
+        const int p = b.n_pos;
+        int32_t x = t[i];
+        for (int j = 0; j < 1 + i % 4; ++j) {
+            b.n_pos = p + j;
+            x = m.borrador(b, x, cand, nullptr);
+        }
+        b.n_pos = p;
+        m.evaluar(b, &t[i], 1, lb, i % 2 == 0);
+        if (la.size() != lb.size() || std::memcmp(la.data(), lb.data(), la.size() * sizeof(float))) {
+            std::printf("%s: DISTINTO en el token %d\n", nombre_arq(m.hp().arq), i);
+            return 2;
+        }
+    }
+    std::printf("%s (borrador con %d expertos): IGUAL\n", nombre_arq(m.hp().arq), m.expertos_borrador());
+    return 0;
+}
+
 int main(int argc, char ** argv) {
+    if (argc >= 3 && !std::strcmp(argv[2], "--borrador-igual")) return borrador_igual(argv[1]);
     if (argc >= 2 && !std::strcmp(argv[1], "--turnos")) return comparar_turnos();
     if (argc < 2) { std::fprintf(stderr, "uso: nucleo-prueba modelo.gguf [ref.bin] [--uno] [--adivino] [--ggml] [--comparar-nucleos]\n"); return 1; }
     bool uno = false, adiv = false, comparar = false;

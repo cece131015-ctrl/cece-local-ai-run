@@ -117,7 +117,7 @@ inline int cpu_take(const CpuBusRates& r, double blob, int n, const std::vector<
 }  // namespace cece::prefill
 // ==================================================================================================================================================
 
-static const char * kVersion = "3.9.1";
+static const char * kVersion = "3.10.0";
 static bool g_verbose = false;
 
 // ------------------------------------------------------------------ argumentos
@@ -205,6 +205,7 @@ static void ayuda() {
         "                --adivino-extra N · --sin-perfil (no recordar los expertos más usados) · --sin-revisar (gráficas)\n"
         "  llama.cpp: --kv auto|q8|f16 · --margen-vram 0.6 · --verbose\n"
         "  Velocidad: --especulativa auto|mtp|ngram|no (o --sin-especulativa) · --borrador N · --lote N (prompt)\n"
+        "             (auto: lo ya escrito y, en los MoE, el borrador propio con menos expertos; ngram: solo lo ya escrito)\n"
         "             --carga auto|mmap|ram|dio\n"
         "  Razonar: --pensar bajo = 1024 tokens · medio = 4096 · alto = 12000 (por defecto) · extra = 20000 · max = 56000\n"
         "           · N = esos tokens · no · xmax = sin límite + razona a fondo + repasa antes de responder (contexto 32768)\n"
@@ -601,6 +602,7 @@ static OpcionesCece opciones_cece(const Args & a, const InfoModelo * m = nullptr
     o.perfil = !a.tiene("--sin-perfil");
     o.lote = (int) a.num("--lote", 0);
     o.especulativa = !a.tiene("--sin-especulativa") && minus(a.str("--especulativa", "auto")) != "no";
+    o.borrador_propio = minus(a.str("--especulativa", "auto")) != "ngram";  // ngram: solo lo ya escrito
     o.borrador = (int) a.num("--borrador", 6);
     // 🔀 Quién lee el prompt: --leer ik|llama|cece|auto.  Lo normal: ik_llama.cpp lee todos los tokens del prompt y el
     // motor propio escribe todos los de la respuesta (--motor mixto es lo mismo).
@@ -1089,7 +1091,7 @@ static bool usar_motor_externo(const Args & a, const InfoModelo & m) {
 static void contar_lector(const MotorCece & motor) {
     if (!motor.aviso_lectura().empty()) std::printf("   %s⚠ %s%s\n", AMARILLO, motor.aviso_lectura().c_str(), RESET);
     if (motor.modo_lectura() == "llama" || motor.modo_lectura() == "ik")
-        std::printf("   %s🔀 Motor mixto: %s lee todos los tokens del prompt y el motor propio escribe todos los de la respuesta%s%s%s\n",
+        std::printf("   %s🔀 Motor mixto: %s lee todos los tokens del prompt y el motor propio escribe todos los de la respuesta%s%s%s%s\n",
                     TENUE, motor.nombre_lector(), motor.nota_lectura().empty() ? "" : " (", motor.nota_lectura().c_str(),
                     motor.nota_lectura().empty() ? "" : ")", RESET);
     else if (motor.modo_lectura() == "cece" && !motor.nota_lectura().empty())

@@ -91,6 +91,21 @@ Dentro del chat: `/nuevo`, `/chats`, `/abrir N`, `/borrar N`, `/sistema TEXTO`, 
 `/temp 0.7`, `/plan`, `/salir`. Termina una línea con `\` para escribir varias líneas. **Ctrl+C** corta una respuesta;
 si no hay respuesta en marcha, sale guardando el chat y su contexto.
 
+## ⚡ 3.10: borrador propio y núcleo Q4_K más rápido
+
+- **Borrador propio** (modelos MoE sin capas recurrentes: Qwen3 MoE, DeepSeek/Kimi, Mixtral…): cuando lo ya escrito no
+  da pistas, el mismo modelo propone los tokens siguientes con 3 de cada 8 expertos y solo con los tokens probables (los
+  de la conversación y los 8192 más frecuentes). Después, el modelo entero los comprueba todos de una vez. El texto sale
+  igual, token a token.
+- **Solo cuando compensa:** mide cuánto tarda de verdad cada token con el borrador y sin él, y solo lo usa si va más
+  rápido. Cada 32 tokens lo vuelve a probar, porque el texto cambia. `--especulativa ngram` lo apaga.
+- **Núcleo Q4_K:** las escalas de cada bloque se sacan sin pasar por la pila. Calcula ~40 % más por núcleo y da el
+  mismo resultado bit a bit.
+- **Medido en la máquina de pruebas** (2 núcleos, sin gráfica, el MoE de prueba de 1 GB): escribe a ~62–66 tok/s, igual
+  que antes. Allí manda la RAM: lee 26 GB/s y cada token necesita 266 MB. El borrador acierta el 95 %, pero allí no
+  compensa (cada borrador cuesta 0,4 tokens, y comprobar 4 tokens cuesta como 1,6), así que no lo usa. Con más núcleos,
+  más RAM por segundo o la gráfica, sube la velocidad. Para saberla en tu equipo: `cece-local-ai-run bench <modelo>`.
+
 ## 🔀 3.9.1: ik_llama.cpp lee todos los tokens y el motor propio escribe todos
 
 - **Es lo normal** (`--leer ik`, sin poner nada): ik_llama.cpp lee todos los tokens de cada prompt, también los
