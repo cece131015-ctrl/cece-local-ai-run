@@ -41,11 +41,6 @@ else()
     set(GGML_F16C ON CACHE BOOL "" FORCE)
   endif()
 endif()
-# Mac con Apple Silicon: los núcleos de ik_llama.cpp necesitan el producto escalar de ARM (todas las M1 en adelante lo
-# tienen), y sin -mcpu el compilador de Apple no lo activa.
-if(APPLE AND CMAKE_SYSTEM_PROCESSOR MATCHES "arm64|aarch64")
-  add_compile_options(-mcpu=apple-m1)
-endif()
 set(CMAKE_C_VISIBILITY_PRESET hidden)
 set(CMAKE_CXX_VISIBILITY_PRESET hidden)
 set(CMAKE_VISIBILITY_INLINES_HIDDEN ON)

@@ -266,11 +266,16 @@ cmake --build build --config Release -j "$nucleos"
 
 # 🔀 Lector ik_llama.cpp: lee el prompt más rápido en la CPU y el motor propio escribe.  Biblioteca aparte: si no se puede
 # compilar, el programa lee con llama.cpp como antes.
-echo "👨‍🍳 Compilando el lector ik_llama.cpp (lee el prompt; la primera vez descarga ik_llama.cpp y tarda)…"
-if cmake --build build --config Release --target cece-ik -j "$nucleos"; then
-  echo "✓ Lector ik_llama.cpp listo"
+if [[ "$(uname)" == Darwin ]]; then
+  # (ik_llama.cpp, en su versión fijada, no compila sus núcleos en Mac: lo comprobé en la CI con Apple Silicon)
+  echo "  (lector ik_llama.cpp: aún no compila en Mac; el prompt lo leen llama.cpp o el motor propio)"
 else
-  echo "⚠ No se pudo compilar el lector ik_llama.cpp: el prompt lo leerá llama.cpp"
+  echo "👨‍🍳 Compilando el lector ik_llama.cpp (lee el prompt; la primera vez descarga ik_llama.cpp y tarda)…"
+  if cmake --build build --config Release --target cece-ik -j "$nucleos"; then
+    echo "✓ Lector ik_llama.cpp listo"
+  else
+    echo "⚠ No se pudo compilar el lector ik_llama.cpp: el prompt lo leerá llama.cpp"
+  fi
 fi
 
 # SYCL (Intel Arc) necesita el compilador de oneAPI: se compila solo su biblioteca y se pone al lado.  [experimental]

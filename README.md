@@ -96,8 +96,8 @@ si no hay respuesta en marcha, sale guardando el chat y su contexto.
 - **ik_llama.cpp lee el prompt y el motor propio escribe la respuesta.** [ik_llama.cpp](https://github.com/ikawrakow/ik_llama.cpp)
   tiene núcleos de CPU muy rápidos para leer muchos tokens a la vez. Va en una biblioteca aparte (`cece_ik`, carpeta
   `lector-ik/`) con su propio ggml escondido, así que no choca con el llama.cpp del programa (que sigue en b12931).
-  Los instaladores la compilan solos (`cmake --build build --target cece-ik`). Si no se puede compilar, o la CPU no
-  tiene lo que se usó al compilarla, el prompt lo lee llama.cpp como antes.
+  Los instaladores la compilan solos (`cmake --build build --target cece-ik`) en Windows y Linux. En Mac aún no
+  compila. Si no se puede compilar, o la CPU no tiene lo que se usó al compilarla, el prompt lo lee llama.cpp como antes.
   - `--leer auto` (lo normal): ik_llama.cpp o el motor propio, el que mida más rápido en tu equipo.
     `--leer ik` lo fuerza, `--leer llama` usa llama.cpp y `--motor mixto` usa ik_llama.cpp si está.
   - Solo se copia la memoria de los tokens nuevos (no la del chat entero), y lo que escribió la IA se le pasa a
