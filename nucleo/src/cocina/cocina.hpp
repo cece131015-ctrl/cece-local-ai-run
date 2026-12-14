@@ -34,6 +34,7 @@ struct EstadisticasCocina {
     // gráfica (reparto en tres: en la VRAM → GPU, si no → CPU, y solo unos pocos se suben por token)
     uint64_t gpu_pedidos = 0, gpu_ya = 0, gpu_subidos = 0, bytes_a_gpu = 0, gpu_a_cpu = 0;
     uint64_t prompt_gpu = 0, prompt_cpu = 0;  // leyendo el prompt: los que el reparto del prompt mandó a cada lado
+    uint64_t adelantados = 0, adelantados_usados = 0, adelantados_copiados = 0;  // 🔮 subidos por adelantado por el adivino
     double ms_subiendo = 0;
     // adivino
     uint64_t adivinados = 0, adivinados_bien = 0, elegidos = 0, elegidos_adivinados = 0, adivinados_lejos = 0;
@@ -63,10 +64,12 @@ class Cocina : public FuenteExpertos {
     bool listo(int capa, int e) override;
     bool en_gpu(int capa, int e, VistaExperto & v) override;
     void decidir_gpu(int capa, const std::vector<int> & exps) override;
+    void adelantar_gpu(int capa, const std::vector<int> & pred) override;
     std::vector<SubidaGpu> tomar_subidas() override;
     void plan_prompt(int capa, const std::vector<int> & exps, const std::vector<int> & filas, int hilos) override;
     // 👨‍🍳 Huecos para expertos en la VRAM (se llenan desde la RAM, copiando el procesador).  Devuelve cuántos.
-    int usar_gpu(Cocinero * c, uint64_t bytes);
+    // `hilos_cpu`: los que calculan en la CPU (para los precios de los turnos).
+    int usar_gpu(Cocinero * c, uint64_t bytes, int hilos_cpu = 0);
     int huecos_gpu() const { return (int) gpu_.size(); }
 
     EstadisticasCocina estadisticas();
@@ -113,6 +116,8 @@ class Cocina : public FuenteExpertos {
         int capa = -1, e = -1;
         uint64_t uso = 0;
         BuferGpu * b = nullptr;
+        bool pendiente = false;  // es suyo, pero sus datos aún no están en la VRAM (se copian al usarlo)
+        bool adelantado = false; // lo puso el adivino y aún no se ha usado
     };
     Cocinero * cocinero_ = nullptr;
     std::vector<HuecoGpu> gpu_;
@@ -125,6 +130,11 @@ class Cocina : public FuenteExpertos {
     std::unordered_map<uint64_t, DecisionGpu> decision_gpu_;
     std::vector<std::vector<float>> calor_gpu_;  // como calor_, pero solo de esta sesión (decide quién calcula)
     DecisionGpu decidir_una(int capa, int e);
+    // 🔁 Turnos (turnos.h): precios en bytes por milisegundo (fijos en una sesión) y subidas del adivino por capa.
+    uint64_t precio_bus_ = 0, precio_gpu_ = 0, precio_cpu_ = 0;
+    int adelanto_max_ = 2;
+    bool sabe_gpu(int capa, int e) const;
+    void copias_a_gpu(int capa, int e, const VistaExperto & v, BuferGpu * b, std::vector<SubidaGpu> & s) const;
     uint64_t reloj_gpu_ = 0, ronda_gpu_ = 0;
     int subidas_paso_ = 0, presupuesto_subidas_ = 1 << 30;
     // Plan para leer el prompt (plan del prompt): +1 = a la gráfica aunque no quede presupuesto, -1 = lo hace la CPU.

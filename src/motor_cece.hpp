@@ -6,6 +6,7 @@
 
 #include "../nucleo/src/charla/charla.hpp"
 #include "hardware.hpp"
+#include "lector_ik.hpp"
 #include "lector_llama.hpp"
 
 #include <nlohmann/json.hpp>
@@ -30,7 +31,7 @@ struct OpcionesCece {
     int lote = 0;                // tokens por trozo al leer el prompt (0 = plan automático)
     bool especulativa = true;    // comprobar de golpe lo que ya se escribió antes (n-gramas)
     int borrador = 6;
-    std::string leer = "auto";   // 🔀 quién lee el prompt: llama (llama.cpp) | cece (el propio) | auto (el más rápido)
+    std::string leer = "auto";   // 🔀 quién lee el prompt: ik (ik_llama.cpp) | llama (llama.cpp) | cece (el propio) | auto (el más rápido)
 };
 
 class MotorCece {
@@ -135,7 +136,7 @@ class MotorCece {
         r.propuestos = x.propuestos;
         r.aceptados = x.aceptados;
         apuntar_lectura(x);
-        r.lector = x.lector_externo ? "llama.cpp" : "cece";
+        r.lector = x.lector_externo && lector_ ? lector_->nombre() : "cece";
         return r;
     }
 
@@ -144,7 +145,7 @@ class MotorCece {
         const nucleo::ResultadoCharla x = ch_->medir(n_prompt, n_gen);
         apuntar_lectura(x);
         Respuesta r;
-        r.lector = x.lector_externo ? "llama.cpp" : "cece";
+        r.lector = x.lector_externo && lector_ ? lector_->nombre() : "cece";
         r.tokens = x.tokens;
         r.tok_s = x.tok_s;
         r.leidos = x.leidos;
@@ -175,19 +176,21 @@ class MotorCece {
     bool guardar_estado(const fs::path & f) { return ch_ && ch_->guardar_estado(f); }
     size_t cargar_estado(const fs::path & f) { return ch_ ? ch_->cargar_estado(f) : 0; }
 
-    // 🔀 Motor mixto: quién lee el prompt ("llama", "cece" o "auto") y por qué no se usa llama.cpp si se pidió.
+    // 🔀 Motor mixto: quién lee el prompt ("ik", "llama", "cece" o "auto") y por qué no se usa el lector si se pidió.
     const std::string & modo_lectura() const { return modo_leer_; }
     const std::string & aviso_lectura() const { return aviso_leer_; }
     double velocidad_lectura_llama() const { return vel_llama_; }
+    const char * nombre_lector() const { return lector_ ? lector_->nombre() : (lector_pedido_.empty() ? "llama.cpp" : lector_pedido_.c_str()); }
     double velocidad_lectura_cece() const { return vel_cece_; }
 
   private:
     std::unique_ptr<nucleo::Charla> ch_;
     std::string aviso_;
     bool espec_ = true;
-    std::unique_ptr<LectorLlama> lector_;
+    std::unique_ptr<Lector> lector_;
     std::string modo_leer_ = "cece", aviso_leer_;
-    double vel_llama_ = 0, vel_cece_ = 0;  // tok/s medidos al leer prompts (media móvil)
+    double vel_llama_ = 0, vel_cece_ = 0;  // tok/s medidos al leer prompts (media móvil): el lector externo y el propio
+    std::string lector_pedido_;
     int lecturas_ = 0, fallos_lector_ = 0;
     int n_llama_ = 0, n_cece_ = 0;  // lecturas medidas (de 64 tokens o más) en esta sesión
     // Lo medido se guarda por modelo (perfiles/<modelo>.lectura): la próxima vez, --leer auto empieza con el más
@@ -231,11 +234,14 @@ class MotorCece {
         lee_propio_ya_ = false;
         vel_llama_ = vel_cece_ = 0;
         n_llama_ = n_cece_ = 0;
-        archivo_lectura_ = carpeta_datos() / "perfiles" / (m.archivos.at(0).stem().string() + ".lectura");
-        firma_lectura_ = std::string("3.8 · ") + ch_->descripcion() + " · ctx " + std::to_string(ch_->contexto());
-        cargar_velocidades();
         if (oc.leer == "cece") return;
-        const bool forzado = oc.leer == "llama";
+        // ¿Quién lee de fuera?  ik_llama.cpp si está compilado y sabe con este modelo; si no, llama.cpp.
+        const bool forzado = oc.leer == "llama" || oc.leer == "ik";
+        const bool probar_ik = oc.leer != "llama";
+        lector_pedido_ = probar_ik && BibliotecaIk::una().ok ? "ik_llama.cpp" : "llama.cpp";
+        archivo_lectura_ = carpeta_datos() / "perfiles" / (m.archivos.at(0).stem().string() + ".lectura");
+        firma_lectura_ = std::string("3.9 · ") + lector_pedido_ + " · " + ch_->descripcion() + " · ctx " + std::to_string(ch_->contexto());
+        cargar_velocidades();
         if (!forzado && n_llama_ >= 2 && n_cece_ >= 2 && vel_cece_ > 1.15 * vel_llama_) {
             modo_leer_ = "cece";
             aviso_leer_.clear();
@@ -244,25 +250,42 @@ class MotorCece {
         }
         uint64_t ram_total = 0, ram_libre = 0;
         leer_ram(ram_total, ram_libre);
+        const std::string pedido = oc.leer == "ik" ? "--leer ik" : oc.leer == "llama" ? "--leer llama" : "";
         std::string por_que;
         if (ch_->recurrente()) por_que = "el modelo tiene capas recurrentes";
         else if (!lector_llama_sabe(m.arch)) por_que = "esta arquitectura (" + m.arch + ") aún no pasa su memoria entre motores";
         else if (!forzado && ram_libre > 0 && (double) m.bytes_total > (double) ram_libre * 0.9)
             por_que = "el modelo no cabe entero en la RAM libre (leería el disco en cada prompt)";
         if (!por_que.empty()) {
-            if (forzado) aviso_leer_ = "--leer llama: " + por_que + "; lee el motor propio";
+            if (forzado) aviso_leer_ = pedido + ": " + por_que + "; lee el motor propio";
             return;
         }
-        // Reordenar los pesos para la CPU (como hace llama.cpp) solo si sobra RAM para la copia.
-        const bool reordenar = ram_libre == 0 || (double) m.bytes_total * 2.2 < (double) ram_libre;
-        auto l = std::make_unique<LectorLlama>();
-        std::string err;
-        if (!l->abrir(m.archivos.at(0), ch_->contexto(), p.cp.n_threads_batch > 0 ? p.cp.n_threads_batch : p.cp.n_threads, reordenar, err)) {
-            if (forzado) aviso_leer_ = "--leer llama: " + err + "; lee el motor propio";
-            return;
+        const int hilos = p.cp.n_threads_batch > 0 ? p.cp.n_threads_batch : p.cp.n_threads;
+        std::string err_ik;
+        if (probar_ik) {
+            auto l = std::make_unique<LectorIk>();
+            if (l->abrir(m.archivos.at(0), ch_->contexto(), hilos, oc.lote > 0 ? oc.lote : 512, err_ik)) lector_ = std::move(l);
+            else if (oc.leer == "ik") aviso_leer_ = "--leer ik: " + err_ik + "; lee llama.cpp";
         }
-        lector_ = std::move(l);
-        modo_leer_ = forzado ? "llama" : "auto";
+        if (!lector_) {
+            // Reordenar los pesos para la CPU (como hace llama.cpp) solo si sobra RAM para la copia.
+            const bool reordenar = ram_libre == 0 || (double) m.bytes_total * 2.2 < (double) ram_libre;
+            auto l = std::make_unique<LectorLlama>();
+            std::string err;
+            if (!l->abrir(m.archivos.at(0), ch_->contexto(), hilos, reordenar, err)) {
+                if (forzado) aviso_leer_ = pedido + ": " + err + "; lee el motor propio";
+                return;
+            }
+            lector_ = std::move(l);
+            if (lector_pedido_ != "llama.cpp") {  // ik no pudo: se mide de nuevo, ahora con llama.cpp
+                lector_pedido_ = "llama.cpp";
+                firma_lectura_ = std::string("3.9 · llama.cpp · ") + ch_->descripcion() + " · ctx " + std::to_string(ch_->contexto());
+                vel_llama_ = vel_cece_ = 0;
+                n_llama_ = n_cece_ = 0;
+                cargar_velocidades();
+            }
+        }
+        modo_leer_ = forzado ? (std::string(lector_->nombre()) == "ik_llama.cpp" ? "ik" : "llama") : "auto";
         ch_->usar_lector([this](const std::vector<int32_t> & pr, int desde, int hasta, nucleo::Estado & st) {
             if (modo_leer_ == "cece") return false;
             if (modo_leer_ == "auto") {
@@ -281,7 +304,7 @@ class MotorCece {
             }
             if (lector_->leer(pr, desde, hasta, st)) { fallos_lector_ = 0; return true; }
             // No pudo (formato inesperado, sin sitio...): lee el propio; tras 3 fallos seguidos se deja de intentar.
-            aviso_leer_ = "llama.cpp no pudo leer el prompt (" + lector_->motivo() + "): lee el motor propio";
+            aviso_leer_ = std::string(lector_->nombre()) + " no pudo leer el prompt (" + lector_->motivo() + "): lee el motor propio";
             if (std::getenv("CECE_DEPURAR")) std::fprintf(stderr, "[lector] %s\n", aviso_leer_.c_str());
             if (++fallos_lector_ >= 3) modo_leer_ = "cece";
             return false;

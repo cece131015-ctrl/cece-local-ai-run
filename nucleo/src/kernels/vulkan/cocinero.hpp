@@ -76,6 +76,9 @@ class Cocinero {
     // ⚡ Todo en un solo envío: primero las subidas pendientes (expertos que llegan a la VRAM), luego gate·up de todas,
     // la activación y down.  Antes eran un envío por subida y dos por experto, con la CPU haciendo la activación.
     void ffn(const std::vector<TareaFfn> & tareas, const std::vector<SubidaGpu> & subidas = {});
+    // 🔮 Sube expertos por adelantado sin esperar (lo que el adivino da por seguro para la capa siguiente): la gráfica
+    // copia mientras la CPU sigue.  El siguiente ffn() espera a que esté (barrera).  false: no cabe o no se pudo.
+    bool adelantar(const std::vector<SubidaGpu> & subidas);
 
     struct Estadisticas {
         uint64_t envios = 0, tareas = 0, bytes_subidos = 0, gemm = 0;

@@ -246,7 +246,7 @@ Charla::Charla(const fs::path & ruta, const OpcionesCharla & o) {
                                              std::max<uint64_t>(cocinero_principal_->limite() / 4, (uint64_t) (4 * max_k) * cocina_->bytes_por_experto()));
             }
             vram_densos_ = m_->usar_gpus(cs, reserva);
-            if (cocina_) cocina_->usar_gpu(cocinero_principal_, cocinero_principal_->libre());
+            if (cocina_) cocina_->usar_gpu(cocinero_principal_, cocinero_principal_->libre(), m_->hilos().n());
         } else if (!o.gpus.empty() || o.gpu >= 0 || !aviso_gpu_.empty()) {
             if (aviso_gpu_.empty()) aviso_gpu_ = "no se pudo usar la gráfica";
         }

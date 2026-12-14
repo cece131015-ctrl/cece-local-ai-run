@@ -1,0 +1,139 @@
+"""Servidor falso de OpenAI, Anthropic, Google, Kimi y DeepSeek para probar el chat por API sin internet ni gastar.
+
+Responde en continuo (SSE) como cada API y repite lo que le llegó («eco: …»), así la prueba ve qué esfuerzo, thinking o
+tope mandó el programa.  Modelos especiales:
+  · «…-sin-max»:      rechaza reasoning_effort/effort = max (como un modelo que no lo admite) → el programa baja a xhigh.
+  · «…-piensa-mucho»: razona sin parar (más de lo que deja el nivel) → el programa corta y pide la respuesta.
+Uso desde probar.py:  ia = IaFalsa(); ia.url → http://127.0.0.1:PUERTO
+"""
+import http.server, json, threading
+
+CLAVE = "clave-prueba"
+
+
+class _Manejador(http.server.BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.0"
+
+    def log_message(self, *a):
+        pass
+
+    def _clave_ok(self):
+        h = self.headers
+        k = h.get("x-api-key") or h.get("x-goog-api-key") or (h.get("Authorization") or "").replace("Bearer ", "")
+        return k == CLAVE
+
+    def _json(self, codigo, obj):
+        b = json.dumps(obj).encode()
+        self.send_response(codigo)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(b)))
+        self.end_headers()
+        self.wfile.write(b)
+
+    def _sse(self):
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream")
+        self.end_headers()
+
+    def _dato(self, obj, evento=None):
+        t = (f"event: {evento}\n" if evento else "") + "data: " + json.dumps(obj) + "\n\n"
+        self.wfile.write(t.encode())
+        self.wfile.flush()
+
+    def do_GET(self):
+        if not self._clave_ok():
+            return self._json(401, {"error": {"message": "Incorrect API key provided"}})
+        if self.path.startswith("/models") or self.path.startswith("/v1/models"):
+            if "pageSize" in self.path:
+                return self._json(200, {"models": [{"name": "models/gemini-3.1-pro-preview"}, {"name": "models/gemini-2.5-flash"}]})
+            return self._json(200, {"data": [{"id": "modelo-a"}, {"id": "modelo-b"}]})
+        self._json(404, {"error": {"message": "no existe"}})
+
+    def do_POST(self):
+        n = int(self.headers.get("Content-Length") or 0)
+        cuerpo = json.loads(self.rfile.read(n) or b"{}")
+        if not self._clave_ok():
+            return self._json(401, {"error": {"message": "invalid x-api-key", "type": "authentication_error"}})
+        try:
+            if self.path.endswith("/chat/completions"):
+                self._openai(cuerpo)
+            elif self.path.endswith("/messages"):
+                self._anthropic(cuerpo)
+            elif ":streamGenerateContent" in self.path:
+                self._google(cuerpo, self.path.split("/models/")[1].split(":")[0])
+            else:
+                self._json(404, {"error": {"message": "ruta desconocida"}})
+        except (BrokenPipeError, ConnectionResetError):
+            pass  # el programa cortó (razonamiento pasado de presupuesto o Ctrl+C)
+
+    # ------------------------------------------------------------------ OpenAI, Kimi y DeepSeek
+    def _openai(self, c):
+        m = c.get("model", "")
+        esf = c.get("reasoning_effort")
+        if esf == "max" and "sin-max" in m:
+            return self._json(400, {"error": {"message": "Unsupported value: 'max' is not supported with this model.", "param": "reasoning_effort"}})
+        sistema = next((x["content"] for x in c.get("messages", []) if x.get("role") == "system"), "")
+        cierre = "[Nota del sistema]" in sistema
+        piensa = (c.get("thinking") or {}).get("type", "enabled" if esf else "disabled") == "enabled"
+        tope = c.get("max_completion_tokens") or c.get("max_tokens")
+        turnos = sum(1 for x in c.get("messages", []) if x.get("role") == "user")
+        razones = sum(1 for x in c.get("messages", []) if x.get("reasoning_content"))
+        self._sse()
+        if piensa and not cierre:
+            veces = 3000 if "piensa-mucho" in m else 3
+            for i in range(veces):
+                self._dato({"choices": [{"index": 0, "delta": {"reasoning_content": f"pienso {i}. "}}]})
+        eco = f"eco: modelo={m} esfuerzo={esf} thinking={(c.get('thinking') or {}).get('type')} tope={tope} turnos={turnos} razones={razones}"
+        if cierre:
+            eco = "respuesta tras cerrar el razonamiento"
+        for trozo in (eco[: len(eco) // 2], eco[len(eco) // 2:]):
+            self._dato({"choices": [{"index": 0, "delta": {"content": trozo}}]})
+        self._dato({"choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}]})
+        self._dato({"choices": [], "usage": {"prompt_tokens": 11, "completion_tokens": 22, "completion_tokens_details": {"reasoning_tokens": 7}}})
+        self.wfile.write(b"data: [DONE]\n\n")
+
+    # ------------------------------------------------------------------ Anthropic
+    def _anthropic(self, c):
+        m = c.get("model", "")
+        esf = (c.get("output_config") or {}).get("effort")
+        if esf == "max" and "sin-max" in m:
+            return self._json(400, {"type": "error", "error": {"type": "invalid_request_error", "message": "output_config.effort: 'max' is not supported for this model"}})
+        th = c.get("thinking") or {}
+        cierre = "[Nota del sistema]" in (c.get("system") or "")
+        self._sse()
+        self._dato({"type": "message_start", "message": {"usage": {"input_tokens": 15, "output_tokens": 1}}}, "message_start")
+        if th.get("type") in ("enabled", "adaptive") and not cierre:
+            self._dato({"type": "content_block_start", "index": 0, "content_block": {"type": "thinking", "thinking": ""}}, "content_block_start")
+            veces = 3000 if "piensa-mucho" in m else 2
+            for i in range(veces):
+                self._dato({"type": "content_block_delta", "index": 0, "delta": {"type": "thinking_delta", "thinking": f"pienso {i}. "}}, "content_block_delta")
+        eco = f"eco: modelo={m} thinking={th.get('type')} presupuesto={th.get('budget_tokens')} esfuerzo={esf} tope={c.get('max_tokens')} temp={c.get('temperature')}"
+        if cierre:
+            eco = "respuesta tras cerrar el razonamiento"
+        self._dato({"type": "content_block_delta", "index": 1, "delta": {"type": "text_delta", "text": eco}}, "content_block_delta")
+        self._dato({"type": "message_delta", "delta": {"stop_reason": "end_turn"}, "usage": {"output_tokens": 33}}, "message_delta")
+        self._dato({"type": "message_stop"}, "message_stop")
+
+    # ------------------------------------------------------------------ Google
+    def _google(self, c, modelo):
+        g = c.get("generationConfig") or {}
+        t = g.get("thinkingConfig") or {}
+        self._sse()
+        if t.get("includeThoughts"):
+            self._dato({"candidates": [{"content": {"role": "model", "parts": [{"text": "pienso un poco", "thought": True}]}}]})
+        eco = f"eco: modelo={modelo} nivel={t.get('thinkingLevel')} presupuesto={t.get('thinkingBudget')} tope={g.get('maxOutputTokens')} turnos={len(c.get('contents', []))}"
+        self._dato({"candidates": [{"content": {"role": "model", "parts": [{"text": eco}]}, "finishReason": "STOP"}],
+                    "usageMetadata": {"promptTokenCount": 9, "candidatesTokenCount": 20, "thoughtsTokenCount": 5}})
+
+
+class IaFalsa:
+    def __init__(self):
+        self.srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _Manejador)
+        self.url = f"http://127.0.0.1:{self.srv.server_address[1]}"
+        threading.Thread(target=self.srv.serve_forever, daemon=True).start()
+
+
+if __name__ == "__main__":
+    ia = IaFalsa()
+    print(ia.url, flush=True)
+    threading.Event().wait()

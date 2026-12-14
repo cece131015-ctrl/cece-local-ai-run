@@ -21,6 +21,7 @@ add_library(cece-nucleo STATIC
   ${N}/kernels/vulkan/cocinero.cpp
   ${N}/modelos/modelo.cpp
   ${N}/cocina/cocina.cpp
+  ${N}/cocina/turnos.cpp
   ${N}/tokenizador/tokenizador.cpp
   ${N}/tokenizador/unicode.cpp
   ${N}/tokenizador/unicode-data.cpp
@@ -111,6 +112,52 @@ endif()
 
 find_package(Threads REQUIRED)
 target_link_libraries(cece-nucleo PUBLIC Threads::Threads ${CMAKE_DL_LIBS})
+
+# 🔁 Turnos de la gráfica y la RAM en Rust (nucleo/rust/turnos, sin dependencias ni std).  Si no hay cargo (o
+# -DCECE_RUST=OFF), se usa la versión de C++, que hace exactamente lo mismo (cocina/turnos.cpp).
+option(CECE_RUST "turnos de la gráfica y la RAM en Rust (si hay cargo)" ON)
+find_program(CECE_CARGO cargo HINTS "$ENV{CARGO_HOME}/bin" "$ENV{HOME}/.cargo/bin" "$ENV{USERPROFILE}/.cargo/bin")
+set(_rust_ok FALSE)
+if(CECE_RUST AND CECE_CARGO)
+  set(_rust_dir ${CMAKE_CURRENT_BINARY_DIR}/rust)
+  set(_rust_src ${CMAKE_CURRENT_SOURCE_DIR}/rust/turnos)
+  set(_rust_args build --release --quiet --manifest-path ${_rust_src}/Cargo.toml --target-dir ${_rust_dir})
+  set(_rust_sub release)
+  if(MSVC)  # con MSVC, la biblioteca tiene que ser de MSVC aunque rustup tenga otra por defecto
+    if(CMAKE_GENERATOR_PLATFORM MATCHES "ARM64" OR CMAKE_SYSTEM_PROCESSOR MATCHES "ARM64|aarch64")
+      set(_rust_triple aarch64-pc-windows-msvc)
+    else()
+      set(_rust_triple x86_64-pc-windows-msvc)
+    endif()
+    list(APPEND _rust_args --target ${_rust_triple})
+    set(_rust_sub ${_rust_triple}/release)
+  endif()
+  set(_rust_lib ${_rust_dir}/${_rust_sub}/${CMAKE_STATIC_LIBRARY_PREFIX}cece_turnos${CMAKE_STATIC_LIBRARY_SUFFIX})
+  # Se prueba ya al configurar: si cargo no puede (falta el objetivo, sin internet no hace falta: no hay dependencias),
+  # se sigue con la versión de C++ en vez de fallar la compilación.
+  execute_process(COMMAND ${CECE_CARGO} ${_rust_args} RESULT_VARIABLE _rust_rc OUTPUT_QUIET ERROR_VARIABLE _rust_err)
+  if(_rust_rc EQUAL 0 AND EXISTS ${_rust_lib})
+    set(_rust_ok TRUE)
+  else()
+    message(STATUS "cece: Rust no pudo compilar los turnos (${_rust_err}); van en C++")
+  endif()
+endif()
+if(_rust_ok)
+  add_custom_command(OUTPUT ${_rust_lib}
+    COMMAND ${CECE_CARGO} ${_rust_args}
+    DEPENDS ${_rust_src}/Cargo.toml ${_rust_src}/src/lib.rs
+    COMMENT "Rust: turnos de la gráfica y la RAM"
+    VERBATIM)
+  add_custom_target(cece-turnos-rust DEPENDS ${_rust_lib})
+  add_library(cece_turnos_rust STATIC IMPORTED GLOBAL)
+  set_target_properties(cece_turnos_rust PROPERTIES IMPORTED_LOCATION ${_rust_lib})
+  add_dependencies(cece-nucleo cece-turnos-rust)
+  target_link_libraries(cece-nucleo PUBLIC cece_turnos_rust)
+  target_compile_definitions(cece-nucleo PRIVATE CECE_CON_RUST=1)
+  message(STATUS "cece: turnos en Rust (${CECE_CARGO})")
+else()
+  message(STATUS "cece: turnos en C++")
+endif()
 
 # Herramientas de prueba (opcionales)
 option(CECE_NUCLEO_HERRAMIENTAS "compilar las herramientas de prueba del núcleo" OFF)

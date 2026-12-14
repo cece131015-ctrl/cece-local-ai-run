@@ -5,7 +5,7 @@ name: Pruebas (Windows, macOS, Linux)
 on:
   push:
     branches: [main]
-    paths: ["src/**", "nucleo/**", "plugins/**", "plantillas/**", "cmake/**", "CMakeLists.txt", "instalar*", "pruebas/**",
+    paths: ["src/**", "nucleo/**", "lector-ik/**", "plugins/**", "plantillas/**", "cmake/**", "CMakeLists.txt", "instalar*", "pruebas/**",
             ".github/workflows/pruebas.yml"]
   workflow_dispatch:
 permissions:
@@ -78,6 +78,10 @@ jobs:
         run: |
           cmake -S repo/nucleo -B nucleo-pruebas -DCMAKE_BUILD_TYPE=Release -DCECE_NUCLEO_HERRAMIENTAS=ON
           cmake --build nucleo-pruebas --config Release -j 4
+
+      - name: Turnos en Rust (cargo test)
+        shell: bash
+        run: cargo test --release --lib --manifest-path repo/nucleo/rust/turnos/Cargo.toml
 
       - name: Scripts de shell (shellcheck)
         if: runner.os == 'Linux'

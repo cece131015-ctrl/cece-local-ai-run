@@ -25,9 +25,30 @@ inline bool lector_llama_sabe(const std::string & arch) {
     return arch == "qwen2" || arch == "qwen3" || arch == "qwen3moe" || arch == "llama" || arch == "mistral3";
 }
 
-class LectorLlama {
+// Quien lee el prompt para el motor propio (llama.cpp o ik_llama.cpp).
+class Lector {
   public:
-    ~LectorLlama() { cerrar(); }
+    virtual ~Lector() = default;
+    virtual bool abierto() const = 0;
+    virtual const char * nombre() const = 0;
+    // Lee prompt[0, hasta) (lo que ya tenía no se relee) y deja en `st` la caché de las posiciones [desde, hasta).
+    virtual bool leer(const std::vector<int32_t> & prompt, int desde, int hasta, nucleo::Estado & st) = 0;
+    virtual void reiniciar() = 0;
+    double tok_s() const { return tok_s_; }
+    const std::string & motivo() const { return motivo_; }
+    int leidos() const { return leidos_; }
+
+  protected:
+    double tok_s_ = 0;
+    int leidos_ = 0;
+    std::string motivo_;  // por qué no pudo leer la última vez (para --verbose)
+    bool fallo(const char * m) { motivo_ = m; return false; }
+};
+
+class LectorLlama : public Lector {
+  public:
+    ~LectorLlama() override { cerrar(); }
+    const char * nombre() const override { return "llama.cpp"; }
 
     bool abrir(const fs::path & archivo, int n_ctx, int hilos, bool reordenar, std::string & err) {
         cerrar();
@@ -65,10 +86,10 @@ class LectorLlama {
         modelo_ = nullptr;
         en_cache_.clear();
     }
-    bool abierto() const { return ctx_ != nullptr; }
+    bool abierto() const override { return ctx_ != nullptr; }
 
     // Lee prompt[0, hasta) (lo que ya tenía no se relee) y deja en `st` la caché de las posiciones [desde, hasta).
-    bool leer(const std::vector<int32_t> & prompt, int desde, int hasta, nucleo::Estado & st) {
+    bool leer(const std::vector<int32_t> & prompt, int desde, int hasta, nucleo::Estado & st) override {
         if (!ctx_ || desde < 0 || hasta <= desde || hasta > (int) prompt.size() || hasta >= st.n_ctx) return fallo("rango");
         const auto t0 = std::chrono::steady_clock::now();
         llama_memory_t mem = llama_get_memory(ctx_);
@@ -100,10 +121,7 @@ class LectorLlama {
         tok_s_ = s > 0 ? (hasta - desde) / s : 0;
         return true;
     }
-    void reiniciar() { if (ctx_) olvidar(); }
-    double tok_s() const { return tok_s_; }
-    const std::string & motivo() const { return motivo_; }
-    int leidos() const { return leidos_; }
+    void reiniciar() override { if (ctx_) olvidar(); }
 
   private:
     llama_model * modelo_ = nullptr;
@@ -112,16 +130,11 @@ class LectorLlama {
     std::vector<llama_token> en_cache_;
     std::vector<uint8_t> buf_;
     std::vector<ggml_backend_dev_t> sin_gpu_ = {nullptr};
-    double tok_s_ = 0;
-    int leidos_ = 0;
     // Formato de su caché, sabido tras la primera lectura (para pasarle la del motor propio).
     bool formato_ = false;
     uint32_t v_trans_ = 0;
     std::vector<int32_t> tipo_k_, tipo_v_;
     static constexpr uint32_t kMagia = 0xaf143cd8;  // cabecera de llama_state_seq_get_data (io_magic de llama-context.cpp)
-
-    std::string motivo_;  // por qué no pudo leer la última vez (para --verbose)
-    bool fallo(const char * m) { motivo_ = m; return false; }
 
     bool olvidar() {
         llama_memory_clear(llama_get_memory(ctx_), true);

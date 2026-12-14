@@ -94,4 +94,27 @@ if(MSVC)
   target_compile_options(cece-local-ai-run PRIVATE /utf-8 /bigobj /EHsc)
 endif()
 
+# 🔀 Lector ik_llama.cpp (opcional): ik_llama.cpp lee el prompt y el motor propio escribe.  Es una biblioteca aparte
+# (lector-ik/), con su propio ggml escondido; los instaladores la compilan después con «--target cece-ik» y, si falla,
+# el programa sigue leyendo con llama.cpp.
+option(CECE_IK "lector ik_llama.cpp (objetivo cece-ik, aparte)" ON)
+option(CECE_IK_NATIVO "lector ik_llama.cpp con los núcleos de esta CPU" ON)
+if(CECE_IK)
+  include(ExternalProject)
+  if(CMAKE_CONFIGURATION_TYPES)  # Visual Studio: el programa queda en bin/Release
+    set(_ik_salida ${CMAKE_BINARY_DIR}/bin/Release)
+  else()
+    set(_ik_salida ${CMAKE_BINARY_DIR}/bin)
+  endif()
+  ExternalProject_Add(cece-ik
+    SOURCE_DIR ${CMAKE_CURRENT_SOURCE_DIR}/lector-ik
+    BINARY_DIR ${CMAKE_BINARY_DIR}/lector-ik
+    CMAKE_ARGS -DCMAKE_BUILD_TYPE=Release -DCECE_IK_SALIDA=${_ik_salida} -DCECE_IK_NATIVO=${CECE_IK_NATIVO}
+               -DCMAKE_C_COMPILER=${CMAKE_C_COMPILER} -DCMAKE_CXX_COMPILER=${CMAKE_CXX_COMPILER}
+    BUILD_COMMAND ${CMAKE_COMMAND} --build <BINARY_DIR> --config Release --target cece_ik
+    INSTALL_COMMAND ""
+    BUILD_ALWAYS TRUE
+    EXCLUDE_FROM_ALL TRUE)
+endif()
+
 install(DIRECTORY ${CMAKE_BINARY_DIR}/bin/ DESTINATION bin USE_SOURCE_PERMISSIONS)

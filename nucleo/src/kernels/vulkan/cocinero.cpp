@@ -213,6 +213,12 @@ struct Cocinero::Impl {
     VkFence valla = VK_NULL_HANDLE;
     BuferGpu intercambio;  // entradas y salidas (visible desde la CPU)
     BuferGpu escala;       // búfer intermedio para subir pesos
+    // 🔮 Subidas por adelantado (sin esperar): su propio búfer intermedio, comandos y valla.
+    BuferGpu escala2;
+    VkCommandBuffer cb2 = VK_NULL_HANDLE;
+    VkFence valla2 = VK_NULL_HANDLE;
+    bool adelanto_en_curso = false;  // hay una subida por adelantado enviada (su búfer no se puede tocar hasta la valla)
+    bool barrera_adelanto = false;   // el siguiente envío tiene que esperar a esas copias
     std::mutex mu;
     uint32_t max_sets = 1024;
 
@@ -481,6 +487,8 @@ Cocinero::~Cocinero() {
     v.vkDeviceWaitIdle(d_->dev);
     d_->destruir_bufer(d_->intercambio);
     d_->destruir_bufer(d_->escala);
+    if (d_->escala2.b) d_->destruir_bufer(d_->escala2);
+    if (d_->valla2) v.vkDestroyFence(d_->dev, d_->valla2, nullptr);
     for (auto & [t, p] : d_->tuberias) v.vkDestroyPipeline(d_->dev, p, nullptr);
     for (auto & [t, p] : d_->tuberias_gemm) v.vkDestroyPipeline(d_->dev, p, nullptr);
     v.vkDestroyPipelineLayout(d_->dev, d_->pl, nullptr);
@@ -532,6 +540,61 @@ void Cocinero::subir(BuferGpu * b, uint64_t off, const void * datos, uint64_t by
         bytes -= n;
         est.bytes_subidos += n;
     }
+}
+
+bool Cocinero::adelantar(const std::vector<SubidaGpu> & subidas) {
+    if (subidas.empty()) return true;
+    std::lock_guard<std::mutex> l(d_->mu);
+    Vk & v = vk();
+    if (!d_->escala2.b) {  // la primera vez: su búfer intermedio (64 MB), sus comandos y su valla
+        if (!d_->crear_bufer(d_->escala2, 64ull << 20, true)) return false;
+        VkCommandBufferAllocateInfo cai {VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO};
+        cai.commandPool = d_->cpool;
+        cai.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
+        cai.commandBufferCount = 1;
+        VkFenceCreateInfo fi {VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
+        if (v.vkAllocateCommandBuffers(d_->dev, &cai, &d_->cb2) != VK_SUCCESS || v.vkCreateFence(d_->dev, &fi, nullptr, &d_->valla2) != VK_SUCCESS)
+            return false;
+    }
+    uint64_t total = 0;
+    for (const SubidaGpu & x : subidas) total += (x.bytes + 255) & ~255ull;
+    if (total > d_->escala2.bytes) return false;
+    if (d_->adelanto_en_curso) {  // el anterior aún puede estar leyendo su búfer intermedio
+        if (v.vkWaitForFences(d_->dev, 1, &d_->valla2, VK_TRUE, 60ull * 1000000000ull) != VK_SUCCESS) return false;
+        d_->adelanto_en_curso = false;
+    }
+    std::vector<uint64_t> desde(subidas.size());
+    uint64_t p = 0;
+    for (size_t i = 0; i < subidas.size(); ++i) {
+        std::memcpy((uint8_t *) d_->escala2.mapa + p, subidas[i].datos, subidas[i].bytes);
+        desde[i] = p;
+        p += (subidas[i].bytes + 255) & ~255ull;
+    }
+    v.vkResetCommandBuffer(d_->cb2, 0);
+    VkCommandBufferBeginInfo bi {VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
+    bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+    v.vkBeginCommandBuffer(d_->cb2, &bi);
+    // Lo que la gráfica estuviera leyendo de esos búferes antes (cálculos de otras capas) termina antes de copiar.
+    VkMemoryBarrier mb {VK_STRUCTURE_TYPE_MEMORY_BARRIER};
+    mb.srcAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_HOST_WRITE_BIT;
+    mb.dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT | VK_ACCESS_TRANSFER_READ_BIT;
+    v.vkCmdPipelineBarrier(d_->cb2, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_HOST_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 1, &mb,
+                           0, nullptr, 0, nullptr);
+    for (size_t i = 0; i < subidas.size(); ++i) {
+        VkBufferCopy r {desde[i], subidas[i].off, subidas[i].bytes};
+        v.vkCmdCopyBuffer(d_->cb2, d_->escala2.b, subidas[i].b->b, 1, &r);
+        est.bytes_subidos += subidas[i].bytes;
+    }
+    v.vkEndCommandBuffer(d_->cb2);
+    VkSubmitInfo si {VK_STRUCTURE_TYPE_SUBMIT_INFO};
+    si.commandBufferCount = 1;
+    si.pCommandBuffers = &d_->cb2;
+    v.vkResetFences(d_->dev, 1, &d_->valla2);
+    if (v.vkQueueSubmit(d_->cola, 1, &si, d_->valla2) != VK_SUCCESS) return false;
+    d_->adelanto_en_curso = true;
+    d_->barrera_adelanto = true;
+    ++est.envios;
+    return true;
 }
 
 bool Cocinero::subir_peso(Peso & w) {
@@ -726,7 +789,11 @@ void Cocinero::ffn(const std::vector<TareaFfn> & tareas, const std::vector<Subid
             v.vkCmdCopyBuffer(d_->cb, d_->escala.b, subidas[i].b->b, 1, &r);
             est.bytes_subidos += subidas[i].bytes;
         }
+    }
+    // (la barrera también alcanza a las copias por adelantado, que se enviaron antes a la misma cola)
+    if (!subidas.empty() || d_->barrera_adelanto) {
         d_->barrera(VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT);
+        d_->barrera_adelanto = false;
     }
     d_->barrera(VK_ACCESS_HOST_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT, VK_PIPELINE_STAGE_HOST_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT);
     const bool gemm_ok = !gemm_apagado();

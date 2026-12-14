@@ -1,0 +1,909 @@
+// motor_remoto.hpp - modelos por API key: OpenAI, Anthropic, Google (Gemini), Kimi (Moonshot) y DeepSeek.
+// Misma interfaz que los otros motores: el chat, los plugins, la memoria, los chats guardados y los niveles de
+// razonamiento (bajo, medio, alto, extra, max, xmax, personalizado, un número) funcionan igual que con un modelo local.
+//
+//   cece-local-ai-run chat openai:gpt-5.5 --pensar medio
+//   cece-local-ai-run chat anthropic:claude-sonnet-5-5 --pensar extra
+//   cece-local-ai-run chat google:gemini-3.1-pro-preview --pensar alto
+//   cece-local-ai-run chat kimi:kimi-k3 --pensar max · cece-local-ai-run chat --proveedor deepseek --pensar bajo
+//
+// Cómo se traduce cada nivel (el nivel manda los tokens de razonamiento como mucho; cada API lo pide a su manera):
+//   · Anthropic: modelos nuevos (4.7 en adelante) thinking adaptativo + output_config.effort (low, medium, high, xhigh, max);
+//     modelos viejos (4.5 y anteriores) thinking con budget_tokens = los tokens del nivel.
+//   · OpenAI: reasoning_effort (low, medium, high, xhigh, max) y max_completion_tokens.
+//   · Google: thinkingLevel (Gemini 3 y 4) o thinkingBudget = los tokens del nivel (Gemini 2.5).
+//   · Kimi y DeepSeek: reasoning_effort (low, high, max) y thinking enabled/disabled.
+//   · Además, si la API deja ver el razonamiento (Anthropic, Google, Kimi, DeepSeek) y se pasa del presupuesto del nivel,
+//     se corta, se le dice al modelo lo que había pensado y responde (igual que el cierre del razonamiento local).
+// Si una API rechaza un parámetro (un modelo que no admite «xhigh», por ejemplo), se baja un escalón o se quita y se
+// avisa; así los modelos nuevos que salgan siguen funcionando aunque cambien sus parámetros.
+//
+// La clave: variable de entorno (OPENAI_API_KEY, ANTHROPIC_API_KEY, GEMINI_API_KEY o GOOGLE_API_KEY, MOONSHOT_API_KEY
+// o KIMI_API_KEY, DEEPSEEK_API_KEY) o la que guarda «cece-local-ai-run claves poner PROVEEDOR» (claves.json, solo tuyo).
+// Nunca va en la orden de curl (se vería en la lista de procesos): se escribe en un archivo temporal privado que se
+// borra al terminar.  Las peticiones las hace curl, como las descargas: no hace falta enlazar OpenSSL.
+#pragma once
+
+#include "motor.hpp"
+
+#include <nlohmann/json.hpp>
+
+#include <chrono>
+#include <cstdio>
+#include <cstdlib>
+#include <string>
+#include <vector>
+
+#include <memory>
+
+#if !defined(_WIN32)
+#include <sys/stat.h>
+#include <termios.h>
+#include <unistd.h>
+#endif
+
+namespace cece {
+
+enum class FormaApi { OpenAI, Anthropic, Google };
+
+struct Proveedor {
+    const char * id;
+    const char * nombre;
+    FormaApi forma;
+    const char * url;          // dirección base
+    const char * clave1;       // variables de entorno de la clave
+    const char * clave2;
+    const char * var_url;      // variable de entorno que cambia la dirección base (proxies, pasarelas, pruebas)
+    const char * modelo;       // el de siempre
+    int contexto;              // tokens de contexto que se cuentan por defecto
+    int max_salida;            // tope de tokens de salida que se pide
+};
+
+inline const Proveedor * proveedores(size_t & n) {
+    static const Proveedor t[] = {
+        {"openai", "OpenAI", FormaApi::OpenAI, "https://api.openai.com/v1", "OPENAI_API_KEY", "", "OPENAI_BASE_URL", "gpt-5.5", 400000, 128000},
+        {"anthropic", "Anthropic", FormaApi::Anthropic, "https://api.anthropic.com/v1", "ANTHROPIC_API_KEY", "", "ANTHROPIC_BASE_URL",
+         "claude-sonnet-5-5", 200000, 128000},
+        {"google", "Google (Gemini)", FormaApi::Google, "https://generativelanguage.googleapis.com/v1beta", "GEMINI_API_KEY", "GOOGLE_API_KEY",
+         "GEMINI_BASE_URL", "gemini-3.1-pro-preview", 1000000, 65536},
+        {"kimi", "Kimi (Moonshot)", FormaApi::OpenAI, "https://api.moonshot.ai/v1", "MOONSHOT_API_KEY", "KIMI_API_KEY", "MOONSHOT_BASE_URL",
+         "kimi-k3", 262144, 65536},
+        {"deepseek", "DeepSeek", FormaApi::OpenAI, "https://api.deepseek.com", "DEEPSEEK_API_KEY", "", "DEEPSEEK_BASE_URL", "deepseek-v4-pro",
+         128000, 65536},
+    };
+    n = sizeof t / sizeof t[0];
+    return t;
+}
+
+// openai, gpt, chatgpt · anthropic, claude · google, gemini · kimi, moonshot · deepseek, ds
+inline const Proveedor * proveedor_buscar(const std::string & q_in) {
+    std::string q = minus(recortar(q_in));
+    static const char * const alias[][2] = {{"gpt", "openai"}, {"chatgpt", "openai"}, {"claude", "anthropic"}, {"gemini", "google"},
+                                            {"moonshot", "kimi"}, {"ds", "deepseek"}};
+    for (const auto & a : alias) if (q == a[0]) q = a[1];
+    size_t n = 0;
+    const Proveedor * t = proveedores(n);
+    for (size_t i = 0; i < n; ++i) if (q == t[i].id) return &t[i];
+    return nullptr;
+}
+
+struct Destino {
+    const Proveedor * prov = nullptr;
+    std::string modelo;
+    std::string id() const { return std::string(prov->id) + ":" + modelo; }
+};
+
+// «proveedor:modelo» (o «proveedor:» para el modelo de siempre).  Las rutas, hf:… y los modelos locales no cuadran.
+inline bool destino_de_texto(const std::string & t, Destino & d) {
+    const size_t i = t.find(':');
+    if (i == std::string::npos) return false;
+    const Proveedor * p = proveedor_buscar(t.substr(0, i));
+    if (!p) return false;
+    d.prov = p;
+    d.modelo = recortar(t.substr(i + 1));
+    if (d.modelo.empty()) d.modelo = p->modelo;
+    return true;
+}
+
+// ------------------------------------------------------------------ claves
+inline fs::path ruta_claves() { return carpeta_usuario() / "claves.json"; }
+
+inline nlohmann::ordered_json leer_claves() {
+    std::string t;
+    if (leer_archivo(ruta_claves(), t)) {
+        try {
+            nlohmann::ordered_json j = nlohmann::ordered_json::parse(t);
+            if (j.is_object()) return j;
+        } catch (...) {}
+    }
+    return nlohmann::ordered_json::object();
+}
+
+inline std::string clave_guardada(const Proveedor & p) {
+    const nlohmann::ordered_json j = leer_claves();
+    return j.contains(p.id) && j[p.id].is_string() ? j[p.id].get<std::string>() : std::string();
+}
+
+// La clave y de dónde sale: «variable NOMBRE» o «claves.json».  Vacía si no hay.
+inline std::string clave_de(const Proveedor & p, std::string * origen = nullptr) {
+    for (const char * v : {p.clave1, p.clave2}) {
+        if (!v || !*v) continue;
+        const std::string x = recortar(entorno(v));
+        if (!x.empty()) {
+            if (origen) *origen = std::string("variable ") + v;
+            return x;
+        }
+    }
+    const std::string g = recortar(clave_guardada(p));
+    if (!g.empty() && origen) *origen = "claves.json";
+    return g;
+}
+
+// Escribe claves.json de forma que solo lo lea el usuario (en POSIX, permisos 600 desde el primer byte).
+inline bool escribir_claves(const nlohmann::ordered_json & j) {
+#if !defined(_WIN32)
+    const mode_t antes = umask(077);
+#endif
+    const bool ok = escribir_archivo(ruta_claves(), j.dump(2, ' ', false, nlohmann::ordered_json::error_handler_t::replace));
+#if !defined(_WIN32)
+    umask(antes);
+    std::error_code ec;
+    fs::permissions(ruta_claves(), fs::perms::owner_read | fs::perms::owner_write, fs::perm_options::replace, ec);
+#endif
+    return ok;
+}
+
+inline std::string enmascarar(const std::string & k) {
+    if (k.size() <= 8) return "…" + std::string(k.size() > 4 ? k.substr(k.size() - 2) : "");
+    return k.substr(0, 3) + "…" + k.substr(k.size() - 4);
+}
+
+// ------------------------------------------------------------------ niveles → cada API
+// 0 bajo · 1 medio · 2 alto · 3 extra · 4 max (también xmax, sin límite, y los números según el tamaño).
+inline int escala_nivel(const NivelPensar & n) {
+    if (!n.activo()) return 0;
+    if (n.xmax()) return 4;
+    const int p = n.presupuesto();
+    if (p < 0) return 4;
+    return p <= NivelPensar::kBajo ? 0 : p <= NivelPensar::kMedio ? 1 : p <= NivelPensar::kAlto ? 2 : p <= NivelPensar::kExtra ? 3 : 4;
+}
+
+inline bool empieza_con_alguno(const std::string & m, std::initializer_list<const char *> l) {
+    for (const char * x : l) if (empieza(m, x)) return true;
+    return false;
+}
+inline bool contiene_alguno(const std::string & m, std::initializer_list<const char *> l) {
+    for (const char * x : l) if (contiene(m, x)) return true;
+    return false;
+}
+
+// Modelos de OpenAI que razonan (el resto no admite reasoning_effort).
+inline bool openai_razona(const std::string & m_in) {
+    const std::string m = minus(m_in);
+    if (contiene(m, "-chat")) return false;  // gpt-5-chat-latest y parecidos no razonan
+    if (m.size() >= 2 && m[0] == 'o' && m[1] >= '1' && m[1] <= '9') return true;   // o1, o3, o4-mini…
+    return empieza(m, "gpt-") && std::atof(m.c_str() + 4) >= 5.0;                   // gpt-5 en adelante (también los que salgan)
+}
+// Claude 4.5 y anteriores piden thinking con presupuesto; de la 4.7 en adelante, adaptativo (la 4.6 admite los dos).
+inline bool anthropic_manual(const std::string & m_in) {
+    const std::string m = minus(m_in);
+    return contiene_alguno(m, {"claude-3-", "-4-5", "-4-1", "claude-sonnet-4-2", "claude-opus-4-2", "claude-sonnet-4-0", "claude-opus-4-0"});
+}
+// Gemini: número de versión del nombre (gemini-3.1-pro → 3.1).
+inline double gemini_version(const std::string & m_in) {
+    std::string m = minus(m_in);
+    if (empieza(m, "models/")) m = m.substr(7);
+    return empieza(m, "gemini-") ? std::atof(m.c_str() + 7) : 0.0;
+}
+
+// Lo que se ha ido cambiando en una petición porque la API la rechazó.
+struct Retoques {
+    bool sin_stream_opts = false, sin_esfuerzo = false, sin_thinking = false, sin_temp = false, sin_nivel_google = false;
+    int bajar = 0;               // escalones que se han bajado en el esfuerzo
+    int dividir_tope = 1;        // el tope de tokens se divide entre esto
+    int forzar_modo = 0;         // Anthropic: 1 = manual, 2 = adaptativo
+    bool cierre = false;         // petición para cerrar un razonamiento cortado
+};
+
+struct Peticion {
+    std::string modelo, sistema;
+    struct Turno {
+        std::string rol, texto, razon;  // rol: user o assistant; razon: lo que razonó (Kimi y DeepSeek lo quieren de vuelta)
+    };
+    std::vector<Turno> mensajes;
+    int escala = 2;
+    bool pensar = true;
+    int presupuesto = -1;        // tokens de razonamiento (-1 sin límite)
+    int tope = 8192;             // tokens de salida como mucho
+    bool tope_del_usuario = false;
+    bool enviar_temp = false;
+    float temp = 0.7f;
+    Retoques ret;
+};
+
+// Esfuerzo que se manda: la lista va del que toca hacia abajo; pasada la lista, no se manda.
+inline std::string esfuerzo_para(const Proveedor & p, const Peticion & q, const std::string & modelo) {
+    if (q.ret.sin_esfuerzo) return "";
+    std::vector<std::string> c;
+    const int e = q.escala;
+    if (p.forma == FormaApi::Anthropic) {
+        static const char * n[] = {"low", "medium", "high", "xhigh", "max"};
+        for (int i = e; i >= std::min(e, 2); --i) c.push_back(n[i]);
+        if (e < 2) c = {n[e]};
+        if (q.ret.cierre) c = {"low"};
+    } else if (std::string(p.id) == "openai") {
+        static const char * n[] = {"low", "medium", "high", "xhigh", "max"};
+        if (!q.pensar || q.ret.cierre) c = {q.ret.cierre ? "low" : "none", "minimal", "low"};
+        else {
+            for (int i = e; i >= std::min(e, 2); --i) c.push_back(n[i]);
+            if (e < 2) c = {n[e]};
+        }
+    } else {  // Kimi y DeepSeek: low, high, max
+        if (!q.pensar || q.ret.cierre) c = {"low"};
+        else c = e >= 4 ? std::vector<std::string>{"max", "high"} : e >= 2 ? std::vector<std::string>{"high"} : std::vector<std::string>{"low"};
+    }
+    (void) modelo;
+    return q.ret.bajar < (int) c.size() ? c[(size_t) q.ret.bajar] : "";
+}
+
+using json = nlohmann::ordered_json;
+
+// El cuerpo de la petición (JSON) de cada API.
+inline json cuerpo_openai(const Proveedor & p, const Peticion & q) {
+    const std::string id = p.id, m = minus(q.modelo);
+    json j;
+    j["model"] = q.modelo;
+    json msgs = json::array();
+    if (!q.sistema.empty()) msgs.push_back({{"role", "system"}, {"content", q.sistema}});
+    for (const auto & x : q.mensajes) {
+        json t = {{"role", x.rol}, {"content", x.texto}};
+        if (x.rol == "assistant" && !x.razon.empty() && id != "openai") t["reasoning_content"] = x.razon;
+        msgs.push_back(t);
+    }
+    j["messages"] = msgs;
+    j["stream"] = true;
+    if (!q.ret.sin_stream_opts) j["stream_options"] = {{"include_usage", true}};
+    int tope = std::max(256, q.tope / std::max(1, q.ret.dividir_tope));
+    bool piensa = q.pensar && !q.ret.cierre;
+    if (id == "openai") {
+        const bool razona = openai_razona(q.modelo);
+        j["max_completion_tokens"] = tope;
+        if (razona) {
+            const std::string e = esfuerzo_para(p, q, q.modelo);
+            if (!e.empty()) j["reasoning_effort"] = e;
+        } else if (q.enviar_temp && !q.ret.sin_temp) {
+            j["temperature"] = q.temp;
+        }
+    } else if (id == "deepseek") {
+        if (!q.ret.sin_thinking) j["thinking"] = {{"type", piensa ? "enabled" : "disabled"}};
+        if (piensa) {
+            const std::string e = esfuerzo_para(p, q, q.modelo);
+            if (!e.empty()) j["reasoning_effort"] = e;
+        }
+        if (!piensa && q.enviar_temp && !q.ret.sin_temp) j["temperature"] = q.temp;
+        // Con razonamiento, el tope deja sitio de sobra: quien corta el razonamiento es el presupuesto del nivel.
+        if (piensa && !q.tope_del_usuario) tope = std::max(tope, 16000);
+        j["max_tokens"] = tope;
+    } else {  // kimi
+        if (contiene(m, "kimi-k3")) {
+            const std::string e = esfuerzo_para(p, q, q.modelo);  // k3 razona siempre: «no» y el cierre piden lo mínimo
+            if (!e.empty()) j["reasoning_effort"] = e;
+        } else if (!contiene(m, "thinking") && !q.ret.sin_thinking) {
+            j["thinking"] = {{"type", piensa ? "enabled" : "disabled"}};
+        }
+        if (piensa && !q.tope_del_usuario) tope = std::max(tope, 16000);  // lo que recomienda Kimi para no truncar
+        j["max_tokens"] = tope;
+    }
+    return j;
+}
+
+inline json cuerpo_anthropic(const Proveedor & p, const Peticion & q) {
+    json j;
+    j["model"] = q.modelo;
+    j["stream"] = true;
+    const bool manual = q.ret.forzar_modo == 1 || (q.ret.forzar_modo == 0 && anthropic_manual(q.modelo));
+    const bool piensa = q.pensar && !q.ret.cierre;
+    int tope = std::max(1024, q.tope / std::max(1, q.ret.dividir_tope));
+    if (!q.ret.sin_thinking) {
+        if (manual) {
+            if (piensa) {
+                int presupuesto = q.presupuesto >= 0 ? q.presupuesto : 32000;
+                presupuesto = std::max(1024, presupuesto);
+                if (!q.tope_del_usuario) tope = std::max(tope, presupuesto + 1024);   // el presupuesto tiene que ser menor que el tope
+                presupuesto = std::min(presupuesto, tope - 1);
+                j["thinking"] = {{"type", "enabled"}, {"budget_tokens", std::max(1024, presupuesto)}};
+            }
+        } else {
+            j["thinking"] = {{"type", piensa ? "adaptive" : "disabled"}};
+        }
+    }
+    if (!manual && !q.ret.sin_esfuerzo) {
+        const std::string e = esfuerzo_para(p, q, q.modelo);
+        if (!e.empty()) j["output_config"] = {{"effort", e}};
+    }
+    j["max_tokens"] = tope;
+    if (!q.sistema.empty()) j["system"] = q.sistema;
+    json msgs = json::array();
+    for (const auto & x : q.mensajes) msgs.push_back({{"role", x.rol}, {"content", x.texto}});
+    j["messages"] = msgs;
+    // Con thinking, Anthropic exige la temperatura por defecto.
+    if (q.enviar_temp && !q.ret.sin_temp && (!piensa || q.ret.sin_thinking)) j["temperature"] = std::min(1.0f, q.temp);
+    return j;
+}
+
+inline json cuerpo_google(const Proveedor &, const Peticion & q) {
+    json j;
+    json cont = json::array();
+    for (const auto & x : q.mensajes)
+        cont.push_back({{"role", x.rol == "assistant" ? "model" : "user"}, {"parts", json::array({{{"text", x.texto}}})}});
+    j["contents"] = cont;
+    if (!q.sistema.empty()) j["systemInstruction"] = {{"parts", json::array({{{"text", q.sistema}}})}};
+    json g = json::object();
+    g["maxOutputTokens"] = std::max(1024, q.tope / std::max(1, q.ret.dividir_tope));
+    if (q.enviar_temp && !q.ret.sin_temp) g["temperature"] = q.temp;
+    const double v = gemini_version(q.modelo);
+    const bool piensa = q.pensar && !q.ret.cierre;
+    if (!q.ret.sin_nivel_google && v >= 2.5) {
+        json t = {{"includeThoughts", piensa}};
+        if (v >= 3.0) {
+            static const char * n[] = {"low", "medium", "high", "high", "high"};
+            t["thinkingLevel"] = piensa ? n[std::clamp(q.escala - q.ret.bajar, 0, 4)] : "low";
+        } else {   // 2.5: presupuesto en tokens (flash admite 0; pro, de 128 a 32768)
+            const bool pro = contiene(minus(q.modelo), "pro");
+            const int minimo = pro ? 128 : 0, maximo = pro ? 32768 : 24576;
+            t["thinkingBudget"] = !piensa ? minimo : q.presupuesto < 0 ? -1 : std::clamp(q.presupuesto, std::max(minimo, 128), maximo);
+        }
+        g["thinkingConfig"] = t;
+    }
+    j["generationConfig"] = g;
+    return j;
+}
+
+// ------------------------------------------------------------------ curl
+// Carpeta temporal privada: se borra sola.
+class CarpetaTemporal {
+  public:
+    CarpetaTemporal() {
+        static int contador = 0;
+        std::error_code ec;
+        for (int i = 0; i < 50; ++i) {
+            const auto t = std::chrono::steady_clock::now().time_since_epoch().count();
+            dir_ = fs::temp_directory_path(ec) / ("cece-nube-" + std::to_string(t) + "-" + std::to_string(++contador));
+            if (fs::create_directory(dir_, ec)) {
+                fs::permissions(dir_, fs::perms::owner_all, fs::perm_options::replace, ec);
+                ok_ = true;
+                return;
+            }
+        }
+    }
+    ~CarpetaTemporal() {
+        std::error_code ec;
+        if (ok_) fs::remove_all(dir_, ec);
+    }
+    bool ok() const { return ok_; }
+    const fs::path & dir() const { return dir_; }
+
+  private:
+    fs::path dir_;
+    bool ok_ = false;
+};
+
+// Texto entre comillas para un archivo de configuración de curl.
+inline std::string comillas_curl(const std::string & s) {
+    std::string r = "\"";
+    for (char c : s) {
+        if (c == '\\' || c == '"') { r += '\\'; r += c; }
+        else if (c == '\n') r += "\\n";
+        else if (c == '\r') r += "\\r";
+        else if (c == '\t') r += "\\t";
+        else r += c;
+    }
+    return r + "\"";
+}
+
+// Una línea de la salida de curl (sin el salto de línea).  false = fin.
+inline bool leer_linea_tubo(FILE * f, std::string & s) {
+    s.clear();
+    char b[8192];
+    while (std::fgets(b, sizeof b, f)) {
+        s += b;
+        if (!s.empty() && s.back() == '\n') {
+            s.pop_back();
+            if (!s.empty() && s.back() == '\r') s.pop_back();
+            return true;
+        }
+    }
+    return !s.empty();
+}
+
+struct Salida {
+    int http = 0;
+    std::string texto, razon, error, fin;
+    int tok_in = -1, tok_out = -1, tok_razon = -1;
+    bool cortada_por_presupuesto = false;   // se abandonó el razonamiento al llegar al presupuesto
+    bool parada = false;                    // Ctrl+C
+    bool hubo_datos = false;
+};
+
+inline int est_tokens(size_t bytes) { return (int) ((double) bytes / 3.5) + 1; }
+
+// Mensaje de error de lo que devolvió la API (en cualquiera de sus formas).
+inline std::string mensaje_de_error(const std::string & cuerpo) {
+    try {
+        const json j = json::parse(cuerpo);
+        const json * e = j.is_object() && j.contains("error") ? &j["error"] : (j.is_array() && !j.empty() && j[0].contains("error") ? &j[0]["error"] : nullptr);
+        if (e) {
+            if (e->is_string()) return e->get<std::string>();
+            std::string m = e->value("message", "");
+            const std::string par = e->contains("param") && (*e)["param"].is_string() ? (*e)["param"].get<std::string>() : "";
+            if (!par.empty()) m += " (" + par + ")";
+            if (!m.empty()) return m;
+        }
+        if (j.is_object() && j.contains("message") && j["message"].is_string()) return j["message"].get<std::string>();
+    } catch (...) {}
+    return recortar(cuerpo).substr(0, 400);
+}
+
+// Una petición con curl, leyendo la respuesta según llega.  La clave va en un archivo de configuración dentro de una
+// carpeta temporal privada (nunca en la orden: se vería en la lista de procesos), que se borra al cerrar.
+struct TuboCurl {
+    FILE * f = nullptr;
+    std::unique_ptr<CarpetaTemporal> tmp;
+};
+inline std::vector<TuboCurl> & tubos_curl() {
+    static std::vector<TuboCurl> t;
+    return t;
+}
+inline FILE * abrir_curl(const std::string & metodo, const std::string & url, const std::vector<std::string> & cabeceras,
+                         const std::string * cuerpo, std::string & err) {
+    auto tmp = std::make_unique<CarpetaTemporal>();
+    if (!tmp->ok()) { err = "no pude crear una carpeta temporal"; return nullptr; }
+    if (cuerpo && !escribir_archivo(tmp->dir() / "cuerpo.json", *cuerpo)) { err = "no pude escribir la petición"; return nullptr; }
+    std::string cfg = "url = " + comillas_curl(url) + "\nrequest = " + comillas_curl(metodo) + "\n";
+    for (const auto & h : cabeceras) cfg += "header = " + comillas_curl(h) + "\n";
+    if (cuerpo) cfg += "data-binary = \"@cuerpo.json\"\n";
+    cfg += "silent\nshow-error\nno-buffer\nconnect-timeout = 30\nspeed-time = 900\nspeed-limit = 1\n"
+           "write-out = \"\\n[[HTTP %{http_code}]]\\n\"\n";
+    if (!escribir_archivo(tmp->dir() / "curl.cfg", cfg)) { err = "no pude preparar la petición"; return nullptr; }
+    std::error_code ec;
+    fs::permissions(tmp->dir() / "curl.cfg", fs::perms::owner_read | fs::perms::owner_write, fs::perm_options::replace, ec);
+    const std::string dir = ruta_txt(tmp->dir());
+#ifdef _WIN32
+    const std::string orden = "cd /d \"" + dir + "\" && curl -K curl.cfg 2>&1";
+#else
+    std::string dq;
+    for (char c : dir) dq += c == '\'' ? std::string("'\\''") : std::string(1, c);
+    const std::string orden = "cd '" + dq + "' && curl -K curl.cfg 2>&1";
+#endif
+    FILE * f = abrir_proceso(orden, "r");
+    if (!f) { err = "no pude ejecutar curl (¿está instalado?)"; return nullptr; }
+    tubos_curl().push_back({f, std::move(tmp)});
+    return f;
+}
+// Cierra (si curl sigue recibiendo, se para al escribir en el tubo cerrado) y borra la carpeta temporal.
+inline int cerrar_curl(FILE * f) {
+    const int rc = cerrar_proceso(f);
+    auto & t = tubos_curl();
+    for (size_t i = 0; i < t.size(); ++i)
+        if (t[i].f == f) { t.erase(t.begin() + (long) i); break; }
+    return rc;
+}
+
+// Una línea escrita sin que se vea en la pantalla (para pegar claves).  Si no es una terminal, se lee normal.
+inline bool leer_linea_oculta(std::string & out) {
+#if defined(_WIN32)
+    HANDLE in = GetStdHandle(STD_INPUT_HANDLE);
+    DWORD modo = 0;
+    const bool consola = in != INVALID_HANDLE_VALUE && GetConsoleMode(in, &modo);
+    if (consola) SetConsoleMode(in, modo & ~(DWORD) ENABLE_ECHO_INPUT);
+    const bool ok = leer_linea(out);
+    if (consola) SetConsoleMode(in, modo);
+#else
+    termios antes{};
+    const bool tty = isatty(0) && tcgetattr(0, &antes) == 0;
+    if (tty) {
+        termios sin_eco = antes;
+        sin_eco.c_lflag &= ~(tcflag_t) ECHO;
+        tcsetattr(0, TCSANOW, &sin_eco);
+    }
+    const bool ok = leer_linea(out);
+    if (tty) tcsetattr(0, TCSANOW, &antes);
+#endif
+    std::printf("\n");
+    return ok;
+}
+
+// ------------------------------------------------------------------ el motor
+class MotorRemoto {
+  public:
+    Muestreo muestreo;
+
+    void configurar(const Destino & d, const std::string & clave, const std::string & url_base, uint32_t contexto) {
+        d_ = d;
+        clave_ = clave;
+        url_ = url_base;
+        if (url_.empty()) {
+            const std::string v = d.prov->var_url && *d.prov->var_url ? recortar(entorno(d.prov->var_url)) : "";
+            url_ = v.empty() ? d.prov->url : v;
+        }
+        while (url_.size() > 1 && url_.back() == '/') url_.pop_back();
+        ctx_ = contexto > 0 ? contexto : (uint32_t) d.prov->contexto;
+    }
+
+    uint32_t contexto() const { return ctx_; }
+    std::string descripcion() const { return std::string(d_.prov->nombre) + " · " + d_.modelo + " · " + url_; }
+    const std::string & url() const { return url_; }
+    void rehacer_muestreo() { enviar_temp_ = true; }   // solo se manda la temperatura si la pides (--temp, /temp)
+    std::string huella_estado() const { return "remoto"; }
+    bool guardar_estado(const fs::path &) { return false; }   // no hay contexto que guardar: la API lo recibe entero cada vez
+    size_t cargar_estado(const fs::path &) { return 0; }
+
+    Respuesta responder(const std::vector<Mensaje> & mensajes, const std::string & sistema, const NivelPensar & nivel, int max_tokens,
+                        int & olvidados) {
+        Respuesta r;
+        Peticion q;
+        q.modelo = d_.modelo;
+        q.sistema = sistema;
+        if (nivel.xmax()) q.sistema = sistema.empty() ? NivelPensar::kInstruccionXmax : sistema + "\n\n" + NivelPensar::kInstruccionXmax;
+        q.escala = escala_nivel(nivel);
+        q.pensar = nivel.activo();
+        q.presupuesto = nivel.activo() ? nivel.presupuesto() : 0;
+        q.enviar_temp = enviar_temp_;
+        q.temp = muestreo.temp;
+        const int reserva = nivel.personalizado() ? nivel.respuesta_personalizada() : 4096;
+        const int maximo = d_.prov->max_salida;
+        if (max_tokens > 0) { q.tope = max_tokens; q.tope_del_usuario = true; }
+        else if (!nivel.activo()) q.tope = std::min(maximo, 16000);
+        else if (q.presupuesto >= 0) q.tope = std::min(maximo, q.presupuesto + reserva);
+        else q.tope = maximo;
+        q.tope = std::min(q.tope, maximo);
+
+        // Lo que se manda: el historial desde `olvidados`; si no cabe en la entrada que toca, se olvidan los más antiguos.
+        const int limite_entrada = nivel.personalizado() ? nivel.entrada : std::max(2048, (int) ctx_ - q.tope - 1024);
+        olvidados = std::clamp(olvidados, 0, std::max(0, (int) mensajes.size() - 1));
+        auto coste = [&](size_t desde) {
+            int t = est_tokens(sistema.size());
+            for (size_t i = desde; i < mensajes.size(); ++i) t += est_tokens(mensajes[i].texto.size()) + 4;
+            return t;
+        };
+        while ((size_t) olvidados + 1 < mensajes.size() && coste((size_t) olvidados) > limite_entrada) ++olvidados;
+        while ((size_t) olvidados + 1 < mensajes.size() && mensajes[(size_t) olvidados].rol != "user") ++olvidados;
+        for (size_t i = (size_t) olvidados; i < mensajes.size(); ++i) {
+            if (mensajes[i].texto.empty()) continue;
+            const std::string rol = mensajes[i].rol == "assistant" ? "assistant" : "user";
+            if (!q.mensajes.empty() && q.mensajes.back().rol == rol) q.mensajes.back().texto += "\n\n" + mensajes[i].texto;  // sin turnos repetidos
+            else q.mensajes.push_back({rol, mensajes[i].texto, rol == "assistant" ? mensajes[i].razonamiento : std::string()});
+        }
+        r.olvidados = olvidados;
+        if (q.mensajes.empty()) { r.error = "no hay nada que enviar"; return r; }
+
+        g_parar = false;
+        g_generando = true;
+        const auto t0 = std::chrono::steady_clock::now();
+        bool en_razon = false;
+        auto emitir = [&](const std::string & s, bool razon) {
+            if (razon) {
+                if (!en_razon) { std::printf("%s💭 ", TENUE); en_razon = true; }
+                std::printf("%s%s", TENUE, s.c_str());
+            } else {
+                if (en_razon) { std::printf("%s\n\n", RESET); en_razon = false; }
+                std::printf("%s", s.c_str());
+            }
+            std::fflush(stdout);
+        };
+        Salida s = pedir(q, nivel, emitir);
+        int tok_in = s.tok_in, tok_out = s.tok_out, tok_razon = s.tok_razon;
+        std::string texto = s.texto, razon = s.razon;
+
+        // Cierre: el razonamiento llegó a su presupuesto (o se comió el tope sin llegar a responder): el modelo responde ya.
+        const bool truncada = s.fin == "length" || s.fin == "max_tokens" || s.fin == "MAX_TOKENS";
+        if (s.error.empty() && !s.parada && (s.cortada_por_presupuesto || (truncada && texto.empty()))) {
+            if (en_razon) { std::printf("%s", RESET); en_razon = false; }
+            std::printf("\n%s   ✂ razonamiento cerrado (%s): respondo con lo pensado%s\n\n", TENUE,
+                        s.cortada_por_presupuesto ? ("nivel " + nivel.nombre + ", " + std::to_string(nivel.presupuesto()) + " tokens").c_str()
+                                                  : "se acabó el tope de tokens", RESET);
+            Peticion c = q;
+            c.ret = Retoques{};
+            c.ret.cierre = true;
+            c.tope = std::min(maximo, std::max(1024, reserva));
+            c.tope_del_usuario = false;
+            std::string nota = "[Nota del sistema] Tu razonamiento privado se cortó al llegar al límite de pensamiento. ";
+            if (!razon.empty()) {
+                const std::string cola = razon.size() > 24000 ? razon.substr(razon.size() - 24000) : razon;
+                nota += "Esto es lo que habías pensado hasta ahora:\n<razonamiento>\n" + cola + "\n</razonamiento>\n";
+            }
+            nota += "Termina ya: responde al usuario con lo mejor que tengas, sin seguir razonando.";
+            c.sistema = q.sistema.empty() ? nota : q.sistema + "\n\n" + nota;
+            Salida s2 = pedir(c, nivel, emitir, /*cierre=*/true);
+            texto += s2.texto;
+            if (!s2.error.empty()) s.error = s2.error;
+            if (s.tok_in >= 0 && s2.tok_in >= 0) tok_in += s2.tok_in;
+            if (s.tok_out >= 0 && s2.tok_out >= 0) tok_out += s2.tok_out;
+            s.parada = s2.parada;
+            r.razon_recortada = s.cortada_por_presupuesto;
+        } else if (s.error.empty() && !s.parada && truncada) {
+            s.error = fmt("la respuesta llegó al tope de %d tokens (sube --max o el nivel)", q.tope);
+        }
+        if (en_razon) std::printf("%s", RESET);
+        g_generando = false;
+
+        r.segundos = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+        r.texto = recortar(texto);
+        r.razonamiento = recortar(razon);
+        r.parada = s.parada;
+        r.error = s.error;
+        r.leidos = tok_in > 0 ? tok_in : 0;
+        r.tokens = tok_out >= 0 ? tok_out : est_tokens(texto.size() + razon.size());
+        r.tokens_razon = tok_razon >= 0 ? tok_razon : est_tokens(razon.size());
+        r.tok_s = r.segundos > 0 ? r.tokens / r.segundos : 0;
+        if (s.error.empty() && !s.parada && (tok_in >= 0 || tok_out >= 0))
+            std::printf("\n%s   ☁ %s · %s%s%s%s%s\n", TENUE, d_.modelo.c_str(), tok_in >= 0 ? (std::to_string(tok_in) + " tokens de entrada").c_str() : "",
+                        tok_in >= 0 && tok_out >= 0 ? " · " : "", tok_out >= 0 ? (std::to_string(tok_out) + " de salida").c_str() : "",
+                        tok_razon > 0 ? (" (" + std::to_string(tok_razon) + " razonando)").c_str() : "", RESET);
+        return r;
+    }
+
+    // Los modelos que ve la clave (GET /models).  También sirve para comprobar que la clave vale (no gasta nada).
+    bool listar_modelos(std::vector<std::string> & ids, std::string & err) {
+        ids.clear();
+        const std::string url = url_ + (d_.prov->forma == FormaApi::Google ? "/models?pageSize=1000"
+                                        : d_.prov->forma == FormaApi::Anthropic ? "/models?limit=1000" : "/models");
+        FILE * f = abrir_curl("GET", url, cabeceras(false), nullptr, err);
+        if (!f) return false;
+        std::string linea, cuerpo;
+        int http = 0;
+        while (leer_linea_tubo(f, linea)) {
+            if (linea.rfind("[[HTTP ", 0) == 0) http = std::atoi(linea.c_str() + 7);
+            else cuerpo += linea + "\n";
+        }
+        cerrar_curl(f);
+        if (http != 200) {
+            err = http == 0 ? "no pude conectar con " + std::string(d_.prov->nombre) + (cuerpo.empty() ? "" : ": " + recortar(cuerpo).substr(0, 300))
+                            : std::string(d_.prov->nombre) + " respondió " + std::to_string(http) + ": " + mensaje_de_error(cuerpo);
+            if (http == 401 || http == 403) err += " · la clave no vale";
+            return false;
+        }
+        try {
+            const json j = json::parse(cuerpo);
+            const char * lista = j.contains("models") ? "models" : "data";
+            if (j.contains(lista) && j[lista].is_array())
+                for (const json & x : j[lista]) {
+                    std::string id = x.contains("id") && x["id"].is_string() ? x["id"].get<std::string>()
+                                     : x.contains("name") && x["name"].is_string() ? x["name"].get<std::string>() : "";
+                    if (empieza(id, "models/")) id = id.substr(7);
+                    if (!id.empty()) ids.push_back(id);
+                }
+        } catch (...) {
+            err = "respuesta que no entiendo";
+            return false;
+        }
+        std::sort(ids.begin(), ids.end());
+        return true;
+    }
+
+    Respuesta medir(int, int, bool) {
+        Respuesta r;
+        r.error = "bench no tiene sentido con un proveedor remoto: la velocidad es la de su servidor";
+        return r;
+    }
+
+  private:
+    Destino d_;
+    std::string clave_, url_;
+    uint32_t ctx_ = 0;
+    bool enviar_temp_ = false;
+
+    std::string direccion(const Peticion &) const {
+        switch (d_.prov->forma) {
+            case FormaApi::OpenAI: return url_ + "/chat/completions";
+            case FormaApi::Anthropic: return url_ + "/messages";
+            case FormaApi::Google: {
+                std::string m = d_.modelo;
+                if (empieza(m, "models/")) m = m.substr(7);
+                return url_ + "/models/" + m + ":streamGenerateContent?alt=sse";
+            }
+        }
+        return url_;
+    }
+    std::vector<std::string> cabeceras(bool continuo = true) const {
+        std::vector<std::string> h = {"Content-Type: application/json", continuo ? "Accept: text/event-stream" : "Accept: application/json"};
+        switch (d_.prov->forma) {
+            case FormaApi::OpenAI: h.push_back("Authorization: Bearer " + clave_); break;
+            case FormaApi::Anthropic: h.push_back("x-api-key: " + clave_); h.push_back("anthropic-version: 2023-06-01"); break;
+            case FormaApi::Google: h.push_back("x-goog-api-key: " + clave_); break;
+        }
+        return h;
+    }
+
+    // Una petición, con los reintentos por parámetros que la API no admita.
+    template <class F> Salida pedir(Peticion q, const NivelPensar & nivel, F && emitir, bool cierre = false) {
+        Salida s;
+        for (int intento = 0; intento < 6; ++intento) {
+            s = Salida{};
+            json cuerpo;
+            switch (d_.prov->forma) {
+                case FormaApi::OpenAI: cuerpo = cuerpo_openai(*d_.prov, q); break;
+                case FormaApi::Anthropic: cuerpo = cuerpo_anthropic(*d_.prov, q); break;
+                case FormaApi::Google: cuerpo = cuerpo_google(*d_.prov, q); break;
+            }
+            const std::string datos = cuerpo.dump(-1, ' ', false, json::error_handler_t::replace);
+            enviar(q, datos, nivel, emitir, s, cierre);
+            if (s.http == 200 || s.hubo_datos || s.parada) return s;
+            // La API rechazó la petición: si se puede arreglar quitando o bajando algo, se reintenta.
+            const std::string que = retocar(s.error, q);
+            if (que.empty()) break;
+            std::printf("%s   ↻ %s%s\n", TENUE, que.c_str(), RESET);
+        }
+        return s;
+    }
+
+    // ¿Qué parámetro rechazó la API?  Lo baja o lo quita; devuelve lo que hizo ("" si no sabe).
+    std::string retocar(const std::string & msg_in, Peticion & q) const {
+        const std::string m = minus(msg_in);
+        Retoques & r = q.ret;
+        const std::string nombre = d_.prov->nombre;
+        if (contiene(m, "stream_options") && !r.sin_stream_opts) {
+            r.sin_stream_opts = true;
+            return nombre + " no admite stream_options: lo quito";
+        }
+        if (contiene_alguno(m, {"effort", "reasoning"}) && !r.sin_esfuerzo && !contiene(m, "thinking.type")) {
+            if (contiene(m, "thinking") && contiene(m, "adaptive") && r.forzar_modo != 2 && d_.prov->forma == FormaApi::Anthropic) {
+                // sigue abajo
+            } else {
+                const std::string antes = esfuerzo_para(*d_.prov, q, q.modelo);
+                ++r.bajar;
+                const std::string ahora = esfuerzo_para(*d_.prov, q, q.modelo);
+                if (ahora.empty()) { r.sin_esfuerzo = true; return nombre + " no admite el esfuerzo «" + antes + "» con este modelo: lo quito"; }
+                return nombre + " no admite el esfuerzo «" + antes + "» con este modelo: pruebo «" + ahora + "»";
+            }
+        }
+        if (contiene(m, "thinking") || contiene(m, "budget_tokens") || contiene(m, "adaptive")) {
+            if (d_.prov->forma == FormaApi::Anthropic) {
+                const bool manual = r.forzar_modo == 1 || (r.forzar_modo == 0 && anthropic_manual(q.modelo));
+                if (manual && contiene(m, "adaptive") && r.forzar_modo != 2) { r.forzar_modo = 2; return "este modelo pide thinking adaptativo: lo cambio"; }
+                if (!manual && contiene_alguno(m, {"budget_tokens", "enabled"}) && r.forzar_modo != 1) { r.forzar_modo = 1; return "este modelo pide thinking con presupuesto: lo cambio"; }
+            }
+            if (!r.sin_thinking) { r.sin_thinking = true; return nombre + " no admite el parámetro thinking con este modelo: lo quito"; }
+        }
+        if (contiene_alguno(m, {"thinkingconfig", "thinking_level", "thinkinglevel", "thinkingbudget", "thinking_budget"}) && !r.sin_nivel_google) {
+            r.sin_nivel_google = true;
+            return "este modelo de Google no admite thinkingConfig: lo quito";
+        }
+        if (contiene(m, "temperature") && !r.sin_temp) { r.sin_temp = true; return "este modelo no admite temperature: la quito"; }
+        if (contiene_alguno(m, {"max_tokens", "max_completion_tokens", "maxoutputtokens", "output tokens", "max output"}) && q.tope / r.dividir_tope > 4096) {
+            r.dividir_tope *= 2;
+            return "el tope de tokens es demasiado alto para este modelo: lo bajo a " + std::to_string(q.tope / r.dividir_tope);
+        }
+        return "";
+    }
+
+    template <class F> void enviar(const Peticion & q, const std::string & datos, const NivelPensar & nivel, F & emitir, Salida & s, bool cierre) {
+        std::string err;
+        FILE * f = abrir_curl("POST", direccion(q), cabeceras(), &datos, err);
+        if (!f) { s.error = err; return; }
+        std::string linea, ajeno;
+        int razon_est = 0;
+        const bool vigilar = !cierre && q.pensar && q.presupuesto >= 0 && !nivel.xmax();
+        const int limite_razon = q.presupuesto + q.presupuesto / 10 + 64;
+        auto emitir_razon = [&](const std::string & t) {
+            if (t.empty()) return;
+            s.razon += t;
+            emitir(t, true);
+            razon_est += est_tokens(t.size());
+        };
+        auto emitir_texto = [&](const std::string & t) {
+            if (t.empty()) return;
+            s.texto += t;
+            emitir(t, false);
+        };
+        bool abortar = false;
+        while (leer_linea_tubo(f, linea)) {
+            if (g_parar.load()) { s.parada = true; break; }
+            if (linea.rfind("[[HTTP ", 0) == 0) { s.http = std::atoi(linea.c_str() + 7); continue; }
+            if (linea.rfind("data:", 0) != 0) {
+                if (!linea.empty() && linea[0] != ':' && linea.rfind("event:", 0) != 0 && linea.rfind("id:", 0) != 0 && linea.rfind("retry:", 0) != 0)
+                    ajeno += linea + "\n";
+                continue;
+            }
+            std::string carga = linea.substr(5);
+            if (!carga.empty() && carga[0] == ' ') carga.erase(0, 1);
+            if (carga == "[DONE]") continue;
+            json j;
+            try { j = json::parse(carga); } catch (...) { continue; }
+            if (!s.hubo_datos && !(j.is_object() && j.contains("error"))) s.hubo_datos = true;
+            try {
+                procesar(j, s, emitir_razon, emitir_texto);
+            } catch (...) {}
+            if (!s.error.empty() && s.hubo_datos && j.contains("error")) break;
+            if (vigilar && s.texto.empty() && razon_est > limite_razon) { abortar = true; break; }
+        }
+        const bool interrumpido = s.parada || abortar;
+        cerrar_curl(f);
+        if (abortar) {
+            s.cortada_por_presupuesto = true;
+            s.fin = "";
+        }
+        if (interrumpido) return;
+        if (s.http != 200 && s.error.empty()) {
+            const std::string cuerpo = ajeno.empty() ? "" : ajeno;
+            std::string msg = mensaje_de_error(cuerpo);
+            if (s.http == 0 && cuerpo.empty()) msg = "no pude conectar con " + std::string(d_.prov->nombre) + " (¿hay internet y está curl instalado?)";
+            else if (s.http == 0) msg = recortar(cuerpo).substr(0, 300);
+            if (s.http == 401 || s.http == 403) msg += " · revisa la clave: cece-local-ai-run claves poner " + std::string(d_.prov->id);
+            else if (s.http == 429) msg += " · límite de uso o sin saldo en tu cuenta";
+            s.error = (s.http ? std::string(d_.prov->nombre) + " respondió " + std::to_string(s.http) + ": " : std::string()) + msg;
+        }
+        if (s.http == 200 && s.texto.empty() && s.razon.empty() && s.error.empty() && s.tok_out <= 0 && s.fin.empty() && !s.hubo_datos)
+            s.error = std::string(d_.prov->nombre) + " no devolvió nada";
+    }
+
+    // Un trozo de la respuesta en continuo, según la API.
+    template <class R, class T> void procesar(const json & j, Salida & s, R & razon, T & texto) const {
+        auto cadena = [](const json & x, const char * k) { return x.contains(k) && x[k].is_string() ? x[k].get<std::string>() : std::string(); };
+        if (j.is_object() && j.contains("error") && !j.contains("choices") && !j.contains("candidates")) {
+            s.error = std::string(d_.prov->nombre) + ": " + mensaje_de_error(j.dump());
+            return;
+        }
+        if (d_.prov->forma == FormaApi::OpenAI) {
+            if (j.contains("choices") && j["choices"].is_array() && !j["choices"].empty()) {
+                const json & c = j["choices"][0];
+                if (c.contains("delta") && c["delta"].is_object()) {
+                    const json & dl = c["delta"];
+                    razon(cadena(dl, "reasoning_content"));
+                    razon(cadena(dl, "reasoning"));
+                    texto(cadena(dl, "content"));
+                }
+                if (c.contains("finish_reason") && c["finish_reason"].is_string()) s.fin = c["finish_reason"].get<std::string>();
+                if (c.contains("usage") && c["usage"].is_object()) usar_openai(c["usage"], s);   // Kimi lo da dentro de la opción
+            }
+            if (j.contains("usage") && j["usage"].is_object()) usar_openai(j["usage"], s);
+        } else if (d_.prov->forma == FormaApi::Anthropic) {
+            const std::string t = cadena(j, "type");
+            if (t == "content_block_delta" && j.contains("delta")) {
+                const json & dl = j["delta"];
+                const std::string dt = cadena(dl, "type");
+                if (dt == "thinking_delta") razon(cadena(dl, "thinking"));
+                else if (dt == "text_delta") texto(cadena(dl, "text"));
+            } else if (t == "message_start" && j.contains("message") && j["message"].contains("usage")) {
+                const json & u = j["message"]["usage"];
+                if (u.contains("input_tokens") && u["input_tokens"].is_number()) s.tok_in = u["input_tokens"].get<int>();
+                for (const char * k : {"cache_read_input_tokens", "cache_creation_input_tokens"})
+                    if (u.contains(k) && u[k].is_number() && s.tok_in >= 0) s.tok_in += u[k].get<int>();
+            } else if (t == "message_delta") {
+                if (j.contains("delta") && j["delta"].contains("stop_reason") && j["delta"]["stop_reason"].is_string()) s.fin = j["delta"]["stop_reason"].get<std::string>();
+                if (j.contains("usage") && j["usage"].contains("output_tokens") && j["usage"]["output_tokens"].is_number()) s.tok_out = j["usage"]["output_tokens"].get<int>();
+            } else if (t == "error") {
+                s.error = std::string(d_.prov->nombre) + ": " + mensaje_de_error(j.dump());
+            }
+        } else {  // Google
+            if (j.contains("candidates") && j["candidates"].is_array() && !j["candidates"].empty()) {
+                const json & c = j["candidates"][0];
+                if (c.contains("content") && c["content"].contains("parts") && c["content"]["parts"].is_array())
+                    for (const json & p : c["content"]["parts"]) {
+                        const std::string t = cadena(p, "text");
+                        if (p.contains("thought") && p["thought"].is_boolean() && p["thought"].get<bool>()) razon(t);
+                        else texto(t);
+                    }
+                if (c.contains("finishReason") && c["finishReason"].is_string()) s.fin = c["finishReason"].get<std::string>();
+            }
+            if (j.contains("usageMetadata") && j["usageMetadata"].is_object()) {
+                const json & u = j["usageMetadata"];
+                if (u.contains("promptTokenCount") && u["promptTokenCount"].is_number()) s.tok_in = u["promptTokenCount"].get<int>();
+                const int c = u.contains("candidatesTokenCount") && u["candidatesTokenCount"].is_number() ? u["candidatesTokenCount"].get<int>() : 0;
+                const int th = u.contains("thoughtsTokenCount") && u["thoughtsTokenCount"].is_number() ? u["thoughtsTokenCount"].get<int>() : 0;
+                if (c + th > 0) s.tok_out = c + th;
+                if (th > 0) s.tok_razon = th;
+            }
+        }
+    }
+    static void usar_openai(const json & u, Salida & s) {
+        if (u.contains("prompt_tokens") && u["prompt_tokens"].is_number()) s.tok_in = u["prompt_tokens"].get<int>();
+        if (u.contains("completion_tokens") && u["completion_tokens"].is_number()) s.tok_out = u["completion_tokens"].get<int>();
+        if (u.contains("completion_tokens_details") && u["completion_tokens_details"].is_object()) {
+            const json & d = u["completion_tokens_details"];
+            if (d.contains("reasoning_tokens") && d["reasoning_tokens"].is_number()) s.tok_razon = d["reasoning_tokens"].get<int>();
+        }
+    }
+};
+
+}  // namespace cece

@@ -183,7 +183,7 @@ def main():
         f.write_text(s, encoding="utf-8")
         rc2, s2 = correr(["bash", "-c", f'source "{f}"; COMP_WORDS=(cece config mo); COMP_CWORD=2; _cece_completar; '
                                          f'echo "${{COMPREPLY[@]}}"; COMP_WORDS=(cece chat --leer ""); COMP_CWORD=3; _cece_completar; echo "${{COMPREPLY[@]}}"'])
-        comprobar("completar bash: funciona", rc2, s2, 0, ["modelo motor", "auto llama cece"])
+        comprobar("completar bash: funciona", rc2, s2, 0, ["modelo motor", "auto ik llama cece"])
     rc, s = prog(["completar", "powershell"])
     comprobar("completar powershell", rc, s, 0, ["Register-ArgumentCompleter", "'cece'", "'mixto'"])
     for nombre, cmd in interprete_ps():
@@ -201,6 +201,57 @@ def main():
         alias = pathlib.Path(PROGRAMA).parent / "cece.exe" if WIN else pathlib.Path.home() / ".local/bin/cece"
         rc, s = correr([str(alias), "--version"]) if alias.exists() else (1, f"no existe {alias}")
         comprobar("alias cece", rc, s, 0, ["cece-local-ai-run 3."])
+
+    # ------------------------------------------------------------------ ☁️ modelos por API key (servidor falso local)
+    sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+    from ia_falsa import IaFalsa, CLAVE
+    ia = IaFalsa()
+    env_api = dict(ENV)
+    for v in ("OPENAI", "ANTHROPIC", "GEMINI", "MOONSHOT", "DEEPSEEK"):
+        env_api[f"{v}_BASE_URL"] = ia.url
+        env_api.pop(f"{v}_API_KEY", None)
+    env_api.pop("GOOGLE_API_KEY", None)
+    env_api.pop("KIMI_API_KEY", None)
+
+    def api(nombre, args, espera=(), rc=0, entrada="hola\n", no_espera=(), env=None):
+        c, s = correr([PROGRAMA] + args + ["--sin-color"], entrada=entrada, timeout=120, env=env or env_api)
+        comprobar(nombre, c, s, rc, espera, no_espera)
+        return s
+
+    api("claves: sin ninguna", ["claves"], ["openai", "anthropic", "google", "kimi", "deepseek", "sin clave"])
+    api("chat por API sin clave", ["chat", "openai:gpt-5.5"], ["Falta la API key", "claves poner openai"], rc=1)
+    for prov in ("openai", "anthropic", "google", "kimi", "deepseek"):
+        api(f"claves: poner {prov} (oculta)", ["claves", "poner", prov], ["guardada"], entrada=CLAVE + "\n", no_espera=[CLAVE])
+    api("claves: probar", ["claves", "probar", "openai"], ["La clave de OpenAI vale", "2 modelos"])
+    api("claves: modelos de Google", ["claves", "modelos", "google"], ["google:gemini-3.1-pro-preview", "google:gemini-2.5-flash"])
+    # Los niveles de esfuerzo llegan traducidos a cada API (el servidor falso repite lo que recibe).
+    niveles = [
+        ("openai:gpt-5.5", "bajo", "esfuerzo=low"), ("openai:gpt-5.5", "medio", "esfuerzo=medium"), ("openai:gpt-5.5", "alto", "esfuerzo=high"),
+        ("openai:gpt-5.5", "extra", "esfuerzo=xhigh"), ("openai:gpt-5.5", "no", "esfuerzo=none"),
+        ("anthropic:claude-sonnet-5-5", "medio", "thinking=adaptive presupuesto=None esfuerzo=medium"),
+        ("anthropic:claude-sonnet-5-5", "max", "esfuerzo=max"), ("anthropic:claude-sonnet-5-5", "no", "thinking=disabled"),
+        ("anthropic:claude-sonnet-4-5", "extra", "thinking=enabled presupuesto=20000"),
+        ("google:gemini-3.1-pro-preview", "bajo", "nivel=low"), ("google:gemini-3.1-pro-preview", "alto", "nivel=high"),
+        ("google:gemini-2.5-flash", "medio", "presupuesto=4096"),
+        ("kimi:kimi-k3", "bajo", "esfuerzo=low"), ("kimi:kimi-k3", "max", "esfuerzo=max"),
+        ("deepseek:deepseek-v4-pro", "alto", "esfuerzo=high thinking=enabled"), ("deepseek:deepseek-v4-pro", "no", "thinking=disabled"),
+    ]
+    for modelo, nivel, eco in niveles:
+        api(f"API {modelo} --pensar {nivel}", ["chat", modelo, "--pensar", nivel], [eco, "guardado"])
+    api("API: --pensar personalizado", ["chat", "anthropic:claude-sonnet-4-5", "--entrada", "8000", "--salida", "6000"],
+        ["presupuesto=4500"])
+    api("API: el modelo no admite max → baja a xhigh", ["chat", "openai:gpt-5.5-sin-max", "--pensar", "max"],
+        ["pruebo «xhigh»", "esfuerzo=xhigh"])
+    api("API: razonamiento pasado del nivel → se cierra y responde", ["chat", "deepseek:ds-piensa-mucho", "--pensar", "bajo"],
+        ["razonamiento cerrado", "respuesta tras cerrar el razonamiento"])
+    api("API: dos turnos (Kimi recibe su razonamiento)", ["chat", "kimi:kimi-k3"], ["turnos=2 razones=1"], entrada="hola\notra\n")
+    api("API: continuar el chat", ["chat", "--continuar", "1"], ["Kimi", "turnos=3 razones=2"], entrada="sigue\n")
+    api("API: clave que no vale", ["chat", "openai:gpt-5.5"], ["401", "revisa la clave"], env=dict(env_api, OPENAI_API_KEY="mala"))
+    api("claves: quitar", ["claves", "quitar", "deepseek"], ["quitada"])
+    api("API: bench no aplica", ["bench", "openai:gpt-5.5"], ["por API"], rc=1)
+    claves = datos / "UserAndChats" / "claves.json"
+    if not WIN:
+        comprobar("claves.json solo para el usuario", 0, oct(claves.stat().st_mode & 0o777), 0, ["0o600"])
 
     # ------------------------------------------------------------------ migración desde la versión anterior
     vieja = pathlib.Path(tempfile.mkdtemp(prefix="cece vieja é "))
@@ -332,7 +383,7 @@ def main():
         p("comprimir: tipo desconocido", ["comprimir", "qwen3.6-35b-a3b", "Q9_9"], ["No sé comprimir"], rc=1)
         p("comprimir a Q4_K_M", ["comprimir", "qwen3.6-35b-a3b", "Q4_K_M", "--si"], ["Comprimido", "Q4_K_M"], timeout=900)
         def huellas(salida):
-            return re.findall(r"\s([0-9a-f]{6,16})\s+(cece|llama\.cpp|-)\s*$", salida, re.M)
+            return re.findall(r"\s([0-9a-f]{6,16})\s+(cece|ik_llama\.cpp|llama\.cpp|-)\s*$", salida, re.M)
         real = m / "prueba-moe-F16.gguf"  # tokenizador de verdad: el chat va por el motor propio, no por llama.cpp
         if real.is_file():
             p("instalar el MoE de prueba", ["instalar", str(real), "--si"], ["Entendido"])
@@ -366,7 +417,25 @@ def main():
                       [hl[0][0]] if hl else ["(sin huellas de llama.cpp)"])
             p("precisión que no existe", b_est + ["--precision", "rara", "--motor", "cece", "--leer", "cece"], ["no existe", "media"], timeout=900)
             p("mixto: --motor mixto en el chat", ["chat", "prueba-moe-F16", "--motor", "mixto", "--max", "6", "--sin-revisar", "--verbose",
-              "--sin-plugins", "--sin-memoria"], ["Motor mixto", "por llama.cpp", "tok/s"], entrada="hola, cuéntame algo sobre los gatos y los perros\n")
+              "--sin-plugins", "--sin-memoria"], ["Motor mixto", "lee el prompt", "(por ", "tok/s"], entrada="hola, cuéntame algo sobre los gatos y los perros\n")
+            # 🔀 Lector ik_llama.cpp (biblioteca aparte junto al programa): lee el prompt y el propio escribe.  Con pesos F16
+            # el texto sale igual que si lee el propio.
+            carpeta = pathlib.Path(PROGRAMA).resolve().parent
+            lib_ik = next((carpeta / n for n in ("cece_ik.dll", "libcece_ik.so", "libcece_ik.dylib") if (carpeta / n).is_file()), None)
+            comprobar("lector ik_llama.cpp compilado junto al programa", 0 if lib_ik else 1, str(lib_ik), 0, opcional=True)
+            if lib_ik:
+                s_ik = p("ik: lee ik_llama.cpp", bench + ["--leer", "ik"], ["Motor mixto: ik_llama.cpp", "media"], timeout=900)
+                hi = huellas(s_ik)
+                comprobar("ik: mismo texto que el propio", 0, f"propio {hc} · ik {hi}", 0, [hc[0][0]] if hc else ["(sin huellas del propio)"])
+                comprobar("ik: lo leyó ik_llama.cpp", 0, str(hi), 0, ["ik_llama.cpp"], no_espera=["'cece'"])
+                p("ik: chat de dos turnos (pasa la memoria entre motores)", ["chat", "prueba-moe-F16", "--motor", "cece", "--leer", "ik", "--max", "40",
+                  "--sin-revisar", "--verbose", "--sin-plugins", "--sin-memoria"], ["por ik_llama.cpp", "tok/s"], no_espera=["no pudo leer"],
+                  entrada="hola, cuéntame algo sobre los gatos y los perros, con detalle y en varias frases largas\ny ahora sobre los pájaros\n")
+                p("ik: --leer auto lo usa", ["chat", "prueba-moe-F16", "--motor", "cece", "--max", "6", "--sin-revisar", "--sin-plugins",
+                  "--sin-memoria"], ["ik_llama.cpp", "tok/s"], entrada="hola\n")
+                rc, s = correr([PROGRAMA, "chat", "prueba-moe-F16", "--motor", "cece", "--leer", "ik", "--max", "6", "--sin-revisar",
+                                "--sin-color", "--sin-plugins", "--sin-memoria"], entrada="hola\n", env=dict(ENV, CECE_SIN_IK="1"))
+                comprobar("ik: sin la biblioteca, lee llama.cpp", rc, s, 0, ["--leer ik", "lee llama.cpp", "tok/s"])
             p("config motor mixto se aplica", ["config", "motor", "mixto"], ["motor = mixto"])
             p("config aplicada en bench", ["bench", "prueba-moe-F16", "--prompt", "32", "--gen", "4", "--rep", "1", "--sin-revisar"],
               ["Motor mixto"], timeout=900)
@@ -404,6 +473,11 @@ def main():
                 if nucleo and (m / f"ref-{nom}.bin").is_file():
                     rc, s = correr([str(nucleo), str(m / f"{nom}.gguf"), str(m / f"ref-{nom}.bin")], timeout=600)
                     comprobar(f"núcleo = llama.cpp ({nom})", rc, s, 0, ["IGUAL"])
+            # 🔁 Los turnos de la gráfica y la RAM: Rust y C++ deciden exactamente lo mismo.
+            if nucleo:
+                rc, s = correr([str(nucleo), "--turnos"], timeout=600)
+                comprobar("turnos: Rust = C++", rc, s, 0, ["IGUAL"], no_espera=["DISTINTO"])
+                comprobar("turnos: compilados en Rust", 0, s, 0, ["(Rust)"], opcional=True)
             # ⚡ La escritura especulativa no cambia el texto (voraz y al azar con la misma semilla).
             charla = next((c for c in pathlib.Path(a.nucleo).rglob("charla-prueba*") if c.is_file() and c.suffix in ("", ".exe")), None)
             if charla and (m / "prueba-moe-F16.gguf").is_file():

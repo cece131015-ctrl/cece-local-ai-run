@@ -250,10 +250,28 @@ con_gpu=""
 for b in ${lista[@]+"${lista[@]}"}; do [[ -z "$b" || "$b" == cpu ]] || con_gpu+="$b "; done
 [[ -n "$con_gpu" ]] || echo "⚠ Sin backend de GPU: el motor solo usará la CPU."
 
+# 🦀 Rust (opcional): los turnos de la gráfica y la RAM van en Rust si hay cargo; si no, en C++ (hacen lo mismo).
+[[ -x "$HOME/.cargo/bin/cargo" ]] && export PATH="$HOME/.cargo/bin:$PATH"
+if command -v cargo >/dev/null 2>&1; then
+  [[ $actualizar == 1 ]] && command -v rustup >/dev/null 2>&1 && { rustup update stable >/dev/null 2>&1 || true; }
+  echo "✓ Rust: $(cargo --version)"
+else
+  echo "  (sin Rust: los turnos de la gráfica y la RAM van en C++; para Rust instala rustup desde https://rustup.rs y vuelve a lanzar esto)"
+fi
+
 echo "👨‍🍳 Compilando cece-local-ai-run (${con_gpu}cpu). La primera vez descarga llama.cpp y tarda bastante…"
 cmake -S . -B build "${flags[@]}"
 nucleos="$(getconf _NPROCESSORS_ONLN 2>/dev/null || sysctl -n hw.ncpu 2>/dev/null || echo 4)"
 cmake --build build --config Release -j "$nucleos"
+
+# 🔀 Lector ik_llama.cpp: lee el prompt más rápido en la CPU y el motor propio escribe.  Biblioteca aparte: si no se puede
+# compilar, el programa lee con llama.cpp como antes.
+echo "👨‍🍳 Compilando el lector ik_llama.cpp (lee el prompt; la primera vez descarga ik_llama.cpp y tarda)…"
+if cmake --build build --config Release --target cece-ik -j "$nucleos"; then
+  echo "✓ Lector ik_llama.cpp listo"
+else
+  echo "⚠ No se pudo compilar el lector ik_llama.cpp: el prompt lo leerá llama.cpp"
+fi
 
 # SYCL (Intel Arc) necesita el compilador de oneAPI: se compila solo su biblioteca y se pone al lado.  [experimental]
 if [[ $sycl_aparte == 1 && $nativo == 0 ]]; then

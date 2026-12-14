@@ -2,7 +2,9 @@
 //   nucleo-prueba modelo.gguf [ref.bin] [--uno]   (--uno: token a token, para probar la caché; --ggml: sin los núcleos
 //   de filas AVX-512, para comparar)
 //   nucleo-prueba modelo.gguf --comparar-nucleos   núcleo de filas (AVX-512) contra los de ggml, con los pesos del modelo
+//   nucleo-prueba --turnos                         los turnos de la gráfica y la RAM: Rust contra C++ (casos al azar)
 #include "../src/cocina/cocina.hpp"
+#include "../src/cocina/turnos.h"
 #include "../src/kernels/vulkan/cocinero.hpp"
 #include "../src/modelos/modelo.hpp"
 #include "../src/kernels/cpu/filas.hpp"
@@ -65,7 +67,59 @@ static int comparar_nucleos(Modelo & m) {
     return ok ? 0 : 2;
 }
 
+// 🔁 Los turnos en Rust y en C++ tienen que decidir exactamente lo mismo (si no, el reparto, y con él el texto, cambiaría
+// según cómo se compilara).  Casos al azar: VRAM llena o con huecos, calores repetidos, bloqueados, el prompt, el adivino.
+static int comparar_turnos() {
+    std::mt19937 g(1234);
+    int distintos = 0, casos = 0, subidas = 0, en_cpu = 0, adelantos = 0;
+    for (int caso = 0; caso < 20000; ++caso) {
+        const int nh = 1 + (int) (g() % 64), n = 1 + (int) (g() % 24), capa = (int) (g() % 8);
+        std::vector<CeceTurnoHueco> h((size_t) nh);
+        for (auto & x : h) {
+            x.capa = g() % 5 == 0 ? -1 : (int) (g() % 8);
+            x.e = (int) (g() % 128);
+            x.calor = (float) (g() % 6) * 0.5f;  // muchos empates a propósito
+            x.uso = g() % 50;
+            x.bloqueado = g() % 7 == 0;
+        }
+        std::vector<CeceTurnoExperto> x((size_t) n);
+        for (int i = 0; i < n; ++i) {
+            x[i].e = i * 3 + (int) (g() % 3);
+            x[i].hueco = g() % 3 == 0 ? (int) (g() % nh) : -1;
+            x[i].calor = (float) (g() % 8) * 0.5f;
+            x[i].bytes = 1000000ull + g() % 30000000ull;
+            x[i].forzado = caso % 4 == 0 ? (int) (g() % 3) - 1 : 0;
+            x[i].sabe = g() % 10 != 0;
+        }
+        CeceTurnoPrecios p{8000000ull + g() % 50000000ull, 100000000ull + g() % 400000000ull, 4000000ull + g() % 60000000ull, (int) (g() % 10)};
+        auto h1 = h, h2 = h;
+        std::vector<CeceTurnoAsignacion> a1((size_t) n), a2((size_t) n);
+        const int r1 = cece_turnos_repartir(x.data(), x.size(), h1.data(), h1.size(), capa, &p, a1.data());
+        const int r2 = cece_turnos_repartir_cpp(x.data(), x.size(), h2.data(), h2.size(), capa, &p, a2.data());
+        bool igual = r1 == r2;
+        for (int i = 0; i < n; ++i) igual = igual && a1[i].hueco == a2[i].hueco && a1[i].subir == a2[i].subir;
+        for (int j = 0; j < nh; ++j)
+            igual = igual && h1[j].capa == h2[j].capa && h1[j].e == h2[j].e && h1[j].bloqueado == h2[j].bloqueado && h1[j].calor == h2[j].calor;
+        auto h3 = h, h4 = h;
+        std::vector<int32_t> s1((size_t) n), s2((size_t) n);
+        const int max = (int) (g() % 4);
+        const int q1 = cece_turnos_adelantar(x.data(), x.size(), h3.data(), h3.size(), capa, max, s1.data());
+        const int q2 = cece_turnos_adelantar_cpp(x.data(), x.size(), h4.data(), h4.size(), capa, max, s2.data());
+        igual = igual && q1 == q2 && s1 == s2;
+        for (int j = 0; j < nh; ++j) igual = igual && h3[j].capa == h4[j].capa && h3[j].e == h4[j].e && h3[j].bloqueado == h4[j].bloqueado;
+        if (!igual && distintos++ < 5) std::printf("  caso %d: distinto (repartir %d/%d, adelantar %d/%d)\n", caso, r1, r2, q1, q2);
+        ++casos;
+        subidas += std::max(0, r2);
+        for (int i = 0; i < n; ++i) en_cpu += a2[i].hueco < 0;
+        adelantos += q2;
+    }
+    std::printf("turnos (%s): %d casos, %d subidas echando a otro, %d expertos a la CPU, %d adelantos del adivino -> %s\n",
+                cece_turnos_motor(), casos, subidas, en_cpu, adelantos, distintos ? "DISTINTO" : "IGUAL");
+    return distintos ? 2 : 0;
+}
+
 int main(int argc, char ** argv) {
+    if (argc >= 2 && !std::strcmp(argv[1], "--turnos")) return comparar_turnos();
     if (argc < 2) { std::fprintf(stderr, "uso: nucleo-prueba modelo.gguf [ref.bin] [--uno] [--adivino] [--ggml] [--comparar-nucleos]\n"); return 1; }
     bool uno = false, adiv = false, comparar = false;
     const char * ref = nullptr;

@@ -14,6 +14,7 @@
 #include "motor.hpp"
 #include "motor_cece.hpp"
 #include "motor_externo.hpp"
+#include "motor_remoto.hpp"
 #include "controladores.hpp"
 #include "plan.hpp"
 #include "util.hpp"
@@ -116,7 +117,7 @@ inline int cpu_take(const CpuBusRates& r, double blob, int n, const std::vector<
 }  // namespace cece::prefill
 // ==================================================================================================================================================
 
-static const char * kVersion = "3.8.0";
+static const char * kVersion = "3.9.0";
 static bool g_verbose = false;
 
 // ------------------------------------------------------------------ argumentos
@@ -171,6 +172,8 @@ static void ayuda() {
         "%s👨‍🍳 cece-local-ai-run %s%s · motor propio (nucleo) + llama.cpp %s de respaldo\n\n"
         "  %schat%s [modelo] [--continuar N|ultimo] [--contexto 8192] [--sistema \"...\"] [--pensar NIVEL]\n"
         "        Conversa en la terminal. Los chats se guardan solos.\n"
+        "  chat openai:gpt-5.5 · anthropic:claude-sonnet-5-5 · google:gemini-3.1-pro-preview · kimi:kimi-k3 · deepseek:deepseek-v4-pro\n"
+        "        ☁️  Modelos por API key, con los mismos niveles de --pensar.  Claves: claves [poner|quitar|probar|modelos] PROVEEDOR\n"
         "  %smodelos%s                      el catálogo (✓ = instalado)\n"
         "  %sinstalar%s <modelo>             del catálogo, hf:usuario/repo[:CUANT], una URL o un .gguf tuyo\n"
         "        Si el modelo no está en el catálogo, lo busca en Hugging Face y lo añade solo.\n"
@@ -192,7 +195,8 @@ static void ayuda() {
         "        · plugins probar <herramienta> [texto=hola | '{json}'] · plugins lenguajes · plugins carpeta · plugins restaurar\n\n"
         "  Gráficas: --backend cuda|rocm|sycl|vulkan|metal · --gpu 0,1 · --cpu (sin GPU) · equipo --medir\n"
         "  Motor: --motor auto|externo|cece|llama|mixto (auto: externo, si no el propio, llama.cpp de respaldo) · --externo-dir D --externo-config J · --temp 0.7 · --max 4096 · --hilos N\n"
-        "         --leer auto|llama|cece  quién lee el prompt con el motor propio (llama: llama.cpp lee y el propio escribe)\n"
+        "         --leer auto|ik|llama|cece  quién lee el prompt con el motor propio (ik: ik_llama.cpp lee y el propio escribe;\n"
+        "         llama: llama.cpp; auto: ik_llama.cpp si está compilado, o llama.cpp, frente al propio: el más rápido)\n"
         "  Precisión: --precision normal|estricta  (estricta: el mismo texto que llama.cpp; calcula llama.cpp y K/V en 16 bits)\n"
         "  %sperfil%s [16-32|5090-128]  equipos de referencia: qué modelo, qué cuantización y cuántos tok/s esperar\n"
         "        --equipo ID  limita VRAM/RAM a las de ese perfil y elige su modelo y cuantización (chat, bench, analizar)\n"
@@ -249,7 +253,7 @@ struct Ajuste {
 };
 static const Ajuste kAjustes[] = {
     {"motor", "--motor", "auto|externo|cece|llama|mixto", "motor (mixto: llama.cpp lee el prompt y el propio escribe)"},
-    {"leer", "--leer", "auto|llama|cece", "quién lee el prompt con el motor propio"},
+    {"leer", "--leer", "auto|ik|llama|cece", "quién lee el prompt con el motor propio (ik: ik_llama.cpp)"},
     {"precision", "--precision", "normal|estricta", "estricta: el mismo texto que llama.cpp (calcula llama.cpp, K/V en 16 bits)"},
     {"contexto", "--contexto", "num", "tokens de contexto del chat"},
     {"pensar", "--pensar", "no|bajo|medio|alto|extra|max|xmax|personalizado", "cuánto razona antes de responder"},
@@ -402,7 +406,9 @@ static int cmd_config(const Args & a) {
         fs::path f;
         std::string id;
         bool en_cat = false;
-        if (!resolver_modelo(valor, f, id, en_cat)) { std::printf("%s✗ «%s» no está instalado.%s\n", ROJO, valor.c_str(), RESET); return 1; }
+        Destino d;
+        if (destino_de_texto(valor, d)) id = d.id();  // ☁️ un modelo por API
+        else if (!resolver_modelo(valor, f, id, en_cat)) { std::printf("%s✗ «%s» no está instalado.%s\n", ROJO, valor.c_str(), RESET); return 1; }
         c["modelo"] = id;
         guardar_config(c);
         std::printf("%s✓ modelo = %s%s\n", VERDE, id.c_str(), RESET);
@@ -425,10 +431,10 @@ static int cmd_config(const Args & a) {
 //   bash:        source <(cece-local-ai-run completar bash)
 static int cmd_completar(const Args & a) {
     const std::string sh = a.sueltos.empty() ? "powershell" : minus(a.sueltos[0]);
-    static const char * kOrdenesTab[] = {"chat", "chats", "bench", "analizar", "instalar", "buscar", "modelos", "equipo", "graficas",
+    static const char * kOrdenesTab[] = {"chat", "chats", "bench", "analizar", "instalar", "buscar", "modelos", "equipo", "graficas", "claves",
                                          "actualizar", "usar", "desinstalar", "comprimir", "perfil", "plugins", "config", "completar", "ayuda"};
     static const char * kOtras[] = {"--continuar", "--verbose", "--si", "--prompt", "--gen", "--rep", "--cuant", "--elegir", "--medir",
-                                    "--todos", "--externo-dir", "--externo-config", "--margen-vram", "--repetitivo", "--sin-mtp",
+                                    "--todos", "--proveedor", "--url", "--externo-dir", "--externo-config", "--margen-vram", "--repetitivo", "--sin-mtp",
                                     "--kv-f16", "--sin-especulativa", "--version", "--borrar-original"};
     std::vector<std::string> ordenes(std::begin(kOrdenesTab), std::end(kOrdenesTab)), opciones(std::begin(kOtras), std::end(kOtras)),
         claves;
@@ -599,10 +605,12 @@ static OpcionesCece opciones_cece(const Args & a, const InfoModelo * m = nullptr
     // 🔀 Quién lee el prompt: --leer llama|cece|auto  (--motor mixto = el propio escribe y llama.cpp lee siempre).
     std::string leer = minus(a.str("--leer", "auto"));
     if (leer == "llama.cpp") leer = "llama";
+    if (leer == "ik_llama" || leer == "ik_llama.cpp" || leer == "ik-llama") leer = "ik";
     if (leer == "propio" || leer == "nucleo") leer = "cece";
-    if (a.tiene("--motor") && minus(a.str("--motor")) == "mixto") leer = "llama";
-    if (leer != "llama" && leer != "cece" && leer != "auto") {
-        std::printf("%s⚠ --leer %s no existe (llama, cece o auto): uso auto.%s\n", AMARILLO, leer.c_str(), RESET);
+    // --motor mixto: lee siempre el lector de fuera (ik_llama.cpp si está; si no, llama.cpp) y escribe el propio.
+    if (a.tiene("--motor") && minus(a.str("--motor")) == "mixto" && leer != "llama") leer = "ik";
+    if (leer != "ik" && leer != "llama" && leer != "cece" && leer != "auto") {
+        std::printf("%s⚠ --leer %s no existe (ik, llama, cece o auto): uso auto.%s\n", AMARILLO, leer.c_str(), RESET);
         leer = "auto";
     }
     o.leer = leer;
@@ -1079,11 +1087,13 @@ static bool usar_motor_externo(const Args & a, const InfoModelo & m) {
 // 🔀 Dice quién lee el prompt con el motor propio.
 static void contar_lector(const MotorCece & motor) {
     if (!motor.aviso_lectura().empty()) std::printf("   %s⚠ %s%s\n", AMARILLO, motor.aviso_lectura().c_str(), RESET);
-    else if (motor.modo_lectura() == "llama") std::printf("   %s🔀 Motor mixto: llama.cpp lee el prompt y el motor propio escribe%s\n", TENUE, RESET);
-    else if (motor.modo_lectura() == "auto") std::printf("   %s🔀 Lectura del prompt: la hace el más rápido (llama.cpp o el propio)%s\n", TENUE, RESET);
+    else if (motor.modo_lectura() == "llama" || motor.modo_lectura() == "ik")
+        std::printf("   %s🔀 Motor mixto: %s lee el prompt y el motor propio escribe%s\n", TENUE, motor.nombre_lector(), RESET);
+    else if (motor.modo_lectura() == "auto")
+        std::printf("   %s🔀 Lectura del prompt: la hace el más rápido (%s o el propio); escribe el propio%s\n", TENUE, motor.nombre_lector(), RESET);
     else if (motor.lectura_ya_medida())
-        std::printf("   %s🔀 Lectura del prompt: el motor propio (medido en este equipo: %.0f tok/s frente a %.0f de llama.cpp)%s\n", TENUE,
-                    motor.velocidad_lectura_cece(), motor.velocidad_lectura_llama(), RESET);
+        std::printf("   %s🔀 Lectura del prompt: el motor propio (medido en este equipo: %.0f tok/s frente a %.0f de %s)%s\n", TENUE,
+                    motor.velocidad_lectura_cece(), motor.velocidad_lectura_llama(), motor.nombre_lector(), RESET);
 }
 
 // 🎯 Dice que va con precisión estricta (o que el valor no existe).
@@ -1216,6 +1226,139 @@ static int cmd_chat(const Args & a, const Equipo & e) {
     if (!motor.aviso_especulativa().empty()) std::printf("   %s⚠ %s%s\n", AMARILLO, motor.aviso_especulativa().c_str(), RESET);
     if (a.tiene("--temp")) { motor.muestreo.temp = (float) a.num("--temp", 0.7); motor.rehacer_muestreo(); }
     return conversar(motor, a, m, e, plan, chat, id);
+}
+
+// ☁️ Modelos por API key (OpenAI, Anthropic, Google, Kimi, DeepSeek): «chat proveedor:modelo», «chat --proveedor P [modelo]»
+// o un chat guardado de uno.  Devuelve -1 si la orden no pide uno; si no, el código de salida del chat.
+static int chat_remoto(const Args & a) {
+    Chat chat;
+    if (a.tiene("--continuar")) {
+        std::string cid;
+        if (!resolver_chat(a.str("--continuar"), cid) || !cargar_chat(cid, chat)) return -1;  // lo explica cmd_chat
+    }
+    std::string nombre = a.sueltos.empty() ? chat.modelo : a.sueltos[0];
+    if (nombre.empty() && !a.tiene("--continuar")) nombre = cargar_config().value("modelo", "");
+    Destino d;
+    if (a.tiene("--proveedor")) {
+        d.prov = proveedor_buscar(a.str("--proveedor"));
+        if (!d.prov) {
+            std::printf("%s✗ No conozco el proveedor «%s».%s Hay: openai, anthropic, google, kimi y deepseek.\n", ROJO, a.str("--proveedor").c_str(), RESET);
+            return 1;
+        }
+        Destino x;
+        d.modelo = destino_de_texto(nombre, x) ? x.modelo : (a.sueltos.empty() ? std::string(d.prov->modelo) : nombre);
+    } else if (!destino_de_texto(nombre, d)) {
+        // «chat openai» a secas: el modelo de siempre de ese proveedor (si no hay un modelo local que se llame así).
+        const Proveedor * p = proveedor_buscar(nombre);
+        fs::path f;
+        std::string id;
+        bool en_cat = false;
+        if (!p || resolver_modelo(nombre, f, id, en_cat)) return -1;
+        d.prov = p;
+        d.modelo = p->modelo;
+    }
+    std::string origen;
+    const std::string clave = clave_de(*d.prov, &origen);
+    if (clave.empty()) {
+        std::printf("%s✗ Falta la API key de %s.%s Ponla con: %scece-local-ai-run claves poner %s%s  (o la variable %s)\n", ROJO,
+                    d.prov->nombre, RESET, CIAN, d.prov->id, RESET, d.prov->clave1);
+        return 1;
+    }
+    MotorRemoto motor;
+    motor.configurar(d, clave, a.str("--url"), (uint32_t) std::max(0.0, a.num("--contexto", 0)));
+    if (a.tiene("--temp")) { motor.muestreo.temp = (float) a.num("--temp", 0.7); motor.rehacer_muestreo(); }
+    std::printf("\n%s☁️  %s%s por API · %s%s%s %s(clave de %s: %s)%s\n", NEGRITA, d.prov->nombre, RESET, CIAN, d.modelo.c_str(), RESET,
+                TENUE, origen.c_str(), enmascarar(clave).c_str(), RESET);
+    InfoModelo m;
+    m.ok = true;
+    m.nombre = d.id();
+    m.contexto_entrenado = motor.contexto();
+    Equipo e;
+    Plan plan;
+    instalar_ctrl_c();
+    return conversar(motor, a, m, e, plan, chat, d.id());
+}
+
+// 🔑 Las API keys: claves · claves poner P [CLAVE] · claves quitar P · claves probar P · claves modelos P
+static int cmd_claves(const Args & a) {
+    std::vector<std::string> s = a.sueltos;
+    const std::string q = s.empty() ? "ver" : minus(s[0]);
+    size_t n = 0;
+    const Proveedor * t = proveedores(n);
+    auto proveedor_de = [&](size_t i) -> const Proveedor * {
+        if (s.size() <= i) { std::printf("Falta el proveedor: openai, anthropic, google, kimi o deepseek.\n"); return nullptr; }
+        const Proveedor * p = proveedor_buscar(s[i]);
+        if (!p) std::printf("%s✗ No conozco el proveedor «%s».%s Hay: openai, anthropic, google, kimi y deepseek.\n", ROJO, s[i].c_str(), RESET);
+        return p;
+    };
+    if (q == "ver" || q == "lista" || q == "list") {
+        std::printf("\n%s🔑 API keys%s %s(%s)%s\n", NEGRITA, RESET, TENUE, ruta_txt(ruta_claves()).c_str(), RESET);
+        for (size_t i = 0; i < n; ++i) {
+            std::string origen;
+            const std::string k = clave_de(t[i], &origen);
+            std::printf("  %s %s%-10s%s %-17s %s%s%s\n", k.empty() ? " " : "✓", CIAN, t[i].id, RESET, t[i].nombre,
+                        k.empty() ? TENUE : VERDE, k.empty() ? ("sin clave (" + std::string(t[i].clave1) + ")").c_str()
+                                                         : (enmascarar(k) + " · " + origen).c_str(), RESET);
+            std::printf("    %smodelo de siempre: %s · chat %s:%s%s\n", TENUE, t[i].modelo, t[i].id, t[i].modelo, RESET);
+        }
+        std::printf("\n  Poner:  %scece-local-ai-run claves poner openai%s (te la pide sin que se vea)   ·   quitar: %sclaves quitar openai%s\n"
+                    "  Probar: %sclaves probar openai%s   ·   ver sus modelos: %sclaves modelos openai%s\n"
+                    "  Usar:   %scece-local-ai-run chat openai:gpt-5.5 --pensar medio%s  (mismos niveles: bajo, medio, alto, extra, max, xmax, personalizado)\n",
+                    CIAN, RESET, CIAN, RESET, CIAN, RESET, CIAN, RESET, CIAN, RESET);
+        return 0;
+    }
+    if (q == "poner" || q == "set" || q == "añadir" || q == "anadir") {
+        const Proveedor * p = proveedor_de(1);
+        if (!p) return 1;
+        std::string k;
+        for (size_t j = 2; j < s.size(); ++j) k += s[j];
+        if (k.empty()) {
+            std::printf("Pega la API key de %s (no se ve al escribir) y pulsa Enter: ", p->nombre);
+            std::fflush(stdout);
+            if (!leer_linea_oculta(k)) return 1;
+        }
+        k = recortar(k);
+        if (k.empty() || k.find_first_of(" \t\r\n\"") != std::string::npos) { std::printf("%s✗ Esa clave no vale (vacía o con espacios).%s\n", ROJO, RESET); return 1; }
+        json j = leer_claves();
+        j[p->id] = k;
+        if (!escribir_claves(j)) { std::printf("%s✗ No pude guardar la clave.%s\n", ROJO, RESET); return 1; }
+        std::printf("%s✓ Clave de %s guardada%s (%s) en %s, solo para tu usuario.\n", VERDE, p->nombre, RESET, enmascarar(k).c_str(),
+                    ruta_txt(ruta_claves()).c_str());
+        if (!recortar(entorno(p->clave1)).empty() || (*p->clave2 && !recortar(entorno(p->clave2)).empty()))
+            std::printf("%s⚠ Tienes la variable de entorno puesta: manda sobre la guardada.%s\n", AMARILLO, RESET);
+        return 0;
+    }
+    if (q == "quitar" || q == "borrar" || q == "unset") {
+        const Proveedor * p = proveedor_de(1);
+        if (!p) return 1;
+        json j = leer_claves();
+        j.erase(p->id);
+        escribir_claves(j);
+        std::printf("%s✓ Clave de %s quitada.%s\n", VERDE, p->nombre, RESET);
+        return 0;
+    }
+    if (q == "probar" || q == "modelos" || q == "test") {
+        const Proveedor * p = proveedor_de(1);
+        if (!p) return 1;
+        std::string origen;
+        const std::string k = clave_de(*p, &origen);
+        if (k.empty()) { std::printf("%s✗ No hay clave de %s.%s Ponla con: cece-local-ai-run claves poner %s\n", ROJO, p->nombre, RESET, p->id); return 1; }
+        MotorRemoto m;
+        m.configurar({p, p->modelo}, k, a.str("--url"), 0);
+        std::vector<std::string> ids;
+        std::string err;
+        if (!m.listar_modelos(ids, err)) { std::printf("%s✗ %s%s\n", ROJO, err.c_str(), RESET); return 1; }
+        if (q == "modelos") {
+            std::printf("\n%s☁️  Modelos de %s%s %s(%zu)%s\n", NEGRITA, p->nombre, RESET, TENUE, ids.size(), RESET);
+            for (const auto & x : ids) std::printf("  %s%s:%s%s\n", CIAN, p->id, x.c_str(), RESET);
+        } else {
+            std::printf("%s✓ La clave de %s vale%s (%s) · ve %zu modelos%s\n", VERDE, p->nombre, RESET, origen.c_str(), ids.size(),
+                        std::find(ids.begin(), ids.end(), p->modelo) != ids.end() ? (std::string(", también ") + p->modelo).c_str() : "");
+        }
+        return 0;
+    }
+    std::printf("Uso: cece-local-ai-run claves [poner|quitar|probar|modelos] <openai|anthropic|google|kimi|deepseek>\n");
+    return 1;
 }
 
 // El bucle del chat (igual con los dos motores).
@@ -1394,7 +1537,7 @@ static int conversar(M & motor, const Args & a, const InfoModelo & m, const Equi
             }
             else if (cmd == "/temp") { motor.muestreo.temp = (float) std::atof(arg.c_str()); motor.rehacer_muestreo(); std::printf("%s✓ temperatura %.2f%s\n", VERDE, motor.muestreo.temp, RESET); }
             else if (cmd == "/plan") {
-                if constexpr (std::is_same_v<M, MotorCece>) std::printf("%s%s%s\n", TENUE, motor.descripcion().c_str(), RESET);
+                if constexpr (std::is_same_v<M, MotorCece> || std::is_same_v<M, MotorRemoto>) std::printf("%s%s%s\n", TENUE, motor.descripcion().c_str(), RESET);
                 else imprimir_plan(m, e, plan);
             }
             else if (cmd == "/cocina") {
@@ -1403,7 +1546,8 @@ static int conversar(M & motor, const Args & a, const InfoModelo & m, const Equi
                     const char * nada = !motor.tiene_expertos() ? "Este modelo no tiene expertos (no usa la cocina)."
                                         : "Los expertos caben en la RAM: se leen directamente, sin cocina (actívala con --ram-expertos GB).";
                     std::printf("%s%s%s\n", TENUE, st.empty() || !motor.usa_cocina() ? (st.empty() ? nada : (std::string(nada) + " · " + st).c_str()) : st.c_str(), RESET);
-                } else std::printf("%sLa cocina de expertos es del motor propio (--motor cece).%s\n", AMARILLO, RESET);
+                } else if constexpr (std::is_same_v<M, MotorRemoto>) std::printf("%sCon un modelo por API todo lo calcula su servidor.%s\n", TENUE, RESET);
+                else std::printf("%sLa cocina de expertos es del motor propio (--motor cece).%s\n", AMARILLO, RESET);
             }
             else std::printf("%sComando desconocido.%s\n", AMARILLO, RESET), ayuda_chat();
             continue;
@@ -1451,7 +1595,7 @@ static int conversar(M & motor, const Args & a, const InfoModelo & m, const Equi
         if (nivel.xmax() && r.tokens_razon > 0)
             extra += fmt(" · 🧠 xmax: %d tokens pensando%s", r.tokens_razon, r.repasos ? fmt(", %d repaso%s", r.repasos, r.repasos == 1 ? "" : "s").c_str() : "");
         if (g_verbose) extra += fmt(" · prompt: %d leídos a %.0f tok/s%s, %d reutilizados", r.leidos, r.lectura_tok_s,
-                                    r.lector == "llama.cpp" ? " (por llama.cpp)" : "", r.reutilizados);
+                                    r.lector != "cece" && !r.lector.empty() ? (" (por " + r.lector + ")").c_str() : "", r.reutilizados);
         std::printf("%s   %.1f tok/s · %d tokens%s%s%s%s%s%s\n", TENUE, r.tok_s, r.tokens, extra.c_str(), r.parada ? " · cortada" : "",
                     r.olvidados > olvidados_antes ? fmt(" · se olvidaron %d mensajes antiguos (no caben en el contexto)", r.olvidados).c_str() : "",
                     !r.error.empty() ? (" · " + r.error).c_str() : "", guardado ? " · guardado" : " · ⚠ no se pudo guardar", RESET);
@@ -1549,6 +1693,11 @@ static int cmd_analizar(const Args & a, const Equipo & e) {
     std::string id;
     bool en_cat = false;
     const std::string n = a.sueltos.empty() ? "" : a.sueltos[0];
+    Destino d;
+    if (destino_de_texto(n.empty() ? cargar_config().value("modelo", "") : n, d)) {
+        std::printf("%s✗ bench mide tu equipo; con %s por API la velocidad es la de su servidor.%s\n", ROJO, d.prov->nombre, RESET);
+        return 1;
+    }
     if (!resolver_modelo(n, archivo, id, en_cat)) {
         std::printf("%s✗ %s%s\n", ROJO, n.empty() ? "Indica un modelo o un archivo .gguf" : ("«" + n + "» no está instalado (instálalo o pasa la ruta del .gguf)").c_str(), RESET);
         return 1;
@@ -1571,6 +1720,11 @@ static int cmd_bench(const Args & a, const Equipo & e) {
     std::string id;
     bool en_cat = false;
     const std::string n = a.sueltos.empty() ? "" : a.sueltos[0];
+    Destino d;
+    if (destino_de_texto(n.empty() ? cargar_config().value("modelo", "") : n, d)) {
+        std::printf("%s✗ bench mide tu equipo; con %s por API la velocidad es la de su servidor.%s\n", ROJO, d.prov->nombre, RESET);
+        return 1;
+    }
     if (!resolver_modelo(n, archivo, id, en_cat)) {
         std::printf("%s✗ %s%s\n", ROJO, n.empty() ? "Indica un modelo o un archivo .gguf" : ("«" + n + "» no está instalado").c_str(), RESET);
         return 1;
@@ -2322,7 +2476,7 @@ int main(int argc, char ** argv) {
         static const char * kOrdenes[] = {"chat", "chats", "bench", "analizar", "instalar", "install", "buscar", "modelos", "equipo",
                                           "graficas", "gráficas", "controladores", "actualizar", "update", "usar", "desinstalar",
                                           "perfil", "perfiles", "plugins", "plugin", "config", "configurar", "ajustes",
-                                          "completar", "comprimir", "cuantizar"};
+                                          "completar", "comprimir", "cuantizar", "claves", "api", "apikeys"};
         bool conocida = false;
         for (const char * o : kOrdenes) conocida |= a.orden == o;
         if (!conocida) {
@@ -2340,6 +2494,11 @@ int main(int argc, char ** argv) {
         if (q == "programa" || q == "todo" || q == "cece" || q == "app") return actualizar_programa(a);
     }
     if (a.orden == "perfil" || a.orden == "perfiles") return cmd_perfil(a);
+    if (a.orden == "claves" || a.orden == "api" || a.orden == "apikeys") return cmd_claves(a);
+    if (a.orden == "chat") {   // ☁️ por API: sin cargar gráficas ni llama.cpp
+        const int rc = chat_remoto(a);
+        if (rc >= 0) return rc;
+    }
     if (a.orden == "plugins" || a.orden == "plugin") return cmd_plugins(a);
     if (a.tiene("--equipo")) {
         g_perfil = buscar_perfil(a.str("--equipo"));
@@ -2404,7 +2563,9 @@ int main(int argc, char ** argv) {
         fs::path f;
         std::string id;
         bool en_cat = false;
-        if (a.sueltos.empty() || !resolver_modelo(a.sueltos[0], f, id, en_cat)) { std::printf("%s✗ Ese modelo no está instalado.%s\n", ROJO, RESET); rc = 1; }
+        Destino d;
+        if (!a.sueltos.empty() && destino_de_texto(a.sueltos[0], d)) id = d.id();
+        if (id.empty() && (a.sueltos.empty() || !resolver_modelo(a.sueltos[0], f, id, en_cat))) { std::printf("%s✗ Ese modelo no está instalado.%s\n", ROJO, RESET); rc = 1; }
         else { json c = cargar_config(); c["modelo"] = id; guardar_config(c); std::printf("%s✓ Modelo por defecto: %s%s\n", VERDE, id.c_str(), RESET); }
     } else if (a.orden == "desinstalar") rc = cmd_desinstalar(a);
     else { ayuda(); rc = 1; }

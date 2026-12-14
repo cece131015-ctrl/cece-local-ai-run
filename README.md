@@ -83,12 +83,74 @@ cece-local-ai-run equipo                         la GPU, la RAM y la CPU que ve 
 cece-local-ai-run bench qwen3.8-flash-next       mide los tok/s de verdad en tu equipo
 cece-local-ai-run comprimir qwen4-35b-a3b Q4_K_M  pasa un modelo BF16/F16 a menos bits (el original se queda)
 cece-local-ai-run config                         ajustes por defecto (también: cece config contexto 16384)
+cece-local-ai-run chat openai:gpt-5.5            un modelo por API key (claves poner openai), con los mismos niveles
 cece-local-ai-run actualizar programa            pone al día el programa y sus herramientas
 ```
 
 Dentro del chat: `/nuevo`, `/chats`, `/abrir N`, `/borrar N`, `/sistema TEXTO`, `/pensar no|bajo|medio|alto|extra|max|xmax|N`, `/pensar personalizado ENTRADA SALIDA`,
 `/temp 0.7`, `/plan`, `/salir`. Termina una línea con `\` para escribir varias líneas. **Ctrl+C** corta una respuesta;
 si no hay respuesta en marcha, sale guardando el chat y su contexto.
+
+## 🔀 3.9: lee ik_llama.cpp, escribe el motor propio, turnos en Rust y modelos por API key
+
+- **ik_llama.cpp lee el prompt y el motor propio escribe la respuesta.** [ik_llama.cpp](https://github.com/ikawrakow/ik_llama.cpp)
+  tiene núcleos de CPU muy rápidos para leer muchos tokens a la vez. Va en una biblioteca aparte (`cece_ik`, carpeta
+  `lector-ik/`) con su propio ggml escondido, así que no choca con el llama.cpp del programa (que sigue en b12931).
+  Los instaladores la compilan solos (`cmake --build build --target cece-ik`). Si no se puede compilar, o la CPU no
+  tiene lo que se usó al compilarla, el prompt lo lee llama.cpp como antes.
+  - `--leer auto` (lo normal): ik_llama.cpp o el motor propio, el que mida más rápido en tu equipo.
+    `--leer ik` lo fuerza, `--leer llama` usa llama.cpp y `--motor mixto` usa ik_llama.cpp si está.
+  - Solo se copia la memoria de los tokens nuevos (no la del chat entero), y lo que escribió la IA se le pasa a
+    ik_llama.cpp sin volver a leerlo.
+  - Medido aquí (2 núcleos AVX-512, banco MoE Q4_K_M, 512 tokens de prompt):
+
+    | Lee el prompt | tok/s |
+    |---|---|
+    | llama.cpp b12931 | 292 |
+    | motor propio | 441 |
+    | **ik_llama.cpp** | **851** |
+
+    Con pesos F16 el texto sale igual lo lea quien lo lea (misma huella).
+- **Turnos de la gráfica y la RAM en cada token** (en **Rust**, `nucleo/rust/turnos`):
+  - Los expertos activos de cada token se calculan en la gráfica y los demás esperan en la RAM. Se van turnando
+    según lo que pida cada token.
+  - Si un experto no está en la VRAM, el programa decide si subirlo (echando a uno más frío) o calcularlo en la CPU a
+    la vez. Elige lo que haga terminar antes a los dos, con precios fijos (bus, VRAM y CPU).
+  - **El adivino entra un poco:** antes de llegar a la capa siguiente, sube a la gráfica hasta 2 de los expertos que
+    da por seguros, mientras la CPU calcula la atención. Con la gráfica por software, de 95 subidos por adelantado se
+    usaron 94. `CECE_ADELANTO=N` cambia cuántos (0 lo apaga).
+  - El reparto se hace con enteros y siempre igual: el mismo texto en cada ejecución.
+  - Si no hay Rust (cargo), va una versión en C++ que decide exactamente lo mismo (`nucleo-prueba --turnos` compara
+    20 000 casos). El instalador de Windows ofrece instalar Rust con winget.
+- **☁️ Modelos por API key**, con los mismos niveles de razonamiento (`--pensar bajo|medio|alto|extra|max|xmax|N`
+  y `personalizado`):
+
+  ```text
+  cece-local-ai-run claves poner openai            te pide la clave sin que se vea (o la variable OPENAI_API_KEY)
+  cece-local-ai-run claves                         qué claves hay · claves probar P · claves modelos P · claves quitar P
+  cece-local-ai-run chat openai:gpt-5.5 --pensar medio
+  cece-local-ai-run chat anthropic:claude-sonnet-5-5 --pensar extra
+  cece-local-ai-run chat google:gemini-3.1-pro-preview · kimi:kimi-k3 · deepseek:deepseek-v4-pro
+  ```
+
+  | Nivel | OpenAI | Anthropic | Google | Kimi / DeepSeek |
+  |---|---|---|---|---|
+  | no | effort none | thinking off, effort low | thinkingLevel low (2.5: 0) | thinking off / effort low |
+  | bajo (1024) | low | effort low | low (2.5: 1024 tokens) | low |
+  | medio (4096) | medium | medium | medium (2.5: 4096) | high |
+  | alto (12000) | high | high | high (2.5: 12000) | high |
+  | extra (20000) | xhigh | xhigh | high (2.5: 20000) | high |
+  | max / xmax | max | max | high (2.5: el máximo) | max |
+
+  - Los Claude 4.5 y anteriores reciben el presupuesto en tokens (`budget_tokens`); los nuevos, thinking adaptativo.
+  - Si la API enseña el razonamiento y se pasa del presupuesto del nivel, se corta y el modelo responde con lo
+    pensado, como con los modelos locales.
+  - Si un modelo no admite un valor (por ejemplo `max`), se baja un escalón y se avisa.
+  - Las claves se guardan en `UserAndChats/claves.json`, solo legible por tu usuario. Nunca van en la línea de órdenes
+    de curl (se verían en la lista de procesos). Las variables de entorno mandan sobre lo guardado. Para otra dirección
+    (un proxy, por ejemplo): `--url` o `OPENAI_BASE_URL`, `ANTHROPIC_BASE_URL`, `GEMINI_BASE_URL`, `MOONSHOT_BASE_URL`
+    y `DEEPSEEK_BASE_URL`.
+  - Los chats, la memoria y los plugins funcionan igual que con un modelo local.
 
 ## 🎯 3.8: precisión estricta, gráfica y RAM a la vez, y modelos gigantes sin cierres
 

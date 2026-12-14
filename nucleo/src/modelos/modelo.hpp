@@ -56,6 +56,9 @@ class FuenteExpertos {
     virtual std::vector<SubidaGpu> tomar_subidas() { return {}; }
     // Decide de una vez, en orden de experto, cuáles de estos calcula la gráfica (en_gpu lo cumple después).
     virtual void decidir_gpu(int capa, const std::vector<int> & exps) { (void) capa; (void) exps; }
+    // 🔮 El adivino entra un poco en los turnos: `pred`, los que da por seguros para esa capa (el primero, el más
+    // seguro).  La fuente puede subir unos pocos a la gráfica ya, mientras la CPU calcula la atención.
+    virtual void adelantar_gpu(int capa, const std::vector<int> & pred) { (void) capa; (void) pred; }
     // Leer el prompt: `filas[i]` tokens van al experto exps[i] de esta capa.  La fuente puede decidir qué
     // expertos que no están en la VRAM se suben a la gráfica y cuáles calcula la CPU.  `hilos`: los de la CPU.
     virtual void plan_prompt(int capa, const std::vector<int> & exps, const std::vector<int> & filas, int hilos) {
@@ -257,7 +260,7 @@ class Modelo {
     } pistas_;
     // K = expertos por token (los del modelo + los fijos de más).  Para varios tokens, la unión.  Con n == 1 apunta la
     // adivinanza en las pistas (para medirla y aprender).
-    void elegir_adivinados(int objetivo, const float * xn, int n, int K, std::vector<int> & pred, Hilos & hh, TipoAdivino tipo);
+    void elegir_adivinados(int objetivo, const float * xn, int n, int K, std::vector<int> & pred, Hilos & hh, TipoAdivino tipo, std::vector<int> * seguros = nullptr);
     void afinar_adivino(int objetivo, const float * x, int n);
     void aprender_adivino(int il, const int * sel, int k, int n, const float * puntos_verdad);
     // La atención de `capa` en el token anterior al lote que se evalúa (vacío si no se sabe).

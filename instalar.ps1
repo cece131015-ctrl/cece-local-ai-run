@@ -236,10 +236,31 @@ function ConseguirCMake {
     Bien "CMake listo en $bin"
 }
 
+# 🦀 Rust (opcional): los turnos de la gráfica y la RAM van en Rust si hay cargo; si no, en C++ (hacen lo mismo).
+function ConseguirRust {
+    RecargarPath
+    $cargo = Join-Path $env:USERPROFILE ".cargo\bin"
+    if ((Test-Path "$cargo\cargo.exe") -and -not (Existe cargo)) { $env:Path = "$cargo;$env:Path" }
+    if (Existe cargo) {
+        ActualizarWinget "Rustlang.Rustup" "Rust (rustup)"
+        Bien "Rust: $((& cargo --version) 2>$null)"
+        return
+    }
+    if (-not (Existe winget)) { Write-Host "  (sin Rust: los turnos de la gráfica y la RAM van en C++; para Rust instala rustup desde https://rustup.rs)" -ForegroundColor DarkGray; return }
+    if (-not (Pregunta "¿Instalo Rust (rustup, de rust-lang.org) para compilar los turnos de la gráfica y la RAM en Rust?")) { return }
+    Paso "Instalando Rust con winget…"
+    Ejecutar winget install --id Rustlang.Rustup -e --silent --accept-package-agreements --accept-source-agreements
+    RecargarPath
+    if ((Test-Path "$cargo\cargo.exe") -and -not (Existe cargo)) { $env:Path = "$cargo;$env:Path" }
+    if (Existe rustup) { Ejecutar rustup default stable-msvc }
+    if (Existe cargo) { Bien "Rust instalado" } else { Write-Host "⚠ No pude instalar Rust: los turnos van en C++." -ForegroundColor Yellow }
+}
+
 ConseguirGit
 ActualizarCodigo
 ConseguirVs
 ConseguirCMake
+ConseguirRust
 if (-not (Existe curl.exe)) { Falta "curl" "Viene con Windows 10/11; actualiza Windows." }
 
 # Generador de CMake: el Visual Studio con C++ más nuevo que conozca este CMake
@@ -378,6 +399,17 @@ if ($codigo -ne 0) {
 $bin = "build\bin\Release"
 $ggml = "build\_deps\llama_cpp-src\ggml"
 if (-not (Test-Path "$bin\cece-local-ai-run.exe")) { Falta "cece-local-ai-run.exe" "La compilación terminó pero no está en $bin." }
+
+# 🔀 Lector ik_llama.cpp: lee el prompt más rápido en la CPU y el motor propio escribe.  Es una biblioteca aparte: si no
+# se puede compilar, el programa lee con llama.cpp como antes.
+Write-Host "Compilando el lector ik_llama.cpp (lee el prompt; la primera vez descarga ik_llama.cpp y tarda)…" -ForegroundColor Cyan
+$antes = $ErrorActionPreference
+$ErrorActionPreference = "Continue"
+cmake --build build --config Release --target cece-ik -j 2>&1 | ForEach-Object { $l = "$_"; if ($l -eq 'System.Management.Automation.RemoteException') { '' } else { $l } } | Tee-Object -FilePath $registro -Append | Out-Host
+$codigoIk = $LASTEXITCODE
+$ErrorActionPreference = $antes
+if ($codigoIk -eq 0 -and (Test-Path "$bin\cece_ik.dll")) { Bien "Lector ik_llama.cpp listo (cece_ik.dll)" }
+else { Write-Host "⚠ No se pudo compilar el lector ik_llama.cpp: el prompt lo leerá llama.cpp (registro: $registro)" -ForegroundColor Yellow }
 
 # Backends extra que necesitan otro compilador: se compila solo su biblioteca y se pone junto al programa.
 function BackendAparte($nombre, $cmakeFlags, $preparar) {

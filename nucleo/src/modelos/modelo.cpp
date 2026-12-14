@@ -1180,7 +1180,8 @@ static void escala_margen(Puerta puerta, const float * selp, float * z, int ne) 
 // 🔮 Elige expertos para la capa `objetivo` con el enrutador de esa capa (ver PistasAdivino): la afinada, los K más los
 // dudosos; la temprana y la lejana, solo los seguros.  Mientras no se sabe cuánto se equivoca una adivinanza en esa
 // capa, los K.
-void Modelo::elegir_adivinados(int objetivo, const float * xn, int n, int K, std::vector<int> & pred, Hilos & hh, TipoAdivino tipo) {
+void Modelo::elegir_adivinados(int objetivo, const float * xn, int n, int K, std::vector<int> & pred, Hilos & hh, TipoAdivino tipo,
+                               std::vector<int> * seguros) {
     std::vector<int> sel;
     std::vector<float> w, puntos;
     enrutar(objetivo, xn, n, sel, w, K, &hh, &puntos);
@@ -1217,6 +1218,10 @@ void Modelo::elegir_adivinados(int objetivo, const float * xn, int n, int K, std
                 pred.insert(pred.end(), sel.begin() + (size_t) t * K, sel.begin() + (size_t) t * K + k);
         }
         if (t == 0) p0.assign(pred.begin() + (long) antes, pred.end());
+        if (t == 0 && seguros) {  // los k del enrutador para el primer token, del más seguro al menos
+            seguros->assign(sel.begin(), sel.begin() + std::min(K, k));
+            std::sort(seguros->begin(), seguros->end(), [&](int a, int b) { return z[a] > z[b] || (z[a] == z[b] && a < b); });
+        }
     }
     std::sort(pred.begin(), pred.end());
     pred.erase(std::unique(pred.begin(), pred.end()), pred.end());
@@ -1261,9 +1266,11 @@ void Modelo::afinar_adivino(int objetivo, const float * x, int n) {
         }
         rms_norm(xt, co.ffn_norm.data(), xn.data() + (size_t) t * E, E, hp_.eps);
     }
-    std::vector<int> pred;
-    elegir_adivinados(objetivo, xn.data(), n, co.n_usados + adivino_extra_, pred, hilos_, kAfinado);
+    std::vector<int> pred, seguros;
+    elegir_adivinados(objetivo, xn.data(), n, co.n_usados + adivino_extra_, pred, hilos_, kAfinado, n == 1 ? &seguros : nullptr);
     fuente_->anticipar(objetivo, pred, 1);
+    // 🔁 Y entra un poco en los turnos: los más seguros pueden subir ya a la gráfica mientras la CPU hace la atención.
+    if (n == 1 && !seguros.empty()) fuente_->adelantar_gpu(objetivo, seguros);
 }
 
 // Tras enrutar de verdad una capa (un solo token): se mide cada adivinanza (cuántos de los elegidos estaban y cuántos

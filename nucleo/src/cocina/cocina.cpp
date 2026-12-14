@@ -1,5 +1,6 @@
 // nucleo/src/cocina/cocina.cpp
 #include "cocina.hpp"
+#include "turnos.h"
 
 #include <cmath>
 #include "prefill/cpu_split.hpp"
@@ -107,6 +108,13 @@ std::string EstadisticasCocina::resumen() const {
                           (unsigned long long) prompt_gpu, (unsigned long long) prompt_cpu);
             r += b;
         }
+        if (adelantados) {
+            std::snprintf(b, sizeof b, " · 🔮 el adivino subió %llu por adelantado (%llu copiados antes de tiempo, %llu se usaron)",
+                          (unsigned long long) adelantados, (unsigned long long) adelantados_copiados, (unsigned long long) adelantados_usados);
+            r += b;
+        }
+        std::snprintf(b, sizeof b, " · turnos en %s", cece_turnos_motor());
+        r += b;
     }
     if (devuelto_al_sistema) {
         std::snprintf(b, sizeof b, " · %.0f MB de caché de archivos devueltos al sistema", devuelto_al_sistema / 1048576.0);
@@ -184,9 +192,19 @@ Cocina::Cocina(Modelo & m, uint64_t presupuesto, int hilos) : m_(m) {
     for (int i = 0; i < hilos; ++i) pasaplatos_.emplace_back([this] { bucle_pasaplatos(); });
 }
 
-int Cocina::usar_gpu(Cocinero * c, uint64_t bytes) {
+int Cocina::usar_gpu(Cocinero * c, uint64_t bytes, int hilos_cpu) {
     cocinero_ = c;
     if (!c) return 0;
+    // 🔁 Precios de los turnos, fijos en la sesión (el bus medido, redondeado a una potencia de 2 para que no cambie de
+    // una vez a otra; la VRAM, 8 veces el bus; la CPU, lo que lee cada hilo, como en el reparto del prompt).
+    {
+        const double bus = c->bus_bytes_ms() > 0 ? std::exp2(std::round(std::log2(c->bus_bytes_ms()))) : 16.0e6;
+        const int h = hilos_cpu > 0 ? hilos_cpu : (int) std::max(1u, std::thread::hardware_concurrency());
+        precio_bus_ = (uint64_t) (bus * 0.85);
+        precio_gpu_ = (uint64_t) (bus * 8.0);
+        precio_cpu_ = (uint64_t) (2.67e6 * h);
+        if (const char * v = std::getenv("CECE_ADELANTO")) adelanto_max_ = std::max(0, std::atoi(v));
+    }
     const uint64_t n = std::min<uint64_t>(bytes / bytes_hueco_, bytes_total_ / bytes_hueco_ + 1);
     for (uint64_t i = 0; i < n; ++i) {
         BuferGpu * b = c->reservar(bytes_hueco_);
@@ -247,12 +265,162 @@ Cocina::DecisionGpu Cocina::decidir_una(int capa, int e) {
     return {mejor, true};
 }
 
+bool Cocina::sabe_gpu(int capa, int e) const {
+    const Receta & r = recetas_[capa][e];
+    for (int i = 0; i < r.n; ++i)
+        if (!cocinero_->sabe(r.t[i].forma.tipo)) return false;
+    return true;
+}
+
+// 🔁 Turnos (turnos.h, en Rust si se compiló con cargo): todos los expertos de la capa a la vez, en orden de experto,
+// antes de calcular.  Así no depende de cuál llegó antes a la RAM, y la misma conversación da el mismo texto cada vez.
 void Cocina::decidir_gpu(int capa, const std::vector<int> & exps) {
     if (!cocinero_ || gpu_.empty()) return;
     std::vector<int> orden(exps);
     std::sort(orden.begin(), orden.end());
     std::lock_guard<std::mutex> l(mu_);
-    for (int e : orden) decision_gpu_[clave(capa, e)] = decidir_una(capa, e);
+    const size_t n = orden.size();
+    std::vector<CeceTurnoExperto> x(n);
+    for (size_t i = 0; i < n; ++i) {
+        const int e = orden[i];
+        const uint64_t k = clave(capa, e);
+        auto it = donde_gpu_.find(k);
+        auto pl = plan_.find(k);
+        x[i].e = e;
+        x[i].hueco = it == donde_gpu_.end() ? -1 : it->second;
+        x[i].calor = calor_gpu_[capa][e];
+        x[i].bytes = recetas_[capa][e].bytes;
+        x[i].forzado = pl == plan_.end() ? 0 : pl->second;
+        x[i].sabe = sabe_gpu(capa, e) ? 1 : 0;
+    }
+    std::vector<CeceTurnoHueco> h(gpu_.size());
+    for (size_t j = 0; j < gpu_.size(); ++j) {
+        const HuecoGpu & g = gpu_[j];
+        h[j].capa = g.capa;
+        h[j].e = g.e;
+        h[j].calor = g.capa >= 0 ? calor_gpu_[g.capa][g.e] : 0.0f;
+        h[j].uso = g.uso;
+        h[j].bloqueado = g.capa == capa && g.uso > ronda_gpu_ ? 1 : 0;  // se está usando en esta capa
+    }
+    CeceTurnoPrecios p;
+    p.bus_bytes_ms = precio_bus_;
+    p.gpu_bytes_ms = precio_gpu_;
+    p.cpu_bytes_ms = precio_cpu_;
+    p.max_subidas = std::max(0, presupuesto_subidas_ - subidas_paso_);
+    std::vector<CeceTurnoAsignacion> a(n);
+    const int32_t subidas = cece_turnos_repartir(x.data(), n, h.data(), h.size(), capa, &p, a.data());
+    if (subidas < 0) {  // (más de 4096 expertos en una capa: el reparto de antes)
+        for (int e : orden) decision_gpu_[clave(capa, e)] = decidir_una(capa, e);
+        return;
+    }
+    subidas_paso_ += subidas;
+    for (size_t i = 0; i < n; ++i) {
+        const int e = orden[i];
+        const uint64_t k = clave(capa, e);
+        if (x[i].sabe) ++est_.gpu_pedidos;
+        if (a[i].hueco < 0) {
+            if (x[i].sabe) ++est_.gpu_a_cpu;
+            if (x[i].forzado < 0) ++est_.prompt_cpu;
+            decision_gpu_[k] = {};
+            continue;
+        }
+        HuecoGpu & g = gpu_[(size_t) a[i].hueco];
+        if (!a[i].subir) {
+            g.uso = ++reloj_gpu_;
+            ++est_.gpu_ya;
+            if (g.adelantado) { ++est_.adelantados_usados; g.adelantado = false; }
+            decision_gpu_[k] = {a[i].hueco, g.pendiente};
+            continue;
+        }
+        if (x[i].forzado > 0) ++est_.prompt_gpu;
+        if (g.capa >= 0) donde_gpu_.erase(clave(g.capa, g.e));
+        g.capa = capa;
+        g.e = e;
+        g.uso = ++reloj_gpu_;
+        g.pendiente = true;
+        g.adelantado = false;
+        donde_gpu_[k] = a[i].hueco;
+        decision_gpu_[k] = {a[i].hueco, true};
+    }
+}
+
+// Las copias que suben un experto (sus 2 o 3 matrices, cada una alineada a 64 bytes) al búfer `b` de la VRAM.
+void Cocina::copias_a_gpu(int capa, int e, const VistaExperto & v, BuferGpu * b, std::vector<SubidaGpu> & s) const {
+    const Receta & r = recetas_[capa][e];
+    const Peso * partes[3];
+    if (r.fusionado) { partes[0] = &v.gate_up; partes[1] = &v.down; }
+    else { partes[0] = &v.gate; partes[1] = &v.up; partes[2] = &v.down; }
+    uint64_t off = 0;
+    for (int i = 0; i < r.n; ++i) {
+        s.push_back({b, off, partes[i]->datos, r.t[i].bytes});
+        off += (r.t[i].bytes + 63) / 64 * 64;
+    }
+}
+
+// 🔮 El adivino entra un poco: de los que da por seguros para la capa `capa`, sube ya unos pocos (adelanto_max_) a la
+// VRAM, si echan a uno más frío.  Es una decisión del reparto (igual cada vez, como las demás); la copia se hace ya si
+// el experto está en la RAM (la gráfica la hace mientras la CPU calcula la atención) y, si no, al usarlo.
+void Cocina::adelantar_gpu(int capa, const std::vector<int> & pred) {
+    if (!cocinero_ || gpu_.empty() || adelanto_max_ <= 0 || pred.empty()) return;
+    std::vector<SubidaGpu> copias;
+    std::vector<int> fijados, adelantados;
+    {
+        std::lock_guard<std::mutex> l(mu_);
+        const size_t n = pred.size();
+        std::vector<CeceTurnoExperto> x(n);
+        for (size_t i = 0; i < n; ++i) {
+            const int e = pred[i];
+            auto it = donde_gpu_.find(clave(capa, e));
+            x[i].e = e;
+            x[i].hueco = it == donde_gpu_.end() ? -1 : it->second;
+            x[i].calor = calor_gpu_[capa][e];
+            x[i].bytes = recetas_[capa][e].bytes;
+            x[i].forzado = 0;
+            x[i].sabe = sabe_gpu(capa, e) ? 1 : 0;
+        }
+        std::vector<CeceTurnoHueco> h(gpu_.size());
+        for (size_t j = 0; j < gpu_.size(); ++j) {
+            h[j].capa = gpu_[j].capa;
+            h[j].e = gpu_[j].e;
+            h[j].calor = gpu_[j].capa >= 0 ? calor_gpu_[gpu_[j].capa][gpu_[j].e] : 0.0f;
+            h[j].uso = gpu_[j].uso;
+            h[j].bloqueado = 0;
+        }
+        std::vector<int32_t> sal(n, -1);
+        if (cece_turnos_adelantar(x.data(), n, h.data(), h.size(), capa, adelanto_max_, sal.data()) <= 0) return;
+        for (size_t i = 0; i < n; ++i) {
+            if (sal[i] < 0) continue;
+            const int e = pred[i];
+            HuecoGpu & g = gpu_[(size_t) sal[i]];
+            if (g.capa >= 0) donde_gpu_.erase(clave(g.capa, g.e));
+            g.capa = capa;
+            g.e = e;
+            g.uso = ++reloj_gpu_;
+            g.pendiente = true;
+            g.adelantado = true;
+            donde_gpu_[clave(capa, e)] = sal[i];
+            ++est_.adelantados;
+            // Si ya está en la RAM, se copia ahora (fijado para que no se mueva mientras).
+            auto r = donde_.find(clave(capa, e));
+            if (r != donde_.end() && huecos_[r->second].estado == Estado::Listo) {
+                ++huecos_[r->second].fijado;
+                fijados.push_back(r->second);
+                copias_a_gpu(capa, e, vista(capa, e, huecos_[r->second].datos), g.b, copias);
+                adelantados.push_back(sal[i]);
+            }
+        }
+    }
+    if (copias.empty()) return;
+    const bool ok = cocinero_->adelantar(copias);
+    std::lock_guard<std::mutex> l(mu_);
+    for (int ih : fijados) --huecos_[ih].fijado;
+    if (ok)
+        for (int ig : adelantados) {
+            gpu_[ig].pendiente = false;
+            ++est_.adelantados_copiados;
+        }
+    for (const SubidaGpu & c : copias) if (ok) est_.bytes_a_gpu += c.bytes;
+    cv_trabajo_.notify_all();
 }
 
 bool Cocina::en_gpu(int capa, int e, VistaExperto & v) {
@@ -270,6 +438,8 @@ bool Cocina::en_gpu(int capa, int e, VistaExperto & v) {
     }
     if (d.hueco < 0) return false;
     HuecoGpu & h = gpu_[d.hueco];
+    if (h.pendiente) d.subir = true;  // es suyo, pero aún no se copió (subido por el adivino antes de que llegara a la RAM)
+    h.pendiente = false;
     Peso * partes[3];
     int np = 0;
     if (r.fusionado) { partes[np++] = &v.gate_up; partes[np++] = &v.down; }
