@@ -26,15 +26,19 @@
 extern "C" {
 #endif
 
-#define CECE_IK_VERSION_API 2
+#define CECE_IK_VERSION_API 3
+
+/* opciones de cece_ik_abrir */
+#define CECE_IK_REORDENAR 1  /* copia de los pesos reordenada para sus núcleos (lee ~10 % más rápido; ocupa el modelo en RAM) */
 
 typedef struct cece_ik cece_ik;
 
 CECE_IK_API int cece_ik_version_api(void);
 CECE_IK_API const char * cece_ik_commit(void);   /* commit de ik_llama.cpp con que se compiló */
 
-/* Abre el modelo (ruta UTF-8) en la CPU, con la caché K/V en F16 y atención flash.  NULL si no pudo (err dice por qué). */
-CECE_IK_API cece_ik * cece_ik_abrir(const char * ruta, int n_ctx, int hilos, int lote, char * err, int n_err);
+/* Abre el modelo (ruta UTF-8) en la CPU, con la caché K/V en F16 y atención flash.  NULL si no pudo (err dice por qué).
+ * `opciones`: CECE_IK_REORDENAR o 0. */
+CECE_IK_API cece_ik * cece_ik_abrir(const char * ruta, int n_ctx, int hilos, int lote, int opciones, char * err, int n_err);
 CECE_IK_API void cece_ik_cerrar(cece_ik * ik);
 
 /* Lee prompt[0, hasta) (lo que ya tenía en su caché no lo vuelve a leer) y prepara la caché de [desde, hasta) para

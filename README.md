@@ -91,6 +91,15 @@ Dentro del chat: `/nuevo`, `/chats`, `/abrir N`, `/borrar N`, `/sistema TEXTO`, 
 `/temp 0.7`, `/plan`, `/salir`. Termina una línea con `\` para escribir varias líneas. **Ctrl+C** corta una respuesta;
 si no hay respuesta en marcha, sale guardando el chat y su contexto.
 
+## ⚡ 3.10.1: ik_llama.cpp lee con sus pesos reordenados
+
+- Si sobra RAM (el modelo cabe dos veces y algo, la misma regla que ya usaba llama.cpp), ik_llama.cpp lee con una
+  copia de los pesos reordenada para sus núcleos. Esa copia ocupa en RAM lo mismo que el modelo, así que con modelos
+  grandes no se hace. `CECE_IK_SIN_REORDENAR=1` la apaga.
+- **Medido en la máquina de pruebas** (2 núcleos, MoE de prueba de 1 GB, prompt de 512): la lectura pasa de ~610 a
+  ~700–720 tok/s. ik_llama.cpp solo llega a ~780; el resto es pasar la memoria al motor propio y que este calcule el
+  último token.
+
 ## ⚡ 3.10: borrador propio y núcleo Q4_K más rápido
 
 - **Borrador propio** (modelos MoE sin capas recurrentes: Qwen3 MoE, DeepSeek/Kimi, Mixtral…): cuando lo ya escrito no

@@ -238,7 +238,7 @@ class MotorCece {
     std::string firma_ik(const InfoModelo & m) const {
         std::error_code ec;
         const auto t = fs::last_write_time(m.archivos.at(0), ec).time_since_epoch().count();
-        return std::string("3.9.1 · ") + BibliotecaIk::una().commit + " · " + std::to_string(m.bytes_total) + " · " + std::to_string((long long) t);
+        return std::string("3.10.1 · ") + BibliotecaIk::una().commit + " · " + std::to_string(m.bytes_total) + " · " + std::to_string((long long) t);
     }
     void apuntar_ik(const InfoModelo & m, bool ok, const std::string & motivo, double dif) {
         nlohmann::ordered_json j;
@@ -251,7 +251,8 @@ class MotorCece {
         escribir_archivo(archivo_ik(m), j.dump(2));
     }
     // false si ya se sabe que no vale (o si la prueba aparte falla ahora); `motivo` dice por qué.
-    bool ik_comprobado(const InfoModelo & m, std::string & motivo) {
+    // `reordenar`: se prueba igual que se va a abrir (con la copia reordenada o sin ella).
+    bool ik_comprobado(const InfoModelo & m, std::string & motivo, bool reordenar) {
         std::string t;
         if (leer_archivo(archivo_ik(m), t)) {
             try {
@@ -267,7 +268,7 @@ class MotorCece {
         if (std::getenv("CECE_SIN_PRUEBA_IK")) return true;
         std::printf("   %s🔀 Probando ik_llama.cpp con este modelo (solo la primera vez)…%s\n", TENUE, RESET);
         std::fflush(stdout);
-        if (!probar_ik_aparte(m.archivos.at(0), motivo)) { apuntar_ik(m, false, motivo, 0); return false; }
+        if (!probar_ik_aparte(m.archivos.at(0), motivo, reordenar)) { apuntar_ik(m, false, motivo, 0); return false; }
         return true;
     }
     bool ik_ya_validado_ = false;
@@ -348,18 +349,21 @@ class MotorCece {
         leer_ram(ram_total, ram_libre);
         if (!forzado && ram_libre > 0 && (double) m.bytes_total > (double) ram_libre * 0.9) return;  // auto: leería el disco
         const int hilos = p.cp.n_threads_batch > 0 ? p.cp.n_threads_batch : p.cp.n_threads;
-        // 1) ik_llama.cpp
+        // 1) ik_llama.cpp.  ⚡ Si sobra RAM (el modelo cabe dos veces y algo), lee con su copia reordenada (como llama.cpp).
+        const char * sin_reordenar = std::getenv("CECE_IK_SIN_REORDENAR");
+        const bool reordenar = !(sin_reordenar && *sin_reordenar && *sin_reordenar != '0') && ram_libre > 0 &&
+                               (double) m.bytes_total * 2.2 < (double) ram_libre;
         std::string no_ik;
         if (!probar_ik) no_ik = "";
         else if (!bik.ok) no_ik = bik.motivo;
         else if (!lector_ik_sabe(m.arch)) no_ik = "aún no pasa la memoria de " + m.arch + " entre motores";
-        else if (!ik_comprobado(m, no_ik)) {
+        else if (!ik_comprobado(m, no_ik, reordenar)) {
             // (no_ik dice por qué: ya se probó antes con este modelo)
         } else {
             auto l = std::make_unique<LectorIk>();
             const auto & hp = ch_->modelo().hp();
             const int ventana = std::max(0, hp.ssm_conv - 1), hv = hp.ssm_dt_rango > 0 ? hp.ssm_interno / hp.ssm_dt_rango : 0;
-            if (l->abrir(m.archivos.at(0), ch_->contexto(), hilos, oc.lote > 0 ? oc.lote : 512, ventana, hv, no_ik)) {
+            if (l->abrir(m.archivos.at(0), ch_->contexto(), hilos, oc.lote > 0 ? oc.lote : 512, ventana, hv, reordenar, no_ik)) {
                 double dif = 0;
                 if (validar_ik(*l, m, no_ik, dif)) lector_ = std::move(l);
             }

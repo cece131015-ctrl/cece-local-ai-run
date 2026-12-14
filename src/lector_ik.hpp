@@ -114,7 +114,7 @@ struct BibliotecaIk {
     std::string motivo, commit;
     int (*version_api)() = nullptr;
     const char * (*commit_f)() = nullptr;
-    cece_ik * (*abrir)(const char *, int, int, int, char *, int) = nullptr;
+    cece_ik * (*abrir)(const char *, int, int, int, int, char *, int) = nullptr;
     void (*cerrar)(cece_ik *) = nullptr;
     int (*leer)(cece_ik *, const int32_t *, int, int, const volatile int *, int *) = nullptr;
     int (*copiar)(cece_ik *, int, int, int, float * const *, const int64_t *, float * const *, const int64_t *, float * const *,
@@ -190,17 +190,17 @@ inline bool lector_ik_sabe(const std::string & arch) {
 // 🔀 Prueba en otro proceso que ik_llama.cpp abre este modelo y lee: con algunos modelos que no conoce, ik_llama.cpp
 // se para del todo (abort) y no se puede capturar; así no tira el programa.  (El otro proceso es este mismo programa con
 // la orden escondida «__probar-ik», que imprime IK-OK si fue bien.)
-inline bool probar_ik_aparte(const fs::path & modelo, std::string & motivo) {
-    const std::string exe = ruta_txt(ruta_del_programa()), mod = ruta_txt(modelo);
+inline bool probar_ik_aparte(const fs::path & modelo, std::string & motivo, bool reordenar = false) {
+    const std::string exe = ruta_txt(ruta_del_programa()), mod = ruta_txt(modelo), extra = reordenar ? " --reordenar" : "";
 #if defined(_WIN32)
-    const std::string orden = "\"\"" + exe + "\" __probar-ik \"" + mod + "\" 2>&1\"";
+    const std::string orden = "\"\"" + exe + "\" __probar-ik \"" + mod + "\"" + extra + " 2>&1\"";
 #else
     auto sh = [](const std::string & x) {
         std::string r = "'";
         for (char c : x) r += c == '\'' ? std::string("'\\''") : std::string(1, c);
         return r + "'";
     };
-    const std::string orden = sh(exe) + " __probar-ik " + sh(mod) + " 2>&1";
+    const std::string orden = sh(exe) + " __probar-ik " + sh(mod) + extra + " 2>&1";
 #endif
     FILE * f = abrir_proceso(orden, "r");
     if (!f) { motivo = "no pude probarlo aparte"; return false; }
@@ -225,14 +225,16 @@ class LectorIk : public Lector {
 
     // `ventana`: pasos de la ventana de convolución de las capas recurrentes (ssm_conv - 1; 0 si no tiene); `hv`: lado de
     // las matrices de su estado (ssm_interno / ssm_dt_rango).
-    bool abrir(const fs::path & archivo, int n_ctx, int hilos, int lote, int ventana, int hv, std::string & err) {
+    // `reordenar`: copia de los pesos reordenada para los núcleos de ik_llama.cpp (lee ~10 % más rápido; ocupa el
+    // tamaño del modelo en RAM).
+    bool abrir(const fs::path & archivo, int n_ctx, int hilos, int lote, int ventana, int hv, bool reordenar, std::string & err) {
         ventana_ = ventana;
         hv_ = hv;
         cerrar();
         BibliotecaIk & b = BibliotecaIk::una();
         if (!b.ok) { err = "ik_llama.cpp: " + b.motivo; return false; }
         char e[512] = {0};
-        ik_ = b.abrir(ruta_txt(archivo).c_str(), n_ctx, hilos, lote, e, (int) sizeof e);
+        ik_ = b.abrir(ruta_txt(archivo).c_str(), n_ctx, hilos, lote, reordenar ? CECE_IK_REORDENAR : 0, e, (int) sizeof e);
         if (!ik_) { err = std::string("ik_llama.cpp: ") + e; return false; }
         recurrente_ = b.recurrente(ik_) != 0;
         return true;

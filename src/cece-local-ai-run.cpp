@@ -117,7 +117,7 @@ inline int cpu_take(const CpuBusRates& r, double blob, int n, const std::vector<
 }  // namespace cece::prefill
 // ==================================================================================================================================================
 
-static const char * kVersion = "3.10.0";
+static const char * kVersion = "3.10.1";
 static bool g_verbose = false;
 
 // ------------------------------------------------------------------ argumentos
@@ -145,7 +145,8 @@ static bool precision_estricta(const Args & a) { return minus(a.str("--precision
 static Args leer_args(const std::vector<std::string> & a) {
     static const char * banderas[] = {"--si", "--verbose", "--sin-color", "--sin-pensar", "--cpu", "--kv-f16", "--elegir",
                                       "--ayuda", "-h", "--help", "--version", "--medir", "--sin-especulativa",
-                                      "--repetitivo", "--sin-mtp", "--sin-adivino", "--sin-revisar", "--sin-perfil", "--sin-memoria", "--sin-plugins", "--todos"};
+                                      "--repetitivo", "--sin-mtp", "--sin-adivino", "--sin-revisar", "--sin-perfil", "--sin-memoria", "--sin-plugins", "--todos",
+                                      "--reordenar"};
     Args r;
     for (size_t i = 1; i < a.size(); ++i) {
         const std::string & x = a[i];
@@ -1288,11 +1289,11 @@ static int chat_remoto(const Args & a) {
 
 // 🔀 (orden escondida) Abre el modelo con ik_llama.cpp y lee unos tokens: la lanza el propio programa en otro proceso
 // para saber si ik_llama.cpp puede con un modelo sin arriesgarse a que se pare del todo.
-static int probar_ik_aqui(const std::string & ruta) {
+static int probar_ik_aqui(const std::string & ruta, bool reordenar) {
     BibliotecaIk & b = BibliotecaIk::una();
     if (!b.ok) { std::printf("IK-NO %s\n", b.motivo.c_str()); return 1; }
     char e[512] = {0};
-    cece_ik * ik = b.abrir(ruta.c_str(), 512, 2, 64, e, (int) sizeof e);
+    cece_ik * ik = b.abrir(ruta.c_str(), 512, 2, 64, reordenar ? CECE_IK_REORDENAR : 0, e, (int) sizeof e);
     if (!ik) { std::printf("IK-NO %s\n", e); return 1; }
     std::vector<int32_t> t;
     for (int i = 1; i <= 16; ++i) t.push_back(i);
@@ -2521,7 +2522,7 @@ int main(int argc, char ** argv) {
     }
     if (a.orden == "perfil" || a.orden == "perfiles") return cmd_perfil(a);
     if (a.orden == "claves" || a.orden == "api" || a.orden == "apikeys") return cmd_claves(a);
-    if (a.orden == "__probar-ik") return probar_ik_aqui(a.sueltos.empty() ? std::string() : a.sueltos[0]);
+    if (a.orden == "__probar-ik") return probar_ik_aqui(a.sueltos.empty() ? std::string() : a.sueltos[0], a.tiene("--reordenar"));
     if (a.orden == "chat") {   // ☁️ por API: sin cargar gráficas ni llama.cpp
         const int rc = chat_remoto(a);
         if (rc >= 0) return rc;

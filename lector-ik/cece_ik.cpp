@@ -155,7 +155,7 @@ extern "C" {
 int cece_ik_version_api(void) { return CECE_IK_VERSION_API; }
 const char * cece_ik_commit(void) { return CECE_IK_COMMIT; }
 
-cece_ik * cece_ik_abrir(const char * ruta, int n_ctx, int hilos, int lote, char * err, int n_err) {
+cece_ik * cece_ik_abrir(const char * ruta, int n_ctx, int hilos, int lote, int opciones, char * err, int n_err) {
     auto poner_err = [&](const char * m) {
         if (err && n_err > 0) std::snprintf(err, (size_t) n_err, "%s", m);
     };
@@ -167,8 +167,11 @@ cece_ik * cece_ik_abrir(const char * ruta, int n_ctx, int hilos, int lote, char 
         auto * ik = new cece_ik();
         llama_model_params mp = llama_model_default_params();
         mp.n_gpu_layers = 0;    // en la CPU: la gráfica es del motor propio
-        mp.use_mmap = true;     // comparte las páginas del archivo con el motor propio (sin copiar el modelo)
-        mp.repack_tensors = false;
+        // Lo normal: comparte las páginas del archivo con el motor propio (sin copiar el modelo).  Con
+        // CECE_IK_REORDENAR, una copia en RAM con los pesos reordenados para sus núcleos (filas intercaladas).
+        const bool reordenar = (opciones & CECE_IK_REORDENAR) != 0;
+        mp.use_mmap = !reordenar;
+        mp.repack_tensors = reordenar;
         mp.flash_attn = true;
         ik->modelo = llama_model_load_from_file(ruta, mp);
         if (!ik->modelo) { poner_err("ik_llama.cpp no pudo abrir el modelo"); delete ik; return nullptr; }
