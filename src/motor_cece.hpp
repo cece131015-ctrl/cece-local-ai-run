@@ -32,7 +32,7 @@ struct OpcionesCece {
     bool especulativa = true;    // comprobar de golpe lo que ya se escribió antes (n-gramas)
     int borrador = 6;
     std::string leer = "auto";   // 🔀 quién lee el prompt: ik (ik_llama.cpp) | llama (llama.cpp) | cece (el propio) | auto (el más rápido)
-                                 //    | externo (--motor mixto: ik_llama.cpp si está, si no llama.cpp)
+    bool leer_pedido = false;    // lo pidió el usuario (--leer o config), no es el valor por defecto
 };
 
 class MotorCece {
@@ -181,6 +181,7 @@ class MotorCece {
     const std::string & modo_lectura() const { return modo_leer_; }
     const std::string & aviso_lectura() const { return aviso_leer_; }
     double velocidad_lectura_llama() const { return vel_llama_; }
+    const std::string & nota_lectura() const { return nota_leer_; }
     const char * nombre_lector() const { return lector_ ? lector_->nombre() : (lector_pedido_.empty() ? "llama.cpp" : lector_pedido_.c_str()); }
     double velocidad_lectura_cece() const { return vel_cece_; }
 
@@ -191,7 +192,7 @@ class MotorCece {
     std::unique_ptr<Lector> lector_;
     std::string modo_leer_ = "cece", aviso_leer_;
     double vel_llama_ = 0, vel_cece_ = 0;  // tok/s medidos al leer prompts (media móvil): el lector externo y el propio
-    std::string lector_pedido_;
+    std::string lector_pedido_, nota_leer_;
     int lecturas_ = 0, fallos_lector_ = 0;
     int n_llama_ = 0, n_cece_ = 0;  // lecturas medidas (de 64 tokens o más) en esta sesión
     // Lo medido se guarda por modelo (perfiles/<modelo>.lectura): la próxima vez, --leer auto empieza con el más
@@ -228,56 +229,161 @@ class MotorCece {
         escribir_archivo(archivo_lectura_, j.dump());
     }
 
+    // 🔀 ik_llama.cpp con este modelo: se prueba una vez (aparte, por si se para) y se comprueba que deja la misma memoria
+    // que calcularía el motor propio.  El resultado se guarda en perfiles/<modelo>.ik (se repite si cambia el modelo, la
+    // versión de ik_llama.cpp o la del programa).
+    fs::path archivo_ik(const InfoModelo & m) const { return carpeta_datos() / "perfiles" / (m.archivos.at(0).stem().string() + ".ik"); }
+    std::string firma_ik(const InfoModelo & m) const {
+        std::error_code ec;
+        const auto t = fs::last_write_time(m.archivos.at(0), ec).time_since_epoch().count();
+        return std::string("3.9.1 · ") + BibliotecaIk::una().commit + " · " + std::to_string(m.bytes_total) + " · " + std::to_string((long long) t);
+    }
+    void apuntar_ik(const InfoModelo & m, bool ok, const std::string & motivo, double dif) {
+        nlohmann::ordered_json j;
+        j["firma"] = firma_ik(m);
+        j["ok"] = ok;
+        j["motivo"] = motivo;
+        j["diferencia"] = dif;
+        std::error_code ec;
+        fs::create_directories(archivo_ik(m).parent_path(), ec);
+        escribir_archivo(archivo_ik(m), j.dump(2));
+    }
+    // false si ya se sabe que no vale (o si la prueba aparte falla ahora); `motivo` dice por qué.
+    bool ik_comprobado(const InfoModelo & m, std::string & motivo) {
+        std::string t;
+        if (leer_archivo(archivo_ik(m), t)) {
+            try {
+                const auto j = nlohmann::ordered_json::parse(t);
+                if (j.value("firma", "") == firma_ik(m)) {
+                    if (!j.value("ok", false)) { motivo = j.value("motivo", "no vale con este modelo"); return false; }
+                    ik_ya_validado_ = true;
+                    return true;
+                }
+            } catch (...) {}
+        }
+        ik_ya_validado_ = false;
+        if (std::getenv("CECE_SIN_PRUEBA_IK")) return true;
+        std::printf("   %s🔀 Probando ik_llama.cpp con este modelo (solo la primera vez)…%s\n", TENUE, RESET);
+        std::fflush(stdout);
+        if (!probar_ik_aparte(m.archivos.at(0), motivo)) { apuntar_ik(m, false, motivo, 0); return false; }
+        return true;
+    }
+    bool ik_ya_validado_ = false;
+    // Lee un texto corto con los dos y compara la memoria que dejan (K/V y estado recurrente), capa a capa.
+    bool validar_ik(LectorIk & l, const InfoModelo & m, std::string & motivo, double & dif) {
+        if (ik_ya_validado_) return true;
+        auto & mod = ch_->modelo();
+        std::vector<int32_t> t = ch_->tokenizador().tokenizar(
+            "El motor lee el prompt con ik_llama.cpp y escribe la respuesta con el propio. The quick brown fox jumps over "
+            "the lazy dog; 1234 + 5678 = 6912. ¿Qué tal estás hoy? Fine, thanks!", false, true);
+        if (t.size() > 64) t.resize(64);
+        const int n = (int) t.size();
+        if (n < 8) return true;  // (sin texto que comparar)
+        nucleo::Estado a = mod.nuevo_estado(n + 8), b = mod.nuevo_estado(n + 8);
+        std::vector<float> lg;
+        mod.evaluar(a, t.data(), n, lg, false);
+        if (!l.leer(t, 0, n, b)) {
+            motivo = "no pudo leer (" + l.motivo() + ")";
+            apuntar_ik(m, false, motivo, 0);
+            return false;
+        }
+        l.reiniciar();
+        // Diferencia relativa (norma 2) de cada parte de cada capa; se queda la peor.
+        auto rel = [](const std::vector<float> & x, const std::vector<float> & y, size_t n_) {
+            double d = 0, r = 0;
+            for (size_t i = 0; i < n_ && i < x.size() && i < y.size(); ++i) {
+                d += ((double) x[i] - y[i]) * ((double) x[i] - y[i]);
+                r += (double) x[i] * x[i];
+            }
+            return r > 0 ? std::sqrt(d / r) : std::sqrt(d);
+        };
+        dif = 0;
+        for (size_t il = 0; il < a.k.size(); ++il) {
+            const size_t fk = a.k[il].empty() ? 0 : a.k[il].size() / (size_t) a.n_ctx, fv = a.v[il].empty() ? 0 : a.v[il].size() / (size_t) a.n_ctx;
+            dif = std::max(dif, rel(a.k[il], b.k[il], fk * (size_t) n));
+            dif = std::max(dif, rel(a.v[il], b.v[il], fv * (size_t) n));
+            if (il < a.conv.size() && !a.conv[il].empty()) {
+                dif = std::max(dif, rel(a.conv[il], b.conv[il], a.conv[il].size()));
+                dif = std::max(dif, rel(a.ssm[il], b.ssm[il], a.ssm[il].size()));
+            }
+            if (std::getenv("CECE_DEPURAR"))
+                std::fprintf(stderr, "[lector] capa %zu: K %.4f V %.4f conv %.4f ssm %.4f\n", il, rel(a.k[il], b.k[il], fk * (size_t) n),
+                             rel(a.v[il], b.v[il], fv * (size_t) n), il < a.conv.size() ? rel(a.conv[il], b.conv[il], a.conv[il].size()) : 0.0,
+                             il < a.ssm.size() ? rel(a.ssm[il], b.ssm[il], a.ssm[il].size()) : 0.0);
+        }
+        const bool ok = dif < 0.15;  // (cuantizados: unas centésimas; si algo no casa, del orden de 1)
+        if (!ok) motivo = fmt("no deja la misma memoria que el motor propio con este modelo (diferencia %.0f %%)", dif * 100);
+        apuntar_ik(m, ok, ok ? "" : motivo, dif);
+        if (std::getenv("CECE_DEPURAR")) std::fprintf(stderr, "[lector] ik_llama.cpp frente al propio: diferencia %.4f\n", dif);
+        return ok;
+    }
+
+    // 🔀 Quién lee el prompt.  Lo normal ("ik"): ik_llama.cpp lee TODOS los tokens del prompt (también los mensajes
+    // cortos) y el motor propio escribe todos los de la respuesta.  Si ik_llama.cpp no está o no sabe con este modelo,
+    // lee llama.cpp; y si tampoco, el propio (se dice por qué).  "llama": llama.cpp; "cece": el propio; "auto": el que
+    // mida más rápido en este equipo.
     void preparar_lector(const InfoModelo & m, const Plan & p, const OpcionesCece & oc) {
         lector_.reset();
         modo_leer_ = "cece";
         aviso_leer_.clear();
+        nota_leer_.clear();
         lee_propio_ya_ = false;
         vel_llama_ = vel_cece_ = 0;
         n_llama_ = n_cece_ = 0;
         if (oc.leer == "cece") return;
-        // ¿Quién lee de fuera?  ik_llama.cpp si está compilado y sabe con este modelo; si no, llama.cpp.
-        const bool forzado = oc.leer == "llama" || oc.leer == "ik" || oc.leer == "externo";  // externo: --motor mixto
+        const bool forzado = oc.leer != "auto";
         const bool probar_ik = oc.leer != "llama";
-        lector_pedido_ = probar_ik && BibliotecaIk::una().ok ? "ik_llama.cpp" : "llama.cpp";
+        BibliotecaIk & bik = BibliotecaIk::una();
+        lector_pedido_ = probar_ik && bik.ok && lector_ik_sabe(m.arch) ? "ik_llama.cpp" : "llama.cpp";
         archivo_lectura_ = carpeta_datos() / "perfiles" / (m.archivos.at(0).stem().string() + ".lectura");
         firma_lectura_ = std::string("3.9 · ") + lector_pedido_ + " · " + ch_->descripcion() + " · ctx " + std::to_string(ch_->contexto());
         cargar_velocidades();
         if (!forzado && n_llama_ >= 2 && n_cece_ >= 2 && vel_cece_ > 1.15 * vel_llama_) {
-            modo_leer_ = "cece";
-            aviso_leer_.clear();
             lee_propio_ya_ = true;  // medido otras veces: el propio lee más rápido en este equipo
             return;
         }
         uint64_t ram_total = 0, ram_libre = 0;
         leer_ram(ram_total, ram_libre);
-        const std::string pedido = oc.leer == "ik" ? "--leer ik" : oc.leer == "llama" ? "--leer llama" : "--motor mixto";
-        std::string por_que;
-        if (ch_->recurrente()) por_que = "el modelo tiene capas recurrentes";
-        else if (!lector_llama_sabe(m.arch)) por_que = "esta arquitectura (" + m.arch + ") aún no pasa su memoria entre motores";
-        else if (!forzado && ram_libre > 0 && (double) m.bytes_total > (double) ram_libre * 0.9)
-            por_que = "el modelo no cabe entero en la RAM libre (leería el disco en cada prompt)";
-        if (!por_que.empty()) {
-            if (forzado) aviso_leer_ = pedido + ": " + por_que + "; lee el motor propio";
-            return;
-        }
+        if (!forzado && ram_libre > 0 && (double) m.bytes_total > (double) ram_libre * 0.9) return;  // auto: leería el disco
         const int hilos = p.cp.n_threads_batch > 0 ? p.cp.n_threads_batch : p.cp.n_threads;
-        std::string err_ik;
-        if (probar_ik) {
+        // 1) ik_llama.cpp
+        std::string no_ik;
+        if (!probar_ik) no_ik = "";
+        else if (!bik.ok) no_ik = bik.motivo;
+        else if (!lector_ik_sabe(m.arch)) no_ik = "aún no pasa la memoria de " + m.arch + " entre motores";
+        else if (!ik_comprobado(m, no_ik)) {
+            // (no_ik dice por qué: ya se probó antes con este modelo)
+        } else {
             auto l = std::make_unique<LectorIk>();
-            if (l->abrir(m.archivos.at(0), ch_->contexto(), hilos, oc.lote > 0 ? oc.lote : 512, err_ik)) lector_ = std::move(l);
-            else if (oc.leer == "ik") aviso_leer_ = "--leer ik: " + err_ik + "; lee llama.cpp";
+            const auto & hp = ch_->modelo().hp();
+            const int ventana = std::max(0, hp.ssm_conv - 1), hv = hp.ssm_dt_rango > 0 ? hp.ssm_interno / hp.ssm_dt_rango : 0;
+            if (l->abrir(m.archivos.at(0), ch_->contexto(), hilos, oc.lote > 0 ? oc.lote : 512, ventana, hv, no_ik)) {
+                double dif = 0;
+                if (validar_ik(*l, m, no_ik, dif)) lector_ = std::move(l);
+            }
         }
+        // 2) llama.cpp (no sabe con capas recurrentes)
         if (!lector_) {
-            // Reordenar los pesos para la CPU (como hace llama.cpp) solo si sobra RAM para la copia.
-            const bool reordenar = ram_libre == 0 || (double) m.bytes_total * 2.2 < (double) ram_libre;
-            auto l = std::make_unique<LectorLlama>();
-            std::string err;
-            if (!l->abrir(m.archivos.at(0), ch_->contexto(), hilos, reordenar, err)) {
-                if (forzado) aviso_leer_ = pedido + ": " + err + "; lee el motor propio";
+            std::string no_llama;
+            if (ch_->recurrente()) no_llama = "llama.cpp no pasa el estado de las capas recurrentes";
+            else if (!lector_llama_sabe(m.arch)) no_llama = "llama.cpp tampoco sabe con " + m.arch;
+            else {
+                // Reordenar los pesos para la CPU (como hace llama.cpp) solo si sobra RAM para la copia.
+                const bool reordenar = ram_libre == 0 || (double) m.bytes_total * 2.2 < (double) ram_libre;
+                auto l = std::make_unique<LectorLlama>();
+                if (l->abrir(m.archivos.at(0), ch_->contexto(), hilos, reordenar, no_llama)) lector_ = std::move(l);
+            }
+            const std::string ik = no_ik.empty() ? "" : "ik_llama.cpp: " + no_ik;
+            if (!lector_) {
+                const std::string por_que = (ik.empty() ? "" : ik + " · ") + no_llama;
+                if (oc.leer_pedido) aviso_leer_ = "--leer " + oc.leer + ": " + por_que + "; lee el motor propio";
+                else nota_leer_ = por_que;
                 return;
             }
-            lector_ = std::move(l);
+            if (!ik.empty()) {
+                if (oc.leer == "ik" && oc.leer_pedido) aviso_leer_ = "--leer ik: " + ik + "; lee llama.cpp";
+                else nota_leer_ = ik;
+            }
             if (lector_pedido_ != "llama.cpp") {  // ik no pudo: se mide de nuevo, ahora con llama.cpp
                 lector_pedido_ = "llama.cpp";
                 firma_lectura_ = std::string("3.9 · llama.cpp · ") + ch_->descripcion() + " · ctx " + std::to_string(ch_->contexto());
@@ -309,7 +415,7 @@ class MotorCece {
             if (std::getenv("CECE_DEPURAR")) std::fprintf(stderr, "[lector] %s\n", aviso_leer_.c_str());
             if (++fallos_lector_ >= 3) modo_leer_ = "cece";
             return false;
-        }, 16);
+        }, modo_leer_ == "auto" ? 16 : 1);  // leyendo siempre de fuera: todos los tokens, también los mensajes cortos
     }
 
     void apuntar_lectura(const nucleo::ResultadoCharla & x) {

@@ -91,6 +91,19 @@ Dentro del chat: `/nuevo`, `/chats`, `/abrir N`, `/borrar N`, `/sistema TEXTO`, 
 `/temp 0.7`, `/plan`, `/salir`. Termina una línea con `\` para escribir varias líneas. **Ctrl+C** corta una respuesta;
 si no hay respuesta en marcha, sale guardando el chat y su contexto.
 
+## 🔀 3.9.1: ik_llama.cpp lee todos los tokens y el motor propio escribe todos
+
+- **Es lo normal** (`--leer ik`, sin poner nada): ik_llama.cpp lee todos los tokens de cada prompt, también los
+  mensajes cortos, y el motor propio escribe todos los de la respuesta. `--leer auto` vuelve a elegir el más rápido;
+  `--leer cece` hace que lea el propio.
+- **Más modelos:** además de Qwen, Llama y Mistral, ahora intenta DeepSeek/Kimi (MLA: se pasa la K comprimida) y los
+  Qwen híbridos (Qwen3-Next, Qwen3.5/3.6: también el estado de sus capas recurrentes).
+- **Comprobado con cada modelo, una vez:**
+  - Primero se abre aparte, por si ik_llama.cpp se para con un modelo que no conoce.
+  - Después se lee un texto corto con los dos motores y se compara la memoria que dejan, capa a capa.
+  - Si no coincide, lee el motor propio y lo dice. El resultado se guarda en `perfiles/<modelo>.ik`.
+- Si ik_llama.cpp no está (en Mac, por ejemplo), lee llama.cpp; y si tampoco puede, el propio.
+
 ## 🔀 3.9: lee ik_llama.cpp, escribe el motor propio, turnos en Rust y modelos por API key
 
 - **ik_llama.cpp lee el prompt y el motor propio escribe la respuesta.** [ik_llama.cpp](https://github.com/ikawrakow/ik_llama.cpp)

@@ -43,6 +43,25 @@ inline fs::path carpeta_del_programa() {
 #endif
 }
 
+// Ruta completa del programa (para lanzarse a sí mismo).
+inline fs::path ruta_del_programa() {
+#if defined(_WIN32)
+    std::wstring b(32768, L'\0');
+    const DWORD n = GetModuleFileNameW(nullptr, b.data(), (DWORD) b.size());
+    b.resize(n);
+    return fs::path(b);
+#elif defined(__APPLE__)
+    char b[4096];
+    uint32_t n = sizeof b;
+    if (_NSGetExecutablePath(b, &n) != 0) return fs::path();
+    std::error_code ec;
+    return fs::canonical(fs::path(b), ec);
+#else
+    std::error_code ec;
+    return fs::read_symlink("/proc/self/exe", ec);
+#endif
+}
+
 // ¿Tiene esta CPU lo que pide la biblioteca? (cece_ik.cpu: una marca por línea, de cuando se compiló)
 inline bool cpu_tiene(const std::string & marca) {
 #if defined(_M_X64) || defined(__x86_64__)
@@ -98,8 +117,11 @@ struct BibliotecaIk {
     cece_ik * (*abrir)(const char *, int, int, int, char *, int) = nullptr;
     void (*cerrar)(cece_ik *) = nullptr;
     int (*leer)(cece_ik *, const int32_t *, int, int, const volatile int *, int *) = nullptr;
-    int (*copiar)(cece_ik *, int, int, int, float * const *, const int64_t *, float * const *, const int64_t *) = nullptr;
-    int (*poner)(cece_ik *, const int32_t *, int, int, const float * const *, const int64_t *, const float * const *, const int64_t *) = nullptr;
+    int (*copiar)(cece_ik *, int, int, int, float * const *, const int64_t *, float * const *, const int64_t *, float * const *,
+                  const int64_t *, float * const *, const int64_t *, int, int) = nullptr;
+    int (*poner)(cece_ik *, const int32_t *, int, int, const float * const *, const int64_t *, const float * const *, const int64_t *,
+                 const float * const *, const int64_t *, const float * const *, const int64_t *, int, int) = nullptr;
+    int (*recurrente)(const cece_ik *) = nullptr;
     void (*olvidar)(cece_ik *) = nullptr;
     const char * (*motivo_f)(const cece_ik *) = nullptr;
 
@@ -146,32 +168,73 @@ struct BibliotecaIk {
         b.copiar = (decltype(b.copiar)) sim("cece_ik_copiar");
         b.poner = (decltype(b.poner)) sim("cece_ik_poner");
         b.olvidar = (decltype(b.olvidar)) sim("cece_ik_olvidar");
+        b.recurrente = (decltype(b.recurrente)) sim("cece_ik_recurrente");
         b.motivo_f = (decltype(b.motivo_f)) sim("cece_ik_motivo");
-        if (!b.version_api || !b.abrir || !b.cerrar || !b.leer || !b.copiar || !b.poner || !b.olvidar || !b.motivo_f || !b.commit_f) {
+        if (!b.version_api || b.version_api() != CECE_IK_VERSION_API) { b.motivo = "biblioteca de otra versión: recompila con el instalador"; return b; }
+        if (!b.abrir || !b.cerrar || !b.leer || !b.copiar || !b.poner || !b.olvidar || !b.motivo_f || !b.commit_f || !b.recurrente) {
             b.motivo = "biblioteca incompleta";
             return b;
         }
-        if (b.version_api() != CECE_IK_VERSION_API) { b.motivo = "biblioteca de otra versión: recompila con el instalador"; return b; }
         b.commit = b.commit_f();
         b.ok = true;
         return b;  // (la biblioteca se queda abierta hasta salir)
     }
 };
 
-// Arquitecturas cuya caché pasa entre ik_llama.cpp y el motor propio (atención normal, como el lector de llama.cpp).
-inline bool lector_ik_sabe(const std::string & arch) { return lector_llama_sabe(arch); }
+// Arquitecturas cuya caché pasa entre ik_llama.cpp y el motor propio: las de atención normal, DeepSeek/Kimi (MLA: solo
+// la K comprimida) y los Qwen híbridos (Qwen3-Next, Qwen3.5/3.6: también el estado de sus capas recurrentes).
+inline bool lector_ik_sabe(const std::string & arch) {
+    return lector_llama_sabe(arch) || arch == "deepseek2" || arch == "qwen3next" || arch == "qwen35" || arch == "qwen35moe";
+}
+
+// 🔀 Prueba en otro proceso que ik_llama.cpp abre este modelo y lee: con algunos modelos que no conoce, ik_llama.cpp
+// se para del todo (abort) y no se puede capturar; así no tira el programa.  (El otro proceso es este mismo programa con
+// la orden escondida «__probar-ik», que imprime IK-OK si fue bien.)
+inline bool probar_ik_aparte(const fs::path & modelo, std::string & motivo) {
+    const std::string exe = ruta_txt(ruta_del_programa()), mod = ruta_txt(modelo);
+#if defined(_WIN32)
+    const std::string orden = "\"\"" + exe + "\" __probar-ik \"" + mod + "\" 2>&1\"";
+#else
+    auto sh = [](const std::string & x) {
+        std::string r = "'";
+        for (char c : x) r += c == '\'' ? std::string("'\\''") : std::string(1, c);
+        return r + "'";
+    };
+    const std::string orden = sh(exe) + " __probar-ik " + sh(mod) + " 2>&1";
+#endif
+    FILE * f = abrir_proceso(orden, "r");
+    if (!f) { motivo = "no pude probarlo aparte"; return false; }
+    std::string salida, ultima;
+    char b[4096];
+    while (std::fgets(b, sizeof b, f)) {
+        salida += b;
+        const std::string l = recortar(b);
+        if (!l.empty() && l.find_first_not_of("=-") != std::string::npos) ultima = l;
+    }
+    cerrar_proceso(f);
+    if (salida.find("IK-OK") != std::string::npos) return true;
+    const size_t no = salida.find("IK-NO ");
+    motivo = no != std::string::npos ? recortar(salida.substr(no + 6, salida.find('\n', no) - no - 6))
+                                     : "se paró al abrir este modelo (" + ultima.substr(0, 120) + ")";
+    return false;
+}
 
 class LectorIk : public Lector {
   public:
     ~LectorIk() override { cerrar(); }
 
-    bool abrir(const fs::path & archivo, int n_ctx, int hilos, int lote, std::string & err) {
+    // `ventana`: pasos de la ventana de convolución de las capas recurrentes (ssm_conv - 1; 0 si no tiene); `hv`: lado de
+    // las matrices de su estado (ssm_interno / ssm_dt_rango).
+    bool abrir(const fs::path & archivo, int n_ctx, int hilos, int lote, int ventana, int hv, std::string & err) {
+        ventana_ = ventana;
+        hv_ = hv;
         cerrar();
         BibliotecaIk & b = BibliotecaIk::una();
         if (!b.ok) { err = "ik_llama.cpp: " + b.motivo; return false; }
         char e[512] = {0};
         ik_ = b.abrir(ruta_txt(archivo).c_str(), n_ctx, hilos, lote, e, (int) sizeof e);
         if (!ik_) { err = std::string("ik_llama.cpp: ") + e; return false; }
+        recurrente_ = b.recurrente(ik_) != 0;
         return true;
     }
     void cerrar() {
@@ -189,11 +252,12 @@ class LectorIk : public Lector {
         const auto t0 = std::chrono::steady_clock::now();
         size_t comun = 0;
         while (comun < en_cache_.size() && comun < (size_t) hasta && en_cache_[comun] == prompt[comun]) ++comun;
-        // Si le falta un trozo grande que el motor propio ya tiene, se lo pasa en vez de leerlo otra vez.
-        if ((int) comun < desde && desde - (int) comun >= 256 && formato_) pasar_al_lector(prompt, desde, st);
-        std::vector<float *> k, v;
-        std::vector<int64_t> dk, dv;
-        punteros(st, k, dk, v, dv);
+        // Si le falta un trozo grande que el motor propio ya tiene, se lo pasa en vez de leerlo otra vez.  Con capas
+        // recurrentes también si lo suyo no es el principio del prompt (no puede volver atrás: tendría que leerlo todo).
+        const bool suyo_vale = comun == en_cache_.size();
+        if ((int) comun < desde && formato_ && (desde - (int) comun >= 256 || (recurrente_ && !suyo_vale)))
+            pasar_al_lector(prompt, desde, st);
+        Punteros q(st);
         static volatile int parar = 0;
         parar = 0;
         int leidos = 0;
@@ -209,7 +273,8 @@ class LectorIk : public Lector {
         vigia.join();
         if (rc != 0) { en_cache_.clear(); formato_ = false; return fallo(b.motivo_f(ik_)); }
         en_cache_.assign(prompt.begin(), prompt.begin() + hasta);
-        if (b.copiar(ik_, desde, hasta, (int) k.size(), k.data(), dk.data(), v.data(), dv.data()) != 0) {
+        if (b.copiar(ik_, desde, hasta, (int) q.k.size(), q.k.data(), q.dk.data(), q.v.data(), q.dv.data(), q.conv.data(), q.nconv.data(),
+                     q.ssm.data(), q.nssm.data(), ventana_, hv_) != 0) {
             const std::string m = b.motivo_f(ik_);
             olvidar();
             return fallo(m.c_str());
@@ -225,27 +290,40 @@ class LectorIk : public Lector {
   private:
     cece_ik * ik_ = nullptr;
     std::vector<int32_t> en_cache_;
-    bool formato_ = false;  // ya leyó una vez: sabe el formato y se le puede pasar una caché
+    bool formato_ = false;   // ya leyó una vez: sabe el formato y se le puede pasar una caché
+    bool recurrente_ = false;
+    int ventana_ = 0, hv_ = 0;
+
+    // La caché del motor propio, capa a capa (0 donde la capa no tiene esa parte).
+    struct Punteros {
+        std::vector<float *> k, v, conv, ssm;
+        std::vector<int64_t> dk, dv, nconv, nssm;
+        explicit Punteros(nucleo::Estado & st) {
+            for (size_t il = 0; il < st.k.size(); ++il) {
+                k.push_back(st.k[il].data());
+                v.push_back(st.v[il].data());
+                dk.push_back((int64_t) (st.k[il].size() / (size_t) st.n_ctx));
+                dv.push_back((int64_t) (st.v[il].size() / (size_t) st.n_ctx));
+                const bool r = il < st.conv.size() && !st.conv[il].empty();
+                conv.push_back(r ? st.conv[il].data() : nullptr);
+                ssm.push_back(r ? st.ssm[il].data() : nullptr);
+                nconv.push_back(r ? (int64_t) st.conv[il].size() : 0);
+                nssm.push_back(r ? (int64_t) st.ssm[il].size() : 0);
+            }
+        }
+    };
 
     void olvidar() {
         BibliotecaIk::una().olvidar(ik_);
         en_cache_.clear();
     }
-    static void punteros(nucleo::Estado & st, std::vector<float *> & k, std::vector<int64_t> & dk, std::vector<float *> & v,
-                         std::vector<int64_t> & dv) {
-        for (size_t il = 0; il < st.k.size(); ++il) {
-            k.push_back(st.k[il].data());
-            v.push_back(st.v[il].data());
-            dk.push_back((int64_t) (st.k[il].size() / (size_t) st.n_ctx));
-            dv.push_back((int64_t) (st.v[il].size() / (size_t) st.n_ctx));
-        }
-    }
+    // (con capas recurrentes, el estado del motor propio es el de la posición `hasta`: preparar_memoria lo deja así)
     void pasar_al_lector(const std::vector<int32_t> & prompt, int hasta, nucleo::Estado & st) {
-        std::vector<float *> k, v;
-        std::vector<int64_t> dk, dv;
-        punteros(st, k, dk, v, dv);
-        std::vector<const float *> kc(k.begin(), k.end()), vc(v.begin(), v.end());
-        if (BibliotecaIk::una().poner(ik_, prompt.data(), hasta, (int) k.size(), kc.data(), dk.data(), vc.data(), dv.data()) == 0)
+        Punteros q(st);
+        std::vector<const float *> kc(q.k.begin(), q.k.end()), vc(q.v.begin(), q.v.end()), cc(q.conv.begin(), q.conv.end()),
+            sc(q.ssm.begin(), q.ssm.end());
+        if (hasta > 0 && BibliotecaIk::una().poner(ik_, prompt.data(), hasta, (int) q.k.size(), kc.data(), q.dk.data(), vc.data(), q.dv.data(),
+                                                   cc.data(), q.nconv.data(), sc.data(), q.nssm.data(), ventana_, hv_) == 0)
             en_cache_.assign(prompt.begin(), prompt.begin() + hasta);
         else
             en_cache_.clear();

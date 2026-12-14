@@ -26,7 +26,7 @@
 extern "C" {
 #endif
 
-#define CECE_IK_VERSION_API 1
+#define CECE_IK_VERSION_API 2
 
 typedef struct cece_ik cece_ik;
 
@@ -41,16 +41,23 @@ CECE_IK_API void cece_ik_cerrar(cece_ik * ik);
  * cece_ik_copiar.  *leidos = tokens calculados.  `parar` (puede ser NULL): si pasa a distinto de 0, deja de leer. */
 CECE_IK_API int cece_ik_leer(cece_ik * ik, const int32_t * prompt, int desde, int hasta, const volatile int * parar, int * leidos);
 
+
 /* Copia la caché de las posiciones [desde, hasta) de la última lectura a la del motor propio (float): k[il] y v[il]
- * tienen dk[il] y dv[il] números por posición (la posición p empieza en p * dk[il]). */
+ * tienen dk[il] y dv[il] números por posición (la posición p empieza en p * dk[il]; 0 = la capa no tiene, como V en
+ * MLA o K/V en las capas recurrentes).  En los modelos con capas recurrentes copia también su estado del final:
+ * conv[il] (nconv[il] números: la ventana de `ventana` pasos, [paso][canal]) y ssm[il] (nssm[il]: matrices de hv × hv
+ * por cabeza, [v][k]). */
 CECE_IK_API int cece_ik_copiar(cece_ik * ik, int desde, int hasta, int n_capas, float * const * k, const int64_t * dk,
-                               float * const * v, const int64_t * dv);
+                               float * const * v, const int64_t * dv, float * const * conv, const int64_t * nconv,
+                               float * const * ssm, const int64_t * nssm, int ventana, int hv);
 
-/* Lo contrario: le pone la caché del motor propio de [0, hasta) para no tener que volver a leer esos tokens (lo que
- * escribió la IA, o un chat recuperado).  Necesita una lectura antes (para saber el formato). */
+/* Lo contrario: le pone la caché del motor propio de [0, hasta) (y su estado recurrente en esa posición) para no tener
+ * que volver a leer esos tokens.  Necesita una lectura antes (para saber el formato). */
 CECE_IK_API int cece_ik_poner(cece_ik * ik, const int32_t * prompt, int hasta, int n_capas, const float * const * k,
-                              const int64_t * dk, const float * const * v, const int64_t * dv);
+                              const int64_t * dk, const float * const * v, const int64_t * dv, const float * const * conv,
+                              const int64_t * nconv, const float * const * ssm, const int64_t * nssm, int ventana, int hv);
 
+CECE_IK_API int cece_ik_recurrente(const cece_ik * ik);        /* 1: el modelo tiene capas recurrentes */
 CECE_IK_API void cece_ik_olvidar(cece_ik * ik);               /* vacía su caché */
 CECE_IK_API int cece_ik_en_cache(const cece_ik * ik);          /* tokens que tiene leídos */
 CECE_IK_API const char * cece_ik_motivo(const cece_ik * ik);   /* por qué falló lo último */

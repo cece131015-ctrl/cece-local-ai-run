@@ -183,7 +183,7 @@ def main():
         f.write_text(s, encoding="utf-8")
         rc2, s2 = correr(["bash", "-c", f'source "{f}"; COMP_WORDS=(cece config mo); COMP_CWORD=2; _cece_completar; '
                                          f'echo "${{COMPREPLY[@]}}"; COMP_WORDS=(cece chat --leer ""); COMP_CWORD=3; _cece_completar; echo "${{COMPREPLY[@]}}"'])
-        comprobar("completar bash: funciona", rc2, s2, 0, ["modelo motor", "auto ik llama cece"])
+        comprobar("completar bash: funciona", rc2, s2, 0, ["modelo motor", "ik llama cece auto"])
     rc, s = prog(["completar", "powershell"])
     comprobar("completar powershell", rc, s, 0, ["Register-ArgumentCompleter", "'cece'", "'mixto'"])
     for nombre, cmd in interprete_ps():
@@ -417,7 +417,7 @@ def main():
                       [hl[0][0]] if hl else ["(sin huellas de llama.cpp)"])
             p("precisión que no existe", b_est + ["--precision", "rara", "--motor", "cece", "--leer", "cece"], ["no existe", "media"], timeout=900)
             p("mixto: --motor mixto en el chat", ["chat", "prueba-moe-F16", "--motor", "mixto", "--max", "6", "--sin-revisar", "--verbose",
-              "--sin-plugins", "--sin-memoria"], ["Motor mixto", "lee el prompt", "(por ", "tok/s"], entrada="hola, cuéntame algo sobre los gatos y los perros\n")
+              "--sin-plugins", "--sin-memoria"], ["Motor mixto", "lee todos los tokens", "(por ", "tok/s"], entrada="hola, cuéntame algo sobre los gatos y los perros\n")
             # 🔀 Lector ik_llama.cpp (biblioteca aparte junto al programa): lee el prompt y el propio escribe.  Con pesos F16
             # el texto sale igual que si lee el propio.
             carpeta = pathlib.Path(PROGRAMA).resolve().parent
@@ -436,6 +436,13 @@ def main():
                 rc, s = correr([PROGRAMA, "chat", "prueba-moe-F16", "--motor", "cece", "--leer", "ik", "--max", "6", "--sin-revisar",
                                 "--sin-color", "--sin-plugins", "--sin-memoria"], entrada="hola\n", env=dict(ENV, CECE_SIN_IK="1"))
                 comprobar("ik: sin la biblioteca, lee llama.cpp", rc, s, 0, ["--leer ik", "lee llama.cpp", "tok/s"])
+                # Lo normal (sin --leer): ik_llama.cpp lee TODOS los tokens del prompt, también un «hola», y el propio escribe.
+                p("ik por defecto: lee también los mensajes cortos", ["chat", "prueba-moe-F16", "--motor", "cece", "--max", "6", "--sin-revisar",
+                  "--verbose", "--sin-plugins", "--sin-memoria"], ["ik_llama.cpp lee todos los tokens", "(por ik_llama.cpp)", "tok/s"],
+                  entrada="hola\n")
+                comprobar("ik: comprobado con el modelo (perfiles/*.ik)", 0,
+                          (datos / "perfiles" / "prueba-moe-F16.ik").read_text(encoding="utf-8")
+                          if (datos / "perfiles" / "prueba-moe-F16.ik").is_file() else "(no está)", 0, ['"ok": true'])
             p("config motor mixto se aplica", ["config", "motor", "mixto"], ["motor = mixto"])
             p("config aplicada en bench", ["bench", "prueba-moe-F16", "--prompt", "32", "--gen", "4", "--rep", "1", "--sin-revisar"],
               ["Motor mixto"], timeout=900)
@@ -458,7 +465,11 @@ def main():
                       [hs[0][0]] if hs else ["(sin huellas)"])
             p("híbrido: chat de dos turnos con el motor propio", ["chat", "hibrido-prueba-F16", "--motor", "cece", "--max", "24",
               "--sin-revisar", "--sin-plugins", "--sin-memoria"], ["Motor propio de cece", "tok/s"],
-              entrada="uno dos tres uno dos tres\notra vez\n", no_espera=["sigo con llama.cpp", "sigo con otro motor"])
+              entrada="uno dos tres uno dos tres\notra vez\n", no_espera=["sigo con llama.cpp", "sigo con otro motor", "no pudo leer"])
+            # Con capas recurrentes, ik_llama.cpp se comprueba contra el propio antes de usarlo: con este modelo de prueba
+            # no calcula igual (sus pesos son al azar), así que lee el propio y lo dice sin alarma.
+            p("híbrido: ik comprobado antes de usarlo", ["bench", "hibrido-prueba-F16", "--motor", "cece", "--prompt", "32", "--gen", "4",
+              "--rep", "1", "--sin-revisar"], ["media"], no_espera=["⚠", "no pudo leer"], timeout=900)
         p("usar", ["usar", "llama-moe"], ["Modelo por defecto"])
         p("desinstalar", ["desinstalar", "phi3-dense", "--si"], ["Desinstalado"])
         if a.nucleo:

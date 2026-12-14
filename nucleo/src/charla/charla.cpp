@@ -824,9 +824,10 @@ std::vector<int64_t> Charla::trozos_prompt(int64_t tokens) const {
 }
 
 // 🔀 Motor mixto: si hay lector de fuera y compensa, lee el prompt hasta el penúltimo token; el último lo calcula este
-// motor para tener sus logits.  `i` avanza hasta donde quedó leído.
+// motor para tener sus logits (y escribir desde ahí).  `i` avanza hasta donde quedó leído.  Con capas recurrentes el
+// lector deja también su estado en esa posición (solo lo hace ik_llama.cpp; el programa no da otro lector en ese caso).
 bool Charla::leer_con_lector(const std::vector<int32_t> & prompt, size_t & i) {
-    if (!lector_ || recurrente_ || prompt.size() < 2) return false;
+    if (!lector_ || prompt.size() < 2) return false;
     const int desde = (int) i, hasta = (int) prompt.size() - 1;
     if (hasta - desde < lector_minimo_) return false;
     if (!lector_(prompt, desde, hasta, st_)) return false;

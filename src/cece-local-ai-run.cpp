@@ -117,7 +117,7 @@ inline int cpu_take(const CpuBusRates& r, double blob, int n, const std::vector<
 }  // namespace cece::prefill
 // ==================================================================================================================================================
 
-static const char * kVersion = "3.9.0";
+static const char * kVersion = "3.9.1";
 static bool g_verbose = false;
 
 // ------------------------------------------------------------------ argumentos
@@ -195,8 +195,8 @@ static void ayuda() {
         "        · plugins probar <herramienta> [texto=hola | '{json}'] · plugins lenguajes · plugins carpeta · plugins restaurar\n\n"
         "  Gráficas: --backend cuda|rocm|sycl|vulkan|metal · --gpu 0,1 · --cpu (sin GPU) · equipo --medir\n"
         "  Motor: --motor auto|externo|cece|llama|mixto (auto: externo, si no el propio, llama.cpp de respaldo) · --externo-dir D --externo-config J · --temp 0.7 · --max 4096 · --hilos N\n"
-        "         --leer auto|ik|llama|cece  quién lee el prompt con el motor propio (ik: ik_llama.cpp lee y el propio escribe;\n"
-        "         llama: llama.cpp; auto: ik_llama.cpp si está compilado, o llama.cpp, frente al propio: el más rápido)\n"
+        "         --leer ik|llama|cece|auto  quién lee el prompt con el motor propio (ik, lo normal: ik_llama.cpp lee todos los\n"
+        "         tokens y el propio escribe; llama: llama.cpp; cece: el propio; auto: el que mida más rápido en este equipo)\n"
         "  Precisión: --precision normal|estricta  (estricta: el mismo texto que llama.cpp; calcula llama.cpp y K/V en 16 bits)\n"
         "  %sperfil%s [16-32|5090-128]  equipos de referencia: qué modelo, qué cuantización y cuántos tok/s esperar\n"
         "        --equipo ID  limita VRAM/RAM a las de ese perfil y elige su modelo y cuantización (chat, bench, analizar)\n"
@@ -253,7 +253,7 @@ struct Ajuste {
 };
 static const Ajuste kAjustes[] = {
     {"motor", "--motor", "auto|externo|cece|llama|mixto", "motor (mixto: llama.cpp lee el prompt y el propio escribe)"},
-    {"leer", "--leer", "auto|ik|llama|cece", "quién lee el prompt con el motor propio (ik: ik_llama.cpp)"},
+    {"leer", "--leer", "ik|llama|cece|auto", "quién lee el prompt con el motor propio (ik: ik_llama.cpp, lo normal)"},
     {"precision", "--precision", "normal|estricta", "estricta: el mismo texto que llama.cpp (calcula llama.cpp, K/V en 16 bits)"},
     {"contexto", "--contexto", "num", "tokens de contexto del chat"},
     {"pensar", "--pensar", "no|bajo|medio|alto|extra|max|xmax|personalizado", "cuánto razona antes de responder"},
@@ -602,18 +602,19 @@ static OpcionesCece opciones_cece(const Args & a, const InfoModelo * m = nullptr
     o.lote = (int) a.num("--lote", 0);
     o.especulativa = !a.tiene("--sin-especulativa") && minus(a.str("--especulativa", "auto")) != "no";
     o.borrador = (int) a.num("--borrador", 6);
-    // 🔀 Quién lee el prompt: --leer llama|cece|auto  (--motor mixto = el propio escribe y llama.cpp lee siempre).
-    std::string leer = minus(a.str("--leer", "auto"));
+    // 🔀 Quién lee el prompt: --leer ik|llama|cece|auto.  Lo normal: ik_llama.cpp lee todos los tokens del prompt y el
+    // motor propio escribe todos los de la respuesta (--motor mixto es lo mismo).
+    const bool leer_pedido = a.tiene("--leer");
+    std::string leer = minus(a.str("--leer", "ik"));
     if (leer == "llama.cpp") leer = "llama";
-    if (leer == "ik_llama" || leer == "ik_llama.cpp" || leer == "ik-llama") leer = "ik";
+    if (leer == "ik_llama" || leer == "ik_llama.cpp" || leer == "ik-llama" || leer == "externo" || leer == "mixto") leer = "ik";
     if (leer == "propio" || leer == "nucleo") leer = "cece";
-    // --motor mixto: lee siempre el lector de fuera (ik_llama.cpp si está; si no, llama.cpp, sin avisar) y escribe el propio.
-    if (a.tiene("--motor") && minus(a.str("--motor")) == "mixto" && leer != "llama" && leer != "ik") leer = "externo";
-    if (leer != "ik" && leer != "llama" && leer != "cece" && leer != "auto" && leer != "externo") {
-        std::printf("%s⚠ --leer %s no existe (ik, llama, cece o auto): uso auto.%s\n", AMARILLO, leer.c_str(), RESET);
-        leer = "auto";
+    if (leer != "ik" && leer != "llama" && leer != "cece" && leer != "auto") {
+        std::printf("%s⚠ --leer %s no existe (ik, llama, cece o auto): uso ik.%s\n", AMARILLO, leer.c_str(), RESET);
+        leer = "ik";
     }
     o.leer = leer;
+    o.leer_pedido = leer_pedido;
     return o;
 }
 
@@ -1087,8 +1088,12 @@ static bool usar_motor_externo(const Args & a, const InfoModelo & m) {
 // 🔀 Dice quién lee el prompt con el motor propio.
 static void contar_lector(const MotorCece & motor) {
     if (!motor.aviso_lectura().empty()) std::printf("   %s⚠ %s%s\n", AMARILLO, motor.aviso_lectura().c_str(), RESET);
-    else if (motor.modo_lectura() == "llama" || motor.modo_lectura() == "ik")
-        std::printf("   %s🔀 Motor mixto: %s lee el prompt y el motor propio escribe%s\n", TENUE, motor.nombre_lector(), RESET);
+    if (motor.modo_lectura() == "llama" || motor.modo_lectura() == "ik")
+        std::printf("   %s🔀 Motor mixto: %s lee todos los tokens del prompt y el motor propio escribe todos los de la respuesta%s%s%s\n",
+                    TENUE, motor.nombre_lector(), motor.nota_lectura().empty() ? "" : " (", motor.nota_lectura().c_str(),
+                    motor.nota_lectura().empty() ? "" : ")", RESET);
+    else if (motor.modo_lectura() == "cece" && !motor.nota_lectura().empty())
+        std::printf("   %s🔀 Lee y escribe el motor propio (%s)%s\n", TENUE, motor.nota_lectura().c_str(), RESET);
     else if (motor.modo_lectura() == "auto")
         std::printf("   %s🔀 Lectura del prompt: la hace el más rápido (%s o el propio); escribe el propio%s\n", TENUE, motor.nombre_lector(), RESET);
     else if (motor.lectura_ya_medida())
@@ -1277,6 +1282,25 @@ static int chat_remoto(const Args & a) {
     Plan plan;
     instalar_ctrl_c();
     return conversar(motor, a, m, e, plan, chat, d.id());
+}
+
+// 🔀 (orden escondida) Abre el modelo con ik_llama.cpp y lee unos tokens: la lanza el propio programa en otro proceso
+// para saber si ik_llama.cpp puede con un modelo sin arriesgarse a que se pare del todo.
+static int probar_ik_aqui(const std::string & ruta) {
+    BibliotecaIk & b = BibliotecaIk::una();
+    if (!b.ok) { std::printf("IK-NO %s\n", b.motivo.c_str()); return 1; }
+    char e[512] = {0};
+    cece_ik * ik = b.abrir(ruta.c_str(), 512, 2, 64, e, (int) sizeof e);
+    if (!ik) { std::printf("IK-NO %s\n", e); return 1; }
+    std::vector<int32_t> t;
+    for (int i = 1; i <= 16; ++i) t.push_back(i);
+    int leidos = 0;
+    const int rc = b.leer(ik, t.data(), 0, 16, nullptr, &leidos);
+    const std::string mot = rc ? b.motivo_f(ik) : "";
+    b.cerrar(ik);
+    if (rc) { std::printf("IK-NO no pudo leer (%s)\n", mot.c_str()); return 1; }
+    std::printf("IK-OK\n");
+    return 0;
 }
 
 // 🔑 Las API keys: claves · claves poner P [CLAVE] · claves quitar P · claves probar P · claves modelos P
@@ -2476,7 +2500,7 @@ int main(int argc, char ** argv) {
         static const char * kOrdenes[] = {"chat", "chats", "bench", "analizar", "instalar", "install", "buscar", "modelos", "equipo",
                                           "graficas", "gráficas", "controladores", "actualizar", "update", "usar", "desinstalar",
                                           "perfil", "perfiles", "plugins", "plugin", "config", "configurar", "ajustes",
-                                          "completar", "comprimir", "cuantizar", "claves", "api", "apikeys"};
+                                          "completar", "comprimir", "cuantizar", "claves", "api", "apikeys", "__probar-ik"};
         bool conocida = false;
         for (const char * o : kOrdenes) conocida |= a.orden == o;
         if (!conocida) {
@@ -2495,6 +2519,7 @@ int main(int argc, char ** argv) {
     }
     if (a.orden == "perfil" || a.orden == "perfiles") return cmd_perfil(a);
     if (a.orden == "claves" || a.orden == "api" || a.orden == "apikeys") return cmd_claves(a);
+    if (a.orden == "__probar-ik") return probar_ik_aqui(a.sueltos.empty() ? std::string() : a.sueltos[0]);
     if (a.orden == "chat") {   // ☁️ por API: sin cargar gráficas ni llama.cpp
         const int rc = chat_remoto(a);
         if (rc >= 0) return rc;
