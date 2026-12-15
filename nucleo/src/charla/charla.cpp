@@ -237,7 +237,6 @@ Charla::Charla(const fs::path & ruta, const OpcionesCharla & o) {
     perfil_ = o.perfil;
     if (cocina_ && !perfil_.empty()) cocina_->cargar_perfil(perfil_);
     if (o.gpu != -2) {
-        std::string err;
         if (cocinero_principal_) {
             std::vector<Cocinero *> cs;
             for (auto & c : cocineros_) cs.push_back(c.get());

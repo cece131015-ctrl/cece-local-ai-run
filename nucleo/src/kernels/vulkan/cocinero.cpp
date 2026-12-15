@@ -491,6 +491,7 @@ Cocinero::~Cocinero() {
     if (d_->valla2) v.vkDestroyFence(d_->dev, d_->valla2, nullptr);
     for (auto & [t, p] : d_->tuberias) v.vkDestroyPipeline(d_->dev, p, nullptr);
     for (auto & [t, p] : d_->tuberias_gemm) v.vkDestroyPipeline(d_->dev, p, nullptr);
+    if (d_->tub_silu) v.vkDestroyPipeline(d_->dev, d_->tub_silu, nullptr);
     v.vkDestroyPipelineLayout(d_->dev, d_->pl, nullptr);
     v.vkDestroyDescriptorSetLayout(d_->dev, d_->dsl, nullptr);
     v.vkDestroyDescriptorPool(d_->dev, d_->pool, nullptr);
@@ -608,6 +609,15 @@ bool Cocinero::subir_peso(Peso & w) {
     w.gpu = b;
     w.gpu_base = 0;
     return true;
+}
+
+Cocinero * Cocinero::dueno(const BuferGpu * b) { return b ? b->dueno : nullptr; }
+
+void Cocinero::soltar_peso(Peso & w) {
+    if (!w.gpu) return;
+    if (w.gpu->dueno) w.gpu->dueno->liberar(w.gpu);
+    w.gpu = nullptr;
+    w.gpu_base = 0;
 }
 
 namespace {

@@ -91,6 +91,14 @@ Dentro del chat: `/nuevo`, `/chats`, `/abrir N`, `/borrar N`, `/sistema TEXTO`, 
 `/temp 0.7`, `/plan`, `/salir`. Termina una línea con `\` para escribir varias líneas. **Ctrl+C** corta una respuesta;
 si no hay respuesta en marcha, sale guardando el chat y su contexto.
 
+## 🔧 3.12.1: revisión y arreglos
+
+- Al cerrar, los pesos que el motor propio subió a la gráfica se liberan antes de cerrarla (antes se quedaban sin
+  liberar hasta salir del programa), y también la tubería de la activación de los expertos.
+- Revisado con AddressSanitizer, UndefinedBehaviorSanitizer y LeakSanitizer (chat con los dos motores, modo chat y
+  agente, borrador propio, escritura especulativa, núcleo Q4_K y compactación): sin errores ni fugas.
+- Avisos de licencias al día (Hermes Agent y ik_llama.cpp) y lista de archivos completa.
+
 ## 🤖 3.12: modo chat y modo agente
 
 Cómo reparte el motor propio los expertos entre la gráfica y la RAM (`--modo chat|agente`, o
@@ -556,8 +564,8 @@ y `--verbose` lo enseñan: «adivino por token: temprano … afinado … juntos 
 | **cece 3.0, mixto** (`--leer llama`) | **277 tok/s** | 38 tok/s |
 
 En esta máquina (2 núcleos) llama.cpp lee solo un 7 % más rápido; con muchos núcleos y AVX-512 la diferencia crece y
-`--leer auto` se pasa solo a llama.cpp. **No medido contra Strata** (no se puede ejecutar aquí). Su adivino
-(RouterLookahead v2) es el que traía la 2.9; el de la 3.0 le suma el afinado, la atención anterior y las pistas
+`--leer auto` se pasa solo a llama.cpp. **No medido contra el motor externo** (no se puede ejecutar aquí). El adivino
+de terceros (RouterLookahead v2) es el que traía la 2.9; el de la 3.0 le suma el afinado, la atención anterior y las pistas
 aprendidas: en el mismo banco pasa del 81 % al 95,5 % con `--adivino-extra 4`.
 
 **Ajustes desde PowerShell (o cualquier terminal):** `cece-local-ai-run config` (o el alias corto `cece config`).
@@ -738,7 +746,7 @@ Si vienes de una versión anterior, la primera vez que lo ejecutas se mueve todo
 
 ## 🔌 Motor externo (2.6)
 
-Orden de motores: **externo → motor propio → llama.cpp (solo de respaldo)**. El motor externo corre Qwen3.5/3.6/3.8, Hy4-Flash e Inkling; el resto (gpt-oss, Kimi K2.x…) sigue por el motor propio o llama.cpp, porque Strata no los tiene.
+Orden de motores: **externo → motor propio → llama.cpp (solo de respaldo)**. El motor externo corre Qwen3.5/3.6/3.8, Hy4-Flash e Inkling; el resto (gpt-oss, Kimi K2.x…) sigue por el motor propio o llama.cpp, porque el motor externo no los tiene.
 
 ```
 export CECE_EXTERNO_DIR=~/motor-externo                  # la carpeta del motor externo, ya preparada con su ./setup.sh
@@ -746,7 +754,7 @@ export CECE_EXTERNO_CONFIG=~/motor-externo/<modelo>.json
 cece-local-ai-run chat <modelo> --motor externo   # o --externo-dir / --externo-config
 ```
 
-Arranca el servidor del motor externo (su `server.py`) y le habla por la API OpenAI con curl. **No probado con un motor externo real** (aquí no hay GPU ni el motor externo compilado): lo comprobado es la elección de motor y el respaldo cuando Strata no está. No se ha borrado llama.cpp: quitarlo dejaría sin funcionar gpt-oss 120B y Kimi K2.7 Code.
+Arranca el servidor del motor externo (su `server.py`) y le habla por la API OpenAI con curl. **No probado con un motor externo real** (aquí no hay GPU ni el motor externo compilado): lo comprobado es la elección de motor y el respaldo cuando el motor externo no está. No se ha borrado llama.cpp: quitarlo dejaría sin funcionar gpt-oss 120B y Kimi K2.7 Code.
 
 ## 📚 Todos los DeepSeek, Qwen y Kimi
 
@@ -1065,6 +1073,14 @@ src/hardware.hpp            gráficas de todas las marcas (fichas, deduplicado, 
 src/util.hpp                consola, procesos y rutas para los tres sistemas
 src/motor_cece.hpp          el motor propio con la misma forma que el de llama.cpp (chat y banco)
 src/controladores.hpp       gráficas del sistema, Vulkan y controladores recomendados para IA
+src/compactar.hpp           compactación de la conversación al llenarse el contexto (método de Hermes Agent, MIT)
+src/lector_llama.hpp        motor mixto: llama.cpp lee el prompt y el motor propio escribe
+src/lector_ik.hpp           lector ik_llama.cpp: ik_llama.cpp lee el prompt y el motor propio escribe
+src/motor_remoto.hpp        modelos por API key: OpenAI, Anthropic, Google, Kimi y DeepSeek
+src/motor_externo.hpp       motor externo (Qwen3.x y otros) por su servidor OpenAI
+src/perfiles.hpp            perfiles de equipo (`perfil`, `--equipo`)
+lector-ik/                  biblioteca cece_ik: compila un commit fijo de ik_llama.cpp aparte, sin chocar con llama.cpp
+web/                        calculadora de tok/s y creador de plugins (GitHub Pages)
 
 nucleo/                     🧠 el motor propio (biblioteca cece-nucleo)
   src/core/gguf.*           lector de GGUF (también partido en varios archivos)
@@ -1075,7 +1091,9 @@ nucleo/                     🧠 el motor propio (biblioteca cece-nucleo)
                             atención por grupos y softmax con AVX2 (simd_avx2.cpp)
   src/kernels/vulkan/       👨‍🍳 el cocinero: shaders (matvec.comp y matmul.comp → spirv.h), Vulkan cargado al arrancar
   src/modelos/modelo.*      Qwen2/3, Qwen3 MoE, Qwen3.5 (DeltaNet), DeepSeek/Kimi (MLA)
-  src/cocina/cocina.*       🥫🧑‍🍳🏃🔮 despensa, ayudante, pasaplatos y adivino; huecos de expertos en la VRAM
+  src/cocina/cocina.*       🥫🧑‍🍳🏃🔮 despensa, ayudante, pasaplatos y adivino; huecos de expertos en la VRAM; modo agente
+  src/cocina/turnos.*       turnos de los expertos entre la gráfica y la RAM (en C++, o en Rust si se compila con él)
+  rust/turnos/              los mismos turnos escritos en Rust
   src/cocina/adivino/        código de terceros (ver AVISOS.md): RouterLookahead v2 y page_cache_drop
   src/cocina/prefill/        código de terceros (ver AVISOS.md): reparto CPU/gráfica del prompt y trozos del prompt
   src/tokenizador/          BPE propio + Unicode de llama.cpp

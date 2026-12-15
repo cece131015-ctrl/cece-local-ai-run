@@ -402,15 +402,22 @@ uint64_t Modelo::usar_gpu(Cocinero * c, uint64_t reserva) {
 }
 
 uint64_t Modelo::usar_gpus(const std::vector<Cocinero *> & cs, uint64_t reserva) {
-    gpu_ = cs.empty() ? nullptr : cs.front();
-    usar_cocineros(cs);
-    if (cs.empty()) return 0;
-    uint64_t subidos = 0;
     auto lista = [](Capa & cp) {
         return std::vector<Peso *>{&cp.wq, &cp.wk, &cp.wv, &cp.wqkv, &cp.wo, &cp.wq_a, &cp.wq_b, &cp.wkv_a, &cp.wkv_b,
                                    &cp.ssm_z, &cp.ssm_out, &cp.ssm_in, &cp.ffn_gate,
                                    &cp.ffn_up, &cp.ffn_down, &cp.gate_sh, &cp.up_sh, &cp.down_sh};
     };
+    // Los pesos que estaban en una gráfica que deja de usarse vuelven a la CPU y su memoria se libera (antes de que
+    // se cierre esa gráfica).
+    auto soltar = [&](Peso & w) {
+        if (w.gpu && std::find(cs.begin(), cs.end(), Cocinero::dueno(w.gpu)) == cs.end()) Cocinero::soltar_peso(w);
+    };
+    for (Capa & cp : capas_) for (Peso * w : lista(cp)) soltar(*w);
+    soltar(salida_);
+    gpu_ = cs.empty() ? nullptr : cs.front();
+    usar_cocineros(cs);
+    if (cs.empty()) return 0;
+    uint64_t subidos = 0;
     // (ssm_beta, ssm_alpha y ssm_ba, de pocas filas, se quedan en la CPU: un envío a la gráfica cuesta más que calcularlas.)
     auto bytes = [](const Peso & w) { return w.vacio() ? 0 : (uint64_t) w.nb2 * (uint64_t) w.ne[2]; };
     // Cada gráfica se lleva una parte de las capas según lo que le cabe (la primera, menos lo de los expertos).

@@ -50,6 +50,9 @@ class Cocinero {
     void liberar(BuferGpu * b);
     // Sube un peso entero y deja apuntado en él dónde está.  false si no cabe o el formato no se sabe hacer.
     bool subir_peso(Peso & w);
+    // La gráfica donde está un búfer, y devolver un peso subido a la CPU (libera su memoria en la gráfica).
+    static Cocinero * dueno(const BuferGpu * b);
+    static void soltar_peso(Peso & w);
 
     struct Tarea {
         const Peso * w;
