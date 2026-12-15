@@ -677,10 +677,12 @@ class Servidor {
         sse(res, [this, p, mc, id, nombre](httplib::DataSink & sink) {
             struct E : EmisorSSE {
                 std::string id, modelo;
-                jsonv trozo(const jsonv & delta, const jsonv & fin = jsonv()) {
+                // (sin argumentos por defecto: MSVC no los admite en una clase local dentro de una lambda con «this»)
+                jsonv trozo(const jsonv & delta, const jsonv & fin) {
                     return {{"id", id}, {"object", "chat.completion.chunk"}, {"created", segundos_unix()}, {"model", modelo},
                             {"choices", jsonv::array({{{"index", 0}, {"delta", delta}, {"finish_reason", fin}}})}};
                 }
+                jsonv trozo(const jsonv & delta) { return trozo(delta, jsonv()); }
                 void razon(const std::string & s) override { dato(trozo({{"reasoning_content", s}})); }
                 void texto(const std::string & s) override { dato(trozo({{"content", s}})); }
             } em;
