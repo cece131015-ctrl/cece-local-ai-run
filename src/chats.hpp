@@ -75,6 +75,9 @@ inline bool guardar_chat(Chat & c) {
         for (const auto & m : c.mensajes)
             if (m.rol == "user") { primero = m.texto; break; }
         c.id = ahora("%Y%m%d-%H%M%S") + "-" + slug(primero, 32);
+        std::error_code ec;
+        for (int n = 2; fs::exists(carpeta_chats() / (c.id + ".json"), ec) && n < 1000; ++n)  // dos chats en el mismo segundo
+            c.id = ahora("%Y%m%d-%H%M%S") + "-" + slug(primero, 32) + "-" + std::to_string(n);
         c.titulo = titulo_de(primero);
     }
     // dump con reemplazo: un texto con UTF-8 roto no rompe el guardado
@@ -116,14 +119,20 @@ inline bool cargar_chat(const std::string & id, Chat & c) {
 
 // Los chats, el más reciente primero (solo cabecera: id, título, modelo, fecha, nº de mensajes).
 inline std::vector<Chat> listar_chats() {
-    std::vector<Chat> r;
+    std::vector<std::pair<fs::file_time_type, Chat>> v;
     std::error_code ec;
     for (const auto & f : fs::directory_iterator(carpeta_chats(), ec)) {
         if (f.path().extension() != ".json") continue;
         Chat c;
-        if (cargar_chat(ruta_txt(f.path().stem()), c)) r.push_back(c);
+        std::error_code e2;
+        if (cargar_chat(ruta_txt(f.path().stem()), c)) v.push_back({f.last_write_time(e2), c});
     }
-    std::sort(r.begin(), r.end(), [](const Chat & a, const Chat & b) { return a.actualizado > b.actualizado; });
+    // El más reciente primero; dentro del mismo segundo, por la hora del archivo (más fina).
+    std::sort(v.begin(), v.end(), [](const auto & a, const auto & b) {
+        return a.second.actualizado != b.second.actualizado ? a.second.actualizado > b.second.actualizado : a.first > b.first;
+    });
+    std::vector<Chat> r;
+    for (auto & x : v) r.push_back(std::move(x.second));
     return r;
 }
 

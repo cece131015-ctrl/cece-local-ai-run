@@ -1,0 +1,1422 @@
+// servidor.hpp - 🌐 «cece servir»: entorno de ejecución de IA local.
+//
+//   · API compatible con OpenAI (/v1/chat/completions, /v1/responses, /v1/models) y con Anthropic (/v1/messages), con
+//     streaming de tokens y llamadas a herramientas: sirve para VS Code, OpenCode, Codex, Claude Code…
+//   · Panel web en / para controlarlo todo: monitor, chat, modelos y descargas, historial, ajustes, memoria, agentes
+//     y documentos.
+//   · Los modelos se cargan al pedirlos (locales con el motor propio, llama.cpp o el externo; o por API key) y se
+//     descargan solos cuando hace falta sitio.
+//   · 🧠 Caché de contexto por conversación: el contexto (K/V y estado recurrente) de cada conversación espera en la
+//     RAM mientras se atiende a otra, y al volver no se relee el prompt.
+//
+// Se incluye al final de cece-local-ai-run.cpp: usa sus funciones para abrir modelos.
+#pragma once
+
+#include "agentes.hpp"
+#include "api_ia.hpp"
+#include "integrar.hpp"
+#include "monitor.hpp"
+#include "panel_web.hpp"
+
+#include <cpp-httplib/httplib.h>
+
+#include <condition_variable>
+#include <list>
+#include <regex>
+
+namespace cece {
+
+// ------------------------------------------------------------------ los motores, con una sola forma
+class MotorServidor {
+  public:
+    virtual ~MotorServidor() = default;
+    virtual Respuesta responder(const std::vector<Mensaje> & m, const std::string & sistema, const NivelPensar & n, int max_tokens,
+                                int & olvidados) = 0;
+    virtual std::string descripcion() const = 0;
+    virtual std::string estadisticas() const { return ""; }
+    virtual jsonv metricas() const { return jsonv::object(); }
+    virtual uint32_t contexto() const = 0;
+    virtual int tokens_de(const std::string & t) const = 0;
+    virtual bool guardar_ram(std::vector<uint8_t> & b, size_t max_bytes) = 0;
+    virtual size_t cargar_ram(const std::vector<uint8_t> & b) = 0;
+    virtual void muestreo(double temp, double top_p) = 0;  // < 0: el de siempre
+    virtual const char * tipo() const = 0;                 // "cece", "llama", "externo", "api"
+    virtual bool concurrente() const { return false; }     // 🚦 atiende varias peticiones a la vez (lote continuo)
+    virtual jsonv lote() const { return jsonv(); }
+    bool local() const { return std::string(tipo()) != "api"; }
+};
+
+template <class M> class Adaptador : public MotorServidor {
+  public:
+    Adaptador(const char * tipo) : tipo_(tipo) {}
+    M m;
+    std::string desc;
+    void fijar_base() { base_ = m.muestreo; }
+
+    Respuesta responder(const std::vector<Mensaje> & v, const std::string & s, const NivelPensar & n, int max_tokens, int & olv) override {
+        return m.responder(v, s, n, max_tokens, olv);
+    }
+    std::string descripcion() const override { return desc; }
+    std::string estadisticas() const override {
+        if constexpr (std::is_same_v<M, MotorCece>) return m.estadisticas();
+        return "";
+    }
+    jsonv metricas() const override {
+        if constexpr (std::is_same_v<M, MotorCece>) return m.metricas_json();
+        return jsonv::object();
+    }
+    uint32_t contexto() const override { return m.contexto(); }
+    int tokens_de(const std::string & t) const override { return m.tokens_de(t); }
+    bool guardar_ram(std::vector<uint8_t> & b, size_t max_bytes) override { return m.guardar_estado_ram(b, max_bytes); }
+    size_t cargar_ram(const std::vector<uint8_t> & b) override { return m.cargar_estado_ram(b); }
+    void muestreo(double temp, double top_p) override {
+        Muestreo x = base_;
+        if (temp >= 0) x.temp = (float) temp;
+        if (top_p >= 0) x.top_p = (float) top_p;
+        if (x.temp == m.muestreo.temp && x.top_p == m.muestreo.top_p) return;
+        m.muestreo = x;
+        m.rehacer_muestreo();
+    }
+    const char * tipo() const override { return tipo_; }
+    bool concurrente() const override {
+        if constexpr (std::is_same_v<M, MotorCece>) return m.en_lote();
+        return false;
+    }
+    jsonv lote() const override {
+        if constexpr (std::is_same_v<M, MotorCece>) {
+            if (!m.en_lote()) return jsonv();
+            const auto e = m.estadisticas_lote();
+            return {{"huecos", e.huecos}, {"activos", e.activos}, {"esperando", e.esperando}, {"pasos", e.pasos}, {"tokens", e.tokens},
+                    {"juntos_medio", std::round(e.juntos_medio() * 100) / 100}, {"max_juntos", e.max_juntos},
+                    {"reutilizados", e.reutilizados}, {"leidos", e.tokens_leidos}};
+        }
+        return jsonv();
+    }
+
+  private:
+    const char * tipo_;
+    Muestreo base_;
+};
+
+// ------------------------------------------------------------------ un modelo cargado
+struct RanuraKV {
+    std::vector<uint8_t> datos;
+    uint64_t uso = 0;
+    std::string titulo;
+};
+
+struct ModeloCargado {
+    std::string id;
+    std::unique_ptr<MotorServidor> motor;
+    std::mutex mu;  // una petición a la vez en cada motor (salvo los concurrentes)
+    std::mutex mu_met;  // las métricas
+    // 🧠 Caché de contexto: qué conversación está ahora en el motor, y las demás en la RAM.
+    uint64_t conv = 0;
+    std::string titulo_conv;
+    std::map<uint64_t, RanuraKV> ranuras;
+    uint64_t reloj = 0;
+    std::atomic<int> en_cola{0};
+    std::chrono::steady_clock::time_point ultimo_uso = std::chrono::steady_clock::now();
+    // métricas
+    uint64_t peticiones = 0, tok_salida = 0, tok_entrada = 0, tok_reutilizados = 0, kv_ram = 0, kv_cambios = 0;
+    double segundos = 0, ultimo_tok_s = 0, ultima_lectura = 0;
+
+    size_t bytes_ranuras() const {
+        size_t s = 0;
+        for (const auto & [k, r] : ranuras) s += r.datos.size();
+        return s;
+    }
+};
+
+// Huella de una conversación: sus instrucciones y su primer mensaje (los clientes reenvían la historia entera).
+inline uint64_t huella_conversacion(const std::string & modelo, const PeticionIA & p) {
+    uint64_t h = 1469598103934665603ull;
+    auto mezclar = [&](const std::string & s) {
+        for (unsigned char c : s) h = (h ^ c) * 1099511628211ull;
+        h = (h ^ 0x1f) * 1099511628211ull;
+    };
+    mezclar(modelo);
+    mezclar(p.usuario);
+    mezclar(p.sistema.substr(0, 4096));
+    for (const auto & m : p.mensajes)
+        if (m.rol == "user") { mezclar(m.texto.substr(0, 4096)); break; }
+    return h;
+}
+
+// Quien recibe lo que se genera (cada API lo escribe a su manera).
+struct Emisor {
+    virtual ~Emisor() = default;
+    virtual void razon(const std::string &) {}
+    virtual void texto(const std::string &) {}
+    virtual bool vivo() { return true; }
+};
+
+// Escribe eventos SSE (text/event-stream) al cliente.
+struct EmisorSSE : Emisor {
+    httplib::DataSink * sink = nullptr;
+    bool ok = true;
+    void enviar(const std::string & datos) {
+        if (!ok) return;
+        ok = sink->write(datos.data(), datos.size());
+    }
+    void evento(const char * nombre, const jsonv & d) {
+        enviar(std::string("event: ") + nombre + "\ndata: " + d.dump(-1, ' ', false, jsonv::error_handler_t::replace) + "\n\n");
+    }
+    void dato(const jsonv & d) { enviar("data: " + d.dump(-1, ' ', false, jsonv::error_handler_t::replace) + "\n\n"); }
+    bool vivo() override { return ok && sink->is_writable(); }
+};
+
+
+// ------------------------------------------------------------------ descargas en segundo plano
+struct Descarga {
+    int id = 0;
+    std::string modelo, cuant, estado = "en marcha";  // en marcha | hecha | error
+    std::string registro;                              // la salida de «instalar» (lo último)
+    double progreso = 0;                               // 0..100 (si se sabe)
+    std::string empezada;
+};
+
+inline bool nombre_seguro(const std::string & s, size_t max = 200) {
+    if (s.empty() || s.size() > max) return false;
+    for (unsigned char c : s)
+        if (!(std::isalnum(c) || c == '.' || c == '_' || c == '-' || c == ':' || c == '/' || c == '+' || c == '@')) return false;
+    return s.find("..") == std::string::npos;
+}
+
+inline std::string comillas_shell(const std::string & x) {
+#if defined(_WIN32)
+    return "\"" + x + "\"";  // (solo se usa con nombres seguros: sin comillas ni espacios)
+#else
+    std::string r = "'";
+    for (char c : x) r += c == '\'' ? std::string("'\\''") : std::string(1, c);
+    return r + "'";
+#endif
+}
+
+// ------------------------------------------------------------------ el servidor
+struct OpcionesServidor {
+    std::string host = "127.0.0.1";
+    int puerto = 8080;
+    std::string clave;          // API key que deben mandar los clientes (vacía: ninguna; obligatoria fuera de localhost)
+    std::string modelo;         // el de por defecto
+    int max_locales = 1;        // modelos locales cargados a la vez
+    size_t ram_ranuras = 0;     // bytes para la caché de contexto (0: un tercio de la RAM libre)
+    int max_ranuras = 16;
+    int paralelo = 1;           // 🚦 conversaciones a la vez con el motor propio (lote continuo); 1: de una en una
+    bool abrir_panel = false;
+};
+
+class Servidor {
+  public:
+    Servidor(const Args & a, const Equipo & e, OpcionesServidor o) : a_(a), e_(e), o_(std::move(o)), monitor_(e) {
+        token_panel_ = id_aleatorio("", 32);
+        agentes_.cargar();
+    }
+
+    int correr() {
+        if (!es_local(o_.host) && o_.clave.empty()) {
+            std::printf("%s✗ Para escuchar fuera de este equipo (%s) hace falta una clave: --clave TEXTO%s\n", ROJO, o_.host.c_str(), RESET);
+            return 1;
+        }
+        rutas();
+        srv_.set_read_timeout(600, 0);
+        srv_.set_write_timeout(600, 0);
+        srv_.set_payload_max_length(64 * 1024 * 1024);
+        if (!srv_.bind_to_port(o_.host, o_.puerto)) {
+            std::printf("%s✗ No puedo escuchar en %s:%d (¿ya está en uso? prueba --puerto 8081)%s\n", ROJO, o_.host.c_str(), o_.puerto, RESET);
+            return 1;
+        }
+        const std::string base = "http://" + (o_.host == "0.0.0.0" ? std::string("127.0.0.1") : o_.host) + ":" + std::to_string(o_.puerto);
+        std::printf("\n%s🌐 cece-local-ai-run %s sirviendo%s\n", NEGRITA, kVersionServidor, RESET);
+        std::printf("   %sPanel%s          %s%s/%s\n", NEGRITA, RESET, CIAN, base.c_str(), RESET);
+        std::printf("   %sOpenAI%s         %s%s/v1%s   (chat/completions, responses, models)\n", NEGRITA, RESET, CIAN, base.c_str(), RESET);
+        std::printf("   %sAnthropic%s      %s%s%s      (v1/messages)\n", NEGRITA, RESET, CIAN, base.c_str(), RESET);
+        std::printf("   %sModelo%s         %s\n", NEGRITA, RESET, modelo_defecto().empty() ? "(ninguno instalado: instálalo desde el panel)" : modelo_defecto().c_str());
+        std::printf("   %sClave%s          %s\n", NEGRITA, RESET, o_.clave.empty() ? "ninguna (solo este equipo)" : "pedida (Authorization: Bearer … o x-api-key)");
+        std::printf("   %sConectar herramientas:%s cece-local-ai-run integrar vscode|opencode|codex|claude-code\n", TENUE, RESET);
+        std::printf("   %sCtrl+C para parar.%s\n\n", TENUE, RESET);
+        std::fflush(stdout);
+        g_servidor_activo = this;
+        if (o_.abrir_panel) abrir_navegador(base + "/");
+        srv_.listen_after_bind();
+        g_servidor_activo = nullptr;
+        return 0;
+    }
+    void parar() { srv_.stop(); }
+
+    static inline Servidor * g_servidor_activo = nullptr;
+    static constexpr const char * kVersionServidor = "4.0";
+
+  private:
+    Args a_;
+    const Equipo & e_;
+    OpcionesServidor o_;
+    httplib::Server srv_;
+    Monitor monitor_;
+    std::string token_panel_;
+    Agentes agentes_;
+    Rag rag_;
+
+    std::mutex mu_pool_;
+    std::map<std::string, std::shared_ptr<ModeloCargado>> cargados_;
+    std::string error_carga_;
+
+    std::mutex mu_desc_;
+    std::vector<std::shared_ptr<Descarga>> descargas_;
+
+    // 🔐 Permisos pendientes (el panel contesta con /api/permiso).
+    struct Permiso {
+        int estado = 0;  // 0 esperando, 1 sí, 2 no
+        bool siempre = false;
+    };
+    std::mutex mu_perm_;
+    std::condition_variable cv_perm_;
+    std::map<std::string, Permiso> permisos_;
+
+    bool pedir_permiso(const std::string & nombre, const jsonv & args, ConversacionAgente & conv) {
+        if (conv.permisos && conv.permisos->count(nombre)) return true;  // «sí a todas» en esta conversación
+        if (!conv.emisor) return false;
+        const std::string id = id_aleatorio("perm_", 16);
+        {
+            std::lock_guard<std::mutex> l(mu_perm_);
+            permisos_[id] = Permiso{};
+        }
+        conv.emisor->dato({{"tipo", "permiso"}, {"id", id}, {"nombre", nombre}, {"args", args}});
+        std::unique_lock<std::mutex> l(mu_perm_);
+        const auto fin = std::chrono::steady_clock::now() + std::chrono::minutes(10);
+        while (permisos_[id].estado == 0 && std::chrono::steady_clock::now() < fin) {
+            cv_perm_.wait_for(l, std::chrono::milliseconds(500));
+            if (!conv.emisor->vivo()) break;
+        }
+        const Permiso p = permisos_[id];
+        permisos_.erase(id);
+        if (p.estado == 1 && p.siempre && conv.permisos) conv.permisos->insert(nombre);
+        return p.estado == 1;
+    }
+
+    // ---------------------------------------------------------------- utilidades
+    static bool es_local(const std::string & h) { return h == "127.0.0.1" || h == "localhost" || h == "::1"; }
+
+    static void abrir_navegador(const std::string & url) {
+#if defined(_WIN32)
+        ::cece::ejecutar({"cmd", "/c", "start", "", url});
+#elif defined(__APPLE__)
+        ::cece::ejecutar({"open", url});
+#else
+        ::cece::ejecutar({"xdg-open", url});
+#endif
+    }
+
+    std::string modelo_defecto() const {
+        if (!o_.modelo.empty()) return o_.modelo;
+        fs::path f;
+        std::string id;
+        bool en_cat = false;
+        const std::string c = cargar_config().value("modelo", "");
+        Destino d;
+        if (!c.empty() && destino_de_texto(c, d)) return c;
+        if (resolver_modelo(c, f, id, en_cat)) return id;
+        return "";
+    }
+
+    // ¿Viene de este equipo (o de quien tenga la clave)?  Contra páginas web que intenten usar el servidor desde el
+    // navegador: se comprueba el Host (rebinding de DNS) y, en la API del panel, un token que solo tiene el panel.
+    bool host_valido(const httplib::Request & q) const {
+        if (!es_local(o_.host) && !o_.clave.empty()) return true;
+        std::string h = q.get_header_value("Host");
+        const size_t dp = h.rfind(':');
+        if (dp != std::string::npos && h.find(']') == std::string::npos) h = h.substr(0, dp);
+        else if (!h.empty() && h[0] == '[') h = h.substr(1, h.find(']') - 1);
+        return h.empty() || es_local(h) || h == o_.host;
+    }
+    bool clave_valida(const httplib::Request & q) const {
+        if (o_.clave.empty()) return true;
+        std::string a = q.get_header_value("Authorization");
+        if (empieza(a, "Bearer ")) a = a.substr(7);
+        if (a.empty()) a = q.get_header_value("x-api-key");
+        return a == o_.clave;
+    }
+    bool panel_valido(const httplib::Request & q) const { return q.get_header_value("X-Cece-Token") == token_panel_; }
+
+    static void responder_json(httplib::Response & r, const jsonv & j, int estado = 200) {
+        r.status = estado;
+        r.set_content(j.dump(-1, ' ', false, jsonv::error_handler_t::replace), "application/json; charset=utf-8");
+    }
+    static void error_openai(httplib::Response & r, int estado, const std::string & msg, const char * tipo = "invalid_request_error") {
+        responder_json(r, {{"error", {{"message", msg}, {"type", tipo}}}}, estado);
+    }
+    static void error_anthropic(httplib::Response & r, int estado, const std::string & msg, const char * tipo = "invalid_request_error") {
+        responder_json(r, {{"type", "error"}, {"error", {{"type", tipo}, {"message", msg}}}}, estado);
+    }
+    static bool leer_cuerpo(const httplib::Request & q, jsonv & j) {
+        j = jsonv::parse(q.body, nullptr, false);
+        return !j.is_discarded() && j.is_object();
+    }
+
+    // ---------------------------------------------------------------- modelos
+    // El nombre que pide un cliente → el modelo de verdad.  "auto" lo elige el router; un nombre que no hay (p. ej.
+    // «claude-sonnet-…» de Claude Code o «gpt-5» de Codex) usa el de por defecto.
+    std::string resolver(const std::string & pedido, const PeticionIA * p, std::string * nota = nullptr) {
+        std::string q = recortar(pedido);
+        if (empieza(q, "agente:")) q = agentes_.modelo_de(q.substr(7), modelo_defecto());
+        if (q.empty() || minus(q) == "auto" || minus(q) == "cece" || minus(q) == "default") {
+            const std::string r = p ? router_elegir(*p) : "";
+            if (!r.empty()) {
+                if (nota) *nota = "elegido por el router";
+                return r;
+            }
+            return modelo_defecto();
+        }
+        Destino d;
+        if (destino_de_texto(q, d)) return d.id();
+        fs::path f;
+        std::string id;
+        bool en_cat = false;
+        if (resolver_modelo(q, f, id, en_cat)) return q;
+        if (nota) *nota = "«" + q + "» no está: uso el de por defecto";
+        return modelo_defecto();
+    }
+
+    // Router: elige el modelo según la tarea (reglas de agentes.json; si no hay reglas, el de por defecto).
+    std::string router_elegir(const PeticionIA & p) {
+        std::string ultimo;
+        for (auto it = p.mensajes.rbegin(); it != p.mensajes.rend(); ++it)
+            if (it->rol == "user") { ultimo = it->texto; break; }
+        const std::string elegido = agentes_.enrutar(ultimo, !p.herramientas.empty());
+        if (elegido.empty()) return "";
+        fs::path f;
+        std::string id;
+        bool en_cat = false;
+        Destino d;
+        if (destino_de_texto(elegido, d) || resolver_modelo(elegido, f, id, en_cat)) return elegido;
+        return "";
+    }
+
+    std::unique_ptr<MotorServidor> abrir(const std::string & nombre, std::string & err) {
+        Args a = a_;
+        a.sueltos = {nombre};
+        Destino d;
+        if (destino_de_texto(nombre, d)) {  // ☁️ por API key
+            std::string origen;
+            const std::string clave = clave_de(*d.prov, &origen);
+            if (clave.empty()) { err = std::string("falta la API key de ") + d.prov->nombre + " (cece-local-ai-run claves poner " + d.prov->id + ")"; return nullptr; }
+            auto x = std::make_unique<Adaptador<MotorRemoto>>("api");
+            x->m.configurar(d, clave, a.str("--url"), 0);
+            x->desc = x->m.descripcion();
+            x->fijar_base();
+            return x;
+        }
+        fs::path archivo;
+        std::string id;
+        bool en_cat = false;
+        if (!resolver_modelo(nombre, archivo, id, en_cat)) { err = "«" + nombre + "» no está instalado"; return nullptr; }
+        const InfoModelo m = leer_gguf(archivo);
+        if (!m.ok) { err = m.error; return nullptr; }
+        std::string e_arch;
+        if (!arquitectura_soportada(m, e_arch)) { err = e_arch; return nullptr; }
+        Opciones opc = opciones_motor(a);
+        bool sin_medir = false;
+        Plan plan = planificar_para(a, m, e_, opc, sin_medir);
+        if (usar_motor_externo(a, m)) {
+            auto x = std::make_unique<Adaptador<MotorExterno>>("externo");
+            if (x->m.cargar(m, plan, err, opciones_externo(a))) {
+                x->desc = x->m.descripcion();
+                x->fijar_base();
+                return x;
+            }
+        }
+        if (usar_motor_cece(a, m)) {
+            auto x = std::make_unique<Adaptador<MotorCece>>("cece");
+            if (x->m.cargar(m, plan, err, opciones_cece(a, &m, &e_))) {
+                x->desc = x->m.descripcion();
+                std::string aviso;
+                if (o_.paralelo > 1 && x->m.activar_lote(o_.paralelo, aviso))
+                    x->desc += fmt(" · 🚦 lote continuo: %d conversaciones a la vez", o_.paralelo) + (aviso.empty() ? "" : " (" + aviso + ")");
+                x->fijar_base();
+                return x;
+            }
+            std::printf("%s⚠ %s → sigo con llama.cpp%s\n", AMARILLO, err.c_str(), RESET);
+            err.clear();
+        }
+        if (sin_medir) plan = planificar(m, e_, opc);
+        auto x = std::make_unique<Adaptador<Motor>>("llama");
+        if (!x->m.cargar(m, plan, err)) return nullptr;
+        x->desc = "llama.cpp " + std::string(CECE_LLAMA_TAG) + " · " + m.arch + " · " + m.tipo_principal + " · contexto " + std::to_string(x->m.contexto());
+        x->fijar_base();
+        return x;
+    }
+
+    std::shared_ptr<ModeloCargado> obtener(const std::string & nombre, std::string & err) {
+        std::lock_guard<std::mutex> l(mu_pool_);
+        auto it = cargados_.find(nombre);
+        if (it != cargados_.end()) return it->second;
+        Destino d;
+        const bool remoto = destino_de_texto(nombre, d);
+        if (!remoto) {
+            // Sitio: si ya hay tantos locales como se permite, fuera el que lleve más tiempo sin usarse (y libre).
+            for (;;) {
+                int locales = 0;
+                std::string viejo;
+                auto t = std::chrono::steady_clock::time_point::max();
+                for (auto & [k, mc] : cargados_) {
+                    if (!mc->motor->local()) continue;
+                    ++locales;
+                    if (mc->en_cola.load() == 0 && mc->ultimo_uso < t) { t = mc->ultimo_uso; viejo = k; }
+                }
+                if (locales < std::max(1, o_.max_locales) || viejo.empty()) break;
+                std::printf("%s⏏  Descargo %s de la memoria para cargar %s%s\n", TENUE, viejo.c_str(), nombre.c_str(), RESET);
+                cargados_.erase(viejo);
+            }
+        }
+        std::printf("%s⏳ Cargando %s…%s\n", TENUE, nombre.c_str(), RESET);
+        std::fflush(stdout);
+        auto mc = std::make_shared<ModeloCargado>();
+        mc->id = nombre;
+        mc->motor = abrir(nombre, err);
+        if (!mc->motor) {
+            error_carga_ = err;
+            std::printf("%s✗ %s: %s%s\n", ROJO, nombre.c_str(), err.c_str(), RESET);
+            return nullptr;
+        }
+        std::printf("%s✓ %s: %s%s\n", VERDE, nombre.c_str(), mc->motor->descripcion().c_str(), RESET);
+        cargados_[nombre] = mc;
+        return mc;
+    }
+
+    size_t ram_ranuras() const {
+        if (o_.ram_ranuras) return o_.ram_ranuras;
+        uint64_t total = 0, libre = 0;
+        leer_ram(total, libre);
+        return (size_t) (libre / 3);
+    }
+
+    // 🧠 Pone en el motor el contexto de esta conversación: el que había se guarda en la RAM (si cabe) y, si esta ya
+    // estuvo, se recupera.  Así varios clientes (o varios chats) no se pisan la memoria K/V.
+    void cambiar_conversacion(ModeloCargado & mc, uint64_t h, const std::string & titulo) {
+        if (mc.conv == h || !mc.motor->local()) { mc.conv = h; return; }
+        if (mc.conv != 0) {
+            RanuraKV r;
+            const size_t libre = ram_ranuras() > mc.bytes_ranuras() ? ram_ranuras() - mc.bytes_ranuras() : 0;
+            if (mc.motor->guardar_ram(r.datos, libre) && !r.datos.empty()) {
+                r.uso = ++mc.reloj;
+                r.titulo = mc.titulo_conv;
+                mc.ranuras[mc.conv] = std::move(r);
+            }
+            // Fuera las más antiguas si se pasa de sitio o de número.
+            while (!mc.ranuras.empty() && ((int) mc.ranuras.size() > o_.max_ranuras || mc.bytes_ranuras() > ram_ranuras())) {
+                auto v = mc.ranuras.begin();
+                for (auto x = mc.ranuras.begin(); x != mc.ranuras.end(); ++x) if (x->second.uso < v->second.uso) v = x;
+                mc.ranuras.erase(v);
+            }
+        }
+        auto it = mc.ranuras.find(h);
+        if (it != mc.ranuras.end()) {
+            if (mc.motor->cargar_ram(it->second.datos) > 0) ++mc.kv_ram;
+            mc.ranuras.erase(it);
+        }
+        ++mc.kv_cambios;
+        mc.conv = h;
+        mc.titulo_conv = titulo;
+    }
+
+    // ---------------------------------------------------------------- generar
+    ResultadoIA ejecutar(ModeloCargado & mc, PeticionIA & p, Emisor & em) {
+        ResultadoIA x;
+        const bool con_herr = !p.herramientas.empty() && !p.sin_herramientas;
+        std::string sistema = p.sistema;
+        if (con_herr) sistema += (sistema.empty() ? "" : "\n\n") + bloque_herramientas(p.herramientas);
+        NivelPensar nivel;
+        nivel.nombre = !p.nivel.empty() ? p.nivel : cargar_config().value("opciones", jsonv::object()).value("pensar", std::string("medio"));
+        if (!NivelPensar::es_numero(nivel.nombre) && std::string(" no bajo medio alto extra max xmax ").find(" " + nivel.nombre + " ") == std::string::npos)
+            nivel.nombre = "medio";
+        FiltroSalida filtro(con_herr, p.paradas);
+        bool parado_por_parada = false;
+        // 📈 tok/s en vivo para el monitor (cada trozo es más o menos un token).
+        int trozos = 0;
+        std::chrono::steady_clock::time_point t_primero, t_aviso;
+        auto contar = [&]() {
+            const auto ya = std::chrono::steady_clock::now();
+            if (trozos++ == 0) t_primero = t_aviso = ya;
+            else if (ya - t_aviso > std::chrono::milliseconds(500)) {
+                t_aviso = ya;
+                monitor_.apuntar_tok_s(trozos / std::max(1e-3, std::chrono::duration<double>(ya - t_primero).count()));
+            }
+        };
+        DestinoTrozo destino = [&](const std::string & s, bool razon) -> bool {
+            contar();
+            if (razon) { if (p.con_razon) em.razon(s); return em.vivo(); }
+            if (!filtro.meter(s, [&](const std::string & t) { if (!t.empty()) em.texto(t); })) { parado_por_parada = true; return false; }
+            return em.vivo();
+        };
+        ++mc.en_cola;
+        monitor_.activas++;
+        {
+            // 🚦 Un motor concurrente (lote continuo) atiende a la vez: cada petición lleva su conversación y su
+            // muestreo en el hilo; si no, de una en una y con la caché de contexto por conversación.
+            const bool conc = mc.motor->concurrente();
+            std::unique_lock<std::mutex> l(mc.mu, std::defer_lock);
+            const uint64_t h = huella_conversacion(mc.id, p);
+            if (!conc) {
+                l.lock();
+                mc.ultimo_uso = std::chrono::steady_clock::now();
+                std::string titulo;
+                for (const auto & m : p.mensajes) if (m.rol == "user") { titulo = cortar(m.texto, 60); break; }
+                cambiar_conversacion(mc, h, titulo);
+                mc.motor->muestreo(p.temp, p.top_p);
+            } else {
+                g_conversacion = h;
+                g_temp_hilo = p.temp;
+                g_top_p_hilo = p.top_p;
+            }
+            g_destino = &destino;
+            g_parar_hilo = false;
+            int olvidados = 0;
+            x.r = mc.motor->responder(p.mensajes, sistema, nivel, p.max_tokens, olvidados);
+            g_destino = nullptr;
+            g_parar_hilo = false;
+            g_conversacion = 0;
+            g_temp_hilo = g_top_p_hilo = -1;
+            if (!conc) mc.motor->muestreo(-1, -1);
+            std::lock_guard<std::mutex> lm(mc.mu_met);
+            ++mc.peticiones;
+            mc.tok_salida += x.r.tokens;
+            mc.tok_entrada += x.r.leidos;
+            mc.tok_reutilizados += x.r.reutilizados;
+            mc.segundos += x.r.segundos;
+            if (x.r.tok_s > 0) mc.ultimo_tok_s = x.r.tok_s;
+            if (x.r.lectura_tok_s > 0) mc.ultima_lectura = x.r.lectura_tok_s;
+            mc.ultimo_uso = std::chrono::steady_clock::now();
+            if (x.r.tok_s > 0) monitor_.apuntar_tok_s(x.r.tok_s);
+            if (mc.motor->local()) apuntar_rendimiento(mc.id, x.r);
+        }
+        monitor_.activas--;
+        --mc.en_cola;
+        filtro.terminar([&](const std::string & t) { if (!t.empty()) em.texto(t); });
+        std::string texto = x.r.texto;
+        if (cortar_en_paradas(texto, p.paradas) || parado_por_parada) x.parada = filtro.parada();
+        x.llamadas = con_herr ? extraer_llamadas(texto, x.texto, p.herramientas) : std::vector<LlamadaAPI>{};
+        if (!con_herr) x.texto = texto;
+        x.tok_entrada = x.r.leidos + x.r.reutilizados;
+        if (x.tok_entrada == 0) {
+            int t = mc.motor->tokens_de(sistema);
+            for (const auto & m : p.mensajes) t += mc.motor->tokens_de(m.texto) + 4;
+            x.tok_entrada = t;
+        }
+        if (!x.llamadas.empty()) x.fin = "tool_calls";
+        else if (p.max_tokens > 0 && x.r.tokens >= p.max_tokens) x.fin = "length";
+        return x;
+    }
+
+    // 📊 Perfil de rendimiento de este equipo: lo último medido con cada modelo (lo usa el router y lo enseña el panel).
+    void apuntar_rendimiento(const std::string & id, const Respuesta & r) {
+        static std::mutex mu;
+        std::lock_guard<std::mutex> l(mu);
+        const fs::path f = carpeta_usuario() / "rendimiento.json";
+        std::string t;
+        jsonv j = leer_archivo(f, t) ? jsonv::parse(t, nullptr, false) : jsonv::object();
+        if (!j.is_object()) j = jsonv::object();
+        j["equipo"] = firma_equipo(e_);
+        if (!j["modelos"].is_object()) j["modelos"] = jsonv::object();
+        jsonv & m = j["modelos"][id];
+        if (!m.is_object()) m = jsonv::object();
+        auto media = [&](const char * k, double v) {
+            if (v <= 0) return;
+            const double a = m.value(k, 0.0);
+            m[k] = std::round((a > 0 ? 0.8 * a + 0.2 * v : v) * 10) / 10;
+        };
+        media("escribe_tok_s", r.tok_s);
+        if (r.leidos >= 64) media("lee_tok_s", r.lectura_tok_s);
+        m["peticiones"] = m.value("peticiones", 0) + 1;
+        m["ultima"] = ahora();
+        escribir_archivo(f, j.dump(2));
+    }
+
+    // ---------------------------------------------------------------- SSE
+    template <class F> void sse(httplib::Response & res, F && f) {
+        res.set_header("Cache-Control", "no-cache");
+        res.set_header("X-Accel-Buffering", "no");
+        res.set_chunked_content_provider("text/event-stream", [f = std::forward<F>(f)](size_t, httplib::DataSink & sink) mutable {
+            try {
+                f(sink);
+            } catch (const std::exception & e) {
+                std::printf("%s✗ %s%s\n", ROJO, e.what(), RESET);
+                const std::string d = "event: error\ndata: " + jsonv({{"type", "error"}, {"error", {{"type", "api_error"}, {"message", e.what()}}}}).dump() + "\n\n";
+                sink.write(d.data(), d.size());
+            }
+            sink.done();
+            return true;
+        });
+    }
+
+    // ---------------------------------------------------------------- las API
+    // Prepara una petición: modelo, motor cargado y agente (si se pidió uno).  false si ya respondió con un error.
+    bool preparar(PeticionIA & p, std::shared_ptr<ModeloCargado> & mc, std::string & modelo_real, std::string & err) {
+        if (empieza(p.modelo, "agente:")) agentes_.aplicar(p.modelo.substr(7), p, false);
+        std::string nota;
+        modelo_real = resolver(p.modelo, &p, &nota);
+        if (modelo_real.empty()) { err = "no hay ningún modelo instalado (instala uno desde el panel o con: cece-local-ai-run instalar …)"; return false; }
+        if (!nota.empty()) std::printf("%s   %s → %s (%s)%s\n", TENUE, p.modelo.c_str(), modelo_real.c_str(), nota.c_str(), RESET);
+        mc = obtener(modelo_real, err);
+        return mc != nullptr;
+    }
+
+    void chat_completions(const httplib::Request & q, httplib::Response & res) {
+        jsonv j;
+        if (!leer_cuerpo(q, j)) return error_openai(res, 400, "el cuerpo no es JSON");
+        auto p = std::make_shared<PeticionIA>(peticion_openai(j));
+        std::shared_ptr<ModeloCargado> mc;
+        std::string modelo, err;
+        if (!preparar(*p, mc, modelo, err)) return error_openai(res, 404, err, "model_not_found");
+        const std::string id = id_aleatorio("chatcmpl-"), nombre = p->modelo.empty() ? modelo : p->modelo;
+        if (!p->stream) {
+            Emisor nada;
+            const ResultadoIA x = ejecutar(*mc, *p, nada);
+            if (!x.r.error.empty() && x.r.texto.empty()) return error_openai(res, 500, x.r.error, "server_error");
+            return responder_json(res, respuesta_openai(x, nombre, id));
+        }
+        sse(res, [this, p, mc, id, nombre](httplib::DataSink & sink) {
+            struct E : EmisorSSE {
+                std::string id, modelo;
+                jsonv trozo(const jsonv & delta, const jsonv & fin = jsonv()) {
+                    return {{"id", id}, {"object", "chat.completion.chunk"}, {"created", segundos_unix()}, {"model", modelo},
+                            {"choices", jsonv::array({{{"index", 0}, {"delta", delta}, {"finish_reason", fin}}})}};
+                }
+                void razon(const std::string & s) override { dato(trozo({{"reasoning_content", s}})); }
+                void texto(const std::string & s) override { dato(trozo({{"content", s}})); }
+            } em;
+            em.sink = &sink;
+            em.id = id;
+            em.modelo = nombre;
+            em.dato(em.trozo({{"role", "assistant"}, {"content", ""}}));
+            const ResultadoIA x = ejecutar(*mc, *p, em);
+            if (!x.r.error.empty() && x.r.texto.empty() && x.llamadas.empty()) em.dato({{"error", {{"message", x.r.error}, {"type", "server_error"}}}});
+            for (size_t i = 0; i < x.llamadas.size(); ++i) {
+                const auto & ll = x.llamadas[i];
+                em.dato(em.trozo({{"tool_calls", jsonv::array({{{"index", i}, {"id", ll.id}, {"type", "function"},
+                                                                 {"function", {{"name", ll.nombre}, {"arguments", ll.args.dump()}}}}})}}));
+            }
+            em.dato(em.trozo(jsonv::object(), x.fin));
+            if (p->con_uso) {
+                jsonv u = em.trozo(jsonv::object());
+                u["choices"] = jsonv::array();
+                u["usage"] = uso_openai(x);
+                em.dato(u);
+            }
+            em.enviar("data: [DONE]\n\n");
+        });
+    }
+
+    void messages(const httplib::Request & q, httplib::Response & res) {
+        jsonv j;
+        if (!leer_cuerpo(q, j)) return error_anthropic(res, 400, "el cuerpo no es JSON");
+        auto p = std::make_shared<PeticionIA>(peticion_anthropic(j));
+        std::shared_ptr<ModeloCargado> mc;
+        std::string modelo, err;
+        if (!preparar(*p, mc, modelo, err)) return error_anthropic(res, 404, err, "not_found_error");
+        const std::string id = id_aleatorio("msg_"), nombre = p->modelo.empty() ? modelo : p->modelo;
+        if (!p->stream) {
+            Emisor nada;
+            const ResultadoIA x = ejecutar(*mc, *p, nada);
+            if (!x.r.error.empty() && x.r.texto.empty()) return error_anthropic(res, 500, x.r.error, "api_error");
+            return responder_json(res, respuesta_anthropic(x, nombre, id, p->con_razon));
+        }
+        sse(res, [this, p, mc, id, nombre](httplib::DataSink & sink) {
+            struct E : EmisorSSE {
+                int bloque = -1;
+                std::string tipo;  // el del bloque abierto
+                void abrir(const std::string & t) {
+                    if (tipo == t) return;
+                    cerrar();
+                    tipo = t;
+                    ++bloque;
+                    evento("content_block_start", {{"type", "content_block_start"}, {"index", bloque},
+                                                   {"content_block", t == "thinking" ? jsonv{{"type", "thinking"}, {"thinking", ""}}
+                                                                                    : jsonv{{"type", "text"}, {"text", ""}}}});
+                }
+                void cerrar() {
+                    if (tipo.empty()) return;
+                    if (tipo == "thinking")
+                        evento("content_block_delta", {{"type", "content_block_delta"}, {"index", bloque}, {"delta", {{"type", "signature_delta"}, {"signature", ""}}}});
+                    evento("content_block_stop", {{"type", "content_block_stop"}, {"index", bloque}});
+                    tipo.clear();
+                }
+                void razon(const std::string & s) override {
+                    abrir("thinking");
+                    evento("content_block_delta", {{"type", "content_block_delta"}, {"index", bloque}, {"delta", {{"type", "thinking_delta"}, {"thinking", s}}}});
+                }
+                void texto(const std::string & s) override {
+                    abrir("text");
+                    evento("content_block_delta", {{"type", "content_block_delta"}, {"index", bloque}, {"delta", {{"type", "text_delta"}, {"text", s}}}});
+                }
+            } em;
+            em.sink = &sink;
+            em.evento("message_start", {{"type", "message_start"},
+                                        {"message", {{"id", id}, {"type", "message"}, {"role", "assistant"}, {"model", nombre}, {"content", jsonv::array()},
+                                                     {"stop_reason", nullptr}, {"stop_sequence", nullptr},
+                                                     {"usage", {{"input_tokens", 0}, {"output_tokens", 0}}}}}});
+            em.evento("ping", {{"type", "ping"}});
+            const ResultadoIA x = ejecutar(*mc, *p, em);
+            if (!x.r.error.empty() && x.r.texto.empty() && x.llamadas.empty()) {
+                em.evento("error", {{"type", "error"}, {"error", {{"type", "api_error"}, {"message", x.r.error}}}});
+                return;
+            }
+            if (em.bloque < 0 && x.llamadas.empty()) em.abrir("text");
+            em.cerrar();
+            for (const auto & ll : x.llamadas) {
+                ++em.bloque;
+                em.evento("content_block_start", {{"type", "content_block_start"}, {"index", em.bloque},
+                                                  {"content_block", {{"type", "tool_use"}, {"id", "toolu_" + ll.id.substr(5)}, {"name", ll.nombre}, {"input", jsonv::object()}}}});
+                em.evento("content_block_delta", {{"type", "content_block_delta"}, {"index", em.bloque},
+                                                  {"delta", {{"type", "input_json_delta"}, {"partial_json", ll.args.dump()}}}});
+                em.evento("content_block_stop", {{"type", "content_block_stop"}, {"index", em.bloque}});
+            }
+            em.evento("message_delta", {{"type", "message_delta"},
+                                        {"delta", {{"stop_reason", fin_anthropic(x)}, {"stop_sequence", x.parada.empty() ? jsonv() : jsonv(x.parada)}}},
+                                        {"usage", {{"input_tokens", x.tok_entrada}, {"output_tokens", x.r.tokens}}}});
+            em.evento("message_stop", {{"type", "message_stop"}});
+        });
+    }
+
+    void contar_tokens(const httplib::Request & q, httplib::Response & res) {
+        jsonv j;
+        if (!leer_cuerpo(q, j)) return error_anthropic(res, 400, "el cuerpo no es JSON");
+        PeticionIA p = peticion_anthropic(j);
+        std::string modelo = resolver(p.modelo, &p), err;
+        int n = 0;
+        std::shared_ptr<ModeloCargado> mc;
+        {
+            std::lock_guard<std::mutex> l(mu_pool_);
+            auto it = cargados_.find(modelo);
+            if (it != cargados_.end()) mc = it->second;
+        }
+        auto contar = [&](const std::string & t) { return mc ? mc->motor->tokens_de(t) : (int) (t.size() + 3) / 4; };
+        n += contar(p.sistema) + contar(bloque_herramientas(p.herramientas));
+        for (const auto & m : p.mensajes) n += contar(m.texto) + 4;
+        responder_json(res, {{"input_tokens", n}});
+    }
+
+    void responses(const httplib::Request & q, httplib::Response & res) {
+        jsonv j;
+        if (!leer_cuerpo(q, j)) return error_openai(res, 400, "el cuerpo no es JSON");
+        auto p = std::make_shared<PeticionIA>(peticion_responses(j));
+        std::shared_ptr<ModeloCargado> mc;
+        std::string modelo, err;
+        if (!preparar(*p, mc, modelo, err)) return error_openai(res, 404, err, "model_not_found");
+        const std::string id = id_aleatorio("resp_"), id_msg = id_aleatorio("msg_"), nombre = p->modelo.empty() ? modelo : p->modelo;
+        if (!p->stream) {
+            Emisor nada;
+            const ResultadoIA x = ejecutar(*mc, *p, nada);
+            if (!x.r.error.empty() && x.r.texto.empty()) return error_openai(res, 500, x.r.error, "server_error");
+            jsonv r = respuesta_responses(x, nombre, id, id_msg);
+            r["output_text"] = x.texto;
+            return responder_json(res, r);
+        }
+        sse(res, [this, p, mc, id, id_msg, nombre](httplib::DataSink & sink) {
+            struct E : EmisorSSE {
+                int seq = 0, salida = -1;
+                std::string id_msg, texto_total;
+                bool msg_abierto = false;
+                void ev(const char * t, jsonv d) {
+                    d["type"] = t;
+                    d["sequence_number"] = seq++;
+                    evento(t, d);
+                }
+                void abrir_msg() {
+                    if (msg_abierto) return;
+                    msg_abierto = true;
+                    ++salida;
+                    ev("response.output_item.added", {{"output_index", salida},
+                                                      {"item", {{"type", "message"}, {"id", id_msg}, {"status", "in_progress"}, {"role", "assistant"}, {"content", jsonv::array()}}}});
+                    ev("response.content_part.added", {{"item_id", id_msg}, {"output_index", salida}, {"content_index", 0},
+                                                       {"part", {{"type", "output_text"}, {"text", ""}, {"annotations", jsonv::array()}}}});
+                }
+                void texto(const std::string & s) override {
+                    abrir_msg();
+                    texto_total += s;
+                    ev("response.output_text.delta", {{"item_id", id_msg}, {"output_index", salida}, {"content_index", 0}, {"delta", s}});
+                }
+            } em;
+            em.sink = &sink;
+            em.id_msg = id_msg;
+            ResultadoIA vacio;
+            em.ev("response.created", {{"response", respuesta_responses(vacio, nombre, id, id_msg, "in_progress")}});
+            em.ev("response.in_progress", {{"response", respuesta_responses(vacio, nombre, id, id_msg, "in_progress")}});
+            const ResultadoIA x = ejecutar(*mc, *p, em);
+            if (!x.r.error.empty() && x.r.texto.empty() && x.llamadas.empty()) {
+                jsonv r = respuesta_responses(vacio, nombre, id, id_msg, "failed");
+                r["error"] = {{"code", "server_error"}, {"message", x.r.error}};
+                em.ev("response.failed", {{"response", r}});
+                return;
+            }
+            if (em.msg_abierto || x.llamadas.empty()) {
+                em.abrir_msg();
+                const jsonv parte = {{"type", "output_text"}, {"text", em.texto_total}, {"annotations", jsonv::array()}};
+                em.ev("response.output_text.done", {{"item_id", id_msg}, {"output_index", em.salida}, {"content_index", 0}, {"text", em.texto_total}});
+                em.ev("response.content_part.done", {{"item_id", id_msg}, {"output_index", em.salida}, {"content_index", 0}, {"part", parte}});
+                em.ev("response.output_item.done", {{"output_index", em.salida},
+                                                    {"item", {{"type", "message"}, {"id", id_msg}, {"status", "completed"}, {"role", "assistant"},
+                                                              {"content", jsonv::array({parte})}}}});
+            }
+            for (const auto & ll : x.llamadas) {
+                ++em.salida;
+                if (ll.libre) {
+                    const jsonv item = {{"type", "custom_tool_call"}, {"id", "ctc_" + ll.id.substr(5)}, {"call_id", ll.id}, {"name", ll.nombre},
+                                        {"input", ll.args.value("input", std::string())}, {"status", "completed"}};
+                    em.ev("response.output_item.added", {{"output_index", em.salida}, {"item", item}});
+                    em.ev("response.output_item.done", {{"output_index", em.salida}, {"item", item}});
+                    continue;
+                }
+                jsonv item = {{"type", "function_call"}, {"id", "fc_" + ll.id.substr(5)}, {"call_id", ll.id}, {"name", ll.nombre},
+                              {"arguments", ""}, {"status", "in_progress"}};
+                em.ev("response.output_item.added", {{"output_index", em.salida}, {"item", item}});
+                em.ev("response.function_call_arguments.delta", {{"item_id", item["id"]}, {"output_index", em.salida}, {"delta", ll.args.dump()}});
+                em.ev("response.function_call_arguments.done", {{"item_id", item["id"]}, {"output_index", em.salida}, {"arguments", ll.args.dump()}});
+                item["arguments"] = ll.args.dump();
+                item["status"] = "completed";
+                em.ev("response.output_item.done", {{"output_index", em.salida}, {"item", item}});
+            }
+            ResultadoIA y = x;
+            y.texto = em.texto_total.empty() ? x.texto : em.texto_total;
+            em.ev("response.completed", {{"response", respuesta_responses(y, nombre, id, id_msg)}});
+        });
+    }
+
+    jsonv lista_modelos_v1() {
+        jsonv d = jsonv::array();
+        auto anadir = [&](const std::string & id, const std::string & dueno) {
+            d.push_back({{"id", id}, {"object", "model"}, {"created", segundos_unix()}, {"owned_by", dueno}, {"type", "model"}, {"display_name", id}});
+        };
+        anadir("auto", "cece");
+        json cat = cargar_catalogo();
+        if (adoptar_de_carpetas(cat)) guardar_catalogo(cat);
+        for (const auto & m : cat["modelos"]) if (m.contains("instalado")) anadir(m.value("id", ""), "cece-local");
+        for (const auto & f : modelos_sueltos(cat)) anadir(nombre_suelto(f), "cece-local");
+        size_t n = 0;
+        const Proveedor * pv = proveedores(n);
+        for (size_t i = 0; i < n; ++i) if (!clave_de(pv[i]).empty()) anadir(std::string(pv[i].id) + ":" + pv[i].modelo, pv[i].id);
+        for (const auto & ag : agentes_.lista()) anadir("agente:" + ag.nombre, "cece-agente");
+        const std::string def = modelo_defecto();
+        bool esta = def.empty();
+        for (const auto & x : d) esta = esta || x["id"] == def;
+        if (!esta) anadir(def, "cece-local");
+        return d;
+    }
+
+    // ---------------------------------------------------------------- panel
+    jsonv estado_json() {
+        jsonv j;
+        j["version"] = kVersionServidor;
+        j["programa"] = std::string("cece-local-ai-run ") + kVersion;
+        jsonv eq = {{"cpu", e_.cpu}, {"nucleos", e_.nucleos}, {"hilos", e_.hilos}, {"ram_total", e_.ram_total}, {"ram_gbs", e_.ram_gbs},
+                    {"backends", e_.backends}, {"memoria_unificada", e_.memoria_unificada}};
+        eq["gpus"] = jsonv::array();
+        for (const auto & g : e_.gpus)
+            eq["gpus"].push_back({{"nombre", g.descripcion.empty() ? g.nombre : g.descripcion}, {"backend", g.backend}, {"familia", g.familia},
+                                  {"total", g.total}, {"libre", g.libre}, {"integrada", g.integrada}, {"ancho_banda", g.ancho_banda}, {"enlace", g.enlace}});
+        j["equipo"] = eq;
+        j["monitor"] = monitor_.json(120);
+        j["modelo_defecto"] = modelo_defecto();
+        j["cargados"] = jsonv::array();
+        std::lock_guard<std::mutex> l(mu_pool_);
+        for (auto & [k, mc] : cargados_) {
+            jsonv m = {{"id", k}, {"tipo", mc->motor->tipo()}, {"descripcion", mc->motor->descripcion()}, {"contexto", mc->motor->contexto()},
+                       {"en_cola", mc->en_cola.load()}, {"peticiones", mc->peticiones}, {"tok_salida", mc->tok_salida},
+                       {"tok_entrada", mc->tok_entrada}, {"tok_reutilizados", mc->tok_reutilizados}, {"ultimo_tok_s", mc->ultimo_tok_s},
+                       {"ultima_lectura", mc->ultima_lectura}, {"kv_ranuras", mc->ranuras.size()}, {"kv_bytes", mc->bytes_ranuras()},
+                       {"kv_recuperados", mc->kv_ram}, {"kv_cambios", mc->kv_cambios}, {"lote", mc->motor->lote()}};
+            if (mc->motor->concurrente() || mc->mu.try_lock()) {  // (si está generando de uno en uno, sus estadísticas esperan)
+                m["estadisticas"] = mc->motor->estadisticas();
+                m["metricas"] = mc->motor->metricas();
+                if (!mc->motor->concurrente()) mc->mu.unlock();
+            }
+            j["cargados"].push_back(m);
+        }
+        return j;
+    }
+
+    jsonv modelos_json() {
+        jsonv r;
+        json cat = cargar_catalogo();
+        if (adoptar_de_carpetas(cat)) guardar_catalogo(cat);
+        r["defecto"] = modelo_defecto();
+        r["catalogo"] = jsonv::array();
+        for (const auto & m : cat["modelos"]) {
+            jsonv x = {{"id", m.value("id", "")}, {"nombre", m.value("nombre", "")}, {"tipo", m.value("tipo", "")}, {"nota", m.value("nota", "")},
+                       {"repo", m.value("repo", "")}};
+            if (m.contains("instalado")) x["instalado"] = {{"cuant", m["instalado"].value("cuant", "")}, {"bytes", m["instalado"].value("bytes", 0ULL)}};
+            r["catalogo"].push_back(x);
+        }
+        r["sueltos"] = jsonv::array();
+        for (const auto & f : modelos_sueltos(cat)) {
+            const InfoModelo info = leer_gguf(f);
+            r["sueltos"].push_back({{"id", nombre_suelto(f)}, {"bytes", info.ok ? info.bytes_total : 0}, {"cuant", info.ok ? info.tipo_principal : ""}});
+        }
+        r["api"] = jsonv::array();
+        size_t n = 0;
+        const Proveedor * pv = proveedores(n);
+        for (size_t i = 0; i < n; ++i)
+            r["api"].push_back({{"id", std::string(pv[i].id) + ":" + pv[i].modelo}, {"proveedor", pv[i].nombre}, {"clave", !clave_de(pv[i]).empty()}});
+        std::string t;
+        jsonv rend = leer_archivo(carpeta_usuario() / "rendimiento.json", t) ? jsonv::parse(t, nullptr, false) : jsonv::object();
+        r["rendimiento"] = rend.is_object() ? rend.value("modelos", jsonv::object()) : jsonv::object();
+        return r;
+    }
+
+    jsonv cuants_json(const std::string & id) {
+        json cat = cargar_catalogo();
+        const json * ent = buscar_entrada(cat, id);
+        std::string repo = ent ? ent->value("repo", "") : "";
+        if (repo.empty() && empieza(id, "hf:")) repo = id.substr(3);
+        jsonv r = {{"modelo", id}, {"repo", repo}, {"cuants", jsonv::array()}};
+        if (repo.empty()) { r["error"] = "sin repo conocido: escribe hf:usuario/repo"; return r; }
+        std::string err;
+        const auto cs = archivos_de_repo(repo, err);
+        if (!err.empty()) r["error"] = err;
+        const uint64_t cabe = e_.vram_libre() + e_.ram_libre;
+        for (const auto & c : cs)
+            r["cuants"].push_back({{"nombre", c.nombre}, {"bytes", c.bytes}, {"cabe", c.bytes > 0 && c.bytes < cabe}});
+        return r;
+    }
+
+    void descargar(const std::string & modelo, const std::string & cuant, jsonv & r) {
+        auto d = std::make_shared<Descarga>();
+        {
+            std::lock_guard<std::mutex> l(mu_desc_);
+            d->id = (int) descargas_.size() + 1;
+            d->modelo = modelo;
+            d->cuant = cuant;
+            d->empezada = ahora();
+            descargas_.push_back(d);
+        }
+        r = {{"id", d->id}};
+        std::thread([this, d] {
+            std::string orden = comillas_shell(ruta_txt(ruta_del_programa())) + " instalar " + comillas_shell(d->modelo) + " --si --sin-color";
+            if (!d->cuant.empty()) orden += " --cuant " + comillas_shell(d->cuant);
+#if defined(_WIN32)
+            orden = "\"" + orden + " 2>&1\"";
+#else
+            orden += " 2>&1";
+#endif
+            FILE * f = abrir_proceso(orden, "r");
+            if (!f) { std::lock_guard<std::mutex> l(mu_desc_); d->estado = "error"; d->registro = "no pude lanzar la descarga"; return; }
+            char b[4096];
+            std::string linea;
+            int c;
+            while ((c = std::fgetc(f)) != EOF) {
+                if (c == '\r' || c == '\n') {
+                    if (!linea.empty()) {
+                        std::lock_guard<std::mutex> l(mu_desc_);
+                        static const std::regex pct(R"((\d{1,3}(?:[.,]\d)?)\s?%)");
+                        std::smatch mm;
+                        if (std::regex_search(linea, mm, pct)) d->progreso = std::min(100.0, std::atof(mm[1].str().c_str()));
+                        if (c == '\n') d->registro += linea + "\n";
+                        if (d->registro.size() > 6000) d->registro = d->registro.substr(d->registro.size() - 4000);
+                    }
+                    linea.clear();
+                } else linea += (char) c;
+            }
+            (void) b;
+            const int rc = cerrar_proceso(f);
+            std::lock_guard<std::mutex> l(mu_desc_);
+            d->estado = rc == 0 ? "hecha" : "error";
+            if (rc == 0) d->progreso = 100;
+        }).detach();
+    }
+
+    jsonv descargas_json() {
+        std::lock_guard<std::mutex> l(mu_desc_);
+        jsonv r = jsonv::array();
+        for (auto it = descargas_.rbegin(); it != descargas_.rend(); ++it) {
+            const auto & d = **it;
+            r.push_back({{"id", d.id}, {"modelo", d.modelo}, {"cuant", d.cuant}, {"estado", d.estado}, {"progreso", d.progreso},
+                         {"registro", d.registro}, {"empezada", d.empezada}});
+        }
+        return r;
+    }
+
+    jsonv config_json() {
+        const json c = cargar_config();
+        const jsonv op = c.value("opciones", jsonv::object());
+        jsonv r = jsonv::array();
+        for (const Ajuste & x : kAjustes)
+            r.push_back({{"clave", x.clave}, {"valores", x.valores}, {"que", x.ayuda}, {"valor", op.value(x.clave, std::string())}});
+        return r;
+    }
+
+    bool poner_ajuste(const std::string & clave, const std::string & valor, std::string & err) {
+        const Ajuste * x = buscar_ajuste(clave);
+        if (!x) { err = "no conozco el ajuste «" + clave + "»"; return false; }
+        json c = cargar_config();
+        if (valor.empty()) {
+            if (c.contains("opciones")) c["opciones"].erase(clave);
+        } else {
+            const std::string v = valor_ajuste(*x, valor, err);
+            if (!err.empty()) return false;
+            c["opciones"][clave] = v;
+        }
+        guardar_config(c);
+        return true;
+    }
+
+    // Chat del panel: como el de la terminal (se guarda en el historial, con la memoria a largo plazo y, si se elige,
+    // un agente con sus herramientas), pero escribiendo al navegador.
+    void chat_panel(const httplib::Request & q, httplib::Response & res) {
+        jsonv j;
+        if (!leer_cuerpo(q, j)) return error_openai(res, 400, "el cuerpo no es JSON");
+        const std::string texto = j.value("mensaje", "");
+        if (recortar(texto).empty()) return error_openai(res, 400, "falta el mensaje");
+        auto chat = std::make_shared<Chat>();
+        const std::string cid = j.value("chat", "");
+        if (!cid.empty() && (!std::regex_match(cid, std::regex("[A-Za-z0-9._-]{1,120}")) || !cargar_chat(cid, *chat)))
+            return error_openai(res, 404, "no encuentro ese chat");
+        const std::string agente = j.value("agente", "");
+        const std::string pedido = j.value("modelo", chat->modelo);
+        const std::string nivel = j.value("nivel", "");
+        const bool con_memoria = j.value("memoria", true);
+        const bool con_docs = j.value("documentos", false);
+        sse(res, [this, chat, texto, agente, pedido, nivel, con_memoria, con_docs](httplib::DataSink & sink) {
+            struct E : EmisorSSE {
+                void razon(const std::string & s) override { dato({{"tipo", "razon"}, {"texto", s}}); }
+                void texto(const std::string & s) override { dato({{"tipo", "texto"}, {"texto", s}}); }
+            } em;
+            em.sink = &sink;
+            Mensaje u;
+            u.rol = "user";
+            u.texto = texto;
+            u.hora = ahora();
+            chat->mensajes.push_back(u);
+            // 🧠 memoria: «recuerda que…» / «olvida que…»
+            std::vector<DatoMemoria> memoria = con_memoria ? cargar_memoria() : std::vector<DatoMemoria>{};
+            if (con_memoria) {
+                std::string dato;
+                const int que = memoria_pedida(texto, dato);
+                if (que > 0 && memoria_anadir(memoria, dato) && guardar_memoria(memoria)) em.dato({{"tipo", "aviso"}, {"texto", "🧠 Anotado en la memoria"}});
+                else if (que < 0 && memoria_quitar_texto(memoria, dato) > 0 && guardar_memoria(memoria)) em.dato({{"tipo", "aviso"}, {"texto", "🧠 Olvidado"}});
+            }
+            ConversacionAgente conv;
+            conv.permisos = std::make_shared<std::set<std::string>>();
+            conv.agente = agente;
+            conv.modelo = pedido;
+            conv.nivel = nivel;
+            conv.sistema = sistema_con_memoria(chat->sistema, memoria);
+            if (con_docs) {
+                const std::string ctx = rag_.contexto(texto, 6);
+                if (!ctx.empty()) {
+                    conv.sistema += (conv.sistema.empty() ? "" : "\n\n") + ctx;
+                    em.dato({{"tipo", "aviso"}, {"texto", "📚 Con trozos de tus documentos"}});
+                }
+            }
+            const std::string modelo_usado = correr_agente(conv, chat->mensajes, em);
+            chat->modelo = agente.empty() ? modelo_usado : "agente:" + agente;
+            guardar_chat(*chat);
+            em.dato({{"tipo", "fin"}, {"chat", chat->id}, {"modelo", modelo_usado}, {"tok_s", conv.tok_s}, {"tokens", conv.tokens}});
+        });
+    }
+
+    // 🤖 Una vuelta de agente: el modelo responde y, si pide herramientas, se ejecutan (con permiso) y sigue.  Los
+    // mensajes nuevos se añaden a `mensajes`.  Devuelve el modelo que respondió.
+    std::string correr_agente(ConversacionAgente & conv, std::vector<Mensaje> & mensajes, EmisorSSE & em) {
+        PeticionIA p;
+        p.api = "panel";
+        p.modelo = conv.modelo;
+        p.nivel = conv.nivel;
+        p.con_razon = true;
+        p.mensajes = mensajes;
+        p.sistema = conv.sistema;
+        if (!conv.agente.empty()) agentes_.aplicar(conv.agente, p, true);
+        std::shared_ptr<ModeloCargado> mc;
+        std::string modelo, err;
+        if (!preparar(p, mc, modelo, err)) {
+            em.dato({{"tipo", "error"}, {"texto", err}});
+            mensajes.pop_back();
+            return modelo;
+        }
+        const auto ag = conv.agente.empty() ? std::nullopt : agentes_.buscar(conv.agente);
+        const std::vector<std::string> permitidas = ag ? ag->herramientas : std::vector<std::string>{};
+        conv.aprobar_auto = ag && ag->aprobar_auto;
+        conv.emisor = &em;
+        for (int ronda = 0; ronda < 8; ++ronda) {
+            if (!mc && !(mc = obtener(modelo, err))) { em.dato({{"tipo", "error"}, {"texto", err}}); break; }
+            ResultadoIA x = ejecutar(*mc, p, em);
+            mc.reset();  // (mientras van las herramientas, otro agente puede necesitar la memoria)
+            if (!x.r.error.empty() && x.r.texto.empty() && x.llamadas.empty()) { em.dato({{"tipo", "error"}, {"texto", x.r.error}}); break; }
+            conv.tok_s = x.r.tok_s;
+            conv.tokens += x.r.tokens;
+            Mensaje ia;
+            ia.rol = "assistant";
+            ia.texto = x.texto;
+            for (const auto & ll : x.llamadas) ia.texto += (ia.texto.empty() ? "" : "\n") + texto_llamada(ll.nombre, ll.args);
+            ia.razonamiento = x.r.razonamiento;
+            ia.hora = ahora();
+            ia.tok_s = x.r.tok_s;
+            mensajes.push_back(ia);
+            p.mensajes.push_back(ia);
+            if (x.llamadas.empty() || !em.vivo()) break;
+            std::string resultados;
+            for (const auto & ll : x.llamadas) {
+                em.dato({{"tipo", "herramienta"}, {"nombre", ll.nombre}, {"args", ll.args}});
+                std::string r = herramientas_ejecutar(ll.nombre, ll.args, conv, permitidas);
+                em.dato({{"tipo", "resultado"}, {"nombre", ll.nombre}, {"texto", cortar(r, 2000)}});
+                resultados += (resultados.empty() ? "" : "\n") + texto_resultado(r);
+            }
+            Mensaje rm;
+            rm.rol = "user";
+            rm.texto = resultados;
+            rm.hora = ahora();
+            mensajes.push_back(rm);
+            p.mensajes.push_back(rm);
+        }
+        return modelo;
+    }
+
+    // Herramientas de los agentes: las del programa (código, archivos, documentos, memoria, delegar) y los plugins.
+    std::string herramientas_ejecutar(const std::string & nombre, const jsonv & args, ConversacionAgente & conv,
+                                      const std::vector<std::string> & permitidas) {
+        const bool es_plugin = empieza(nombre, "plugin_");
+        if (!permitidas.empty() && std::find(permitidas.begin(), permitidas.end(), nombre) == permitidas.end() &&
+            std::find(permitidas.begin(), permitidas.end(), "*") == permitidas.end() &&
+            !(es_plugin && std::find(permitidas.begin(), permitidas.end(), "plugins") != permitidas.end()))
+            return "ERROR: este agente no puede usar «" + nombre + "».";
+        // 🔐 Ejecutar código, escribir archivos o usar un plugin: se pregunta en el panel (salvo «aprobar»: "auto").
+        const InfoHerramienta * info = info_herramienta(nombre);
+        if ((es_plugin || (info && info->permiso)) && !conv.aprobar_auto && !pedir_permiso(nombre, args, conv))
+            return "El usuario no permitió ejecutar «" + nombre + "».";
+        if (nombre == "buscar_documentos") return rag_.contexto(args.value("consulta", std::string()), args.value("cuantos", 5));
+        if (nombre == "recordar") {
+            auto mem = cargar_memoria();
+            return memoria_anadir(mem, args.value("dato", std::string())) && guardar_memoria(mem) ? "Anotado." : "No se pudo anotar.";
+        }
+        if (nombre == "delegar") {
+            // 🤝 Multiagente: otro agente (con su modelo) hace una parte y devuelve el resultado.
+            const std::string otro = args.value("agente", std::string()), tarea = args.value("tarea", std::string());
+            if (!agentes_.buscar(otro)) return "ERROR: no hay ningún agente «" + otro + "». Hay: " + agentes_.nombres();
+            if (conv.profundidad >= 2) return "ERROR: demasiadas delegaciones seguidas.";
+            ConversacionAgente sub;
+            sub.agente = otro;
+            sub.profundidad = conv.profundidad + 1;
+            sub.permisos = conv.permisos;
+            sub.modelo = conv.modelo;
+            sub.nivel = conv.nivel;
+            sub.sistema = "";
+            std::vector<Mensaje> ms;
+            Mensaje m;
+            m.rol = "user";
+            m.texto = tarea;
+            ms.push_back(m);
+            struct Silencio : EmisorSSE {
+                EmisorSSE * padre = nullptr;
+                std::string quien;
+                void texto(const std::string & s) override { padre->dato({{"tipo", "sub"}, {"agente", quien}, {"texto", s}}); }
+                bool vivo() override { return padre->vivo(); }
+            } s;
+            s.padre = conv.emisor;
+            s.quien = otro;
+            s.sink = conv.emisor ? conv.emisor->sink : nullptr;
+            const std::string mod = correr_agente(sub, ms, s);
+            std::string r;
+            for (const auto & x : ms) if (x.rol == "assistant") r = x.texto;
+            return "[" + otro + " · " + mod + "]\n" + r;
+        }
+        if (empieza(nombre, "plugin_")) {
+            const auto plugins = cargar_plugins();
+            LlamadaPlugin ll;
+            ll.nombre = nombre.substr(7);
+            ll.args = args;
+            return plugins_ejecutar(plugins, ll);
+        }
+        return herramienta_local(nombre, args);
+    }
+
+    // ---------------------------------------------------------------- rutas
+    void rutas() {
+        srv_.set_pre_routing_handler([this](const httplib::Request & q, httplib::Response & r) {
+            if (!host_valido(q)) { error_openai(r, 403, "Host no permitido"); return httplib::Server::HandlerResponse::Handled; }
+            const bool v1 = empieza(q.path, "/v1/") || q.path == "/v1";
+            const bool api = empieza(q.path, "/api/");
+            if (v1 && !clave_valida(q)) { error_openai(r, 401, "falta la clave (Authorization: Bearer …)", "authentication_error"); return httplib::Server::HandlerResponse::Handled; }
+            if (api && !panel_valido(q)) { error_openai(r, 403, "solo desde el panel"); return httplib::Server::HandlerResponse::Handled; }
+            // Un POST desde otra web con «text/plain» no necesita permiso del navegador: se exige JSON.
+            if ((v1 || api) && q.method == "POST" && !contiene(minus(q.get_header_value("Content-Type")), "json")) {
+                error_openai(r, 415, "Content-Type tiene que ser application/json");
+                return httplib::Server::HandlerResponse::Handled;
+            }
+            return httplib::Server::HandlerResponse::Unhandled;
+        });
+        srv_.set_exception_handler([](const httplib::Request & q, httplib::Response & r, std::exception_ptr ep) {
+            std::string m = "error interno";
+            try { if (ep) std::rethrow_exception(ep); } catch (const std::exception & e) { m = e.what(); } catch (...) {}
+            std::printf("%s✗ %s %s: %s%s\n", ROJO, q.method.c_str(), q.path.c_str(), m.c_str(), RESET);
+            error_openai(r, 500, m, "server_error");
+        });
+        srv_.set_logger([](const httplib::Request & q, const httplib::Response & r) {
+            if (empieza(q.path, "/api/estado") || empieza(q.path, "/api/descargas")) return;
+            std::printf("%s%s %s %s → %d%s\n", TENUE, ahora("%H:%M:%S").c_str(), q.method.c_str(), q.path.c_str(), r.status, RESET);
+            std::fflush(stdout);
+        });
+
+        // --- API OpenAI / Anthropic
+        srv_.Get("/v1/models", [this](const httplib::Request &, httplib::Response & r) {
+            responder_json(r, {{"object", "list"}, {"data", lista_modelos_v1()}, {"has_more", false}});
+        });
+        srv_.Post("/v1/chat/completions", [this](const httplib::Request & q, httplib::Response & r) { chat_completions(q, r); });
+        srv_.Post("/chat/completions", [this](const httplib::Request & q, httplib::Response & r) { chat_completions(q, r); });
+        srv_.Post("/v1/responses", [this](const httplib::Request & q, httplib::Response & r) { responses(q, r); });
+        srv_.Post("/v1/messages", [this](const httplib::Request & q, httplib::Response & r) { messages(q, r); });
+        srv_.Post("/v1/messages/count_tokens", [this](const httplib::Request & q, httplib::Response & r) { contar_tokens(q, r); });
+        srv_.Get("/health", [](const httplib::Request &, httplib::Response & r) { responder_json(r, {{"status", "ok"}}); });
+
+        // --- panel
+        srv_.Get("/", [this](const httplib::Request &, httplib::Response & r) {
+            std::string h = panel_html();
+            const size_t i = h.find("__CECE_TOKEN__");
+            if (i != std::string::npos) h.replace(i, 14, token_panel_);
+            r.set_header("Cache-Control", "no-store");
+            r.set_header("X-Frame-Options", "DENY");
+            r.set_content(h, "text/html; charset=utf-8");
+        });
+        srv_.Get("/api/estado", [this](const httplib::Request &, httplib::Response & r) { responder_json(r, estado_json()); });
+        srv_.Get("/api/modelos", [this](const httplib::Request &, httplib::Response & r) { responder_json(r, modelos_json()); });
+        srv_.Get("/api/cuants", [this](const httplib::Request & q, httplib::Response & r) {
+            const std::string m = q.get_param_value("modelo");
+            if (!nombre_seguro(m)) return error_openai(r, 400, "nombre de modelo no válido");
+            responder_json(r, cuants_json(m));
+        });
+        srv_.Post("/api/modelos/cargar", [this](const httplib::Request & q, httplib::Response & r) {
+            jsonv j;
+            if (!leer_cuerpo(q, j)) return error_openai(r, 400, "JSON");
+            std::string err;
+            const std::string id = resolver(j.value("id", ""), nullptr);
+            auto mc = obtener(id, err);
+            if (!mc) return error_openai(r, 500, err);
+            responder_json(r, {{"ok", true}, {"id", id}, {"descripcion", mc->motor->descripcion()}});
+        });
+        srv_.Post("/api/modelos/soltar", [this](const httplib::Request & q, httplib::Response & r) {
+            jsonv j;
+            if (!leer_cuerpo(q, j)) return error_openai(r, 400, "JSON");
+            std::lock_guard<std::mutex> l(mu_pool_);
+            const bool ok = cargados_.erase(j.value("id", "")) > 0;
+            responder_json(r, {{"ok", ok}});
+        });
+        srv_.Post("/api/modelos/defecto", [this](const httplib::Request & q, httplib::Response & r) {
+            jsonv j;
+            if (!leer_cuerpo(q, j)) return error_openai(r, 400, "JSON");
+            const std::string id = j.value("id", "");
+            fs::path f;
+            std::string x;
+            bool en = false;
+            Destino d;
+            if (!destino_de_texto(id, d) && !resolver_modelo(id, f, x, en)) return error_openai(r, 404, "ese modelo no está instalado");
+            json c = cargar_config();
+            c["modelo"] = destino_de_texto(id, d) ? d.id() : x;
+            guardar_config(c);
+            o_.modelo.clear();
+            responder_json(r, {{"ok", true}, {"defecto", modelo_defecto()}});
+        });
+        srv_.Post("/api/modelos/desinstalar", [this](const httplib::Request & q, httplib::Response & r) {
+            jsonv j;
+            if (!leer_cuerpo(q, j)) return error_openai(r, 400, "JSON");
+            const std::string id = j.value("id", "");
+            if (!nombre_seguro(id)) return error_openai(r, 400, "nombre no válido");
+            {
+                std::lock_guard<std::mutex> l(mu_pool_);
+                cargados_.erase(id);
+            }
+            const int rc = ::cece::ejecutar({ruta_txt(ruta_del_programa()), "desinstalar", id, "--si", "--sin-color"});
+            responder_json(r, {{"ok", rc == 0}});
+        });
+        srv_.Get("/api/descargas", [this](const httplib::Request &, httplib::Response & r) { responder_json(r, descargas_json()); });
+        srv_.Post("/api/descargas", [this](const httplib::Request & q, httplib::Response & r) {
+            jsonv j;
+            if (!leer_cuerpo(q, j)) return error_openai(r, 400, "JSON");
+            const std::string m = j.value("modelo", ""), c = j.value("cuant", "");
+            if (!nombre_seguro(m) || (!c.empty() && !nombre_seguro(c, 40))) return error_openai(r, 400, "nombre no válido");
+            jsonv x;
+            descargar(m, c, x);
+            responder_json(r, x);
+        });
+        srv_.Get("/api/chats", [](const httplib::Request &, httplib::Response & r) {
+            jsonv a = jsonv::array();
+            for (const auto & c : listar_chats())
+                a.push_back({{"id", c.id}, {"titulo", c.titulo}, {"modelo", c.modelo}, {"actualizado", c.actualizado}, {"mensajes", c.mensajes.size()}});
+            responder_json(r, a);
+        });
+        srv_.Get(R"(/api/chats/([A-Za-z0-9._-]{1,120}))", [](const httplib::Request & q, httplib::Response & r) {
+            Chat c;
+            if (!cargar_chat(q.matches[1], c)) return error_openai(r, 404, "no está");
+            responder_json(r, jsonv::parse(chat_a_json(c).dump()));
+        });
+        srv_.Delete(R"(/api/chats/([A-Za-z0-9._-]{1,120}))", [](const httplib::Request & q, httplib::Response & r) {
+            responder_json(r, {{"ok", borrar_chat(q.matches[1])}});
+        });
+        srv_.Post("/api/chat", [this](const httplib::Request & q, httplib::Response & r) { chat_panel(q, r); });
+        srv_.Get("/api/config", [this](const httplib::Request &, httplib::Response & r) { responder_json(r, config_json()); });
+        srv_.Post("/api/config", [this](const httplib::Request & q, httplib::Response & r) {
+            jsonv j;
+            if (!leer_cuerpo(q, j)) return error_openai(r, 400, "JSON");
+            std::string err;
+            if (!poner_ajuste(j.value("clave", ""), j.value("valor", ""), err)) return error_openai(r, 400, err);
+            responder_json(r, {{"ok", true}, {"nota", "se aplica a los modelos que se carguen desde ahora"}});
+        });
+        srv_.Get("/api/memoria", [](const httplib::Request &, httplib::Response & r) {
+            jsonv a = jsonv::array();
+            for (const auto & d : cargar_memoria()) a.push_back({{"texto", d.texto}, {"fecha", d.fecha}});
+            responder_json(r, a);
+        });
+        srv_.Post("/api/memoria", [](const httplib::Request & q, httplib::Response & r) {
+            jsonv j;
+            if (!leer_cuerpo(q, j)) return error_openai(r, 400, "JSON");
+            auto mem = cargar_memoria();
+            bool ok = false;
+            if (j.contains("borrar") && j["borrar"].is_number_integer()) {
+                const int i = j["borrar"];
+                if (i >= 0 && i < (int) mem.size()) { mem.erase(mem.begin() + i); ok = true; }
+            } else ok = memoria_anadir(mem, j.value("texto", ""));
+            if (ok) guardar_memoria(mem);
+            responder_json(r, {{"ok", ok}});
+        });
+        srv_.Get("/api/agentes", [this](const httplib::Request &, httplib::Response & r) { responder_json(r, agentes_.json_todo()); });
+        srv_.Post("/api/agentes", [this](const httplib::Request & q, httplib::Response & r) {
+            jsonv j;
+            if (!leer_cuerpo(q, j)) return error_openai(r, 400, "JSON");
+            std::string err;
+            if (!agentes_.guardar_json(j, err)) return error_openai(r, 400, err);
+            responder_json(r, {{"ok", true}});
+        });
+        srv_.Get("/api/documentos", [this](const httplib::Request &, httplib::Response & r) { responder_json(r, rag_.json_estado()); });
+        srv_.Post("/api/documentos", [this](const httplib::Request & q, httplib::Response & r) {
+            jsonv j;
+            if (!leer_cuerpo(q, j)) return error_openai(r, 400, "JSON");
+            std::string err;
+            jsonv x;
+            if (j.contains("carpeta")) x = rag_.indexar_carpeta(j.value("carpeta", ""), err);
+            else if (j.contains("quitar")) x = rag_.quitar(j.value("quitar", ""));
+            else if (j.contains("nombre")) x = rag_.anadir_texto(j.value("nombre", ""), j.value("texto", ""), err);
+            if (!err.empty()) return error_openai(r, 400, err);
+            responder_json(r, x);
+        });
+        srv_.Get("/api/documentos/buscar", [this](const httplib::Request & q, httplib::Response & r) {
+            responder_json(r, rag_.buscar_json(q.get_param_value("q"), 8));
+        });
+        srv_.Get("/api/integraciones", [this](const httplib::Request &, httplib::Response & r) {
+            responder_json(r, integraciones_json(base_url(), o_.clave, modelo_defecto()));
+        });
+        srv_.Get("/api/herramientas", [](const httplib::Request &, httplib::Response & r) { responder_json(r, herramientas_json()); });
+        srv_.Post("/api/permiso", [this](const httplib::Request & q, httplib::Response & r) {
+            jsonv j;
+            if (!leer_cuerpo(q, j)) return error_openai(r, 400, "JSON");
+            std::lock_guard<std::mutex> l(mu_perm_);
+            auto it = permisos_.find(j.value("id", ""));
+            if (it == permisos_.end()) return error_openai(r, 404, "ese permiso ya no está pendiente");
+            it->second.estado = j.value("si", false) ? 1 : 2;
+            it->second.siempre = j.value("siempre", false);
+            cv_perm_.notify_all();
+            responder_json(r, {{"ok", true}});
+        });
+    }
+
+    std::string base_url() const {
+        return "http://" + (o_.host == "0.0.0.0" ? std::string("127.0.0.1") : o_.host) + ":" + std::to_string(o_.puerto);
+    }
+};
+
+}  // namespace cece

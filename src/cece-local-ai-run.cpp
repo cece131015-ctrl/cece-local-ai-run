@@ -118,7 +118,7 @@ inline int cpu_take(const CpuBusRates& r, double blob, int n, const std::vector<
 }  // namespace cece::prefill
 // ==================================================================================================================================================
 
-static const char * kVersion = "3.13.0";
+static const char * kVersion = "4.0.0";
 static bool g_verbose = false;
 
 // ------------------------------------------------------------------ argumentos
@@ -147,7 +147,7 @@ static Args leer_args(const std::vector<std::string> & a) {
     static const char * banderas[] = {"--si", "--verbose", "--sin-color", "--sin-pensar", "--cpu", "--kv-f16", "--elegir",
                                       "--ayuda", "-h", "--help", "--version", "--medir", "--sin-especulativa",
                                       "--repetitivo", "--sin-mtp", "--sin-adivino", "--sin-revisar", "--sin-perfil", "--sin-memoria", "--sin-plugins", "--todos",
-                                      "--reordenar"};
+                                      "--reordenar", "--abrir", "--escribir"};
     Args r;
     for (size_t i = 1; i < a.size(); ++i) {
         const std::string & x = a[i];
@@ -172,6 +172,9 @@ static const PerfilEquipo * g_perfil = nullptr;  // --equipo ID
 static void ayuda() {
     std::printf(
         "%s👨‍🍳 cece-local-ai-run %s%s · motor propio (nucleo) + llama.cpp %s de respaldo\n\n"
+        "  %sservir%s [modelo] [--puerto 8080] [--clave X] [--paralelo N] [--abrir]   🌐 entorno de IA local: panel web, API compatible con\n"
+        "        OpenAI y Anthropic (VS Code, OpenCode, Codex, Claude Code…), agentes, documentos y monitor.  Panel: http://127.0.0.1:8080\n"
+        "  %sintegrar%s [claude-code|codex|opencode|vscode] [--escribir]   conecta esas herramientas al servidor local\n"
         "  %schat%s [modelo] [--continuar N|ultimo] [--contexto 8192] [--sistema \"...\"] [--pensar NIVEL]\n"
         "        Conversa en la terminal. Los chats se guardan solos.\n"
         "  chat openai:gpt-5.5 · anthropic:claude-sonnet-5-5 · google:gemini-3.1-pro-preview · kimi:kimi-k3 · deepseek:deepseek-v4-pro\n"
@@ -219,7 +222,7 @@ static void ayuda() {
         "  Datos en %s (cámbialo con CECE_HOME):\n"
         "     Modelos/       todos los modelos (también los .gguf que dejes ahí)  · CECE_MODELOS\n"
         "     UserAndChats/  chats, recuerdos (memoria) y datos del usuario        · CECE_USUARIO\n",
-        NEGRITA, kVersion, RESET, CECE_LLAMA_TAG, CIAN, RESET, CIAN, RESET, CIAN, RESET, CIAN, RESET, CIAN, RESET, CIAN,
+        NEGRITA, kVersion, RESET, CECE_LLAMA_TAG, CIAN, RESET, CIAN, RESET, CIAN, RESET, CIAN, RESET, CIAN, RESET, CIAN, RESET, CIAN, RESET, CIAN,
         RESET, CIAN, RESET, CIAN, RESET, CIAN, RESET, CIAN, RESET, CIAN, RESET, CIAN, RESET, CIAN, RESET, CIAN, RESET,
         ruta_txt(carpeta_datos()).c_str());
 }
@@ -290,6 +293,11 @@ static const Ajuste kAjustes[] = {
     {"revisar", "--sin-revisar", "si/no", "revisar las gráficas al arrancar"},
     {"color", "--sin-color", "si/no", "colores en la terminal"},
     {"equipo", "--equipo", "texto", "perfil de equipo de referencia (ver: perfil)"},
+    {"servir-puerto", "--puerto", "num", "🌐 servir: puerto (8080)"},
+    {"servir-host", "--host", "texto", "🌐 servir: dirección (127.0.0.1; 0.0.0.0 para la red, pide clave)"},
+    {"servir-clave", "--clave", "texto", "🌐 servir: clave que deben mandar los clientes"},
+    {"servir-paralelo", "--paralelo", "num", "🌐 servir: conversaciones a la vez con el motor propio (lote continuo)"},
+    {"servir-modelos", "--modelos-a-la-vez", "num", "🌐 servir: modelos locales cargados a la vez"},
 };
 static const Ajuste * buscar_ajuste(const std::string & c) {
     for (const Ajuste & x : kAjustes) if (c == x.clave) return &x;
@@ -2562,6 +2570,66 @@ static int cmd_desinstalar(const Args & a) {
     return 0;
 }
 
+// ------------------------------------------------------------------ 🌐 servir: API local, panel web y agentes
+#include "servidor.hpp"
+
+static OpcionesServidor opciones_servidor(const Args & a) {
+    OpcionesServidor o;
+    const json c = cargar_config();
+    const json op = c.value("opciones", json::object());
+    o.host = a.str("--host", op.value("servir-host", std::string("127.0.0.1")));
+    o.puerto = (int) a.num("--puerto", std::atof(op.value("servir-puerto", std::string("8080")).c_str()));
+    o.clave = a.str("--clave", entorno("CECE_API_KEY").empty() ? op.value("servir-clave", std::string()) : entorno("CECE_API_KEY"));
+    o.modelo = a.sueltos.empty() ? std::string() : a.sueltos[0];
+    o.max_locales = std::max(1, (int) a.num("--modelos-a-la-vez", std::atof(op.value("servir-modelos", std::string("1")).c_str())));
+    o.ram_ranuras = (size_t) (a.num("--ram-contextos", 0) * 1073741824.0);
+    o.paralelo = std::clamp((int) a.num("--paralelo", std::atof(op.value("servir-paralelo", std::string("1")).c_str())), 1, 64);
+    o.abrir_panel = a.tiene("--abrir");
+    return o;
+}
+
+static int cmd_servir(const Args & a, const Equipo & e) {
+    instalar_ctrl_c();
+    Servidor s(a, e, opciones_servidor(a));
+    return s.correr();
+}
+
+static int cmd_integrar(const Args & a) {
+    const OpcionesServidor o = opciones_servidor(Args{});
+    const std::string base = "http://" + (o.host == "0.0.0.0" ? std::string("127.0.0.1") : o.host) + ":" + std::to_string(o.puerto);
+    std::string modelo = a.str("--modelo");
+    if (modelo.empty()) {
+        fs::path f;
+        std::string id;
+        bool en = false;
+        if (resolver_modelo("", f, id, en)) modelo = id;
+    }
+    const auto v = integraciones(base, o.clave, modelo);
+    const std::string q = a.sueltos.empty() ? "" : minus(a.sueltos[0]);
+    if (q.empty()) {
+        std::printf("\n%s🔌 Conecta tus herramientas a cece servir%s %s(%s)%s\n\n", NEGRITA, RESET, TENUE, base.c_str(), RESET);
+        for (const auto & x : v) std::printf("  %s%-12s%s %s\n", CIAN, x.id.c_str(), RESET, x.nombre.c_str());
+        std::printf("\n  %scece-local-ai-run integrar <nombre>%s enseña qué poner · con %s--escribir%s lo escribe en su archivo.\n", CIAN, RESET, CIAN, RESET);
+        return 0;
+    }
+    for (const auto & x : v) {
+        if (x.id != q && !(q == "claude" && x.id == "claude-code") && !(q == "continue" && x.id == "vscode")) continue;
+        std::printf("\n%s%s%s%s\n", NEGRITA, x.nombre.c_str(), RESET, x.archivo.empty() ? "" : ("  →  " + x.archivo).c_str());
+        std::printf("\n%s\n%s%s%s\n", x.texto.c_str(), TENUE, x.nota.c_str(), RESET);
+        if (a.tiene("--escribir")) {
+            if (!preguntar(fmt("¿Lo escribo en %s?", x.archivo.c_str()), a)) return 1;
+            std::string msg;
+            const bool ok = escribir_integracion(x, msg);
+            std::printf("%s%s %s%s\n", ok ? VERDE : AMARILLO, ok ? "✓" : "⚠", msg.c_str(), RESET);
+            return ok ? 0 : 1;
+        }
+        std::printf("\n%sPrimero arranca el servidor: cece-local-ai-run servir%s\n", TENUE, RESET);
+        return 0;
+    }
+    std::printf("%s✗ No conozco «%s».%s Hay: claude-code, codex, opencode, vscode, openai\n", ROJO, q.c_str(), RESET);
+    return 1;
+}
+
 int main(int argc, char ** argv) {
     Args a = leer_args(argumentos(argc, argv));
     preparar_consola(a.tiene("--sin-color"));
@@ -2584,7 +2652,8 @@ int main(int argc, char ** argv) {
         static const char * kOrdenes[] = {"chat", "chats", "bench", "analizar", "instalar", "install", "buscar", "modelos", "equipo",
                                           "graficas", "gráficas", "controladores", "actualizar", "update", "usar", "desinstalar",
                                           "perfil", "perfiles", "plugins", "plugin", "config", "configurar", "ajustes",
-                                          "completar", "comprimir", "cuantizar", "claves", "api", "apikeys", "__probar-ik"};
+                                          "completar", "comprimir", "cuantizar", "claves", "api", "apikeys", "__probar-ik", "servir", "serve",
+                                          "servidor", "integrar", "integraciones"};
         bool conocida = false;
         for (const char * o : kOrdenes) conocida |= a.orden == o;
         if (!conocida) {
@@ -2604,6 +2673,7 @@ int main(int argc, char ** argv) {
     if (a.orden == "perfil" || a.orden == "perfiles") return cmd_perfil(a);
     if (a.orden == "claves" || a.orden == "api" || a.orden == "apikeys") return cmd_claves(a);
     if (a.orden == "__probar-ik") return probar_ik_aqui(a.sueltos.empty() ? std::string() : a.sueltos[0], a.tiene("--reordenar"));
+    if (a.orden == "integrar" || a.orden == "integraciones") return cmd_integrar(a);
     if (a.orden == "chat") {   // ☁️ por API: sin cargar gráficas ni llama.cpp
         const int rc = chat_remoto(a);
         if (rc >= 0) return rc;
@@ -2641,12 +2711,14 @@ int main(int argc, char ** argv) {
         if (a.orden == "chat" || a.orden == "bench" || a.orden == "analizar") anunciar_perfil();
     }
     // Medir la RAM y la conexión con la gráfica (una vez; se guarda en equipo.json).
+    const bool servir = a.orden == "servir" || a.orden == "serve" || a.orden == "servidor";
     if (a.orden == "chat" || a.orden == "analizar" || a.orden == "instalar" || a.orden == "install" || a.orden == "equipo" ||
-        a.orden == "bench")
+        a.orden == "bench" || servir)
         medir_equipo(e, a.tiene("--medir"), true);
     if ((a.orden == "chat" || a.orden == "bench") && !a.tiene("--sin-revisar") && !a.tiene("--cpu")) revisar_al_arrancar();
     int rc = 0;
-    if (a.orden == "chat") rc = cmd_chat(a, e);
+    if (servir) rc = cmd_servir(a, e);
+    else if (a.orden == "chat") rc = cmd_chat(a, e);
     else if (a.orden == "bench") rc = cmd_bench(a, e);
     else if (a.orden == "modelos") rc = cmd_modelos();
     else if (a.orden == "instalar" || a.orden == "install") {

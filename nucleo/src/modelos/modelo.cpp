@@ -561,7 +561,7 @@ void Modelo::evaluar(Estado & st, const int32_t * tokens, int n, std::vector<flo
     if (st.n_pos + n > st.n_ctx) throw std::runtime_error("no cabe en el contexto");
     const int64_t E = h.n_embd;
     fuente_->nuevo_paso();
-    const bool adivino = adivino_ && !en_borrador_;  // un borrador no cuenta para el adivino (ni aprende ni avisa)
+    const bool adivino = adivino_ && !en_borrador_ && !en_lote_;  // un borrador no cuenta para el adivino (ni aprende ni avisa)
     if (adivino) {
         std::lock_guard<std::mutex> l(pistas_.mu);
         ++pistas_.paso;
@@ -654,8 +654,73 @@ void Modelo::evaluar(Estado & st, const int32_t * tokens, int n, std::vector<flo
     st.n_pos += n;
 }
 
+void Modelo::evaluar_lote(const std::vector<Estado *> & sts, const int32_t * tokens, std::vector<float> & logits) {
+    const Hparams & h = hp_;
+    const int n = (int) sts.size();
+    if (n == 0) return;
+    for (const Estado * s : sts) if (s->n_pos + 1 > s->n_ctx) throw std::runtime_error("no cabe en el contexto");
+    const int64_t E = h.n_embd;
+    fuente_->nuevo_paso();
+    struct Marca {
+        bool & b;
+        explicit Marca(bool & x) : b(x) { b = true; }
+        ~Marca() { b = false; }
+    } marca(en_lote_);
+    std::vector<float> x((size_t) (n * E)), hn((size_t) (n * E)), sal((size_t) (n * E));
+    for (int t = 0; t < n; ++t) {
+        if (tokens[t] < 0 || tokens[t] >= tok_embd_.ne[1]) throw std::runtime_error("token fuera del vocabulario");
+        fila_f32(tok_embd_, tokens[t], x.data() + t * E);
+    }
+    for (int il = 0; il < h.n_capas; ++il) {
+        const Capa & c = capas_[il];
+        auto t0 = Reloj::now();
+        hilos_.para(n, [&](int64_t a, int64_t b, int) {
+            for (int64_t t = a; t < b; ++t) rms_norm(x.data() + t * E, c.attn_norm.data(), hn.data() + t * E, E, h.eps);
+        });
+        if (!c.recurrente && !c.mla) atencion_normal(il, *sts[0], hn.data(), n, sal.data(), &sts);
+        else
+            for (int t = 0; t < n; ++t) {  // MLA y capas recurrentes: cada conversación por su lado
+                if (c.recurrente) deltanet(il, *sts[(size_t) t], hn.data() + t * E, 1, sal.data() + t * E);
+                else atencion_mla(il, *sts[(size_t) t], hn.data() + t * E, 1, sal.data() + t * E);
+            }
+        for (int64_t i = 0; i < n * E; ++i) x[i] += sal[i];
+        rendimiento.ms_atencion += ms_desde(t0);
+        t0 = Reloj::now();
+        hilos_.para(n, [&](int64_t a, int64_t b, int) {
+            for (int64_t t = a; t < b; ++t) rms_norm(x.data() + t * E, c.ffn_norm.data(), hn.data() + t * E, E, h.eps);
+        });
+        if (c.moe) moe(il, hn.data(), n, sal.data(), x.data());
+        else ffn_densa(c.ffn_gate, c.ffn_up, c.ffn_down, hn.data(), n, sal.data(), &c.ffn_gate_b, &c.ffn_up_b, &c.ffn_down_b);
+        for (int64_t i = 0; i < n * E; ++i) x[i] += sal[i];
+        rendimiento.ms_ffn += ms_desde(t0);
+    }
+    auto t0 = Reloj::now();
+    for (int t = 0; t < n; ++t) rms_norm(x.data() + t * E, norm_salida_.data(), hn.data() + t * E, E, h.eps);
+    logits.assign((size_t) n * h.n_vocab, 0.0f);
+    matmul(hilos_, salida_, hn.data(), E, logits.data(), h.n_vocab, n);
+    if (!sesgo_salida_.empty())
+        for (int t = 0; t < n; ++t)
+            for (int j = 0; j < h.n_vocab; ++j) logits[(size_t) t * h.n_vocab + j] += sesgo_salida_[j];
+    rendimiento.ms_salida += ms_desde(t0);
+    rendimiento.tokens += (uint64_t) n;
+    for (Estado * s : sts) s->n_pos += 1;
+}
+
+uint64_t Modelo::bytes_kv_por_token() const {
+    const Hparams & h = hp_;
+    uint64_t b = 0;
+    for (int il = 0; il < h.n_capas; ++il) {
+        const Capa & c = capas_[il];
+        if (c.recurrente) continue;
+        if (c.mla && !c.wk_b.vacio()) b += (uint64_t) (h.kv_lora + h.n_rot) * 4;
+        else if (c.mla) b += (uint64_t) h.n_cabezas[il] * (h.hd_k_mla + h.hd_v_mla) * 4;
+        else b += (uint64_t) h.n_cabezas_kv[il] * (h.hd_k + h.hd_v) * 4;
+    }
+    return b;
+}
+
 // Atención de Qwen2/3/3MoE y la de Qwen3.5 (con puerta por cabeza).
-void Modelo::atencion_normal(int il, Estado & st, const float * hn, int n, float * sal) {
+void Modelo::atencion_normal(int il, Estado & st, const float * hn, int n, float * sal, const std::vector<Estado *> * filas) {
     const Hparams & h = hp_;
     const Capa & c = capas_[il];
     const int nh = h.n_cabezas[il], nkv = h.n_cabezas_kv[il], hd = h.hd_k, hdv = h.hd_v;
@@ -696,6 +761,71 @@ void Modelo::atencion_normal(int il, Estado & st, const float * hn, int n, float
 
     const Rope rope = rope_capa(il);
     const int paso_q = con_puerta ? 2 * hd : hd;
+    if (filas) {
+        // 🚦 Lote: la fila t es el siguiente token de la conversación (*filas)[t], en su posición y con su memoria.
+        const float escala_l = h.escala_atencion != 0.0f ? h.escala_atencion : 1.0f / std::sqrt((float) hd);
+        const int grupo_l = nh / nkv;
+        std::vector<float> o((size_t) n * nh * hdv);
+        hilos_.para(n, [&](int64_t a, int64_t b, int) {
+            std::vector<float> tmp((size_t) hd), cs((size_t) std::max(2, rope.n_dims));
+            for (int64_t t = a; t < b; ++t) {
+                Estado & s = *(*filas)[(size_t) t];
+                const int64_t pos = s.n_pos;
+                rope.tabla(pos, cs.data());
+                for (int hh = 0; hh < nh; ++hh) {
+                    float * qh = q.data() + (size_t) t * dq + (size_t) hh * paso_q;
+                    if (!c.q_norm.empty()) {
+                        rms_norm(qh, c.q_norm.data(), tmp.data(), hd, h.eps);
+                        std::memcpy(qh, tmp.data(), (size_t) hd * 4);
+                    }
+                    rope.aplicar_con(qh, cs.data());
+                    if (h.temp_atencion != 0.0f && h.temp_suelo > 0) {
+                        const float f = std::log(std::floor((float) pos / (float) h.temp_suelo) + 1.0f) * h.temp_atencion + 1.0f;
+                        for (int i = 0; i < hd; ++i) qh[i] *= f;
+                    }
+                }
+                for (int hh = 0; hh < nkv; ++hh) {
+                    float * kh = k.data() + (size_t) t * dk + (size_t) hh * hd;
+                    if (!c.k_norm.empty()) {
+                        rms_norm(kh, c.k_norm.data(), tmp.data(), hd, h.eps);
+                        std::memcpy(kh, tmp.data(), (size_t) hd * 4);
+                    }
+                    rope.aplicar_con(kh, cs.data());
+                }
+                std::memcpy(s.k[il].data() + (size_t) pos * dk, k.data() + (size_t) t * dk, (size_t) dk * 4);
+                std::memcpy(s.v[il].data() + (size_t) pos * dv, v.data() + (size_t) t * dv, (size_t) dv * 4);
+            }
+        });
+        hilos_.para((int64_t) n * nkv, [&](int64_t a, int64_t b, int) {
+            std::vector<const float *> qs;
+            std::vector<float *> os;
+            std::vector<int64_t> np;
+            std::vector<float> p;
+            for (int64_t it = a; it < b; ++it) {
+                const int t = (int) (it / nkv), kvh = (int) (it % nkv);
+                Estado & s = *(*filas)[(size_t) t];
+                qs.clear();
+                os.clear();
+                np.clear();
+                for (int hh = kvh * grupo_l; hh < (kvh + 1) * grupo_l; ++hh) {
+                    qs.push_back(q.data() + (size_t) t * dq + (size_t) hh * paso_q);
+                    os.push_back(o.data() + ((size_t) t * nh + hh) * hdv);
+                    np.push_back(s.n_pos + 1);
+                }
+                p.resize(qs.size() * (size_t) (s.n_pos + 1));
+                atencion_grupo(qs.data(), np.data(), (int) qs.size(), s.k[il].data() + (size_t) kvh * hd, dk, s.v[il].data() + (size_t) kvh * hdv,
+                               dv, hd, hdv, escala_l, os.data(), p.data());
+                if (con_puerta)
+                    for (size_t i = 0; i < qs.size(); ++i) {
+                        const float * gate = qs[i] + hd;
+                        for (int j = 0; j < hdv; ++j) os[i][j] *= sigmoide(gate[j]);
+                    }
+            }
+        }, 1);
+        matmul(hilos_, c.wo, o.data(), (int64_t) nh * hdv, sal, h.n_embd, n);
+        suma(sal, c.bo, n, h.n_embd);
+        return;
+    }
     float * K = st.k[il].data();
     float * V = st.v[il].data();
     // Normas por cabeza, RoPE y guardar K/V en la caché.
@@ -1449,7 +1579,7 @@ void Modelo::moe(int il, const float * hn, int n, float * sal, const float * res
     std::vector<int> sel;
     std::vector<float> w;
     std::vector<float> puntos_verdad;
-    const bool adivino = adivino_ && !en_borrador_;
+    const bool adivino = adivino_ && !en_borrador_ && !en_lote_;
     const bool medir = adivino && n <= 4;  // de varios tokens se mide el primero
     const int k = en_borrador_ && k_borrador_ > 0 ? std::min(k_borrador_, c.n_usados) : c.n_usados;
     enrutar(il, hn, n, sel, w, k, nullptr, medir ? &puntos_verdad : nullptr);

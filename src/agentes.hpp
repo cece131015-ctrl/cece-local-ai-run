@@ -1,0 +1,492 @@
+// agentes.hpp - 🤖 inteligencia del sistema: agentes especializados (cada uno con su modelo, sus instrucciones y sus
+// herramientas), un router que elige el modelo según la tarea y las herramientas para trabajar con código y archivos.
+//
+//   <datos>/UserAndChats/agentes.json   los agentes, las reglas del router y la carpeta de trabajo
+//
+// Las herramientas de archivos solo ven la carpeta de trabajo (por defecto UserAndChats/espacio).  Ejecutar código o
+// escribir archivos pide permiso en el panel, salvo que el agente lo tenga como «aprobar»: "auto".
+#pragma once
+
+#include "api_ia.hpp"
+#include "plugins.hpp"
+#include "rag.hpp"
+
+#include <optional>
+#include <regex>
+
+#if !defined(_WIN32)
+#include <fcntl.h>
+#include <poll.h>
+#include <signal.h>
+#include <spawn.h>
+#include <sys/wait.h>
+#include <unistd.h>
+#endif
+
+namespace cece {
+
+struct EmisorSSE;
+
+struct Agente {
+    std::string nombre, descripcion, modelo = "auto", sistema, nivel;
+    std::vector<std::string> herramientas;
+    bool aprobar_auto = false;
+};
+
+struct ConversacionAgente {
+    std::string agente, modelo, nivel, sistema;
+    int profundidad = 0;
+    double tok_s = 0;
+    int tokens = 0;
+    bool aprobar_auto = false;
+    EmisorSSE * emisor = nullptr;
+    std::shared_ptr<std::set<std::string>> permisos;  // herramientas con «sí a todas» en esta conversación
+};
+
+// ------------------------------------------------------------------ herramientas del programa
+struct InfoHerramienta {
+    const char * nombre, * descripcion;
+    const char * parametros;  // JSON Schema
+    bool permiso;             // pide permiso en el panel
+};
+
+inline const std::vector<InfoHerramienta> & herramientas_programa() {
+    static const std::vector<InfoHerramienta> v = {
+        {"ejecutar_codigo", "Runs code and returns its output (stdout+stderr). Languages: python, javascript, bash, powershell. The working "
+                            "directory is the agent workspace.",
+         R"J({"type":"object","properties":{"lenguaje":{"type":"string","enum":["python","javascript","bash","powershell"]},"codigo":{"type":"string"}},"required":["lenguaje","codigo"]})J",
+         true},
+        {"leer_archivo", "Reads a text file from the workspace.",
+         R"J({"type":"object","properties":{"ruta":{"type":"string","description":"path relative to the workspace"}},"required":["ruta"]})J", false},
+        {"escribir_archivo", "Writes (creates or replaces) a text file in the workspace.",
+         R"J({"type":"object","properties":{"ruta":{"type":"string"},"contenido":{"type":"string"}},"required":["ruta","contenido"]})J", true},
+        {"listar_archivos", "Lists files and folders in the workspace.",
+         R"J({"type":"object","properties":{"ruta":{"type":"string","description":"folder relative to the workspace (empty: the root)"}}})J", false},
+        {"buscar_en_archivos", "Searches text in the workspace files; returns matching lines with file and line number.",
+         R"J({"type":"object","properties":{"texto":{"type":"string"},"ruta":{"type":"string"}},"required":["texto"]})J", false},
+        {"buscar_documentos", "Searches the user's local documents (RAG) and returns the most relevant fragments.",
+         R"J({"type":"object","properties":{"consulta":{"type":"string"},"cuantos":{"type":"integer"}},"required":["consulta"]})J", false},
+        {"recordar", "Saves a fact in the user's long-term memory (shared by all chats and models).",
+         R"J({"type":"object","properties":{"dato":{"type":"string"}},"required":["dato"]})J", false},
+        {"delegar", "Gives a sub-task to another specialised agent and returns its answer.",
+         R"J({"type":"object","properties":{"agente":{"type":"string"},"tarea":{"type":"string"}},"required":["agente","tarea"]})J", false},
+    };
+    return v;
+}
+
+inline const InfoHerramienta * info_herramienta(const std::string & n) {
+    for (const auto & h : herramientas_programa()) if (n == h.nombre) return &h;
+    return nullptr;
+}
+
+inline fs::path carpeta_espacio() {
+    std::string t;
+    jsonv j = leer_archivo(carpeta_usuario() / "agentes.json", t) ? jsonv::parse(t, nullptr, false) : jsonv();
+    fs::path p = j.is_object() && j.contains("espacio") && j["espacio"].is_string() && !j["espacio"].get<std::string>().empty()
+                     ? ruta(j["espacio"].get<std::string>())
+                     : carpeta_usuario() / "espacio";
+    std::error_code ec;
+    fs::create_directories(p, ec);
+    return fs::weakly_canonical(p, ec);
+}
+
+// Una ruta dentro de la carpeta de trabajo (nada de salirse con «..» ni con rutas absolutas a otro sitio).
+inline bool ruta_en_espacio(const std::string & rel, fs::path & out) {
+    const fs::path base = carpeta_espacio();
+    std::error_code ec;
+    fs::path p = rel.empty() ? base : fs::weakly_canonical(base / ruta(rel), ec);
+    if (ec) return false;
+    const std::string b = ruta_txt(base), x = ruta_txt(p);
+    if (x != b && !empieza(x, b + "/") && !empieza(x, b + "\\")) return false;
+    out = p;
+    return true;
+}
+
+// Lanza un programa con un tiempo máximo y recoge su salida (stdout y stderr juntos, hasta `max_bytes`).
+inline int correr_con_tiempo(const std::vector<std::string> & args, const fs::path & dir, int segundos, std::string & salida,
+                             size_t max_bytes = 16000) {
+    salida.clear();
+#if defined(_WIN32)
+    SECURITY_ATTRIBUTES sa{sizeof sa, nullptr, TRUE};
+    HANDLE lee = nullptr, escribe = nullptr;
+    if (!CreatePipe(&lee, &escribe, &sa, 0)) return -1;
+    SetHandleInformation(lee, HANDLE_FLAG_INHERIT, 0);
+    std::wstring linea;
+    for (const auto & a : args) linea += (linea.empty() ? L"" : L" ") + citar(wide_de(a));
+    STARTUPINFOW si{};
+    si.cb = sizeof si;
+    si.dwFlags = STARTF_USESTDHANDLES;
+    si.hStdOutput = si.hStdError = escribe;
+    si.hStdInput = GetStdHandle(STD_INPUT_HANDLE);
+    PROCESS_INFORMATION pi{};
+    const std::wstring wdir = dir.wstring();
+    if (!CreateProcessW(nullptr, linea.data(), nullptr, nullptr, TRUE, CREATE_NO_WINDOW, nullptr, wdir.c_str(), &si, &pi)) {
+        CloseHandle(lee);
+        CloseHandle(escribe);
+        return -1;
+    }
+    CloseHandle(escribe);
+    const auto fin = std::chrono::steady_clock::now() + std::chrono::seconds(segundos);
+    char b[4096];
+    bool tiempo = false;
+    for (;;) {
+        DWORD hay = 0;
+        if (PeekNamedPipe(lee, nullptr, 0, nullptr, &hay, nullptr) && hay > 0) {
+            DWORD n = 0;
+            if (ReadFile(lee, b, std::min<DWORD>(hay, sizeof b), &n, nullptr) && n > 0 && salida.size() < max_bytes) salida.append(b, n);
+            continue;
+        }
+        if (WaitForSingleObject(pi.hProcess, 50) == WAIT_OBJECT_0) {
+            DWORD n = 0;
+            while (PeekNamedPipe(lee, nullptr, 0, nullptr, &hay, nullptr) && hay > 0 && ReadFile(lee, b, std::min<DWORD>(hay, sizeof b), &n, nullptr) && n > 0)
+                if (salida.size() < max_bytes) salida.append(b, n);
+            break;
+        }
+        if (std::chrono::steady_clock::now() > fin) { TerminateProcess(pi.hProcess, 124); tiempo = true; break; }
+    }
+    DWORD codigo = 1;
+    GetExitCodeProcess(pi.hProcess, &codigo);
+    CloseHandle(pi.hThread);
+    CloseHandle(pi.hProcess);
+    CloseHandle(lee);
+    if (tiempo) salida += "\n[cortado: pasó de " + std::to_string(segundos) + " s]";
+    return tiempo ? 124 : (int) codigo;
+#else
+    int tubo[2];
+    if (pipe(tubo) != 0) return -1;
+    posix_spawn_file_actions_t acc;
+    posix_spawn_file_actions_init(&acc);
+    posix_spawn_file_actions_adddup2(&acc, tubo[1], 1);
+    posix_spawn_file_actions_adddup2(&acc, tubo[1], 2);
+    posix_spawn_file_actions_addclose(&acc, tubo[0]);
+    posix_spawn_file_actions_addopen(&acc, 0, "/dev/null", O_RDONLY, 0);
+    // El directorio de trabajo: se cambia en el hijo con «cd» de sh (posix_spawn_file_actions_addchdir no está en todos).
+    std::vector<std::string> sh_args = {"/bin/sh", "-c", "cd \"$0\" && exec \"$@\"", ruta_txt(dir)};
+    for (const auto & a : args) sh_args.push_back(a);
+    std::vector<char *> av2;
+    for (auto & a : sh_args) av2.push_back(const_cast<char *>(a.c_str()));
+    av2.push_back(nullptr);
+    pid_t pid = 0;
+    posix_spawnattr_t at;
+    posix_spawnattr_init(&at);
+    posix_spawnattr_setflags(&at, POSIX_SPAWN_SETPGROUP);  // su propio grupo: al cortarlo se cortan también sus hijos
+    posix_spawnattr_setpgroup(&at, 0);
+    const int e = posix_spawn(&pid, "/bin/sh", &acc, &at, av2.data(), environ);
+    posix_spawn_file_actions_destroy(&acc);
+    posix_spawnattr_destroy(&at);
+    close(tubo[1]);
+    if (e != 0) { close(tubo[0]); return -1; }
+    const auto fin = std::chrono::steady_clock::now() + std::chrono::seconds(segundos);
+    bool tiempo = false;
+    char b[4096];
+    for (;;) {
+        const int ms = (int) std::max<int64_t>(0, std::chrono::duration_cast<std::chrono::milliseconds>(fin - std::chrono::steady_clock::now()).count());
+        pollfd pf{tubo[0], POLLIN, 0};
+        const int r = poll(&pf, 1, std::min(ms, 200));
+        if (r > 0) {
+            const ssize_t n = read(tubo[0], b, sizeof b);
+            if (n <= 0) break;
+            if (salida.size() < max_bytes) salida.append(b, (size_t) n);
+            continue;
+        }
+        if (std::chrono::steady_clock::now() >= fin) { kill(-pid, SIGKILL); tiempo = true; break; }
+    }
+    close(tubo[0]);
+    int st = 0;
+    while (waitpid(pid, &st, 0) < 0 && errno == EINTR) {}
+    if (tiempo) salida += "\n[cortado: pasó de " + std::to_string(segundos) + " s]";
+    return tiempo ? 124 : (WIFEXITED(st) ? WEXITSTATUS(st) : 128);
+#endif
+}
+
+inline std::string herramienta_local(const std::string & nombre, const jsonv & a) {
+    try {
+        if (nombre == "ejecutar_codigo") {
+            const std::string len = minus(a.value("lenguaje", "python")), cod = a.value("codigo", "");
+            if (cod.empty()) return "ERROR: falta el código.";
+            const fs::path dir = carpeta_espacio();
+            std::string ext, prog;
+            std::vector<std::string> args;
+            if (len == "python" || len == "py") { ext = ".py"; prog = "python3"; }
+            else if (len == "javascript" || len == "js" || len == "node") { ext = ".js"; prog = "node"; }
+            else if (len == "bash" || len == "sh" || len == "shell") { ext = ".sh"; prog = "bash"; }
+            else if (len == "powershell" || len == "ps1") { ext = ".ps1"; prog = "pwsh"; }
+            else return "ERROR: lenguaje no soportado: " + len;
+#if defined(_WIN32)
+            if (prog == "python3") prog = "python";
+            if (prog == "bash") { ext = ".ps1"; prog = "powershell"; }
+#endif
+            const fs::path f = dir / (".cece_" + id_aleatorio("", 8) + ext);
+            if (!escribir_archivo(f, cod)) return "ERROR: no pude escribir el código";
+            if (prog == "powershell" || prog == "pwsh") args = {prog, "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", ruta_txt(f)};
+            else args = {prog, ruta_txt(f)};
+            std::string out;
+            int rc = correr_con_tiempo(args, dir, 60, out);
+            if (rc == -1 && prog == "pwsh") rc = correr_con_tiempo({"powershell", "-NoProfile", "-File", ruta_txt(f)}, dir, 60, out);
+            std::error_code ec;
+            fs::remove(f, ec);
+            if (rc == -1) return "ERROR: no encuentro «" + prog + "» en este equipo.";
+            return "código de salida " + std::to_string(rc) + "\n" + (out.empty() ? "(sin salida)" : out);
+        }
+        if (nombre == "leer_archivo") {
+            fs::path p;
+            if (!ruta_en_espacio(a.value("ruta", ""), p)) return "ERROR: esa ruta está fuera de la carpeta de trabajo.";
+            std::string t;
+            if (!leer_archivo(p, t)) return "ERROR: no existe o no se puede leer.";
+            if (t.size() > 60000) t = t.substr(0, 60000) + "\n[… recortado]";
+            return t;
+        }
+        if (nombre == "escribir_archivo") {
+            fs::path p;
+            if (!ruta_en_espacio(a.value("ruta", ""), p) || a.value("ruta", "").empty()) return "ERROR: esa ruta está fuera de la carpeta de trabajo.";
+            std::error_code ec;
+            fs::create_directories(p.parent_path(), ec);
+            const std::string c = a.value("contenido", "");
+            return escribir_archivo(p, c) ? "Escrito: " + a.value("ruta", "") + " (" + std::to_string(c.size()) + " bytes)" : "ERROR: no se pudo escribir.";
+        }
+        if (nombre == "listar_archivos") {
+            fs::path p;
+            if (!ruta_en_espacio(a.value("ruta", ""), p)) return "ERROR: esa ruta está fuera de la carpeta de trabajo.";
+            std::error_code ec;
+            std::string r;
+            int n = 0;
+            for (const auto & e : fs::directory_iterator(p, ec)) {
+                if (++n > 500) { r += "…\n"; break; }
+                std::error_code e2;
+                r += ruta_txt(e.path().filename()) + (e.is_directory(e2) ? "/" : " (" + std::to_string(e.file_size(e2)) + " bytes)") + "\n";
+            }
+            return r.empty() ? "(vacía)" : r;
+        }
+        if (nombre == "buscar_en_archivos") {
+            fs::path p;
+            if (!ruta_en_espacio(a.value("ruta", ""), p)) return "ERROR: esa ruta está fuera de la carpeta de trabajo.";
+            const std::string q = a.value("texto", "");
+            if (q.empty()) return "ERROR: falta el texto.";
+            std::string r;
+            int hits = 0;
+            std::error_code ec;
+            const fs::path base = carpeta_espacio();
+            fs::recursive_directory_iterator it(p, fs::directory_options::skip_permission_denied, ec), fin;
+            for (; !ec && it != fin && hits < 100; it.increment(ec)) {
+                std::error_code e2;
+                if (!it->is_regular_file(e2) || it->file_size(e2) > 2 * 1024 * 1024) continue;
+                std::string t;
+                if (!leer_archivo(it->path(), t) || t.find('\0') != std::string::npos) continue;
+                int linea = 1;
+                size_t ini = 0;
+                for (size_t i = 0; i <= t.size() && hits < 100; ++i)
+                    if (i == t.size() || t[i] == '\n') {
+                        const std::string l = t.substr(ini, i - ini);
+                        if (l.find(q) != std::string::npos) {
+                            r += ruta_txt(fs::relative(it->path(), base, e2)) + ":" + std::to_string(linea) + ": " + cortar(recortar(l), 200) + "\n";
+                            ++hits;
+                        }
+                        ++linea;
+                        ini = i + 1;
+                    }
+            }
+            return r.empty() ? "Nada." : r;
+        }
+    } catch (const std::exception & e) {
+        return std::string("ERROR: ") + e.what();
+    }
+    return "ERROR: no conozco la herramienta «" + nombre + "».";
+}
+
+inline jsonv herramientas_json() {
+    jsonv r = jsonv::array();
+    for (const auto & h : herramientas_programa())
+        r.push_back({{"nombre", h.nombre}, {"descripcion", h.descripcion}, {"permiso", h.permiso}});
+    r.push_back({{"nombre", "plugin_*"}, {"descripcion", "los plugins instalados (cece-local-ai-run plugins)"}, {"permiso", true}});
+    r.push_back({{"espacio", ruta_txt(carpeta_espacio())}});
+    return r;
+}
+
+// ------------------------------------------------------------------ agentes y router
+class Agentes {
+  public:
+    void cargar() {
+        std::lock_guard<std::mutex> l(mu_);
+        std::string t;
+        j_ = leer_archivo(archivo(), t) ? jsonv::parse(t, nullptr, false) : jsonv();
+        if (!j_.is_object() || !j_.contains("agentes") || !j_["agentes"].is_array()) {
+            if (!t.empty()) escribir_archivo(ruta(ruta_txt(archivo()) + ".roto"), t);  // (lo que había, por si acaso)
+            j_ = de_serie();
+            escribir_archivo(archivo(), j_.dump(2));
+        }
+        try {
+            leer();
+        } catch (const std::exception &) {
+            j_ = de_serie();
+            leer();
+        }
+    }
+
+    std::vector<Agente> lista() {
+        std::lock_guard<std::mutex> l(mu_);
+        return v_;
+    }
+    std::string nombres() {
+        std::lock_guard<std::mutex> l(mu_);
+        std::string r;
+        for (const auto & a : v_) r += (r.empty() ? "" : ", ") + a.nombre;
+        return r;
+    }
+    std::optional<Agente> buscar(const std::string & n) {
+        std::lock_guard<std::mutex> l(mu_);
+        for (const auto & a : v_) if (minus(a.nombre) == minus(n)) return a;
+        return std::nullopt;
+    }
+    std::string modelo_de(const std::string & n, const std::string & defecto) {
+        const auto a = buscar(n);
+        return a && !a->modelo.empty() ? a->modelo : defecto;
+    }
+
+    // Aplica un agente a una petición: sus instrucciones delante, su modelo y, si se ejecutan aquí, sus herramientas.
+    void aplicar(const std::string & n, PeticionIA & p, bool con_herramientas) {
+        const auto a = buscar(n);
+        if (!a) return;
+        std::string s = "You are the agent «" + a->nombre + "»: " + a->descripcion + (a->sistema.empty() ? "" : "\n" + a->sistema);
+        if (std::find(a->herramientas.begin(), a->herramientas.end(), "delegar") != a->herramientas.end()) {
+            s += "\n\nOther agents you can delegate to (tool «delegar»):";
+            for (const auto & o : lista()) if (o.nombre != a->nombre) s += "\n- " + o.nombre + ": " + o.descripcion;
+        }
+        p.sistema = s + (p.sistema.empty() ? "" : "\n\n" + p.sistema);
+        // Un agente con su modelo usa ese; con «auto», el que eligió quien lo llama (o el router).
+        if (!a->modelo.empty() && minus(a->modelo) != "auto") p.modelo = a->modelo;
+        else if (p.modelo.empty() || empieza(p.modelo, "agente:")) p.modelo = "auto";
+        if (p.nivel.empty()) p.nivel = a->nivel;
+        if (!con_herramientas) return;
+        for (const auto & h : a->herramientas) {
+            if (h == "plugins") {
+                for (const auto & pl : cargar_plugins()) {
+                    HerramientaAPI x;
+                    x.nombre = "plugin_" + pl.nombre;
+                    x.descripcion = pl.descripcion;
+                    jsonv props = jsonv::object();
+                    for (auto it = pl.parametros.begin(); it != pl.parametros.end(); ++it)
+                        props[it.key()] = {{"type", "string"}, {"description", it.value().is_string() ? it.value().get<std::string>() : ""}};
+                    x.parametros = {{"type", "object"}, {"properties", props}};
+                    p.herramientas.push_back(x);
+                }
+                continue;
+            }
+            const InfoHerramienta * i = info_herramienta(h);
+            if (!i) continue;
+            HerramientaAPI x;
+            x.nombre = i->nombre;
+            x.descripcion = i->descripcion;
+            x.parametros = jsonv::parse(i->parametros);
+            p.herramientas.push_back(x);
+        }
+    }
+
+    // 🧭 Router: el modelo para una tarea.  Primero las reglas de agentes.json ({"palabras": [...], "modelo": "…"});
+    // luego, si hay varios modelos instalados, por el tipo de tarea (código, razonar, rápido) y el nombre del modelo.
+    std::string enrutar(const std::string & texto, bool con_herramientas) {
+        std::lock_guard<std::mutex> l(mu_);
+        const std::string t = minus(texto);
+        for (const auto & r : j_.value("router", jsonv::array())) {
+            if (!r.is_object()) continue;
+            if (r.value("herramientas", false) && con_herramientas && r.contains("modelo")) return r.value("modelo", "");
+            for (const auto & w : r.value("palabras", jsonv::array()))
+                if (w.is_string() && !w.get<std::string>().empty() && t.find(minus(w.get<std::string>())) != std::string::npos) return r.value("modelo", "");
+        }
+        if (!j_.value("router_automatico", true)) return "";
+        const std::string tarea = tipo_tarea(t);
+        // Los instalados, con lo medido en este equipo.
+        json cat = cargar_catalogo();
+        std::vector<std::pair<std::string, uint64_t>> inst;
+        for (const auto & m : cat["modelos"]) if (m.contains("instalado")) inst.push_back({m.value("id", ""), m["instalado"].value("bytes", 0ULL)});
+        if (inst.size() < 2) return "";
+        auto con = [&](std::initializer_list<const char *> ws) -> std::string {
+            for (const auto & [id, b] : inst) for (const char * w : ws) if (contiene(minus(id), w)) return id;
+            return "";
+        };
+        if (tarea == "codigo") return con({"coder", "code", "devstral", "codestral", "qwen3-coder"});
+        if (tarea == "razonar") {
+            std::string r = con({"think", "r1", "reason", "qwq"});
+            if (!r.empty()) return r;
+            return std::max_element(inst.begin(), inst.end(), [](auto & a, auto & b) { return a.second < b.second; })->first;
+        }
+        if (tarea == "rapido") return std::min_element(inst.begin(), inst.end(), [](auto & a, auto & b) { return a.second < b.second; })->first;
+        return "";
+    }
+
+    static std::string tipo_tarea(const std::string & t) {
+        static const char * codigo[] = {"código", "codigo", "programa", "función", "funcion", "bug", "error de compil", "python", "javascript",
+                                        "typescript", "c++", "rust", "java", "sql", "script", "refactor", "compila", "```", "def ", "class "};
+        static const char * razonar[] = {"demuestra", "razona", "paso a paso", "por qué", "porque", "analiza", "compara", "calcula", "problema",
+                                         "matemát", "lógica", "logica", "prove", "step by step"};
+        for (const char * w : codigo) if (t.find(w) != std::string::npos) return "codigo";
+        for (const char * w : razonar) if (t.find(w) != std::string::npos) return "razonar";
+        if (t.size() < 80) return "rapido";
+        return "general";
+    }
+
+    jsonv json_todo() {
+        std::lock_guard<std::mutex> l(mu_);
+        jsonv r = j_;
+        r["herramientas_disponibles"] = herramientas_json();
+        r["archivo"] = ruta_txt(archivo());
+        return r;
+    }
+
+    bool guardar_json(const jsonv & j, std::string & err) {
+        if (!j.is_object() || !j.contains("agentes") || !j["agentes"].is_array()) { err = "falta la lista «agentes»"; return false; }
+        for (const auto & a : j["agentes"])
+            if (!a.is_object() || a.value("nombre", "").empty() || !std::regex_match(a.value("nombre", ""), std::regex("[A-Za-z0-9_\\-áéíóúñÁÉÍÓÚÑ]{1,40}"))) {
+                err = "cada agente necesita un nombre (letras, números, - y _)";
+                return false;
+            }
+        jsonv x = j;
+        x.erase("herramientas_disponibles");
+        x.erase("archivo");
+        std::lock_guard<std::mutex> l(mu_);
+        j_ = x;
+        leer();
+        return escribir_archivo(archivo(), j_.dump(2));
+    }
+
+  private:
+    std::mutex mu_;
+    jsonv j_;
+    std::vector<Agente> v_;
+
+    static fs::path archivo() { return carpeta_usuario() / "agentes.json"; }
+
+    void leer() {
+        v_.clear();
+        for (const auto & a : j_.value("agentes", jsonv::array())) {
+            if (!a.is_object()) continue;
+            Agente x;
+            x.nombre = a.value("nombre", "");
+            x.descripcion = a.value("descripcion", "");
+            x.modelo = a.value("modelo", "auto");
+            x.sistema = a.value("sistema", "");
+            x.nivel = a.value("nivel", "");
+            x.aprobar_auto = a.value("aprobar", "") == "auto";
+            for (const auto & h : a.value("herramientas", jsonv::array())) if (h.is_string()) x.herramientas.push_back(h);
+            if (!x.nombre.empty()) v_.push_back(x);
+        }
+    }
+
+    static jsonv de_serie() {
+        return {
+            {"espacio", ""},
+            {"router_automatico", true},
+            {"router", jsonv::array()},
+            {"agentes",
+             {{{"nombre", "asistente"}, {"descripcion", "General assistant: answers, explains and remembers what matters."}, {"modelo", "auto"},
+               {"herramientas", {"recordar", "buscar_documentos"}}},
+              {{"nombre", "programador"}, {"descripcion", "Writes, runs and fixes code in the workspace."}, {"modelo", "auto"},
+               {"sistema", "Work step by step: read the relevant files, write the code, run it to check it, and fix it until it works."},
+               {"herramientas", {"ejecutar_codigo", "leer_archivo", "escribir_archivo", "listar_archivos", "buscar_en_archivos"}}},
+              {{"nombre", "investigador"}, {"descripcion", "Searches the user's local documents and files and summarises with sources."},
+               {"modelo", "auto"}, {"herramientas", {"buscar_documentos", "leer_archivo", "listar_archivos", "buscar_en_archivos"}}},
+              {{"nombre", "coordinador"}, {"descripcion", "Splits a big task into parts and delegates each part to the right agent, then joins the results."},
+               {"modelo", "auto"}, {"herramientas", {"delegar", "recordar"}}}}}};
+    }
+};
+
+}  // namespace cece

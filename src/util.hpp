@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <functional>
 #include <cerrno>
 #include <chrono>
 #include <cstdarg>
@@ -339,6 +340,21 @@ inline std::atomic<bool> g_parar{false};
 // 🗜 Mientras el modelo resume la conversación (compactación), lo que genera no se enseña.
 inline std::atomic<bool> g_callado{false};
 inline std::atomic<bool> g_esperando{false};
+// 🌐 Servidor: lo que escribe el modelo en este hilo va a `g_destino` (al cliente) en vez de a la terminal, y cada
+// petición se corta por su cuenta (`g_parar_hilo`, p. ej. si el cliente se va) sin parar las demás.
+using DestinoTrozo = std::function<bool(const std::string & trozo, bool razonamiento)>;
+inline thread_local DestinoTrozo * g_destino = nullptr;
+inline thread_local bool g_parar_hilo = false;
+inline bool hay_que_parar() { return g_parar.load() || g_parar_hilo; }
+// 🚦 Lote continuo (servir --paralelo N): la conversación y el muestreo de la petición de este hilo.
+inline thread_local uint64_t g_conversacion = 0;
+inline thread_local double g_temp_hilo = -1, g_top_p_hilo = -1;
+// Manda un trozo al destino del hilo (si lo hay).  true: se envió (no hay que imprimirlo).
+inline bool al_destino(const std::string & s, bool razon) {
+    if (!g_destino) return false;
+    if (!s.empty() && !(*g_destino)(s, razon)) g_parar_hilo = true;
+    return true;
+}
 
 #if defined(_WIN32)
 inline BOOL WINAPI manejador_ctrl(DWORD tipo) {

@@ -91,7 +91,7 @@ class MotorExterno {
         arrancado_ = true;
         const auto t0 = std::chrono::steady_clock::now();
         while (std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count() < o_.espera_s) {
-            if (g_parar.load()) { parar(); err = "carga interrumpida"; return false; }
+            if (hay_que_parar()) { parar(); err = "carga interrumpida"; return false; }
             if (salud()) return true;
             std::this_thread::sleep_for(std::chrono::seconds(2));
         }
@@ -145,11 +145,11 @@ class MotorExterno {
         char b[4096];
         while (std::fgets(b, sizeof b, p)) {
             linea = b;
-            if (g_parar.load()) { r.parada = true; break; }
+            if (hay_que_parar()) { r.parada = true; break; }
             const size_t i = linea.find("\"content\":\"");
             if (linea.rfind("data:", 0) != 0 || i == std::string::npos) continue;
             const std::string t = cadena_json(linea, i + 11);
-            if (!g_callado) {
+            if (!g_callado && !al_destino(t, false)) {
                 std::printf("%s", t.c_str());
                 std::fflush(stdout);
             }

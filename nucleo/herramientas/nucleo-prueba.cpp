@@ -156,8 +156,66 @@ static int borrador_igual(const char * ruta) {
     return 0;
 }
 
+// 🚦 Lote continuo: tres conversaciones escribiendo juntas (evaluar_lote) dan los mismos tokens que cada una sola, y
+// sus logits casi iguales (el lote suma en otro orden: diferencias de redondeo).  Mide también la velocidad.
+static int lote_igual(const char * ruta) {
+    Modelo m(ruta, 2);
+    const int V = m.hp().n_vocab, N = 3, pasos = 24;
+    std::vector<Estado> solo, junto;
+    std::vector<std::vector<int32_t>> sal_solo(N), sal_junto(N);
+    std::vector<std::vector<float>> lg_solo(N), lg_junto(N);
+    for (int c = 0; c < N; ++c) {
+        std::vector<int32_t> pr;
+        for (int i = 0; i < 6 + 3 * c; ++i) pr.push_back((i * 7919 + 13 + 101 * c) % V);
+        solo.push_back(m.nuevo_estado(64));
+        junto.push_back(m.nuevo_estado(64));
+        m.evaluar(solo.back(), pr.data(), (int) pr.size(), lg_solo[c], false);
+        m.evaluar(junto.back(), pr.data(), (int) pr.size(), lg_junto[c], false);
+    }
+    auto mejor = [](const std::vector<float> & l, size_t o, size_t n) {
+        size_t b = 0;
+        for (size_t j = 1; j < n; ++j) if (l[o + j] > l[o + b]) b = j;
+        return (int32_t) b;
+    };
+    double dif = 0, t_solo = 0, t_junto = 0;
+    for (int p = 0; p < pasos; ++p) {
+        auto t0 = std::chrono::steady_clock::now();
+        for (int c = 0; c < N; ++c) {
+            const int32_t t = mejor(lg_solo[c], 0, (size_t) V);
+            sal_solo[c].push_back(t);
+            m.evaluar(solo[c], &t, 1, lg_solo[c], false);
+        }
+        t_solo += std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+        std::vector<Estado *> sts;
+        std::vector<int32_t> ts;
+        for (int c = 0; c < N; ++c) {
+            const int32_t t = mejor(lg_junto[c], 0, (size_t) V);
+            sal_junto[c].push_back(t);
+            sts.push_back(&junto[c]);
+            ts.push_back(t);
+        }
+        std::vector<float> lg;
+        t0 = std::chrono::steady_clock::now();
+        m.evaluar_lote(sts, ts.data(), lg);
+        t_junto += std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+        for (int c = 0; c < N; ++c) {
+            lg_junto[c].assign(lg.begin() + (long) c * V, lg.begin() + (long) (c + 1) * V);
+            for (int j = 0; j < V; ++j) {
+                const double a = lg_solo[c][j], b = lg_junto[c][j];
+                dif = std::max(dif, std::abs(a - b) / std::max(1.0, std::abs(a)));
+            }
+        }
+    }
+    bool igual = true;
+    for (int c = 0; c < N; ++c) igual = igual && sal_solo[c] == sal_junto[c];
+    std::printf("%s lote de %d: %s (peor diferencia relativa de logits %.1e) · de una en una %.1f tok/s, juntas %.1f tok/s\n",
+                nombre_arq(m.hp().arq), N, igual ? "IGUAL" : "DISTINTO", dif, N * pasos / t_solo, N * pasos / t_junto);
+    return igual ? 0 : 2;
+}
+
 int main(int argc, char ** argv) {
     if (argc >= 3 && !std::strcmp(argv[2], "--borrador-igual")) return borrador_igual(argv[1]);
+    if (argc >= 3 && !std::strcmp(argv[2], "--lote-igual")) return lote_igual(argv[1]);
     if (argc >= 2 && !std::strcmp(argv[1], "--turnos")) return comparar_turnos();
     if (argc < 2) { std::fprintf(stderr, "uso: nucleo-prueba modelo.gguf [ref.bin] [--uno] [--adivino] [--ggml] [--comparar-nucleos]\n"); return 1; }
     bool uno = false, adiv = false, comparar = false;

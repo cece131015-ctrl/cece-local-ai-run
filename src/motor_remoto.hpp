@@ -585,7 +585,7 @@ class MotorRemoto {
         const auto t0 = std::chrono::steady_clock::now();
         bool en_razon = false;
         auto emitir = [&](const std::string & s, bool razon) {
-            if (g_callado) return;
+            if (g_callado || al_destino(s, razon)) return;
             if (razon) {
                 if (!en_razon) { std::printf("%s💭 ", TENUE); en_razon = true; }
                 std::printf("%s%s", TENUE, s.c_str());
@@ -802,7 +802,7 @@ class MotorRemoto {
         };
         bool abortar = false;
         while (leer_linea_tubo(f, linea)) {
-            if (g_parar.load()) { s.parada = true; break; }
+            if (hay_que_parar()) { s.parada = true; break; }
             if (linea.rfind("[[HTTP ", 0) == 0) { s.http = std::atoi(linea.c_str() + 7); continue; }
             if (linea.rfind("data:", 0) != 0) {
                 if (!linea.empty() && linea[0] != ':' && linea.rfind("event:", 0) != 0 && linea.rfind("id:", 0) != 0 && linea.rfind("retry:", 0) != 0)

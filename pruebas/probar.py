@@ -73,6 +73,132 @@ def p(nombre, args, espera=(), rc=0, entrada=None, timeout=900, no_espera=(), op
     return s
 
 
+def probar_servidor(modelo, env, ia_clave):
+    """🌐 «servir»: API de OpenAI, Anthropic y Responses (con herramientas, por el servidor falso), panel, seguridad,
+    agentes con permiso, documentos, memoria, ajustes y peticiones a la vez (lote continuo)."""
+    import socket, threading, urllib.error, urllib.request
+    with socket.socket() as so:
+        so.bind(("127.0.0.1", 0))
+        puerto = so.getsockname()[1]
+    base = f"http://127.0.0.1:{puerto}"
+    env = dict(env, OPENAI_API_KEY=ia_clave)
+    proc = subprocess.Popen([PROGRAMA, "servir", modelo, "--puerto", str(puerto), "--sin-revisar", "--motor", "cece", "--sin-color",
+                             "--paralelo", "2"], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env=env)
+    registro = []
+    threading.Thread(target=lambda: registro.extend(l.decode("utf-8", "replace") for l in proc.stdout), daemon=True).start()
+
+    def pedir(ruta, cuerpo=None, cab=None, metodo=None, crudo=False, timeout=600):
+        datos = json.dumps(cuerpo).encode() if isinstance(cuerpo, (dict, list)) else cuerpo
+        h = {"Content-Type": "application/json"}
+        h.update(cab or {})
+        q = urllib.request.Request(base + ruta, data=datos, headers=h, method=metodo or ("POST" if datos is not None else "GET"))
+        try:
+            with urllib.request.urlopen(q, timeout=timeout) as r:
+                t = r.read().decode("utf-8", "replace")
+                return r.status, t if crudo else (json.loads(t) if t.strip().startswith(("{", "[")) else t)
+        except urllib.error.HTTPError as e:
+            return e.code, e.read().decode("utf-8", "replace")
+        except Exception as e:  # noqa: BLE001
+            return 0, str(e)
+
+    try:
+        listo = False
+        for _ in range(240):
+            if proc.poll() is not None:
+                break
+            if pedir("/health", timeout=5)[0] == 200:
+                listo = True
+                break
+            time.sleep(0.5)
+        comprobar("servir: arranca", 0 if listo else 1, "".join(registro), 0, ["sirviendo", "/v1"])
+        if not listo:
+            return
+        c, j = pedir("/v1/models")
+        comprobar("servir: /v1/models", c, json.dumps(j), 200, ['"auto"', "agente:programador"])
+        c, j = pedir("/v1/chat/completions", {"model": "prueba-moe-F16", "max_tokens": 6, "messages": [{"role": "user", "content": "hola"}]})
+        comprobar("servir: chat/completions", c, json.dumps(j), 200, ['"chat.completion"', '"completion_tokens"'])
+        c, t = pedir("/v1/chat/completions", {"model": "x", "stream": True, "max_tokens": 4, "reasoning_effort": "none",
+                                               "messages": [{"role": "user", "content": "hola"}]}, crudo=True)
+        comprobar("servir: chat/completions en streaming", c, t, 200, ["chat.completion.chunk", "data: [DONE]"])
+        herr = [{"type": "function", "function": {"name": "tiempo", "description": "El tiempo", "parameters": {"type": "object"}}}]
+        c, j = pedir("/v1/chat/completions", {"model": "openai:modelo-herramienta", "messages": [{"role": "user", "content": "¿tiempo?"}], "tools": herr})
+        comprobar("servir: herramientas (OpenAI)", c, json.dumps(j), 200, ['"tool_calls"', '"name": "tiempo"', '"finish_reason": "tool_calls"'])
+        vuelta = [{"role": "user", "content": "¿tiempo?"},
+                  {"role": "assistant", "content": None, "tool_calls": [{"id": "c1", "type": "function", "function": {"name": "tiempo", "arguments": "{}"}}]},
+                  {"role": "tool", "tool_call_id": "c1", "content": "21 grados"}]
+        c, j = pedir("/v1/chat/completions", {"model": "openai:modelo-herramienta", "messages": vuelta, "tools": herr})
+        comprobar("servir: resultado de la herramienta vuelve al modelo", c, json.dumps(j, ensure_ascii=False), 200, ["recibido: 21 grados"])
+        c, t = pedir("/v1/messages", {"model": "openai:modelo-herramienta", "max_tokens": 100, "stream": True,
+                                      "messages": [{"role": "user", "content": "¿tiempo?"}],
+                                      "tools": [{"name": "tiempo", "input_schema": {"type": "object"}}]}, cab={"anthropic-version": "2023-06-01"}, crudo=True)
+        comprobar("servir: Anthropic /v1/messages con herramientas", c, t, 200, ["message_start", '"tool_use"', "input_json_delta", "message_stop"])
+        c, j = pedir("/v1/messages/count_tokens", {"model": "x", "messages": [{"role": "user", "content": "hola que tal"}]})
+        comprobar("servir: count_tokens", c, json.dumps(j), 200, ["input_tokens"])
+        c, t = pedir("/v1/responses", {"model": "openai:modelo-herramienta", "stream": True, "input": "usa shell",
+                                       "tools": [{"type": "function", "name": "shell", "parameters": {"type": "object"}}]}, crudo=True)
+        comprobar("servir: Responses con herramientas", c, t, 200, ["response.created", '"function_call"', "response.completed"])
+        # 🔐 seguridad
+        c, t = pedir("/api/estado")
+        comprobar("servir: la API del panel pide su token", c, str(t), 403)
+        c, t = pedir("/v1/models", cab={"Host": "malo.example.com"})
+        comprobar("servir: Host de otra web", c, str(t), 403)
+        c, t = pedir("/v1/chat/completions", b'{"messages":[]}', cab={"Content-Type": "text/plain"})
+        comprobar("servir: POST que no es JSON", c, str(t), 415)
+        c, html = pedir("/", crudo=True)
+        m = re.search(r'const TOKEN = "([^"]+)"', html if isinstance(html, str) else "")
+        comprobar("servir: panel web", c, html[:300] if isinstance(html, str) else str(html), 200, ["<!doctype html>"])
+        tok = {"X-Cece-Token": m.group(1) if m else ""}
+        c, j = pedir("/api/estado", cab=tok)
+        comprobar("servir: estado del equipo y de los modelos", c, json.dumps(j), 200, ['"equipo"', '"monitor"', '"cargados"', '"lote"'])
+        # 🤖 agente con herramienta que pide permiso (se le da desde «el panel»)
+        q = urllib.request.Request(base + "/api/chat", data=json.dumps({"mensaje": "usa ejecutar_codigo", "agente": "programador",
+                                   "modelo": "openai:modelo-herramienta"}).encode(), headers=dict(tok, **{"Content-Type": "application/json"}))
+        eventos = []
+        try:
+            with urllib.request.urlopen(q, timeout=300) as r:
+                for linea in r:
+                    linea = linea.decode().strip()
+                    if not linea.startswith("data: "):
+                        continue
+                    ev = json.loads(linea[6:])
+                    eventos.append(ev)
+                    if ev.get("tipo") == "permiso":
+                        pedir("/api/permiso", {"id": ev["id"], "si": True}, cab=tok)
+        except Exception as e:  # noqa: BLE001
+            eventos.append({"error": str(e)})
+        comprobar("servir: agente que ejecuta código con permiso", 0, json.dumps(eventos, ensure_ascii=False), 0,
+                  ['"permiso"', "42", '"fin"'])
+        # 📚 documentos y 🧠 memoria
+        c, j = pedir("/api/documentos", {"nombre": "notas", "texto": "El gato Pepito vive en Albacete y le gustan las sardinas."}, cab=tok)
+        c, j = pedir("/api/documentos/buscar?q=Pepito", cab=tok)
+        comprobar("servir: documentos (RAG)", c, json.dumps(j, ensure_ascii=False), 200, ["Albacete"])
+        pedir("/api/memoria", {"texto": "prefiere respuestas cortas"}, cab=tok)
+        c, j = pedir("/api/memoria", cab=tok)
+        comprobar("servir: memoria", c, json.dumps(j, ensure_ascii=False), 200, ["respuestas cortas"])
+        c, j = pedir("/api/config", {"clave": "servir-paralelo", "valor": "2"}, cab=tok)
+        comprobar("servir: ajustes", c, json.dumps(j), 200, ['"ok": true'])
+        c, j = pedir("/api/config", {"clave": "no-existe", "valor": "1"}, cab=tok)
+        comprobar("servir: ajuste que no existe", c, str(j), 400)
+        # 🚦 dos peticiones a la vez (lote continuo)
+        res = []
+        def una(i):
+            res.append(pedir("/v1/chat/completions", {"model": "prueba-moe-F16", "max_tokens": 8, "reasoning_effort": "none",
+                                                      "messages": [{"role": "user", "content": f"historia {i}"}]}))
+        hs = [threading.Thread(target=una, args=(i,)) for i in range(2)]
+        [h.start() for h in hs]
+        [h.join() for h in hs]
+        c, j = pedir("/api/estado", cab=tok)
+        lote = next((x.get("lote") for x in (j.get("cargados", []) if isinstance(j, dict) else []) if x.get("lote")), None)
+        comprobar("servir: dos peticiones a la vez (lote continuo)", 0 if all(x[0] == 200 for x in res) and lote else 1,
+                  json.dumps(res)[:600] + " · " + json.dumps(lote), 0)
+    finally:
+        proc.terminate()
+        try:
+            proc.wait(timeout=20)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+
+
 def nombres_en(carpeta):
     try:
         return set(os.listdir(carpeta))
@@ -145,7 +271,7 @@ def main():
     web = Servidor()
 
     # ------------------------------------------------------------------ órdenes básicas
-    p("versión", ["--version"], ["cece-local-ai-run 3."])
+    p("versión", ["--version"], ["cece-local-ai-run 4."])
     p("ayuda", ["ayuda"], ["plugins nuevo", "Modelos/", "UserAndChats/", "actualizar programa", "config", "--leer", "--modo chat|agente"])
     p("orden desconocida", ["orden-rara"], ["No conozco la orden"], rc=1)
     p("perfil 16-32", ["perfil", "16-32", "--prompt", "4096"], ["recomendada"])
@@ -200,7 +326,7 @@ def main():
     if not a.programa:  # instalado por el instalador: el alias corto
         alias = pathlib.Path(PROGRAMA).parent / "cece.exe" if WIN else pathlib.Path.home() / ".local/bin/cece"
         rc, s = correr([str(alias), "--version"]) if alias.exists() else (1, f"no existe {alias}")
-        comprobar("alias cece", rc, s, 0, ["cece-local-ai-run 3."])
+        comprobar("alias cece", rc, s, 0, ["cece-local-ai-run 4."])
 
     # ------------------------------------------------------------------ ☁️ modelos por API key (servidor falso local)
     sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
@@ -412,6 +538,11 @@ def main():
               "--sin-revisar"], ["Contexto recuperado de la RAM", "Chat guardado"], entrada="uno\n/nuevo\ndos\n/abrir 2\ntres\n")
             p("motor propio: bench", ["bench", "prueba-moe-F16", "--motor", "cece", "--prompt", "32", "--gen", "8", "--rep", "1", "--sin-revisar"],
               ["Motor propio", "media"], timeout=900)
+            # 🌐 servir: el entorno de IA local entero (API, panel, agentes, documentos, lote continuo)
+            probar_servidor("prueba-moe-F16", env_api, CLAVE)
+            p("integrar: Codex", ["integrar", "codex"], ["[model_providers.cece]", 'wire_api = "responses"', "/v1"])
+            p("integrar: OpenCode", ["integrar", "opencode"], ["@ai-sdk/openai-compatible", "baseURL"])
+            p("integrar: Claude Code", ["integrar", "claude-code"], ["ANTHROPIC_BASE_URL", "ANTHROPIC_AUTH_TOKEN"])
 
             # 🔀 Motor mixto: llama.cpp lee el prompt y el propio escribe.  Con pesos F16 el texto sale igual que si lee el
             # propio (misma huella), y repetir da lo mismo (la suma de expertos va en orden fijo).
@@ -506,6 +637,11 @@ def main():
                 rc, s = correr([str(nucleo), "--turnos"], timeout=600)
                 comprobar("turnos: Rust = C++", rc, s, 0, ["IGUAL"], no_espera=["DISTINTO"])
                 comprobar("turnos: compilados en Rust", 0, s, 0, ["(Rust)"], opcional=True)
+            # 🚦 Lote continuo: varias conversaciones juntas dan lo mismo que cada una sola.
+            for nom in ("prueba-moe-F16", "llama-moe", "hibrido-prueba-F16", "qwen3next-moe"):
+                if nucleo and (m / f"{nom}.gguf").is_file():
+                    rc, s = correr([str(nucleo), str(m / f"{nom}.gguf"), "--lote-igual"], timeout=600)
+                    comprobar(f"lote continuo = de una en una ({nom})", rc, s, 0, ["IGUAL"], no_espera=["DISTINTO"])
             # ⚡ El borrador propio no deja huella en la caché (MoE normal y MoE con MLA si está).
             for nom in ("prueba-moe-F16", "llama-moe"):
                 if nucleo and (m / f"{nom}.gguf").is_file():

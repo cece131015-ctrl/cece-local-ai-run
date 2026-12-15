@@ -2,12 +2,12 @@
 
 # 👨‍🍳 cece-local-ai-run
 
-**Modelos de IA gigantes en tu PC: rápidos y sin un equipo caro.**
+**Entorno de ejecución de IA local: modelos gigantes en tu PC, rápidos y sin un equipo caro.**
 
-Motor propio en C++ · lee con ik_llama.cpp · escribe con su propio motor · Windows, macOS y Linux
+Motor propio en C++ · API compatible con OpenAI y Anthropic · panel web · agentes · Windows, macOS y Linux
 
 [![Pruebas](https://github.com/cece131015-ctrl/cece-local-ai-run/actions/workflows/pruebas.yml/badge.svg)](https://github.com/cece131015-ctrl/cece-local-ai-run/actions/workflows/pruebas.yml)
-![Versión](https://img.shields.io/badge/versi%C3%B3n-3.13.0-blue)
+![Versión](https://img.shields.io/badge/versi%C3%B3n-4.0.0-blue)
 ![Sistemas](https://img.shields.io/badge/Windows%20%7C%20macOS%20%7C%20Linux-informational)
 [![Licencia](https://img.shields.io/badge/licencia-MIT-green)](LICENSE)
 
@@ -39,11 +39,47 @@ actualiza todo.
 ## 🚀 Empezar
 
 ```bash
-cece modelos                    # el catálogo (✓ = instalado)
 cece instalar qwen3.6-35b-a3b   # baja la cuantización que cabe en tu equipo
-cece chat                       # a conversar
-cece bench                      # tok/s de verdad en tu equipo
+cece servir --abrir             # 🌐 panel web + API local en http://127.0.0.1:8080
+cece chat                       # o conversa en la terminal
 ```
+
+## 🌐 Entorno de IA local (`cece servir`)
+
+```mermaid
+flowchart LR
+    subgraph Clientes
+        VS["VS Code"]
+        OC["OpenCode"]
+        CX["Codex"]
+        CC["Claude Code"]
+        PW["🖥️ Panel web"]
+    end
+    subgraph S ["cece servir · 127.0.0.1:8080"]
+        API["/v1/chat/completions<br/>/v1/responses<br/>/v1/messages"]
+        R["🧭 Router"]
+        AG["🤖 Agentes<br/>herramientas · memoria · RAG"]
+        L["🚦 Lote continuo<br/>🧠 caché de contexto"]
+    end
+    VS & OC & CX & CC --> API
+    PW --> AG
+    API --> R --> L
+    AG --> R
+    L --> M["🧠 Motor propio · llama.cpp<br/>☁️ API keys"]
+```
+
+| | |
+|---|---|
+| 🔌 **API local** | Compatible con **OpenAI** (Chat Completions y Responses) y **Anthropic** (Messages): streaming, herramientas y razonamiento |
+| 🧩 **Integraciones** | `cece integrar claude-code\|codex\|opencode\|vscode --escribir` deja cada herramienta apuntando aquí |
+| 🖥️ **Panel web** | Monitor (CPU, RAM, VRAM, tok/s), chat con streaming, modelos y cuantizaciones, descargas, historial, ajustes |
+| 🤖 **Agentes** | Programador, investigador, coordinador (reparte entre los demás)… Ejecutan código y trabajan con archivos **con tu permiso** |
+| 🧭 **Router** | El modelo `auto` elige según la tarea (tus reglas, o código / razonar / rápido) |
+| 📚 **RAG** | Consulta tus documentos (texto, código, PDF) sin internet |
+| 🚦 **Lote continuo** | `--paralelo N`: varias conversaciones escriben juntas; los pesos se leen una vez para todas |
+| 🧠 **Caché de contexto** | Cada conversación guarda su memoria K/V: al volver, solo se lee lo nuevo |
+
+Todo el detalle (rutas de la API, seguridad, agentes, herramientas): [docs/SERVIDOR.md](docs/SERVIDOR.md).
 
 ## 🧩 Cómo funciona
 
@@ -133,6 +169,7 @@ Máquina de pruebas: **2 núcleos, sin gráfica, RAM de 26 GB/s**. En tu equipo:
 
 | Modelo | tok/s |
 |---|--:|
+| MoE de 1 GB, **3 conversaciones a la vez** (lote continuo; de una en una: ~61) | ~111 en total |
 | MoE de 1 GB, todo en la RAM | 64–92 |
 | Híbrido Qwen3.5 MoE con especulativa, texto que se repite (sin ella: ~155) | ~285 |
 | mini-Kimi de 8,8 GB, **más grande que la RAM** (llama.cpp: 7,0) | ~8,6 |
@@ -146,6 +183,8 @@ Máquina de pruebas: **2 núcleos, sin gráfica, RAM de 26 GB/s**. En tu equipo:
 
 | Orden | Qué hace |
 |---|---|
+| `servir [modelo] [--paralelo N] [--abrir]` | 🌐 panel web y API local |
+| `integrar claude-code\|codex\|opencode\|vscode` | conectar esas herramientas (`--escribir` lo guarda) |
 | `chat [modelo]` · `chat --continuar 1` | conversar · seguir el último chat |
 | `instalar <modelo>` | del catálogo, `hf:usuario/repo:CUANT` o un `.gguf` tuyo |
 | `modelos` · `chats` | lo instalado · lo guardado |
@@ -202,6 +241,8 @@ ajustes). Se cambia con `CECE_HOME`, `CECE_MODELOS` y `CECE_USUARIO`.
 
 ```text
 src/          el programa: órdenes, chat, motores, compactación, plugins
+src/servidor.hpp · api_ia.hpp · agentes.hpp · rag.hpp   🌐 servir: API, agentes, documentos
+panel/        🖥️ el panel web (va dentro del programa)
 nucleo/       🧠 el motor propio: modelos, CPU, gráfica, cocina, adivino
 nucleo/rust/  🔁 turnos de la gráfica y la RAM
 lector-ik/    ⚡ lectura con ik_llama.cpp
@@ -212,7 +253,7 @@ pruebas/      ✅ las pruebas de los tres sistemas
 
 ## ✅ Pruebas
 
-Cada cambio se prueba solo en Windows, macOS y Linux (188 pruebas en Linux): instalar, chatear con los dos motores,
+Cada cambio se prueba solo en Windows, macOS y Linux (215 pruebas en Linux): instalar, chatear con los dos motores,
 el motor propio contra llama.cpp, el mismo texto con y sin especulativa, plugins, compactación, modos y más.
 
 ```bash
@@ -223,14 +264,14 @@ python pruebas/probar.py --modelos <carpeta con los GGUF de prueba>
 
 [llama.cpp](https://github.com/ggml-org/llama.cpp) (respaldo, b12931) ·
 [ik_llama.cpp](https://github.com/ikawrakow/ik_llama.cpp) (lectura) ·
-[Hermes Agent](https://github.com/NousResearch/hermes-agent) (compactación) · ggml y llamafile (núcleos) · todos MIT.
+[Hermes Agent](https://github.com/NousResearch/hermes-agent) (compactación) · [cpp-httplib](https://github.com/yhirose/cpp-httplib) (servidor) · ggml y llamafile (núcleos) · todos MIT.
 Lo copiado y sus licencias: [nucleo/AVISOS.md](nucleo/AVISOS.md).
 
 ---
 
 <div align="center">
 
-📜 [Historial de cambios](docs/CAMBIOS.md) · 📖 [Detalles](docs/DETALLES.md) · 🔌 [Plugins](docs/PLUGINS.md) ·
+📜 [Historial de cambios](docs/CAMBIOS.md) · 🌐 [Servidor](docs/SERVIDOR.md) · 📖 [Detalles](docs/DETALLES.md) · 🔌 [Plugins](docs/PLUGINS.md) ·
 ⚖️ [Licencia MIT](LICENSE)
 
 </div>

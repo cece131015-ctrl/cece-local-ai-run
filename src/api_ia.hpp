@@ -1,0 +1,500 @@
+// api_ia.hpp - 🌐 traducción entre las API de IA (OpenAI Chat Completions, OpenAI Responses y Anthropic Messages) y
+// lo que entienden los motores (mensajes, instrucciones de sistema, nivel de razonamiento y herramientas).
+//
+// Herramientas: los modelos locales no tienen una forma común de llamar funciones, así que se describen en las
+// instrucciones de sistema con el formato de Hermes/Qwen (el que más modelos abiertos conocen):
+//
+//   <tool_call>
+//   {"name": "NOMBRE", "arguments": {...}}
+//   </tool_call>
+//
+// y se buscan esos bloques en la respuesta.  Los resultados vuelven como <tool_response>…</tool_response>.
+#pragma once
+
+#include "chats.hpp"
+#include "motor.hpp"
+
+#include <nlohmann/json.hpp>
+
+#include <atomic>
+#include <cctype>
+#include <cstring>
+#include <random>
+
+namespace cece {
+
+using jsonv = nlohmann::json;
+
+struct HerramientaAPI {
+    std::string nombre, descripcion;
+    jsonv parametros = jsonv::object();
+    bool libre = false;  // Responses "custom": la herramienta recibe un texto libre (se pasa como {"input": "..."})
+};
+
+struct LlamadaAPI {
+    std::string id, nombre;
+    jsonv args = jsonv::object();
+    bool libre = false;
+};
+
+// Una petición ya traducida, venga de la API que venga.
+struct PeticionIA {
+    std::string api;               // "openai", "anthropic", "responses"
+    std::string modelo;            // el que pidió el cliente
+    std::string sistema;
+    std::vector<Mensaje> mensajes; // user / assistant
+    std::vector<HerramientaAPI> herramientas;
+    bool sin_herramientas = false; // tool_choice "none"
+    std::string nivel;             // vacío: el de siempre
+    int max_tokens = 0;
+    double temp = -1, top_p = -1;
+    std::vector<std::string> paradas;
+    bool stream = false, con_uso = false, con_razon = false;
+    std::string usuario;           // para separar conversaciones (opcional)
+};
+
+inline std::string id_aleatorio(const char * prefijo, int n = 24) {
+    static thread_local std::mt19937_64 g{std::random_device{}() ^ (uint64_t) std::chrono::steady_clock::now().time_since_epoch().count()};
+    static const char * a = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
+    std::string r = prefijo;
+    for (int i = 0; i < n; ++i) r += a[g() % 62];
+    return r;
+}
+
+inline int64_t segundos_unix() {
+    return (int64_t) std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch()).count();
+}
+
+// ------------------------------------------------------------------ herramientas en el prompt
+inline std::string bloque_herramientas(const std::vector<HerramientaAPI> & hs) {
+    if (hs.empty()) return "";
+    std::string s =
+        "# Tools\n\nYou may call one or more functions to assist with the user query.\n\n"
+        "You are provided with function signatures within <tools></tools> XML tags:\n<tools>\n";
+    for (const auto & h : hs) {
+        jsonv f = {{"type", "function"}, {"function", {{"name", h.nombre}, {"description", h.descripcion}, {"parameters", h.parametros}}}};
+        s += f.dump() + "\n";
+    }
+    s += "</tools>\n\nFor each function call, return a json object with function name and arguments within <tool_call></tool_call> "
+         "XML tags:\n<tool_call>\n{\"name\": <function-name>, \"arguments\": <args-json-object>}\n</tool_call>\n"
+         "After the calls, stop and wait: the results come back inside <tool_response></tool_response>.";
+    return s;
+}
+
+inline std::string texto_llamada(const std::string & nombre, const jsonv & args) {
+    return "<tool_call>\n" + jsonv({{"name", nombre}, {"arguments", args}}).dump() + "\n</tool_call>";
+}
+
+inline std::string texto_resultado(const std::string & contenido) { return "<tool_response>\n" + contenido + "\n</tool_response>"; }
+
+// Lee un objeto JSON aunque traiga texto alrededor o le falte el final.
+inline bool json_de_trozo(const std::string & s, jsonv & j) {
+    const size_t a = s.find('{');
+    if (a == std::string::npos) return false;
+    size_t b = s.rfind('}');
+    while (b != std::string::npos && b > a) {
+        j = jsonv::parse(s.substr(a, b - a + 1), nullptr, false);
+        if (!j.is_discarded()) return true;
+        b = b == 0 ? std::string::npos : s.rfind('}', b - 1);
+    }
+    return false;
+}
+
+// Saca las llamadas a herramientas de una respuesta; `resto` es el texto sin ellas.
+inline std::vector<LlamadaAPI> extraer_llamadas(const std::string & texto, std::string & resto, const std::vector<HerramientaAPI> & hs) {
+    std::vector<LlamadaAPI> r;
+    resto.clear();
+    static const std::pair<const char *, const char *> marcas[] = {{"<tool_call>", "</tool_call>"}, {"<herramienta>", "</herramienta>"}};
+    size_t i = 0;
+    while (i < texto.size()) {
+        size_t mejor = std::string::npos;
+        const char * ini = nullptr, * fin = nullptr;
+        for (const auto & m : marcas) {
+            const size_t p = texto.find(m.first, i);
+            if (p != std::string::npos && p < mejor) { mejor = p; ini = m.first; fin = m.second; }
+        }
+        if (mejor == std::string::npos) { resto += texto.substr(i); break; }
+        resto += texto.substr(i, mejor - i);
+        const size_t a = mejor + std::strlen(ini);
+        size_t b = texto.find(fin, a);
+        const std::string cuerpo = texto.substr(a, b == std::string::npos ? std::string::npos : b - a);
+        i = b == std::string::npos ? texto.size() : b + std::strlen(fin);
+        jsonv j;
+        if (!json_de_trozo(cuerpo, j) || !j.is_object()) { resto += texto.substr(mejor, i - mejor); continue; }
+        LlamadaAPI ll;
+        ll.nombre = j.value("name", j.value("nombre", std::string()));
+        jsonv args = j.contains("arguments") ? j["arguments"] : j.contains("parameters") ? j["parameters"] : j.contains("args") ? j["args"] : jsonv::object();
+        if (args.is_string()) {  // algunos modelos mandan los argumentos como texto JSON
+            jsonv x = jsonv::parse(args.get<std::string>(), nullptr, false);
+            if (!x.is_discarded()) args = x;
+        }
+        ll.args = args.is_null() ? jsonv::object() : args;
+        if (ll.nombre.empty()) { resto += texto.substr(mejor, i - mejor); continue; }
+        for (const auto & h : hs) if (h.nombre == ll.nombre) ll.libre = h.libre;
+        ll.id = id_aleatorio("call_");
+        r.push_back(std::move(ll));
+    }
+    resto = recortar(resto);
+    return r;
+}
+
+// En streaming: deja pasar el texto pero se guarda lo que podría ser el principio de una llamada a herramienta (y
+// corta en las secuencias de parada).  Lo de dentro de las llamadas no se enseña: se manda al final, ya interpretado.
+class FiltroSalida {
+  public:
+    FiltroSalida(bool con_herramientas, std::vector<std::string> paradas) : herr_(con_herramientas), paradas_(std::move(paradas)) {}
+
+    // Devuelve false si hay que parar (secuencia de parada).
+    template <class F> bool meter(const std::string & trozo, F && emitir) {
+        if (parado_) return false;
+        if (en_llamada_) return true;
+        pend_ += trozo;
+        for (const auto & p : paradas_) {
+            const size_t x = p.empty() ? std::string::npos : pend_.find(p);
+            if (x != std::string::npos) {
+                emitir(pend_.substr(0, x));
+                pend_.clear();
+                parado_ = true;
+                parada_ = p;
+                return false;
+            }
+        }
+        if (herr_) {
+            for (const char * m : {"<tool_call>", "<herramienta>"}) {
+                const size_t x = pend_.find(m);
+                if (x != std::string::npos) {
+                    emitir(pend_.substr(0, x));
+                    pend_.clear();
+                    en_llamada_ = true;
+                    return true;
+                }
+            }
+        }
+        // Lo que pueda ser el principio de una marca o de una parada, se queda esperando.
+        size_t guarda = 0;
+        auto prefijo_al_final = [&](const std::string & m) {
+            for (size_t n = std::min(m.size() - 1, pend_.size()); n > 0; --n)
+                if (pend_.compare(pend_.size() - n, n, m, 0, n) == 0) return n;
+            return (size_t) 0;
+        };
+        if (herr_) for (const char * m : {"<tool_call>", "<herramienta>"}) guarda = std::max(guarda, prefijo_al_final(m));
+        for (const auto & p : paradas_) if (!p.empty()) guarda = std::max(guarda, prefijo_al_final(p));
+        // Sin partir un carácter UTF-8.
+        size_t corte = pend_.size() - guarda;
+        while (corte > 0 && corte < pend_.size() && ((unsigned char) pend_[corte] & 0xC0) == 0x80) --corte;
+        if (corte > 0) {
+            emitir(pend_.substr(0, corte));
+            pend_ = pend_.substr(corte);
+        }
+        return true;
+    }
+    template <class F> void terminar(F && emitir) {
+        if (!en_llamada_ && !parado_ && !pend_.empty()) emitir(pend_);
+        pend_.clear();
+    }
+    bool parado() const { return parado_; }
+    const std::string & parada() const { return parada_; }
+
+  private:
+    bool herr_;
+    std::vector<std::string> paradas_;
+    std::string pend_, parada_;
+    bool en_llamada_ = false, parado_ = false;
+};
+
+// Corta un texto en la primera secuencia de parada.
+inline bool cortar_en_paradas(std::string & t, const std::vector<std::string> & paradas) {
+    size_t mejor = std::string::npos;
+    for (const auto & p : paradas) {
+        if (p.empty()) continue;
+        const size_t x = t.find(p);
+        if (x < mejor) mejor = x;
+    }
+    if (mejor == std::string::npos) return false;
+    t = t.substr(0, mejor);
+    return true;
+}
+
+// ------------------------------------------------------------------ de las API a mensajes
+inline std::string texto_de_contenido(const jsonv & c) {
+    if (c.is_string()) return c.get<std::string>();
+    if (!c.is_array()) return c.is_null() ? "" : c.dump();
+    std::string r;
+    for (const auto & p : c) {
+        if (p.is_string()) { r += p.get<std::string>(); continue; }
+        if (!p.is_object()) continue;
+        const std::string t = p.value("type", "");
+        if (t == "text" || t == "input_text" || t == "output_text") r += p.value("text", "");
+        else if (t == "image_url" || t == "image" || t == "input_image") r += "[imagen: este modelo no ve imágenes]";
+        else if (t == "tool_result") r += texto_de_contenido(p.contains("content") ? p["content"] : jsonv());
+        else if (p.contains("text")) r += p.value("text", "");
+    }
+    return r;
+}
+
+inline void anadir_mensaje(std::vector<Mensaje> & v, const std::string & rol, const std::string & texto) {
+    if (!v.empty() && v.back().rol == rol) {  // dos seguidos del mismo: se juntan (las plantillas lo prefieren)
+        v.back().texto += (v.back().texto.empty() ? "" : "\n") + texto;
+        return;
+    }
+    Mensaje m;
+    m.rol = rol;
+    m.texto = texto;
+    v.push_back(m);
+}
+
+inline std::string nivel_de_esfuerzo(const std::string & e) {
+    const std::string x = minus(e);
+    if (x == "none" || x == "minimal") return "no";
+    if (x == "low") return "bajo";
+    if (x == "medium") return "medio";
+    if (x == "high") return "alto";
+    if (x == "xhigh") return "extra";
+    if (x == "max") return "max";
+    return "";
+}
+
+inline std::vector<HerramientaAPI> herramientas_openai(const jsonv & tools) {
+    std::vector<HerramientaAPI> r;
+    if (!tools.is_array()) return r;
+    for (const auto & t : tools) {
+        if (!t.is_object()) continue;
+        const std::string tipo = t.value("type", "function");
+        HerramientaAPI h;
+        if (t.contains("function") && t["function"].is_object()) {  // Chat Completions
+            const auto & f = t["function"];
+            h.nombre = f.value("name", "");
+            h.descripcion = f.value("description", "");
+            if (f.contains("parameters")) h.parametros = f["parameters"];
+        } else if (tipo == "function") {  // Responses
+            h.nombre = t.value("name", "");
+            h.descripcion = t.value("description", "");
+            if (t.contains("parameters")) h.parametros = t["parameters"];
+        } else if (tipo == "custom") {  // Responses: herramienta de texto libre (p. ej. apply_patch de Codex)
+            h.nombre = t.value("name", "");
+            h.descripcion = t.value("description", "");
+            h.libre = true;
+            h.parametros = {{"type", "object"}, {"properties", {{"input", {{"type", "string"}, {"description", "the raw input text"}}}}},
+                            {"required", {"input"}}};
+        } else {
+            continue;  // web_search, file_search, local_shell…: las hace el cliente o no hay
+        }
+        if (!h.nombre.empty()) r.push_back(std::move(h));
+    }
+    return r;
+}
+
+// OpenAI Chat Completions → petición.
+inline PeticionIA peticion_openai(const jsonv & j) {
+    PeticionIA p;
+    p.api = "openai";
+    p.modelo = j.value("model", "");
+    p.stream = j.value("stream", false);
+    p.con_uso = j.contains("stream_options") && j["stream_options"].is_object() && j["stream_options"].value("include_usage", false);
+    p.max_tokens = j.value("max_completion_tokens", j.value("max_tokens", 0));
+    if (j.contains("temperature") && j["temperature"].is_number()) p.temp = j["temperature"].get<double>();
+    if (j.contains("top_p") && j["top_p"].is_number()) p.top_p = j["top_p"].get<double>();
+    if (j.contains("stop")) {
+        if (j["stop"].is_string()) p.paradas.push_back(j["stop"]);
+        else if (j["stop"].is_array()) for (const auto & s : j["stop"]) if (s.is_string()) p.paradas.push_back(s);
+    }
+    if (j.contains("reasoning_effort") && j["reasoning_effort"].is_string()) p.nivel = nivel_de_esfuerzo(j["reasoning_effort"]);
+    p.herramientas = herramientas_openai(j.value("tools", jsonv::array()));
+    if (j.contains("tool_choice") && j["tool_choice"].is_string() && j["tool_choice"] == "none") p.sin_herramientas = true;
+    p.usuario = j.value("user", "");
+    p.con_razon = true;
+    if (!j.contains("messages") || !j["messages"].is_array()) return p;
+    for (const auto & m : j["messages"]) {
+        if (!m.is_object()) continue;
+        const std::string rol = m.value("role", "user");
+        const std::string t = texto_de_contenido(m.contains("content") ? m["content"] : jsonv());
+        if (rol == "system" || rol == "developer") p.sistema += (p.sistema.empty() ? "" : "\n\n") + t;
+        else if (rol == "assistant") {
+            std::string x = t;
+            if (m.contains("tool_calls") && m["tool_calls"].is_array())
+                for (const auto & tc : m["tool_calls"]) {
+                    const auto & f = tc.contains("function") ? tc["function"] : tc;
+                    jsonv args = f.contains("arguments") ? f["arguments"] : jsonv::object();
+                    if (args.is_string()) {
+                        jsonv y = jsonv::parse(args.get<std::string>(), nullptr, false);
+                        args = y.is_discarded() ? jsonv::object() : y;
+                    }
+                    x += (x.empty() ? "" : "\n") + texto_llamada(f.value("name", ""), args);
+                }
+            anadir_mensaje(p.mensajes, "assistant", x);
+        } else if (rol == "tool" || rol == "function") {
+            anadir_mensaje(p.mensajes, "user", texto_resultado(t));
+        } else {
+            anadir_mensaje(p.mensajes, "user", t);
+        }
+    }
+    return p;
+}
+
+// Anthropic Messages → petición.
+inline PeticionIA peticion_anthropic(const jsonv & j) {
+    PeticionIA p;
+    p.api = "anthropic";
+    p.modelo = j.value("model", "");
+    p.stream = j.value("stream", false);
+    p.max_tokens = j.value("max_tokens", 0);
+    if (j.contains("temperature") && j["temperature"].is_number()) p.temp = j["temperature"].get<double>();
+    if (j.contains("top_p") && j["top_p"].is_number()) p.top_p = j["top_p"].get<double>();
+    if (j.contains("stop_sequences") && j["stop_sequences"].is_array())
+        for (const auto & s : j["stop_sequences"]) if (s.is_string()) p.paradas.push_back(s);
+    if (j.contains("system")) p.sistema = texto_de_contenido(j["system"]);
+    if (j.contains("thinking") && j["thinking"].is_object()) {
+        const std::string t = j["thinking"].value("type", "");
+        if (t == "enabled") {
+            p.con_razon = true;
+            const int b = j["thinking"].value("budget_tokens", 0);
+            p.nivel = b > 0 ? std::to_string(b) : "alto";
+        } else if (t == "disabled") p.nivel = "no";
+        else if (t == "adaptive") p.con_razon = true;
+    }
+    if (j.contains("output_config") && j["output_config"].is_object() && j["output_config"].contains("effort"))
+        if (j["output_config"]["effort"].is_string()) p.nivel = nivel_de_esfuerzo(j["output_config"]["effort"]);
+    if (j.contains("tools") && j["tools"].is_array())
+        for (const auto & t : j["tools"]) {
+            if (!t.is_object() || !t.contains("name")) continue;
+            if (t.contains("type") && t["type"].is_string() && t["type"] != "custom" && !t.contains("input_schema")) continue;  // del servidor
+            HerramientaAPI h;
+            h.nombre = t.value("name", "");
+            h.descripcion = t.value("description", "");
+            if (t.contains("input_schema")) h.parametros = t["input_schema"];
+            p.herramientas.push_back(std::move(h));
+        }
+    if (j.contains("tool_choice") && j["tool_choice"].is_object() && j["tool_choice"].value("type", "") == "none") p.sin_herramientas = true;
+    if (j.contains("metadata") && j["metadata"].is_object()) p.usuario = j["metadata"].value("user_id", "");
+    if (!j.contains("messages") || !j["messages"].is_array()) return p;
+    for (const auto & m : j["messages"]) {
+        if (!m.is_object()) continue;
+        const std::string rol = m.value("role", "user") == "assistant" ? "assistant" : "user";
+        const jsonv & c = m.contains("content") ? m["content"] : jsonv();
+        if (!c.is_array()) { anadir_mensaje(p.mensajes, rol, texto_de_contenido(c)); continue; }
+        std::string x;
+        for (const auto & b : c) {
+            if (!b.is_object()) continue;
+            const std::string t = b.value("type", "");
+            if (t == "text") x += (x.empty() ? "" : "\n") + b.value("text", "");
+            else if (t == "tool_use") x += (x.empty() ? "" : "\n") + texto_llamada(b.value("name", ""), b.value("input", jsonv::object()));
+            else if (t == "tool_result") {
+                std::string r = texto_de_contenido(b.contains("content") ? b["content"] : jsonv());
+                if (b.value("is_error", false)) r = "ERROR: " + r;
+                x += (x.empty() ? "" : "\n") + texto_resultado(r);
+            } else if (t == "image" || t == "document") x += (x.empty() ? "" : "\n") + std::string("[adjunto: este modelo no lo puede ver]");
+            // thinking / redacted_thinking: no vuelven al modelo
+        }
+        anadir_mensaje(p.mensajes, rol, x);
+    }
+    return p;
+}
+
+// OpenAI Responses → petición.
+inline PeticionIA peticion_responses(const jsonv & j) {
+    PeticionIA p;
+    p.api = "responses";
+    p.modelo = j.value("model", "");
+    p.stream = j.value("stream", false);
+    p.max_tokens = j.value("max_output_tokens", 0);
+    if (j.contains("temperature") && j["temperature"].is_number()) p.temp = j["temperature"].get<double>();
+    if (j.contains("top_p") && j["top_p"].is_number()) p.top_p = j["top_p"].get<double>();
+    if (j.contains("instructions") && j["instructions"].is_string()) p.sistema = j["instructions"];
+    if (j.contains("reasoning") && j["reasoning"].is_object() && j["reasoning"].contains("effort") && j["reasoning"]["effort"].is_string())
+        p.nivel = nivel_de_esfuerzo(j["reasoning"]["effort"]);
+    p.herramientas = herramientas_openai(j.value("tools", jsonv::array()));
+    if (j.contains("tool_choice") && j["tool_choice"].is_string() && j["tool_choice"] == "none") p.sin_herramientas = true;
+    p.con_razon = true;
+    const jsonv & in = j.contains("input") ? j["input"] : jsonv();
+    if (in.is_string()) { anadir_mensaje(p.mensajes, "user", in.get<std::string>()); return p; }
+    if (!in.is_array()) return p;
+    for (const auto & it : in) {
+        if (!it.is_object()) continue;
+        const std::string tipo = it.value("type", it.contains("role") ? "message" : "");
+        if (tipo == "message") {
+            const std::string rol = it.value("role", "user");
+            const std::string t = texto_de_contenido(it.contains("content") ? it["content"] : jsonv());
+            if (rol == "system" || rol == "developer") p.sistema += (p.sistema.empty() ? "" : "\n\n") + t;
+            else anadir_mensaje(p.mensajes, rol == "assistant" ? "assistant" : "user", t);
+        } else if (tipo == "function_call") {
+            jsonv args = jsonv::parse(it.value("arguments", "{}"), nullptr, false);
+            anadir_mensaje(p.mensajes, "assistant", texto_llamada(it.value("name", ""), args.is_discarded() ? jsonv::object() : args));
+        } else if (tipo == "custom_tool_call") {
+            anadir_mensaje(p.mensajes, "assistant", texto_llamada(it.value("name", ""), {{"input", it.value("input", "")}}));
+        } else if (tipo == "function_call_output" || tipo == "custom_tool_call_output") {
+            const jsonv & o = it.contains("output") ? it["output"] : jsonv();
+            anadir_mensaje(p.mensajes, "user", texto_resultado(o.is_string() ? o.get<std::string>() : texto_de_contenido(o)));
+        }
+        // reasoning, local_shell_call…: no vuelven al modelo
+    }
+    return p;
+}
+
+// ------------------------------------------------------------------ de la respuesta a las API
+struct ResultadoIA {
+    Respuesta r;
+    std::string texto;                 // sin las llamadas
+    std::vector<LlamadaAPI> llamadas;
+    std::string fin = "stop";          // stop | length | tool_calls
+    std::string parada;                // la secuencia de parada que cortó, si alguna
+    int tok_entrada = 0;
+};
+
+inline jsonv uso_openai(const ResultadoIA & x) {
+    return {{"prompt_tokens", x.tok_entrada}, {"completion_tokens", x.r.tokens}, {"total_tokens", x.tok_entrada + x.r.tokens}};
+}
+
+inline jsonv respuesta_openai(const ResultadoIA & x, const std::string & modelo, const std::string & id) {
+    jsonv msg = {{"role", "assistant"}, {"content", x.texto.empty() && !x.llamadas.empty() ? jsonv() : jsonv(x.texto)}};
+    if (!x.r.razonamiento.empty()) msg["reasoning_content"] = x.r.razonamiento;
+    if (!x.llamadas.empty()) {
+        msg["tool_calls"] = jsonv::array();
+        for (const auto & ll : x.llamadas)
+            msg["tool_calls"].push_back({{"id", ll.id}, {"type", "function"}, {"function", {{"name", ll.nombre}, {"arguments", ll.args.dump()}}}});
+    }
+    return {{"id", id}, {"object", "chat.completion"}, {"created", segundos_unix()}, {"model", modelo},
+            {"choices", jsonv::array({{{"index", 0}, {"message", msg}, {"finish_reason", x.fin}}})}, {"usage", uso_openai(x)}};
+}
+
+inline std::string fin_anthropic(const ResultadoIA & x) {
+    if (!x.llamadas.empty()) return "tool_use";
+    if (!x.parada.empty()) return "stop_sequence";
+    return x.fin == "length" ? "max_tokens" : "end_turn";
+}
+
+inline jsonv respuesta_anthropic(const ResultadoIA & x, const std::string & modelo, const std::string & id, bool con_razon) {
+    jsonv c = jsonv::array();
+    if (con_razon && !x.r.razonamiento.empty()) c.push_back({{"type", "thinking"}, {"thinking", x.r.razonamiento}, {"signature", ""}});
+    if (!x.texto.empty() || x.llamadas.empty()) c.push_back({{"type", "text"}, {"text", x.texto}});
+    for (const auto & ll : x.llamadas) c.push_back({{"type", "tool_use"}, {"id", "toolu_" + ll.id.substr(5)}, {"name", ll.nombre}, {"input", ll.args}});
+    return {{"id", id}, {"type", "message"}, {"role", "assistant"}, {"model", modelo}, {"content", c}, {"stop_reason", fin_anthropic(x)},
+            {"stop_sequence", x.parada.empty() ? jsonv() : jsonv(x.parada)},
+            {"usage", {{"input_tokens", x.tok_entrada}, {"output_tokens", x.r.tokens}}}};
+}
+
+inline jsonv salida_responses(const ResultadoIA & x, const std::string & id_msg) {
+    jsonv out = jsonv::array();
+    if (!x.r.razonamiento.empty())
+        out.push_back({{"type", "reasoning"}, {"id", "rs_" + id_msg.substr(4)}, {"summary", jsonv::array({{{"type", "summary_text"}, {"text", x.r.razonamiento}}})}});
+    if (!x.texto.empty() || x.llamadas.empty())
+        out.push_back({{"type", "message"}, {"id", id_msg}, {"status", "completed"}, {"role", "assistant"},
+                       {"content", jsonv::array({{{"type", "output_text"}, {"text", x.texto}, {"annotations", jsonv::array()}}})}});
+    for (const auto & ll : x.llamadas) {
+        if (ll.libre)
+            out.push_back({{"type", "custom_tool_call"}, {"id", "ctc_" + ll.id.substr(5)}, {"call_id", ll.id}, {"name", ll.nombre},
+                           {"input", ll.args.value("input", std::string())}, {"status", "completed"}});
+        else
+            out.push_back({{"type", "function_call"}, {"id", "fc_" + ll.id.substr(5)}, {"call_id", ll.id}, {"name", ll.nombre},
+                           {"arguments", ll.args.dump()}, {"status", "completed"}});
+    }
+    return out;
+}
+
+inline jsonv respuesta_responses(const ResultadoIA & x, const std::string & modelo, const std::string & id, const std::string & id_msg,
+                                 const std::string & estado = "completed") {
+    return {{"id", id}, {"object", "response"}, {"created_at", segundos_unix()}, {"status", estado}, {"model", modelo},
+            {"output", estado == "completed" ? salida_responses(x, id_msg) : jsonv::array()},
+            {"usage", {{"input_tokens", x.tok_entrada}, {"output_tokens", x.r.tokens}, {"total_tokens", x.tok_entrada + x.r.tokens}}}};
+}
+
+}  // namespace cece

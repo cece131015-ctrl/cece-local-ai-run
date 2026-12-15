@@ -96,8 +96,28 @@ class MotorCece {
         s.ignorar_fin = muestreo.ignorar_fin;
     }
 
+    // 🚦 Lote continuo: varias peticiones a la vez (servir --paralelo N).  Cada conversación con su memoria K/V de
+    // `contexto()` tokens, o menos si no caben todas en un tercio de la RAM libre.
+    bool activar_lote(int huecos, std::string & aviso) {
+        if (!ch_ || huecos < 2) return false;
+        uint64_t total = 0, libre = 0;
+        leer_ram(total, libre);
+        const uint64_t por_token = std::max<uint64_t>(1, ch_->modelo().bytes_kv_por_token());
+        int ctx = ch_->contexto();
+        const uint64_t cabe = libre / 3 / por_token / (uint64_t) huecos;
+        if ((uint64_t) ctx > cabe) {
+            ctx = (int) std::max<uint64_t>(1024, cabe / 256 * 256);
+            aviso = fmt("con %d conversaciones a la vez, cada una tiene %d tokens de contexto (no caben más en la RAM)", huecos, ctx);
+        }
+        lote_ = std::make_unique<nucleo::LoteCharla>(*ch_, huecos, ctx);
+        return true;
+    }
+    bool en_lote() const { return lote_ != nullptr; }
+    nucleo::EstadisticasLote estadisticas_lote() const { return lote_ ? lote_->estadisticas() : nucleo::EstadisticasLote{}; }
+
     Respuesta responder(const std::vector<Mensaje> & mensajes, const std::string & sistema, const NivelPensar & nivel,
                         int max_tokens, int & olvidados) {
+        if (lote_) return responder_lote(mensajes, sistema, nivel, max_tokens, olvidados);
         Respuesta r;
         std::vector<nucleo::MensajeCharla> h;
         for (const auto & m : mensajes) h.push_back({m.rol, m.texto, m.razonamiento});
@@ -112,7 +132,8 @@ class MotorCece {
         g_parar = false;
         g_generando = true;
         const nucleo::ResultadoCharla x = ch_->responder(h, sistema, pz, max_tokens, olvidados, [&](const std::string & s, bool razon) {
-            if (g_callado) return !g_parar.load();
+            if (g_callado) return !hay_que_parar();
+            if (al_destino(s, razon)) return !hay_que_parar();
             if (razon) {
                 if (!en_razon) { std::printf("%s💭 ", TENUE); en_razon = true; }
                 std::printf("%s%s", TENUE, s.c_str());
@@ -121,7 +142,7 @@ class MotorCece {
                 std::printf("%s", s.c_str());
             }
             std::fflush(stdout);
-            return !g_parar.load();
+            return !hay_que_parar();
         });
         if (en_razon) std::printf("%s", RESET);
         g_generando = false;
@@ -144,6 +165,43 @@ class MotorCece {
         r.aceptados = x.aceptados;
         apuntar_lectura(x);
         r.lector = x.lector_externo && lector_ ? lector_->nombre() : "cece";
+        return r;
+    }
+
+    Respuesta responder_lote(const std::vector<Mensaje> & mensajes, const std::string & sistema, const NivelPensar & nivel,
+                             int max_tokens, int & olvidados) {
+        nucleo::TrabajoLote t;
+        for (const auto & m : mensajes) t.historial.push_back({m.rol, m.texto, m.razonamiento});
+        t.sistema = sistema;
+        t.pensar.activo = nivel.activo();
+        t.pensar.presupuesto = nivel.presupuesto();
+        if (const char * e = nivel.esfuerzo()) t.pensar.esfuerzo = e;
+        if (nivel.xmax()) t.pensar.instruccion = NivelPensar::kInstruccionXmax;
+        t.max_tokens = max_tokens;
+        t.muestreo = ch_->muestreo;
+        if (g_temp_hilo >= 0) t.muestreo.temp = (float) g_temp_hilo;
+        if (g_top_p_hilo >= 0) t.muestreo.top_p = (float) g_top_p_hilo;
+        t.conversacion = g_conversacion;
+        DestinoTrozo * d = g_destino;  // (la salida llega desde el hilo del lote)
+        t.salida = [d](const std::string & s, bool razon) { return !g_parar.load() && (d ? (*d)(s, razon) : true); };
+        const nucleo::ResultadoCharla x = lote_->atender(t);
+        Respuesta r;
+        r.texto = recortar(x.texto);
+        r.razonamiento = recortar(x.razonamiento);
+        r.error = x.error;
+        r.tokens = x.tokens;
+        r.olvidados = olvidados;
+        r.leidos = x.leidos;
+        r.reutilizados = x.reutilizados;
+        r.tok_s = x.tok_s;
+        r.lectura_tok_s = x.lectura_tok_s;
+        r.segundos = x.segundos;
+        r.parada = x.parada;
+        r.razon_recortada = x.razon_recortada;
+        r.razon_sin_sitio = x.razon_sin_sitio;
+        r.tokens_razon = x.tokens_razon;
+        r.huella = x.huella;
+        r.lector = "cece";
         return r;
     }
 
@@ -178,6 +236,28 @@ class MotorCece {
         return r;
     }
 
+    // 📊 Para el panel: la cocina de expertos y el adivino, en números.
+    nlohmann::json metricas_json() const {
+        nlohmann::json j = nlohmann::json::object();
+        if (!ch_) return j;
+        if (ch_->cocina()) {
+            const auto s = ch_->cocina()->estadisticas();
+            j["cocina"] = {{"pedidos", s.pedidos}, {"en_ram_pct", std::round(s.acierto_ram() * 10) / 10}, {"traidos_ssd", s.traidos},
+                           {"mb_traidos", std::round(s.bytes_traidos / 1048576.0)}, {"ms_esperando", std::round(s.ms_esperando)},
+                           {"adivino_acierta_pct", std::round(s.precision_adivino() * 10) / 10},
+                           {"adivino_cubre_pct", std::round(s.cobertura_adivino() * 10) / 10}, {"no_leidos", s.cancelados},
+                           {"gpu_pedidos", s.gpu_pedidos}};
+        }
+        j["adivino"] = ch_->resumen_adivino();
+        j["expertos"] = ch_->tiene_expertos();
+        nlohmann::json g = nlohmann::json::array();
+        for (const auto & c : ch_->cocineros())
+            g.push_back({{"nombre", c->gpu().nombre}, {"envios", c->est.envios}, {"ms", std::round(c->est.ms_esperando)},
+                         {"mb_subidos", std::round(c->est.bytes_subidos / 1048576.0)}});
+        j["graficas"] = g;
+        return j;
+    }
+
     // ⚡ El contexto del chat se guarda en disco (K/V y estado recurrente): al continuarlo no se vuelve a leer.
     std::string huella_estado() const { return ch_ ? "cece-" + ch_->huella() : "cece"; }
     bool guardar_estado(const fs::path & f) { return ch_ && ch_->guardar_estado(f); }
@@ -196,6 +276,7 @@ class MotorCece {
 
   private:
     std::unique_ptr<nucleo::Charla> ch_;
+    std::unique_ptr<nucleo::LoteCharla> lote_;  // (se destruye antes que ch_)
     std::string aviso_;
     bool espec_ = true;
     std::unique_ptr<Lector> lector_;

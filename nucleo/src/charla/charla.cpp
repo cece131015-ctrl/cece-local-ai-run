@@ -1060,4 +1060,289 @@ ResultadoCharla Charla::medir(int n_prompt, int n_gen) {
     return r;
 }
 
+
+// ------------------------------------------------------------------ 🚦 lote continuo
+struct LoteCharla::Pedido {
+    TrabajoLote * t = nullptr;
+    ResultadoCharla r;
+    bool hecho = false;
+};
+
+struct LoteCharla::Hueco {
+    Estado st;
+    std::vector<int32_t> en_memoria;  // lo que ya está en su memoria K/V, en orden
+    uint64_t conv = 0, uso = 0;
+    Pedido * p = nullptr;
+    // lectura del prompt
+    std::vector<int32_t> prompt;
+    size_t leido = 0;
+    Reloj::time_point t_lectura, t_escritura;
+    // escritura
+    bool escribiendo = false;
+    std::vector<float> lg;
+    std::unique_ptr<Separador> sep;
+    std::vector<int32_t> forzados, recientes, cierre;
+    std::string utf8_pend;
+    bool seguir = true;
+    int limite = 0;
+};
+
+LoteCharla::LoteCharla(Charla & ch, int huecos, int contexto_hueco) : ch_(ch), ctx_hueco_(std::max(256, contexto_hueco)) {
+    for (int i = 0; i < std::max(1, huecos); ++i) {
+        auto h = std::make_unique<Hueco>();
+        huecos_.push_back(std::move(h));
+    }
+    est_.huecos = (int) huecos_.size();
+    hilo_ = std::thread([this] { bucle(); });
+}
+
+LoteCharla::~LoteCharla() {
+    {
+        std::lock_guard<std::mutex> l(mu_);
+        salir_ = true;
+    }
+    cv_.notify_all();
+    if (hilo_.joinable()) hilo_.join();
+}
+
+ResultadoCharla LoteCharla::atender(TrabajoLote & t) {
+    Pedido p;
+    p.t = &t;
+    {
+        std::lock_guard<std::mutex> l(mu_);
+        cola_.push_back(&p);
+    }
+    cv_.notify_all();
+    std::unique_lock<std::mutex> l(mu_);
+    cv_hecho_.wait(l, [&] { return p.hecho; });
+    return p.r;
+}
+
+EstadisticasLote LoteCharla::estadisticas() {
+    std::lock_guard<std::mutex> l(mu_);
+    EstadisticasLote e = est_;
+    e.activos = 0;
+    for (const auto & h : huecos_) e.activos += h->p != nullptr;
+    e.esperando = (int) cola_.size();
+    return e;
+}
+
+// Pone un pedido en un hueco: el prompt, y lo que ya estaba en su memoria se reutiliza.
+bool LoteCharla::admitir(Hueco & h, Pedido * p) {
+    TrabajoLote & t = *p->t;
+    std::vector<int32_t> prompt;
+    try {
+        prompt = ch_.tok_->tokenizar(ch_.renderizar(t.historial, t.sistema, t.pensar), true);
+    } catch (const std::exception & e) {
+        p->r.error = std::string("plantilla del modelo: ") + e.what();
+        return false;
+    }
+    const int reserva = std::max(64, t.max_tokens > 0 ? std::min(t.max_tokens, ctx_hueco_ / 2) : ctx_hueco_ / 4);
+    if ((int) prompt.size() + reserva > ctx_hueco_) {
+        p->r.error = "el mensaje no cabe en el contexto de cada conversación del lote (" + std::to_string(ctx_hueco_) +
+                     " tokens; sube --contexto o baja --paralelo)";
+        return false;
+    }
+    if (h.st.n_ctx != ctx_hueco_) h.st = ch_.m_->nuevo_estado(ctx_hueco_), h.en_memoria.clear();
+    size_t comun = 0;
+    while (comun < prompt.size() && comun < h.en_memoria.size() && prompt[comun] == h.en_memoria[comun]) ++comun;
+    if (comun == prompt.size() && comun > 0) --comun;  // al menos un token que calcular (para tener logits)
+    if (ch_.recurrente_ && comun < h.en_memoria.size()) {  // un estado recurrente no se puede recortar: desde cero
+        h.st = ch_.m_->nuevo_estado(ctx_hueco_);
+        comun = 0;
+    }
+    h.st.n_pos = (int) comun;
+    h.en_memoria.resize(comun);
+    h.p = p;
+    h.conv = t.conversacion;
+    h.uso = ++reloj_;
+    h.prompt = std::move(prompt);
+    h.leido = comun;
+    h.escribiendo = false;
+    h.seguir = true;
+    h.forzados.clear();
+    h.recientes.clear();
+    h.utf8_pend.clear();
+    p->r.reutilizados = (int) comun;
+    est_.reutilizados += comun;
+    h.t_lectura = Reloj::now();
+    return true;
+}
+
+// Lee un trozo del prompt del hueco (los trozos grandes van por la lectura en lote del motor).  Cuando termina, deja
+// listos los logits del último token y empieza a escribir.
+void LoteCharla::leer_trozo(Hueco & h) {
+    const int64_t queda = (int64_t) (h.prompt.size() - h.leido);
+    const int64_t n = std::min<int64_t>(queda, std::max<int64_t>(64, ch_.trozos_prompt(queda).empty() ? 512 : ch_.trozos_prompt(queda).front()));
+    ch_.m_->evaluar(h.st, h.prompt.data() + h.leido, (int) n, h.lg, false);
+    h.en_memoria.insert(h.en_memoria.end(), h.prompt.begin() + (long) h.leido, h.prompt.begin() + (long) (h.leido + (size_t) n));
+    h.leido += (size_t) n;
+    if (h.leido < h.prompt.size()) return;
+    Pedido & p = *h.p;
+    p.r.leidos = (int) h.prompt.size() - p.r.reutilizados;
+    est_.tokens_leidos += (uint64_t) p.r.leidos;
+    const double ts = std::chrono::duration<double>(Reloj::now() - h.t_lectura).count();
+    p.r.lectura_tok_s = p.r.leidos > 0 && ts > 0 ? p.r.leidos / ts : 0;
+    const std::string cola = ch_.tok_->texto(std::vector<int32_t>(h.prompt.end() - std::min<long>(8, (long) h.prompt.size()), h.prompt.end()), true);
+    const size_t pi = cola.rfind("<think>"), pc = cola.rfind("</think>");
+    h.sep = std::make_unique<Separador>(pi != std::string::npos && (pc == std::string::npos || pc < pi));
+    h.cierre = ch_.tok_->tokenizar("\n</think>\n\n", true, false);
+    h.limite = h.p->t->max_tokens > 0 ? h.p->t->max_tokens : ctx_hueco_;
+    h.escribiendo = true;
+    h.t_escritura = Reloj::now();
+}
+
+void LoteCharla::terminar(Hueco & h) {
+    Pedido & p = *h.p;
+    auto emitir = [&](const std::string & s, bool razon) {
+        if (s.empty()) return;
+        (razon ? p.r.razonamiento : p.r.texto) += s;
+        if (h.seguir && !p.t->salida(s, razon)) h.seguir = false;
+    };
+    if (h.sep) {
+        if (!h.utf8_pend.empty()) h.sep->meter(h.utf8_pend, emitir);
+        h.sep->terminar(emitir);
+    }
+    p.r.segundos = std::chrono::duration<double>(Reloj::now() - h.t_escritura).count();
+    p.r.tok_s = p.r.segundos > 0 ? p.r.tokens / p.r.segundos : 0;
+    h.p = nullptr;
+    h.escribiendo = false;
+    h.sep.reset();
+    std::lock_guard<std::mutex> l(mu_);
+    p.hecho = true;
+    cv_hecho_.notify_all();
+}
+
+// Un paso de escritura: un token de cada conversación que está escribiendo, todas a la vez.
+void LoteCharla::paso() {
+    std::vector<Hueco *> activos;
+    for (auto & h : huecos_) if (h->p && h->escribiendo) activos.push_back(h.get());
+    if (activos.empty()) return;
+    std::vector<Estado *> sts;
+    std::vector<int32_t> toks;
+    std::vector<Hueco *> siguen;
+    for (Hueco * h : activos) {
+        Pedido & p = *h->p;
+        ResultadoCharla & r = p.r;
+        const TrabajoLote & t = *p.t;
+        int32_t tok;
+        if (!h->forzados.empty()) {
+            tok = h->forzados.front();
+            h->forzados.erase(h->forzados.begin());
+        } else {
+            ch_.muestreo = t.muestreo;
+            tok = ch_.muestrear(h->lg, h->recientes);
+            if (h->sep->pensando()) {
+                ++r.tokens_razon;
+                const bool sin_sitio = ctx_hueco_ - h->st.n_pos <= std::max(128, ctx_hueco_ / 8);
+                if (tok != ch_.tok_cierre_ && ((t.pensar.presupuesto >= 0 && r.tokens_razon >= t.pensar.presupuesto) || sin_sitio)) {
+                    if (t.pensar.presupuesto >= 0 && r.tokens_razon >= t.pensar.presupuesto) r.razon_recortada = true;
+                    else r.razon_sin_sitio = true;
+                    h->forzados = h->cierre;
+                    tok = h->forzados.front();
+                    h->forzados.erase(h->forzados.begin());
+                }
+            }
+            if (ch_.tok_->es_fin(tok) && !t.muestreo.ignorar_fin) { terminar(*h); continue; }
+        }
+        ++r.tokens;
+        r.huella = (r.huella ^ (uint64_t) (uint32_t) tok) * 1099511628211ull;
+        h->recientes.push_back(tok);
+        if (h->recientes.size() > 64) h->recientes.erase(h->recientes.begin());
+        h->utf8_pend += ch_.tok_->pieza(tok, tok == ch_.tok_inicio_ || tok == ch_.tok_cierre_);
+        const size_t listo = utf8_completo(h->utf8_pend);
+        if (listo > 0) {
+            auto emitir = [&](const std::string & s, bool razon) {
+                if (s.empty()) return;
+                (razon ? r.razonamiento : r.texto) += s;
+                if (h->seguir && !t.salida(s, razon)) h->seguir = false;
+            };
+            h->sep->meter(h->utf8_pend.substr(0, listo), emitir);
+            h->utf8_pend.erase(0, listo);
+        }
+        if (!h->seguir) { r.parada = true; terminar(*h); continue; }
+        if (r.tokens >= h->limite || h->st.n_pos >= ctx_hueco_ - 1) { terminar(*h); continue; }
+        sts.push_back(&h->st);
+        toks.push_back(tok);
+        siguen.push_back(h);
+    }
+    if (sts.empty()) return;
+    std::vector<float> lg;
+    ch_.m_->evaluar_lote(sts, toks.data(), lg);
+    const size_t V = (size_t) ch_.m_->hp().n_vocab;
+    for (size_t i = 0; i < siguen.size(); ++i) {
+        siguen[i]->lg.assign(lg.begin() + (long) (i * V), lg.begin() + (long) ((i + 1) * V));
+        siguen[i]->en_memoria.push_back(toks[i]);
+    }
+    ++est_.pasos;
+    est_.tokens += sts.size();
+    est_.max_juntos = std::max(est_.max_juntos, (int) sts.size());
+}
+
+void LoteCharla::bucle() {
+    for (;;) {
+        {
+            std::unique_lock<std::mutex> l(mu_);
+            cv_.wait(l, [&] {
+                if (salir_ || !cola_.empty()) return true;
+                for (auto & h : huecos_) if (h->p) return true;
+                return false;
+            });
+            if (salir_) {
+                for (auto * p : cola_) { p->r.error = "el modelo se descargó"; p->hecho = true; }
+                cola_.clear();
+                cv_hecho_.notify_all();
+                return;
+            }
+        }
+        // 1. Los que esperan, a un hueco libre: mejor el que ya tuvo esa conversación; si no, el que lleve más sin usarse.
+        for (;;) {
+            Pedido * p = nullptr;
+            {
+                std::lock_guard<std::mutex> l(mu_);
+                if (cola_.empty()) break;
+                p = cola_.front();
+            }
+            Hueco * elegido = nullptr;
+            for (auto & h : huecos_) if (!h->p && h->conv == p->t->conversacion && p->t->conversacion != 0) elegido = h.get();
+            if (!elegido)
+                for (auto & h : huecos_) if (!h->p && (!elegido || h->uso < elegido->uso)) elegido = h.get();
+            if (!elegido) break;
+            {
+                std::lock_guard<std::mutex> l(mu_);
+                cola_.pop_front();
+            }
+            try {
+                if (!admitir(*elegido, p)) {
+                    std::lock_guard<std::mutex> l(mu_);
+                    p->hecho = true;
+                    cv_hecho_.notify_all();
+                }
+            } catch (const std::exception & e) {
+                elegido->p = nullptr;
+                std::lock_guard<std::mutex> l(mu_);
+                p->r.error = e.what();
+                p->hecho = true;
+                cv_hecho_.notify_all();
+            }
+        }
+        // 2. Un trozo de lectura de quien esté leyendo su prompt (uno por vuelta: así la escritura de los demás sigue).
+        try {
+            Hueco * lector = nullptr;
+            for (auto & h : huecos_) if (h->p && !h->escribiendo && (!lector || h->uso < lector->uso)) lector = h.get();
+            if (lector) leer_trozo(*lector);
+            // 3. Un paso de escritura de todos los que escriben.
+            paso();
+        } catch (const std::exception & e) {
+            for (auto & h : huecos_)
+                if (h->p) {
+                    h->p->r.error = e.what();
+                    h->st = Estado{};
+                    h->en_memoria.clear();
+                    terminar(*h);
+                }
+        }
+    }
+}
+
 }  // namespace cece::nucleo

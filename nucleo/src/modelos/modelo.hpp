@@ -173,6 +173,12 @@ class Modelo {
     Estado nuevo_estado(int n_ctx) const;
     // Evalúa `n` tokens desde la posición st.n_pos.  Escribe los logits de todos (o solo del último) en `logits`.
     void evaluar(Estado & st, const int32_t * tokens, int n, std::vector<float> & logits, bool todos = false);
+    // 🚦 Lote continuo: un token de cada conversación (cada una con su Estado), todos en una pasada.  Las proyecciones,
+    // los expertos y la salida se calculan para todas las filas a la vez (los pesos se leen una vez); la atención, cada
+    // fila con su propia memoria K/V.  `logits`: una fila de n_vocab por conversación.  (El adivino no se usa aquí.)
+    void evaluar_lote(const std::vector<Estado *> & sts, const int32_t * tokens, std::vector<float> & logits);
+    // Bytes de memoria K/V (y estado recurrente) por token de contexto (para saber cuántas conversaciones caben).
+    uint64_t bytes_kv_por_token() const;
 
     // ⚡ Borrador propio (escritura especulativa sin modelo extra): el mismo modelo, con menos expertos por capa y solo
     // las filas `candidatos` de la salida, propone el token que viene después de `token`.  Es aproximado a propósito:
@@ -197,6 +203,7 @@ class Modelo {
     bool adivino_ = false, adivino_sincrono_ = false;
     // Mientras calcula un borrador: menos expertos, solo las filas de `cand_borr_` y sin tocar al adivino.
     bool en_borrador_ = false;
+    bool en_lote_ = false;  // evaluar_lote: varias conversaciones (sin adivino)
     int k_borrador_ = 0;
     const std::vector<int32_t> * cand_borr_ = nullptr;
     Cocinero * gpu_ = nullptr;
@@ -212,7 +219,7 @@ class Modelo {
     std::vector<float> vector(const std::string & nombre, bool obligatorio = true);
     Rope rope_capa(int il) const;
 
-    void atencion_normal(int il, Estado & st, const float * h, int n, float * sal);
+    void atencion_normal(int il, Estado & st, const float * h, int n, float * sal, const std::vector<Estado *> * filas = nullptr);
     void atencion_mla(int il, Estado & st, const float * h, int n, float * sal);
     void deltanet(int il, Estado & st, const float * h, int n, float * sal);
     void paso_delta(float * M, const float * f, int t, int hh, int kh, const float * beta, const float * alfa, float * delta) const;

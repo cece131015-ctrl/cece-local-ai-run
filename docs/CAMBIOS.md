@@ -2,6 +2,22 @@
 
 Lo nuevo arriba. Volver al [README](../README.md).
 
+## 🌐 4.0: entorno de ejecución de IA local
+
+- **`cece servir`**: API local compatible con **OpenAI** (Chat Completions y Responses) y **Anthropic** (Messages), con
+  streaming, herramientas y razonamiento; **panel web** (monitor de CPU, RAM, VRAM y tok/s, chat, modelos y cuantizaciones,
+  descargas, historial, ajustes, memoria, agentes, documentos e integraciones).
+- **`cece integrar`**: Claude Code, Codex, OpenCode y VS Code (Continue) apuntando al servidor local.
+- **🤖 Agentes** con su modelo, instrucciones y herramientas (código, archivos, documentos, memoria y `delegar` entre ellos),
+  con permiso desde el panel; **🧭 router** que elige el modelo según la tarea.
+- **📚 RAG** sin internet (BM25) sobre carpetas, archivos y textos.
+- **🚦 Lote continuo** (`--paralelo N`): varias conversaciones escriben juntas en el motor propio, con los mismos tokens que de
+  una en una. MoE de 1 GB, 3 a la vez: ~111 tok/s en total (de una en una, ~61).
+- **🧠 Caché de contexto por conversación** en el servidor: la memoria K/V de cada conversación espera en la RAM.
+- **📊 Perfil de rendimiento** por equipo (`rendimiento.json`) y métricas del adivino y de la cocina en el panel.
+- Arreglado: dos chats guardados en el mismo segundo se pisaban (ahora el segundo lleva «-2»).
+- Detalle: [SERVIDOR.md](SERVIDOR.md).
+
 ## 🔮 3.13: adivino que lee menos del SSD
 
 - **Lo mal adivinado ya no se lee.** Si la capa llega antes de que se empiece a leer un experto adivinado y no lo usa,

@@ -104,7 +104,7 @@ class LectorLlama : public Lector {
         if ((int) comun < desde && desde - (int) comun >= 256 && pasar_al_lector(prompt, desde, st)) comun = (size_t) desde;
         const size_t n_lote = std::max<uint32_t>(1, llama_n_batch(ctx_));
         for (size_t i = comun; i < (size_t) hasta;) {
-            if (g_parar.load()) return olvidar();
+            if (hay_que_parar()) return olvidar();
             const size_t fin = std::min((size_t) hasta, i + n_lote);
             lote_->clear();
             for (size_t k = i; k < fin; ++k) lote_->add(prompt[k], (llama_pos) k, 0, false);

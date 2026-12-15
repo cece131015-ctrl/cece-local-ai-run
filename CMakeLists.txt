@@ -81,10 +81,16 @@ add_subdirectory(nucleo)
 include(cmake/incrustar.cmake)
 cece_incrustar("${CMAKE_CURRENT_SOURCE_DIR}/plugins" kPluginsDeSerie "${CMAKE_CURRENT_BINARY_DIR}/generado/plugins_de_serie.hpp")
 cece_incrustar("${CMAKE_CURRENT_SOURCE_DIR}/plantillas" kPlantillasPlugins "${CMAKE_CURRENT_BINARY_DIR}/generado/plantillas_plugins.hpp")
+# 🖥️ El panel web de «servir» (panel/index.html), dentro del programa.
+cece_incrustar("${CMAKE_CURRENT_SOURCE_DIR}/panel" kPanel "${CMAKE_CURRENT_BINARY_DIR}/generado/panel.hpp")
 
 add_executable(cece-local-ai-run src/cece-local-ai-run.cpp)
 target_include_directories(cece-local-ai-run PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/generado")
-target_link_libraries(cece-local-ai-run PRIVATE llama llama-common cece-nucleo)
+# 🌐 cpp-httplib (el de llama.cpp, MIT) para «servir»: la API local y el panel web.
+target_link_libraries(cece-local-ai-run PRIVATE llama llama-common cece-nucleo cpp-httplib)
+if(WIN32)
+  target_link_libraries(cece-local-ai-run PRIVATE ws2_32)
+endif()
 target_compile_definitions(cece-local-ai-run PRIVATE CECE_LLAMA_TAG="${CECE_LLAMA_TAG}")
 if(CECE_UNIVERSAL)
   target_compile_definitions(cece-local-ai-run PRIVATE CECE_UNIVERSAL=1)

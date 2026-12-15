@@ -6,7 +6,7 @@ tope mandó el programa.  Modelos especiales:
   · «…-piensa-mucho»: razona sin parar (más de lo que deja el nivel) → el programa corta y pide la respuesta.
 Uso desde probar.py:  ia = IaFalsa(); ia.url → http://127.0.0.1:PUERTO
 """
-import http.server, json, threading
+import http.server, json, re, threading
 
 CLAVE = "clave-prueba"
 
@@ -86,6 +86,8 @@ class _Manejador(http.server.BaseHTTPRequestHandler):
         eco = f"eco: modelo={m} esfuerzo={esf} thinking={(c.get('thinking') or {}).get('type')} tope={tope} turnos={turnos} razones={razones}"
         if cierre:
             eco = "respuesta tras cerrar el razonamiento"
+        if "herramienta" in m:
+            eco = _con_herramienta(sistema, c.get("messages", []))
         for trozo in (eco[: len(eco) // 2], eco[len(eco) // 2:]):
             self._dato({"choices": [{"index": 0, "delta": {"content": trozo}}]})
         self._dato({"choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}]})
@@ -124,6 +126,38 @@ class _Manejador(http.server.BaseHTTPRequestHandler):
         eco = f"eco: modelo={modelo} nivel={t.get('thinkingLevel')} presupuesto={t.get('thinkingBudget')} tope={g.get('maxOutputTokens')} turnos={len(c.get('contents', []))}"
         self._dato({"candidates": [{"content": {"role": "model", "parts": [{"text": eco}]}, "finishReason": "STOP"}],
                     "usageMetadata": {"promptTokenCount": 9, "candidatesTokenCount": 20, "thoughtsTokenCount": 5}})
+
+
+def _texto(x):
+    if isinstance(x, str):
+        return x
+    if isinstance(x, list):
+        return "".join(p.get("text", "") for p in x if isinstance(p, dict))
+    return ""
+
+
+def _con_herramienta(sistema, mensajes):
+    """«modelo-herramienta»: pide una herramienta (la que diga «usa NOMBRE» o la primera de <tools>) y, cuando le llega
+    el resultado, lo cuenta.  Sirve para probar las llamadas a herramientas de «servir» de punta a punta."""
+    ultimo = next((_texto(x.get("content")) for x in reversed(mensajes) if x.get("role") == "user"), "")
+    if "<tool_response>" in ultimo:
+        dentro = ultimo.split("<tool_response>")[-1].split("</tool_response>")[0].strip()
+        return "recibido: " + dentro[:120]
+    m = re.search(r"usa (\w+)", ultimo)
+    nombre = m.group(1) if m else ""
+    if not nombre:
+        m = re.search(r'"name":\s*"([^"]+)"', sistema)
+        nombre = m.group(1) if m else "ninguna"
+    args = {"ciudad": "Madrid"}
+    if nombre == "ejecutar_codigo":
+        args = {"lenguaje": "python", "codigo": "print(6*7)"}
+    elif nombre in ("listar_archivos", "leer_archivo"):
+        args = {"ruta": ""}
+    elif nombre == "delegar":
+        args = {"agente": "investigador", "tarea": "usa listar_archivos"}
+    elif nombre == "escribir_archivo":
+        args = {"ruta": "hola.txt", "contenido": "hola desde el agente"}
+    return "Voy a usarla.\n<tool_call>\n" + json.dumps({"name": nombre, "arguments": args}) + "\n</tool_call>"
 
 
 class IaFalsa:

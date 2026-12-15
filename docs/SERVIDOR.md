@@ -1,0 +1,135 @@
+# 🌐 `cece servir`: el entorno de IA local
+
+Volver al [README](../README.md).
+
+```bash
+cece servir                       # el modelo por defecto, en http://127.0.0.1:8080
+cece servir qwen3.6-35b-a3b --paralelo 4 --abrir
+cece servir --host 0.0.0.0 --clave MI-CLAVE     # para otros equipos de tu red (pide clave)
+```
+
+| Opción | Qué hace | Ajuste (`cece config …`) |
+|---|---|---|
+| `--puerto N` | puerto (8080) | `servir-puerto` |
+| `--host IP` | dirección; fuera de `127.0.0.1` exige `--clave` | `servir-host` |
+| `--clave X` | los clientes mandan `Authorization: Bearer X` o `x-api-key: X` (también `CECE_API_KEY`) | `servir-clave` |
+| `--paralelo N` | 🚦 conversaciones a la vez con el motor propio (lote continuo) | `servir-paralelo` |
+| `--modelos-a-la-vez N` | modelos locales cargados a la vez (1) | `servir-modelos` |
+| `--ram-contextos GB` | RAM para la caché de contexto de las conversaciones (un tercio de la libre) | |
+| `--abrir` | abre el panel en el navegador | |
+
+Además valen las opciones de siempre del motor (`--motor`, `--vram`, `--ram-expertos`, `--modo agente`, `--contexto`…).
+
+## API
+
+| Ruta | Compatible con | Notas |
+|---|---|---|
+| `GET /v1/models` | OpenAI / Anthropic | los instalados, `auto`, los de API key con clave y `agente:…` |
+| `POST /v1/chat/completions` | OpenAI Chat Completions | `stream`, `tools`, `tool_choice`, `reasoning_effort`, `stop`, `max_tokens`, `temperature`, `top_p`, `stream_options.include_usage` |
+| `POST /v1/responses` | OpenAI Responses (Codex) | `instructions`, `input`, herramientas `function` y `custom`, `reasoning.effort`, `stream` |
+| `POST /v1/messages` | Anthropic Messages (Claude Code) | `system`, bloques `text`/`tool_use`/`tool_result`, `tools`, `thinking`, `stop_sequences`, `stream` |
+| `POST /v1/messages/count_tokens` | Anthropic | |
+| `GET /health` | | |
+
+**Qué modelo responde.** El nombre que mande el cliente: un modelo instalado, `proveedor:modelo` (por API key), `agente:NOMBRE`
+(sus instrucciones y su modelo) o `auto` (lo elige el router). Un nombre que no existe (p. ej. `claude-sonnet-…` de Claude Code
+o `gpt-5` de Codex) usa el modelo por defecto, así esas herramientas funcionan sin tocar su lista de modelos.
+
+**Herramientas.** Los modelos locales no comparten una forma de llamar funciones, así que se describen en las instrucciones con
+el formato de Hermes/Qwen (`<tool_call>{"name": …, "arguments": …}</tool_call>`), el que más modelos abiertos conocen, y la
+respuesta se traduce a `tool_calls` (OpenAI), `tool_use` (Anthropic) o `function_call` (Responses). Lo que vuelve del cliente
+(`tool`, `tool_result`, `function_call_output`) llega al modelo como `<tool_response>`. Cuánto acierta llamando herramientas
+depende del modelo: los entrenados para ello (Qwen3, Qwen3-Coder, gpt-oss, DeepSeek, Kimi…) lo hacen bien.
+
+**Razonamiento.** `reasoning_effort` / `reasoning.effort` / `thinking.budget_tokens` se convierten en los niveles de siempre
+(`none` → no, `low` → bajo, `medium` → medio, `high` → alto, `xhigh` → extra). Sin decir nada: el nivel `pensar` de `config`, o
+`medio`. El razonamiento sale como `reasoning_content` (OpenAI), bloques `thinking` (Anthropic, si los pidió) o `reasoning`.
+
+## Conectar herramientas
+
+```bash
+cece integrar                    # la lista
+cece integrar codex              # enseña qué poner
+cece integrar codex --escribir   # lo añade a ~/.codex/config.toml (guarda una copia del que había)
+```
+
+| Herramienta | Archivo | API que usa |
+|---|---|---|
+| Claude Code (terminal y VS Code) | `~/.claude/settings.json` (`env`) | Anthropic |
+| Codex | `~/.codex/config.toml` (`model_providers.cece`, `wire_api = "responses"`) | Responses |
+| OpenCode | `~/.config/opencode/opencode.json` (`@ai-sdk/openai-compatible`) | Chat Completions |
+| VS Code con Continue | `~/.continue/config.yaml` | Chat Completions |
+| Cline, Roo Code y otras | proveedor «OpenAI compatible» con `http://127.0.0.1:8080/v1` | Chat Completions |
+
+## Motor
+
+- **🧠 Caché de contexto por conversación.** Cada conversación (sus instrucciones y su primer mensaje la identifican) deja su
+  memoria K/V en la RAM cuando se atiende a otra; al volver, se recupera y solo se lee lo nuevo. Las más antiguas salen
+  cuando falta sitio.
+- **🚦 Lote continuo (`--paralelo N`, motor propio).** Hasta N conversaciones a la vez, cada una en su hueco (con su memoria
+  K/V y lo que ya leyó). Quien llega lee su prompt aparte, por trozos grandes, entre paso y paso; y cada paso de escritura
+  calcula un token de todas las que escriben juntas: proyecciones, expertos y salida se leen una vez para todas, y la atención
+  va por conversación. Da los mismos tokens que de una en una (`nucleo-prueba modelo.gguf --lote-igual`). Sin escritura
+  especulativa (eso es para una sola conversación); con `--paralelo 1` (lo normal) cada petición usa el camino completo.
+  - Medido aquí (2 núcleos, MoE de 1 GB Q4_K_M): 3 a la vez dan ~111 tok/s en total, frente a ~61 de una en una.
+  - Cada conversación tiene el contexto del modelo, o menos si no caben todas en un tercio de la RAM libre (lo avisa).
+- **🔮 Adivino y expertos.** Los expertos se traen antes de pedirlos y lo mal adivinado que aún no se leyó no se lee. El panel
+  enseña lo que acierta y lo que cubre, cuántos vinieron del SSD y cuánto se esperó.
+- **📊 Perfil de rendimiento.** Lo que mide cada modelo en este equipo (escribe y lee) se guarda en `UserAndChats/rendimiento.json`
+  junto a la huella del equipo; lo enseña el panel. El equipo (RAM, ancho de banda, enlace RAM→GPU) se mide al arrancar la
+  primera vez (`equipo.json`).
+
+## Agentes
+
+`UserAndChats/agentes.json` (también desde el panel):
+
+```json
+{
+  "espacio": "",
+  "router_automatico": true,
+  "router": [{"palabras": ["python", "bug"], "modelo": "qwen3-coder-30b"}],
+  "agentes": [
+    {"nombre": "programador", "descripcion": "Writes, runs and fixes code", "modelo": "auto",
+     "sistema": "…", "nivel": "medio", "herramientas": ["ejecutar_codigo", "leer_archivo", "escribir_archivo"],
+     "aprobar": "auto"}
+  ]
+}
+```
+
+| Herramienta | Qué hace | Permiso |
+|---|---|---|
+| `ejecutar_codigo` | Python, JavaScript, Bash o PowerShell, 60 s como mucho | 🔐 |
+| `leer_archivo` · `listar_archivos` · `buscar_en_archivos` | en la carpeta de trabajo | |
+| `escribir_archivo` | en la carpeta de trabajo | 🔐 |
+| `buscar_documentos` | RAG en tus documentos | |
+| `recordar` | memoria a largo plazo | |
+| `delegar` | pasa una parte a otro agente (multiagente) | |
+| `plugins` | todos tus plugins | 🔐 |
+
+🔐 = el panel pregunta antes («Sí», «Sí a todas» o «No»), salvo que el agente tenga `"aprobar": "auto"`. Las herramientas de
+archivos no salen de la carpeta de trabajo (`espacio`, por defecto `UserAndChats/espacio`). Ejecutar código **no** está aislado
+del resto del equipo: corre como tu usuario.
+
+**Router (`auto`).** Primero tus reglas; si no hay y tienes varios modelos instalados, por el tipo de tarea: código → un
+modelo con «coder/code» en el nombre; razonar → uno con «think/r1» o el más grande; mensajes cortos → el más pequeño.
+
+## Documentos (RAG)
+
+Desde el panel: una carpeta o un archivo de este equipo, o un texto pegado. Se parten en trozos de ~900 letras y se buscan con
+BM25 (palabras de la pregunta, pesadas por lo raras que son), sin internet ni modelo de embeddings. Lee texto, Markdown,
+código, CSV/JSON/YAML, HTML y PDF (con `pdftotext`). Se usan en el chat con «📚 documentos», o con la herramienta
+`buscar_documentos` de los agentes. Índice: `UserAndChats/documentos/indice.json`.
+
+## Seguridad
+
+- Escucha solo en `127.0.0.1` salvo que digas otra dirección, y entonces exige clave.
+- La API del panel (`/api/…`) solo acepta peticiones con el token que el panel recibe al cargarse: una web que visites no lo
+  puede leer, así que no puede usar el servidor desde tu navegador. Además se comprueba la cabecera `Host` (contra el
+  «DNS rebinding») y los POST tienen que ser JSON.
+- Las descargas lanzan `cece instalar` con nombres comprobados (letras, números y `.-_:/+@`).
+
+## No probado aquí
+
+Con Claude Code, Codex, OpenCode o VS Code de verdad (aquí no están): se probaron sus formatos de API de punta a punta con
+peticiones como las suyas y un modelo falso que llama herramientas. Tampoco con una gráfica real ni en Windows/macOS más allá
+de las pruebas automáticas.

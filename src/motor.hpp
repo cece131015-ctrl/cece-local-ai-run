@@ -313,15 +313,15 @@ class Motor {
                 ultimo = pct;
                 std::fprintf(stderr, "\r  %sCargando%s %s %3d%%", TENUE, RESET, barra(f).c_str(), pct);
             }
-            return !g_parar.load();
+            return !hay_que_parar();
         };
         model_ = llama_model_load_from_file(ruta_txt(m.archivos.at(0)).c_str(), p.mp);
-        if (!model_ && p.mp.load_mode == LLAMA_LOAD_MODE_NONE && !g_parar.load()) {
+        if (!model_ && p.mp.load_mode == LLAMA_LOAD_MODE_NONE && !hay_que_parar()) {
             // Sin memoria fijada suficiente (o el sistema no la da): se mapea, como siempre.
             p.mp.load_mode = LLAMA_LOAD_MODE_MMAP;
             model_ = llama_model_load_from_file(ruta_txt(m.archivos.at(0)).c_str(), p.mp);
         }
-        if (!model_ && p.mp.load_mtp && !g_parar.load()) {  // la cabeza MTP no cabe: sin ella
+        if (!model_ && p.mp.load_mtp && !hay_que_parar()) {  // la cabeza MTP no cabe: sin ella
             p.mp.load_mtp = false;
             p.mtp = false;
             quitar_tipo(p, COMMON_SPECULATIVE_TYPE_DRAFT_MTP);
@@ -464,7 +464,7 @@ class Motor {
         bool en_razon_mostrado = false;
         auto emitir = [&](const std::string & s, bool razon) {
             if (s.empty()) return;
-            const bool ver = !g_callado;
+            const bool ver = !g_callado && !al_destino(s, razon);
             if (razon) {
                 if (ver && !en_razon_mostrado) { std::printf("%s💭 ", TENUE); en_razon_mostrado = true; }
                 if (ver) std::printf("%s%s", TENUE, s.c_str());
@@ -910,7 +910,7 @@ class Motor {
                               (ckpt_.empty() || (size_t) ckpt_.n_tokens != fin_usuario);
         size_t i = comun;
         while (i < n - 1) {
-            if (g_parar.load()) {
+            if (hay_que_parar()) {
                 r.error = "lectura interrumpida";
                 recortar_memoria(0);
                 return false;
@@ -1002,7 +1002,7 @@ class Motor {
         bool fin = false;
         const auto t1 = std::chrono::steady_clock::now();
         while (r.tokens < limite && !fin) {
-            if (g_parar.load()) { r.parada = true; break; }
+            if (hay_que_parar()) { r.parada = true; break; }
             const size_t n_past = en_cache_.size();
             if (n_past + 2 >= n_ctx) { r.parada = true; r.error = "se llenó el contexto"; break; }
 

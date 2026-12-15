@@ -11,7 +11,11 @@
 #include <memory>
 #include <random>
 #include <algorithm>
+#include <condition_variable>
+#include <deque>
+#include <mutex>
 #include <string>
+#include <thread>
 #include <vector>
 
 namespace cece::nucleo {
@@ -80,6 +84,8 @@ struct ResultadoCharla {
     uint64_t huella = 1469598103934665603ull;  // FNV-1a de los tokens generados (para comparar salidas)
 };
 
+class LoteCharla;
+
 class Charla {
   public:
     Charla(const fs::path & modelo, const OpcionesCharla & o);
@@ -130,6 +136,7 @@ class Charla {
                            const PensarCharla & pensar, bool generar = true) const;
 
   private:
+    friend class LoteCharla;
     std::vector<int64_t> trozos_prompt(int64_t tokens) const;  // en cuántos trozos se lee el prompt (plan del prompt)
     std::unique_ptr<Modelo> m_;
     std::unique_ptr<Tokenizador> tok_;
@@ -220,6 +227,57 @@ class Charla {
     template <class W> void escribir_estado(W & w, size_t n) const;
     template <class R> size_t leer_estado(R & r);
     void hacer_foto();
+};
+
+
+// 🚦 Lote continuo: varias conversaciones a la vez con el mismo modelo (como los «slots» de un servidor).  Cada hueco
+// tiene su memoria K/V y recuerda lo que ya leyó: si la misma conversación vuelve, solo se lee lo nuevo.  El prompt de
+// quien llega se lee aparte, en trozos (lectura en lotes grandes), entre paso y paso de la escritura; y cada paso de
+// escritura calcula un token de TODAS las conversaciones que están escribiendo, juntas: los pesos se leen una vez
+// para todas.  Sin escritura especulativa (eso es para una sola conversación).
+struct TrabajoLote {
+    std::vector<MensajeCharla> historial;
+    std::string sistema;
+    PensarCharla pensar;
+    int max_tokens = 0;
+    MuestreoCharla muestreo;
+    uint64_t conversacion = 0;                               // huella de la conversación (para reusar su hueco)
+    std::function<bool(const std::string &, bool)> salida;  // se llama desde el hilo del lote
+};
+
+struct EstadisticasLote {
+    uint64_t pasos = 0, tokens = 0, tokens_leidos = 0, reutilizados = 0;
+    int max_juntos = 0, huecos = 0, activos = 0, esperando = 0;
+    double juntos_medio() const { return pasos ? (double) tokens / (double) pasos : 0; }
+};
+
+class LoteCharla {
+  public:
+    LoteCharla(Charla & ch, int huecos, int contexto_hueco);
+    ~LoteCharla();
+    // Atiende un trabajo (bloquea hasta que termina; la salida se llama desde el hilo del lote).
+    ResultadoCharla atender(TrabajoLote & t);
+    EstadisticasLote estadisticas();
+    int contexto_hueco() const { return ctx_hueco_; }
+
+  private:
+    struct Pedido;
+    struct Hueco;
+    Charla & ch_;
+    int ctx_hueco_;
+    std::vector<std::unique_ptr<Hueco>> huecos_;
+    std::deque<Pedido *> cola_;
+    std::mutex mu_;
+    std::condition_variable cv_, cv_hecho_;
+    std::thread hilo_;
+    bool salir_ = false;
+    uint64_t reloj_ = 0;
+    EstadisticasLote est_;
+    void bucle();
+    bool admitir(Hueco & h, Pedido * p);
+    void leer_trozo(Hueco & h);
+    void paso();
+    void terminar(Hueco & h);
 };
 
 }  // namespace cece::nucleo

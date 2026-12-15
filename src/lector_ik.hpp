@@ -266,7 +266,7 @@ class LectorIk : public Lector {
         std::atomic<bool> fin{false};
         std::thread vigia([&] {  // Ctrl+C mientras lee
             while (!fin.load()) {
-                if (g_parar.load()) parar = 1;
+                if (hay_que_parar()) parar = 1;
                 std::this_thread::sleep_for(std::chrono::milliseconds(20));
             }
         });
