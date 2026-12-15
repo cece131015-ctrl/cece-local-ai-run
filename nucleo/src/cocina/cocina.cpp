@@ -96,6 +96,7 @@ std::string EstadisticasCocina::resumen() const {
                   (unsigned long long) leidos_al_momento, (unsigned long long) traidos, bytes_traidos / 1048576.0, ms_leyendo,
                   ms_esperando, precision_adivino(), cobertura_adivino());
     std::string r = b;
+    if (cancelados) r += " · " + std::to_string(cancelados) + " mal adivinados no se leyeron";
     if (gpu_pedidos) {
         std::snprintf(b, sizeof b,
                       " · gráfica: %.1f%% ya estaban en la VRAM, %llu subidos desde la RAM (%.1f MB, %.0f ms), %llu calculados en la "
@@ -774,12 +775,38 @@ void Cocina::elegidos(int capa, const std::vector<int> & expertos) {
     ronda_gpu_ = reloj_gpu_;  // los que se suban a partir de aquí son de esta capa: no se desalojan entre ellos
     // Contabilidad del adivino.
     auto & a = adivinado_[capa];
+    bool cancelo = false;
     if (!a.empty()) {
         for (int e : expertos) if (std::binary_search(a.begin(), a.end(), e)) ++est_.elegidos_adivinados;
-        for (int e : a) if (std::find(expertos.begin(), expertos.end(), e) != expertos.end()) ++est_.adivinados_bien;
+        for (int e : a) {
+            if (std::find(expertos.begin(), expertos.end(), e) != expertos.end()) {
+                ++est_.adivinados_bien;
+                continue;
+            }
+            // 🔮 Mal adivinado y aún en la cola (nadie ha empezado a leerlo): ya no hace falta, no se lee.  Con el SSD
+            // como cuello de botella, cada lectura que se ahorra es tiempo para las que sí sirven.
+            const uint64_t k = clave(capa, e);
+            for (auto * q : {&anticipados_, &lejanos_}) {
+                auto it = std::find(q->begin(), q->end(), k);
+                if (it == q->end()) continue;
+                q->erase(it);
+                auto d = donde_.find(k);
+                if (d != donde_.end() && huecos_[d->second].estado == Estado::Cargando && huecos_[d->second].fijado == 0) {
+                    Hueco & h = huecos_[d->second];
+                    h.estado = Estado::Vacio;
+                    h.capa = h.e = -1;
+                    donde_.erase(d);
+                    --cargando_;
+                    ++est_.cancelados;
+                    cancelo = true;
+                }
+                break;
+            }
+        }
         est_.elegidos += expertos.size();
         a.clear();
     }
+    if (cancelo) cv_listo_.notify_all();  // queda sitio libre (por si alguien esperaba un hueco)
     for (int e : expertos) {
         calor_[capa][e] += 1.0f;
         calor_gpu_[capa][e] += 1.0f;

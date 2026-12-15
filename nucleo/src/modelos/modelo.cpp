@@ -1332,7 +1332,17 @@ void Modelo::afinar_adivino(int objetivo, const float * x, int n) {
     }
     std::vector<int> pred, seguros;
     elegir_adivinados(objetivo, xn.data(), n, co.n_usados + adivino_extra_, pred, hilos_, kAfinado, n == 1 ? &seguros : nullptr);
-    fuente_->anticipar(objetivo, pred, 1);
+    if (!seguros.empty()) {
+        // Primero los k que elegiría el enrutador; los dudosos, detrás: los que más seguro se usan llegan antes, y si la
+        // capa llega antes que los dudosos y no los usa, no se leen.
+        std::vector<int> primero(seguros), dudosos;
+        std::sort(primero.begin(), primero.end());
+        for (int e : pred) if (!std::binary_search(primero.begin(), primero.end(), e)) dudosos.push_back(e);
+        fuente_->anticipar(objetivo, seguros, 1);
+        if (!dudosos.empty()) fuente_->anticipar(objetivo, dudosos, 2);
+    } else {
+        fuente_->anticipar(objetivo, pred, 1);
+    }
     // 🔁 Y entra un poco en los turnos: los más seguros pueden subir ya a la gráfica mientras la CPU hace la atención.
     if (n == 1 && !seguros.empty()) fuente_->adelantar_gpu(objetivo, seguros);
 }

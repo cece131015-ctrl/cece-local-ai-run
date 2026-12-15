@@ -38,6 +38,7 @@ struct EstadisticasCocina {
     double ms_subiendo = 0;
     // adivino
     uint64_t adivinados = 0, adivinados_bien = 0, elegidos = 0, elegidos_adivinados = 0, adivinados_lejos = 0;
+    uint64_t cancelados = 0;  // mal adivinados que aún no se habían empezado a leer: no se leen
     uint64_t devuelto_al_sistema = 0;  // bytes de caché de archivos devueltos (page_cache_drop externo)
 
     double acierto_ram() const { return pedidos ? 100.0 * en_ram / pedidos : 0; }
