@@ -246,6 +246,10 @@ def main():
         ["razonamiento cerrado", "respuesta tras cerrar el razonamiento"])
     api("API: dos turnos (Kimi recibe su razonamiento)", ["chat", "kimi:kimi-k3"], ["turnos=2 razones=1"], entrada="hola\notra\n")
     api("API: continuar el chat", ["chat", "--continuar", "1"], ["Kimi", "turnos=3 razones=2"], entrada="sigue\n")
+    # 🗜 Compactación (como Hermes Agent): lo antiguo lo resume el modelo y después solo va el último intercambio.
+    api("API: /compactar resume lo antiguo", ["chat", "openai:gpt-5.5", "--pensar", "no"],
+        ["Conversación compactada", "4 mensajes", "turnos=2"], entrada="uno\ndos\ntres\n/compactar\ncuatro\n",
+        no_espera=["respaldo"])
     api("API: clave que no vale", ["chat", "openai:gpt-5.5"], ["401", "revisa la clave"], env=dict(env_api, OPENAI_API_KEY="mala"))
     api("claves: quitar", ["claves", "quitar", "deepseek"], ["quitada"])
     api("API: bench no aplica", ["bench", "openai:gpt-5.5"], ["por API"], rc=1)
@@ -393,6 +397,14 @@ def main():
               "--expertos-ram", "6"], ["Expertos por capa", "tok/s"], entrada="/plugins\nhola\n", no_espera=["sigo con llama.cpp"])
             p("motor propio: continuar con el contexto guardado", ["chat", "--continuar", "1", "--motor", "cece", "--max", "4", "--sin-revisar"],
               ["Contexto recuperado", "tok/s"], entrada="sigue\n")
+            # 🗜 Cuando la conversación casi no cabe, se compacta sola (el modelo resume lo antiguo) en vez de olvidarlo.
+            largo = " ".join(f"dato{i} es importante para la prueba de compactar" for i in range(25))
+            p("motor propio: la conversación se compacta sola", ["chat", "prueba-moe-F16", "--motor", "cece", "--contexto", "2048",
+              "--max", "24", "--sin-revisar", "--sin-pensar"], ["Conversación compactada", "compactación nº 1"],
+              entrada="".join(f"mensaje {i} {largo}\n" for i in range(9)), no_espera=["el mensaje no cabe", "se olvidaron"], timeout=1800)
+            # 🧠 Con el programa abierto, el contexto del chat que se deja espera en la RAM (no en el disco).
+            p("motor propio: al cambiar de chat el contexto espera en la RAM", ["chat", "prueba-moe-F16", "--motor", "cece", "--max", "4",
+              "--sin-revisar"], ["Contexto recuperado de la RAM", "Chat guardado"], entrada="uno\n/nuevo\ndos\n/abrir 2\ntres\n")
             p("motor propio: bench", ["bench", "prueba-moe-F16", "--motor", "cece", "--prompt", "32", "--gen", "8", "--rep", "1", "--sin-revisar"],
               ["Motor propio", "media"], timeout=900)
 

@@ -41,6 +41,7 @@ class MotorCece {
     Muestreo muestreo;
 
     uint32_t contexto() const { return ch_ ? (uint32_t) ch_->contexto() : 0; }
+    int tokens_de(const std::string & t) const { return ch_ ? (int) ch_->tokenizador().tokenizar(t, false, false).size() : (int) t.size() / 4; }
     bool especulativa() const { return espec_; }
     const std::string & aviso_especulativa() const { return aviso_; }
     std::string descripcion() const { return ch_ ? ch_->descripcion() : ""; }
@@ -109,6 +110,7 @@ class MotorCece {
         g_parar = false;
         g_generando = true;
         const nucleo::ResultadoCharla x = ch_->responder(h, sistema, pz, max_tokens, olvidados, [&](const std::string & s, bool razon) {
+            if (g_callado) return !g_parar.load();
             if (razon) {
                 if (!en_razon) { std::printf("%s💭 ", TENUE); en_razon = true; }
                 std::printf("%s%s", TENUE, s.c_str());
@@ -178,6 +180,9 @@ class MotorCece {
     std::string huella_estado() const { return ch_ ? "cece-" + ch_->huella() : "cece"; }
     bool guardar_estado(const fs::path & f) { return ch_ && ch_->guardar_estado(f); }
     size_t cargar_estado(const fs::path & f) { return ch_ ? ch_->cargar_estado(f) : 0; }
+    // 🧠 En la RAM (mismos bytes que el archivo).
+    bool guardar_estado_ram(std::vector<uint8_t> & b, size_t max_bytes) { return ch_ && ch_->guardar_estado(b, max_bytes); }
+    size_t cargar_estado_ram(const std::vector<uint8_t> & b) { return ch_ ? ch_->cargar_estado(b) : 0; }
 
     // 🔀 Motor mixto: quién lee el prompt ("ik", "llama", "cece" o "auto") y por qué no se usa el lector si se pidió.
     const std::string & modo_lectura() const { return modo_leer_; }

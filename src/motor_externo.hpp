@@ -59,6 +59,7 @@ class MotorExterno {
     ~MotorExterno() { parar(); }
 
     uint32_t contexto() const { return ctx_; }
+    int tokens_de(const std::string & t) const { return (int) (t.size() + 3) / 4; }
     bool especulativa() const { return false; }
     const std::string & aviso_especulativa() const { return aviso_; }
     std::string descripcion() const { return "Motor externo en 127.0.0.1:" + std::to_string(o_.puerto); }
@@ -69,6 +70,8 @@ class MotorExterno {
     std::string huella_estado() const { return "externo"; }
     bool guardar_estado(const fs::path &) { return false; }
     size_t cargar_estado(const fs::path &) { return 0; }
+    bool guardar_estado_ram(std::vector<uint8_t> &, size_t) { return false; }
+    size_t cargar_estado_ram(const std::vector<uint8_t> &) { return 0; }
 
     bool cargar(const InfoModelo & m, Plan & p, std::string & err, const OpcionesExterno & o) {
         o_ = o;
@@ -146,8 +149,10 @@ class MotorExterno {
             const size_t i = linea.find("\"content\":\"");
             if (linea.rfind("data:", 0) != 0 || i == std::string::npos) continue;
             const std::string t = cadena_json(linea, i + 11);
-            std::printf("%s", t.c_str());
-            std::fflush(stdout);
+            if (!g_callado) {
+                std::printf("%s", t.c_str());
+                std::fflush(stdout);
+            }
             r.texto += t;
             ++r.tokens;
         }

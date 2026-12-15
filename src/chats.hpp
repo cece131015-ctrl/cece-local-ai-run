@@ -16,7 +16,11 @@ struct Mensaje {
 struct Chat {
     std::string id, titulo, modelo, creado, actualizado, sistema;
     std::vector<Mensaje> mensajes;
-    int olvidados = 0;  // mensajes del principio que ya no caben en el contexto (se siguen dejando fuera)
+    int olvidados = 0;  // mensajes (desde `resumidos`) que ya no caben en el contexto (se siguen dejando fuera)
+    // 🗜 Compactación (como Hermes Agent): los `resumidos` primeros mensajes ya no van al modelo tal cual, sino resumidos
+    // en `resumen`.  Se siguen guardando y enseñando enteros.
+    std::string resumen;
+    int resumidos = 0, compactaciones = 0;
 };
 
 inline fs::path carpeta_chats() { return carpeta_usuario() / "chats"; }
@@ -44,6 +48,11 @@ inline nlohmann::ordered_json chat_a_json(const Chat & c) {
     j["actualizado"] = c.actualizado;
     j["sistema"] = c.sistema;
     if (c.olvidados > 0) j["olvidados"] = c.olvidados;
+    if (!c.resumen.empty()) {
+        j["resumen"] = c.resumen;
+        j["resumidos"] = c.resumidos;
+        j["compactaciones"] = c.compactaciones;
+    }
     j["mensajes"] = nlohmann::ordered_json::array();
     for (const auto & m : c.mensajes) {
         nlohmann::ordered_json x;
@@ -86,6 +95,9 @@ inline bool cargar_chat(const std::string & id, Chat & c) {
         c.actualizado = j.value("actualizado", "");
         c.sistema = j.value("sistema", "");
         c.olvidados = std::max(0, j.value("olvidados", 0));
+        c.resumen = j.value("resumen", "");
+        c.resumidos = std::max(0, j.value("resumidos", 0));
+        c.compactaciones = std::max(0, j.value("compactaciones", 0));
         for (const auto & x : j.value("mensajes", nlohmann::ordered_json::array())) {
             Mensaje m;
             m.rol = x.value("rol", "user");
@@ -95,6 +107,7 @@ inline bool cargar_chat(const std::string & id, Chat & c) {
             m.tok_s = x.value("tok_s", 0.0);
             c.mensajes.push_back(m);
         }
+        if (c.resumen.empty() || c.resumidos > (int) c.mensajes.size()) c.resumen.clear(), c.resumidos = 0;
         return true;
     } catch (...) {
         return false;

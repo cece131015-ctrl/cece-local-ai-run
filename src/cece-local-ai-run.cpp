@@ -15,6 +15,7 @@
 #include "motor_cece.hpp"
 #include "motor_externo.hpp"
 #include "motor_remoto.hpp"
+#include "compactar.hpp"
 #include "controladores.hpp"
 #include "plan.hpp"
 #include "util.hpp"
@@ -117,7 +118,7 @@ inline int cpu_take(const CpuBusRates& r, double blob, int n, const std::vector<
 }  // namespace cece::prefill
 // ==================================================================================================================================================
 
-static const char * kVersion = "3.10.1";
+static const char * kVersion = "3.11.0";
 static bool g_verbose = false;
 
 // ------------------------------------------------------------------ argumentos
@@ -991,16 +992,27 @@ static void ayuda_chat() {
                 "     · personalizado ENTRADA SALIDA (tokens para leer y para escribir)\n"
                 "  🔌 /plugins (herramientas que la IA puede usar; --sin-plugins las quita)\n"
                 "  🧠 /recordar TEXTO · /memoria · /olvidar N|todo  (o escribe «recuerda que…» / «olvida que…»)\n"
+                "  🗜 /compactar: resume ya lo antiguo (se hace solo cuando la conversación casi no cabe en el contexto)\n"
                 "  Termina una línea con \\ para escribir varias líneas. Ctrl+C corta una respuesta; sin respuesta en\n"
                 "  marcha, sale guardando el chat y su contexto.%s\n",
                 TENUE, RESET);
 }
 
-// ⚡ Contexto de cada chat guardado en disco (KV y estado del modelo): al continuarlo no hay que releer la conversación.
-// Solo se guardan los de los últimos 4 chats, porque cada uno puede ocupar cientos de MB.
+// ⚡ Contexto de cada chat (KV y estado del modelo): al continuarlo no hay que releer la conversación.
+// 🧠 Mientras el programa está abierto se guarda en la RAM (cambiar de chat no escribe en el disco); al cerrar, todos van
+// al disco, y al abrir el programa se leen de ahí.  En el disco solo los de los últimos 4 chats (cada uno puede ocupar
+// cientos de MB).  Si un contexto no cabe en la RAM (más de un tercio de la libre), va al disco directamente.
 static fs::path carpeta_contextos() { return carpeta_usuario() / "contexto"; }
 static fs::path ruta_contexto(const std::string & chat_id, const std::string & huella) {
     return carpeta_contextos() / ruta(chat_id + "-" + huella + ".kv");
+}
+struct ContextoEnRam {
+    std::vector<uint8_t> datos;
+    uint64_t orden = 0;  // el más viejo es el primero en ir al disco si falta RAM
+};
+static std::map<fs::path, ContextoEnRam> & contextos_ram() {
+    static std::map<fs::path, ContextoEnRam> m;
+    return m;
 }
 static void podar_contextos(size_t quedan = 4) {
     std::error_code ec;
@@ -1017,19 +1029,66 @@ static void podar_contextos(size_t quedan = 4) {
 }
 static void borrar_contextos(const std::string & chat_id) {
     if (chat_id.empty()) return;
+    auto & ram = contextos_ram();
+    for (auto it = ram.begin(); it != ram.end();)
+        it = empieza(ruta_txt(it->first.filename()), chat_id + "-") ? ram.erase(it) : std::next(it);
     std::error_code ec;
     std::vector<fs::path> fuera;
     for (const auto & x : fs::directory_iterator(carpeta_contextos(), ec))
         if (empieza(ruta_txt(x.path().filename()), chat_id + "-")) fuera.push_back(x.path());
     for (const auto & f : fuera) fs::remove(f, ec);
 }
+// Lo que puede ocupar en la RAM un contexto guardado (un tercio de la libre, quitando lo que ya ocupan los otros).
+static size_t ram_para_contextos() {
+    uint64_t total = 0, libre = 0;
+    leer_ram(total, libre);
+    size_t ocupado = 0;
+    for (const auto & [r, c] : contextos_ram()) ocupado += c.datos.size();
+    const double tope = (double) libre / 3.0;
+    return tope > (double) ocupado ? (size_t) (tope - (double) ocupado) : 0;
+}
+// Al cambiar de chat: a la RAM (si no cabe, al disco).
 template <class M> static void guardar_contexto(M & motor, const Chat & chat) {
     if (chat.id.empty() || chat.mensajes.empty()) return;
-    if (motor.guardar_estado(ruta_contexto(chat.id, motor.huella_estado()))) podar_contextos();
+    static uint64_t orden = 0;
+    const fs::path r = ruta_contexto(chat.id, motor.huella_estado());
+    contextos_ram().erase(r);
+    ContextoEnRam c;
+    if (motor.guardar_estado_ram(c.datos, ram_para_contextos())) {
+        c.orden = ++orden;
+        contextos_ram()[r] = std::move(c);
+        return;
+    }
+    if (motor.guardar_estado(r)) podar_contextos();
+}
+// Al cerrar el programa: el chat abierto y todos los que esperan en la RAM, al disco.
+template <class M> static void guardar_contextos_al_cerrar(M & motor, const Chat & chat) {
+    auto & ram = contextos_ram();
+    if (!chat.id.empty() && !chat.mensajes.empty()) {
+        const fs::path r = ruta_contexto(chat.id, motor.huella_estado());
+        ram.erase(r);
+        motor.guardar_estado(r);
+    }
+    std::vector<std::pair<uint64_t, fs::path>> por_orden;
+    for (const auto & [r, c] : ram) por_orden.push_back({c.orden, r});
+    std::sort(por_orden.begin(), por_orden.end());  // del más viejo al más nuevo: el más nuevo queda con la fecha más nueva
+    for (const auto & [o, r] : por_orden) escribir_binario(r, ram[r].datos);
+    ram.clear();
+    podar_contextos();
 }
 template <class M> static void recuperar_contexto(M & motor, const Chat & chat) {
     if (chat.id.empty()) return;
-    const size_t n = motor.cargar_estado(ruta_contexto(chat.id, motor.huella_estado()));
+    const fs::path r = ruta_contexto(chat.id, motor.huella_estado());
+    auto & ram = contextos_ram();
+    if (auto it = ram.find(r); it != ram.end()) {
+        const size_t n = motor.cargar_estado_ram(it->second.datos);
+        ram.erase(it);  // ya lo tiene el motor: no hace falta tenerlo dos veces
+        if (n > 0) {
+            std::printf("%s⚡ Contexto recuperado de la RAM: %zu tokens que no hay que volver a leer.%s\n", TENUE, n, RESET);
+            return;
+        }
+    }
+    const size_t n = motor.cargar_estado(r);
     if (n > 0) std::printf("%s⚡ Contexto recuperado: %zu tokens que no hay que volver a leer.%s\n", TENUE, n, RESET);
 }
 
@@ -1517,6 +1576,11 @@ static int conversar(M & motor, const Args & a, const InfoModelo & m, const Equi
                 } else std::printf("%sUsa /olvidar N, /olvidar TEXTO o /olvidar todo (mira la lista con /memoria).%s\n", AMARILLO, RESET);
             }
             else if (cmd == "/chats") imprimir_chats(listar_chats());
+            else if (cmd == "/compactar") {  // 🗜 resumir ya lo antiguo (como /compress de Hermes Agent)
+                const Compactacion c = compactar_conversacion(motor, chat, sistema_actual(), nivel, max_tokens, true);
+                if (c.hecha) guardar_chat(chat);
+                else std::printf("%sNo hay nada que compactar todavía (hacen falta más mensajes antiguos).%s\n", TENUE, RESET);
+            }
             else if (cmd == "/abrir") {
                 std::string cid;
                 Chat otro;
@@ -1595,8 +1659,10 @@ static int conversar(M & motor, const Args & a, const InfoModelo & m, const Equi
         chat.mensajes.push_back(u);
         std::printf("%sIA ›%s ", MAGENTA, RESET);
         std::fflush(stdout);
+        // 🗜 Si la conversación casi no cabe, se compacta (resumen de lo antiguo) antes de responder.
+        compactar_conversacion(motor, chat, sistema_actual(), nivel, max_tokens, false);
         const int olvidados_antes = chat.olvidados;
-        const Respuesta r = motor.responder(chat.mensajes, sistema_actual(), nivel, max_tokens, chat.olvidados);
+        const Respuesta r = motor.responder(vista_modelo(chat), sistema_con_resumen(sistema_actual(), chat), nivel, max_tokens, chat.olvidados);
         std::printf("\n");
         if (!r.error.empty() && r.texto.empty() && r.razonamiento.empty()) {
             std::printf("%s✗ %s%s\n", ROJO, r.error.c_str(), RESET);
@@ -1650,7 +1716,8 @@ static int conversar(M & motor, const Args & a, const InfoModelo & m, const Equi
             chat.mensajes.push_back(rm);
             std::printf("%sIA ›%s ", MAGENTA, RESET);
             std::fflush(stdout);
-            const Respuesta r2 = motor.responder(chat.mensajes, sistema_actual(), nivel, max_tokens, chat.olvidados);
+            compactar_conversacion(motor, chat, sistema_actual(), nivel, max_tokens, false);
+            const Respuesta r2 = motor.responder(vista_modelo(chat), sistema_con_resumen(sistema_actual(), chat), nivel, max_tokens, chat.olvidados);
             std::printf("\n");
             if (!r2.error.empty() && r2.texto.empty()) { std::printf("%s✗ %s%s\n", ROJO, r2.error.c_str(), RESET); break; }
             Mensaje ia2;
@@ -1666,8 +1733,8 @@ static int conversar(M & motor, const Args & a, const InfoModelo & m, const Equi
     guardar_chat(chat);
     if (!chat.mensajes.empty()) {
         std::printf("\n%s💾 Chat guardado: %s%s\n", TENUE, chat.titulo.c_str(), RESET);
-        guardar_contexto(motor, chat);
     }
+    guardar_contextos_al_cerrar(motor, chat);
     return 0;
 }
 

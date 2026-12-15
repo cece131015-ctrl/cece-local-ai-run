@@ -115,6 +115,10 @@ class Charla {
     // leer la conversación.  `cargar_estado` devuelve cuántos tokens se recuperaron (0 si no hay nada válido).
     bool guardar_estado(const fs::path & archivo);
     size_t cargar_estado(const fs::path & archivo);
+    // 🧠 Lo mismo en un bloque de la RAM (los mismos bytes que el archivo).  `max_bytes` (0 = sin límite): si ocuparía
+    // más, no se copia y devuelve false.
+    bool guardar_estado(std::vector<uint8_t> & bloque, size_t max_bytes = 0);
+    size_t cargar_estado(const std::vector<uint8_t> & bloque);
     const std::string & huella() const { return huella_; }  // identifica el modelo y el contexto con que se guardó
     const std::vector<int32_t> & generados() const { return generados_; }  // los tokens de la última respuesta
     // Plantilla aplicada (para depurar).
@@ -206,6 +210,9 @@ class Charla {
     void proponer_propio(int32_t t, int max, std::vector<int32_t> & d, std::vector<float> & conf);
     void cerrar_ronda();
     int preparar_memoria(const std::vector<int32_t> & prompt);  // devuelve cuántos tokens se reutilizan
+    size_t tokens_guardables() const;
+    template <class W> void escribir_estado(W & w, size_t n) const;
+    template <class R> size_t leer_estado(R & r);
     void hacer_foto();
 };
 

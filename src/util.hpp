@@ -136,6 +136,36 @@ inline bool escribir_archivo(const fs::path & p, const std::string & datos) {
     return !ec;
 }
 
+// Bloques binarios (el contexto de un chat): mismo .tmp y renombrado que escribir_archivo.
+inline bool escribir_binario(const fs::path & p, const std::vector<uint8_t> & datos) {
+    std::error_code ec;
+    fs::create_directories(p.parent_path(), ec);
+    fs::path tmp = p;
+    tmp += ".tmp";
+    {
+        std::ofstream f(tmp, std::ios::binary | std::ios::trunc);
+        if (!f) return false;
+        f.write((const char *) datos.data(), (std::streamsize) datos.size());
+        if (!f) { f.close(); fs::remove(tmp, ec); return false; }
+    }
+    fs::rename(tmp, p, ec);
+    if (ec) {
+        fs::remove(p, ec);
+        fs::rename(tmp, p, ec);
+    }
+    return !ec;
+}
+inline bool leer_binario(const fs::path & p, std::vector<uint8_t> & out) {
+    std::error_code ec;
+    const auto tam = fs::file_size(p, ec);
+    if (ec) return false;
+    std::ifstream f(p, std::ios::binary);
+    if (!f) return false;
+    out.resize((size_t) tam);
+    f.read((char *) out.data(), (std::streamsize) tam);
+    return (bool) f;
+}
+
 inline std::string ahora(const char * formato = "%Y-%m-%d %H:%M:%S") {
     const std::time_t t = std::time(nullptr);
     std::tm tm{};
@@ -306,6 +336,8 @@ inline bool leer_linea(std::string & out) {
 // Generando: corta la respuesta.  Esperando a que escribas: sale del chat guardándolo (y su contexto).  Si no, sale.
 inline std::atomic<bool> g_generando{false};
 inline std::atomic<bool> g_parar{false};
+// 🗜 Mientras el modelo resume la conversación (compactación), lo que genera no se enseña.
+inline std::atomic<bool> g_callado{false};
 inline std::atomic<bool> g_esperando{false};
 
 #if defined(_WIN32)

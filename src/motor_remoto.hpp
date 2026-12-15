@@ -531,12 +531,15 @@ class MotorRemoto {
     }
 
     uint32_t contexto() const { return ctx_; }
+    int tokens_de(const std::string & t) const { return (int) (t.size() + 3) / 4; }  // aproximado (como Hermes: 4 letras)
     std::string descripcion() const { return std::string(d_.prov->nombre) + " · " + d_.modelo + " · " + url_; }
     const std::string & url() const { return url_; }
     void rehacer_muestreo() { enviar_temp_ = true; }   // solo se manda la temperatura si la pides (--temp, /temp)
     std::string huella_estado() const { return "remoto"; }
     bool guardar_estado(const fs::path &) { return false; }   // no hay contexto que guardar: la API lo recibe entero cada vez
     size_t cargar_estado(const fs::path &) { return 0; }
+    bool guardar_estado_ram(std::vector<uint8_t> &, size_t) { return false; }
+    size_t cargar_estado_ram(const std::vector<uint8_t> &) { return 0; }
 
     Respuesta responder(const std::vector<Mensaje> & mensajes, const std::string & sistema, const NivelPensar & nivel, int max_tokens,
                         int & olvidados) {
@@ -582,6 +585,7 @@ class MotorRemoto {
         const auto t0 = std::chrono::steady_clock::now();
         bool en_razon = false;
         auto emitir = [&](const std::string & s, bool razon) {
+            if (g_callado) return;
             if (razon) {
                 if (!en_razon) { std::printf("%s💭 ", TENUE); en_razon = true; }
                 std::printf("%s%s", TENUE, s.c_str());
@@ -636,7 +640,7 @@ class MotorRemoto {
         r.tokens = tok_out >= 0 ? tok_out : est_tokens(texto.size() + razon.size());
         r.tokens_razon = tok_razon >= 0 ? tok_razon : est_tokens(razon.size());
         r.tok_s = r.segundos > 0 ? r.tokens / r.segundos : 0;
-        if (s.error.empty() && !s.parada && (tok_in >= 0 || tok_out >= 0))
+        if (s.error.empty() && !s.parada && (tok_in >= 0 || tok_out >= 0) && !g_callado)
             std::printf("\n%s   ☁ %s · %s%s%s%s%s\n", TENUE, d_.modelo.c_str(), tok_in >= 0 ? (std::to_string(tok_in) + " tokens de entrada").c_str() : "",
                         tok_in >= 0 && tok_out >= 0 ? " · " : "", tok_out >= 0 ? (std::to_string(tok_out) + " de salida").c_str() : "",
                         tok_razon > 0 ? (" (" + std::to_string(tok_razon) + " razonando)").c_str() : "", RESET);

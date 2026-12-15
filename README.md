@@ -91,6 +91,22 @@ Dentro del chat: `/nuevo`, `/chats`, `/abrir N`, `/borrar N`, `/sistema TEXTO`, 
 `/temp 0.7`, `/plan`, `/salir`. Termina una línea con `\` para escribir varias líneas. **Ctrl+C** corta una respuesta;
 si no hay respuesta en marcha, sale guardando el chat y su contexto.
 
+## 🗜 3.11: compactación como Hermes Agent y contexto en la RAM
+
+- **Compactación de la conversación** (adaptada de [Hermes Agent](https://github.com/NousResearch/hermes-agent), de
+  Nous Research, licencia MIT): cuando la conversación casi no cabe en el contexto (más del 85 % con lo que se guarda
+  para responder), ya no se olvidan los mensajes antiguos. El propio modelo los resume con una estructura fija (tarea
+  pendiente, objetivo, preferencias, lo hecho, estado, decisiones, errores y datos exactos). Los mensajes recientes se
+  quedan tal cual y el resumen se actualiza en cada compactación, sin rehacerlo.
+  - El resumen va en las instrucciones de sistema marcado como «solo referencia», para que el modelo responda solo al
+    último mensaje.
+  - Si el modelo no consigue resumir, se usa un resumen de respaldo hecho sin él.
+  - `/compactar` lo hace en el momento.
+  - El chat se guarda entero: solo cambia lo que ve el modelo.
+- **Contexto en la RAM mientras el programa está abierto:** al cambiar de chat (`/nuevo`, `/abrir`), el contexto del
+  que dejas se queda en la RAM y no se escribe en el disco. Al cerrar, todos van al disco, y al volver a abrir el
+  programa se leen de ahí. Si un contexto no cabe en un tercio de la RAM libre, va al disco directamente.
+
 ## ⚡ 3.10.1: ik_llama.cpp lee con sus pesos reordenados
 
 - Si sobra RAM (el modelo cabe dos veces y algo, la misma regla que ya usaba llama.cpp), ik_llama.cpp lee con una

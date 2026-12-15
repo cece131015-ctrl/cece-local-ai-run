@@ -348,52 +348,67 @@ void Charla::hacer_foto() {
 }
 
 // ---------------------------------------------------------------------------------- memoria entre sesiones
+// El contexto (tokens, K/V y estado recurrente) se escribe igual en un archivo que en un bloque de la RAM: mientras el
+// programa está abierto los chats guardan su contexto en la RAM, y al cerrar ese mismo bloque va al disco.
 namespace {
 constexpr char kMagiaKV[8] = {'C', 'E', 'C', 'E', 'K', 'V', '0', '2'};
 struct Escritor {
-    FILE * f;
+    FILE * f = nullptr;                 // a un archivo...
+    std::vector<uint8_t> * b = nullptr; // ...o a la RAM (con los dos nulos solo cuenta los bytes)
+    size_t n = 0;
     bool ok = true;
-    void bytes(const void * p, size_t n) { if (ok && n && std::fwrite(p, 1, n, f) != n) ok = false; }
+    void bytes(const void * p, size_t k) {
+        if (!ok || !k) return;
+        n += k;
+        if (f) { if (std::fwrite(p, 1, k, f) != k) ok = false; }
+        else if (b) b->insert(b->end(), (const uint8_t *) p, (const uint8_t *) p + k);
+    }
     template <class T> void num(T v) { bytes(&v, sizeof v); }
-    void floats(const float * p, size_t n) { num<uint64_t>(n); bytes(p, n * sizeof(float)); }
+    void floats(const float * p, size_t k) { num<uint64_t>(k); bytes(p, k * sizeof(float)); }
 };
 struct Lector {
-    FILE * f;
+    FILE * f = nullptr;
+    const uint8_t * p = nullptr;  // o de un bloque de la RAM
+    size_t tam = 0, pos = 0;
     bool ok = true;
-    void bytes(void * p, size_t n) { if (ok && n && std::fread(p, 1, n, f) != n) ok = false; }
+    void bytes(void * d, size_t k) {
+        if (!ok || !k) return;
+        if (f) { if (std::fread(d, 1, k, f) != k) ok = false; return; }
+        if (pos + k > tam) { ok = false; return; }
+        std::memcpy(d, p + pos, k);
+        pos += k;
+    }
     template <class T> T num() { T v{}; bytes(&v, sizeof v); return v; }
     // Lee un vector de floats; `esperado` = su tamaño exacto (0 = vacío) para no fiarse del archivo.
-    bool floats(float * p, size_t esperado) {
-        const uint64_t n = num<uint64_t>();
-        if (!ok || n != esperado) { ok = false; return false; }
-        bytes(p, esperado * sizeof(float));
+    bool floats(float * d, size_t esperado) {
+        const uint64_t k = num<uint64_t>();
+        if (!ok || k != esperado) { ok = false; return false; }
+        bytes(d, esperado * sizeof(float));
         return ok;
     }
 };
 }  // namespace
 
-bool Charla::guardar_estado(const fs::path & archivo) {
-    // Posición que se puede reutilizar: en los modelos con capas recurrentes solo la de la foto (no se puede "volver atrás").
+// Tokens del contexto que se pueden guardar (0: nada).  En los modelos con capas recurrentes solo la posición de la foto
+// (no se puede "volver atrás").
+size_t Charla::tokens_guardables() const {
     size_t n = std::min<size_t>(en_memoria_.size(), (size_t) st_.n_pos);
-    const bool usa_foto = recurrente_;
-    if (usa_foto) {
-        if (foto_.n_pos <= 0) return false;
+    if (recurrente_) {
+        if (foto_.n_pos <= 0) return 0;
         n = std::min<size_t>(n, (size_t) foto_.n_pos);
-        if ((size_t) foto_.n_pos != n) return false;
+        if ((size_t) foto_.n_pos != n) return 0;
     }
-    if (n == 0) return false;
-    std::error_code ec;
-    fs::create_directories(archivo.parent_path(), ec);
-    const fs::path tmp = archivo.string() + ".tmp";
-    FILE * f = std::fopen(tmp.string().c_str(), "wb");
-    if (!f) return false;
-    Escritor w{f};
+    return n;
+}
+
+template <class W> void Charla::escribir_estado(W & w, size_t n) const {
+    const bool usa_foto = recurrente_;
     w.bytes(kMagiaKV, sizeof kMagiaKV);
-    w.num<uint32_t>((uint32_t) huella_.size());
+    w.template num<uint32_t>((uint32_t) huella_.size());
     w.bytes(huella_.data(), huella_.size());
-    w.num<uint32_t>((uint32_t) n);
+    w.template num<uint32_t>((uint32_t) n);
     w.bytes(en_memoria_.data(), n * sizeof(int32_t));
-    w.num<uint32_t>((uint32_t) st_.k.size());
+    w.template num<uint32_t>((uint32_t) st_.k.size());
     for (size_t il = 0; il < st_.k.size(); ++il) {
         // Solo las filas usadas: cada fila mide tamaño/n_ctx.
         const size_t fk = st_.k[il].empty() ? 0 : st_.k[il].size() / (size_t) st_.n_ctx;
@@ -406,6 +421,19 @@ bool Charla::guardar_estado(const fs::path & archivo) {
         w.floats(ss.data(), ss.size());
     }
     w.bytes("FIN!", 4);
+}
+
+bool Charla::guardar_estado(const fs::path & archivo) {
+    const size_t n = tokens_guardables();
+    if (n == 0) return false;
+    std::error_code ec;
+    fs::create_directories(archivo.parent_path(), ec);
+    const fs::path tmp = archivo.string() + ".tmp";
+    FILE * f = std::fopen(tmp.string().c_str(), "wb");
+    if (!f) return false;
+    Escritor w;
+    w.f = f;
+    escribir_estado(w, n);
     const bool ok = w.ok && std::fflush(f) == 0;
     std::fclose(f);
     if (!ok) { fs::remove(tmp, ec); return false; }
@@ -413,27 +441,36 @@ bool Charla::guardar_estado(const fs::path & archivo) {
     return !ec;
 }
 
-size_t Charla::cargar_estado(const fs::path & archivo) {
-    std::error_code ec;
-    if (!fs::exists(archivo, ec)) return 0;
-    FILE * f = std::fopen(archivo.string().c_str(), "rb");
-    if (!f) return 0;
-    Lector r{f};
-    auto fuera = [&]() { std::fclose(f); return (size_t) 0; };
+bool Charla::guardar_estado(std::vector<uint8_t> & bloque, size_t max_bytes) {
+    bloque.clear();
+    const size_t n = tokens_guardables();
+    if (n == 0) return false;
+    Escritor cuenta;  // primero cuánto ocupa: si no cabe en lo permitido, ni se copia
+    escribir_estado(cuenta, n);
+    if (max_bytes > 0 && cuenta.n > max_bytes) return false;
+    bloque.reserve(cuenta.n);
+    Escritor w;
+    w.b = &bloque;
+    escribir_estado(w, n);
+    if (!w.ok) { bloque.clear(); return false; }
+    return true;
+}
+
+template <class R> size_t Charla::leer_estado(R & r) {
     char magia[8];
     r.bytes(magia, sizeof magia);
-    if (!r.ok || std::memcmp(magia, kMagiaKV, sizeof magia) != 0) return fuera();
-    const uint32_t lh = r.num<uint32_t>();
-    if (!r.ok || lh != huella_.size()) return fuera();
+    if (!r.ok || std::memcmp(magia, kMagiaKV, sizeof magia) != 0) return 0;
+    const uint32_t lh = r.template num<uint32_t>();
+    if (!r.ok || lh != huella_.size()) return 0;
     std::string h(lh, '\0');
     r.bytes(h.data(), lh);
-    if (!r.ok || h != huella_) return fuera();   // otro modelo, otro archivo u otro contexto: no sirve
-    const uint32_t n = r.num<uint32_t>();
-    if (!r.ok || n == 0 || (int) n >= n_ctx_) return fuera();
+    if (!r.ok || h != huella_) return 0;   // otro modelo, otro archivo u otro contexto: no sirve
+    const uint32_t n = r.template num<uint32_t>();
+    if (!r.ok || n == 0 || (int) n >= n_ctx_) return 0;
     std::vector<int32_t> toks(n);
     r.bytes(toks.data(), n * sizeof(int32_t));
-    const uint32_t capas = r.num<uint32_t>();
-    if (!r.ok || (int) capas != m_->hp().n_capas) return fuera();
+    const uint32_t capas = r.template num<uint32_t>();
+    if (!r.ok || (int) capas != m_->hp().n_capas) return 0;
     Estado nuevo = m_->nuevo_estado(n_ctx_);   // si algo falla, el estado actual no se toca
     for (uint32_t il = 0; il < capas && r.ok; ++il) {
         const size_t fk = nuevo.k[il].empty() ? 0 : nuevo.k[il].size() / (size_t) n_ctx_;
@@ -445,8 +482,7 @@ size_t Charla::cargar_estado(const fs::path & archivo) {
     }
     char fin[4];
     r.bytes(fin, 4);
-    if (!r.ok || std::memcmp(fin, "FIN!", 4) != 0) return fuera();
-    std::fclose(f);
+    if (!r.ok || std::memcmp(fin, "FIN!", 4) != 0) return 0;
     nuevo.n_pos = (int) n;
     st_ = std::move(nuevo);
     en_memoria_ = std::move(toks);
@@ -457,6 +493,25 @@ size_t Charla::cargar_estado(const fs::path & archivo) {
         foto_.ssm = st_.ssm;
     }
     return n;
+}
+
+size_t Charla::cargar_estado(const fs::path & archivo) {
+    std::error_code ec;
+    if (!fs::exists(archivo, ec)) return 0;
+    FILE * f = std::fopen(archivo.string().c_str(), "rb");
+    if (!f) return 0;
+    Lector r;
+    r.f = f;
+    const size_t n = leer_estado(r);
+    std::fclose(f);
+    return n;
+}
+
+size_t Charla::cargar_estado(const std::vector<uint8_t> & bloque) {
+    Lector r;
+    r.p = bloque.data();
+    r.tam = bloque.size();
+    return leer_estado(r);
 }
 
 // ---------------------------------------------------------------------------------- escritura especulativa

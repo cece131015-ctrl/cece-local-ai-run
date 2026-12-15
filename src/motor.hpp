@@ -299,6 +299,7 @@ class Motor {
     }
 
     uint32_t contexto() const { return ctx_ ? llama_n_ctx(ctx_) : 0; }
+    int tokens_de(const std::string & t) const { return vocab_ ? (int) common_tokenize(vocab_, t, false, true).size() : (int) t.size() / 4; }
     bool especulativa() const { return spec_ != nullptr; }
     const std::string & aviso_especulativa() const { return aviso_esp_; }
 
@@ -463,16 +464,17 @@ class Motor {
         bool en_razon_mostrado = false;
         auto emitir = [&](const std::string & s, bool razon) {
             if (s.empty()) return;
+            const bool ver = !g_callado;
             if (razon) {
-                if (!en_razon_mostrado) { std::printf("%s💭 ", TENUE); en_razon_mostrado = true; }
-                std::printf("%s%s", TENUE, s.c_str());
+                if (ver && !en_razon_mostrado) { std::printf("%s💭 ", TENUE); en_razon_mostrado = true; }
+                if (ver) std::printf("%s%s", TENUE, s.c_str());
                 r.razonamiento += s;
             } else {
                 if (en_razon_mostrado) { std::printf("%s\n\n", RESET); en_razon_mostrado = false; }
-                std::printf("%s", s.c_str());
+                if (ver) std::printf("%s", s.c_str());
                 r.texto += s;
             }
-            std::fflush(stdout);
+            if (ver) std::fflush(stdout);
         };
         Repaso repaso;
         if (nivel.repasos() > 0 && params.supports_thinking) {
@@ -531,67 +533,84 @@ class Motor {
 
     void rehacer_muestreo() { construir_muestreo(nullptr, -1); }
 
-    // ⚡ Guarda el contexto (KV y estado) en disco: al continuar el chat no hay que volver a leer la conversación.
-    bool guardar_estado(const fs::path & archivo) {
+    // ⚡ Guarda el contexto (KV y estado) para no volver a leer la conversación al continuar el chat.  🧠 Mientras el
+    // programa está abierto va a un bloque de la RAM; al cerrar, ese mismo bloque se escribe en el disco.  Formato:
+    // marca, huella, tokens y los datos de llama.cpp de la secuencia 0 (y los de la cabeza MTP si la hay).
+    static constexpr char kMagiaLL[8] = {'C', 'E', 'C', 'E', 'L', 'L', '0', '1'};
+    bool guardar_estado_ram(std::vector<uint8_t> & b, size_t max_bytes) {
+        b.clear();
         if (!ctx_ || en_cache_.empty()) return false;
         // Memoria recurrente: el turno siguiente siempre se separa de lo guardado después del último mensaje del
         // usuario (la plantilla reescribe la respuesta), y esa memoria no se puede recortar.  Se guarda el estado del
         // checkpoint, que es justo lo que se podrá reutilizar.
         if (recurrente_ && !ckpt_.empty() && (size_t) ckpt_.n_tokens < en_cache_.size()) recortar_memoria((size_t) ckpt_.n_tokens);
         if (en_cache_.empty()) return false;
-        std::error_code ec;
-        fs::create_directories(archivo.parent_path(), ec);
-        fs::path tmp = archivo;
-        tmp += ".tmp";
-        if (llama_state_seq_save_file(ctx_, ruta_txt(tmp).c_str(), 0, en_cache_.data(), en_cache_.size()) == 0) {
-            fs::remove(tmp, ec);
-            return false;
-        }
-        fs::rename(tmp, archivo, ec);
-        if (ec) return false;
-        fs::path dft = archivo;
-        dft += ".mtp";
-        if (ctx_dft_ && llama_state_seq_save_file(ctx_dft_, ruta_txt(dft).c_str(), 0, en_cache_.data(), en_cache_.size()) == 0)
-            fs::remove(dft, ec);
+        const size_t t0 = llama_state_seq_get_size(ctx_, 0), t1 = ctx_dft_ ? llama_state_seq_get_size(ctx_dft_, 0) : 0;
+        if (t0 == 0) return false;
+        const size_t total = sizeof kMagiaLL + 4 + huella_.size() + 4 + en_cache_.size() * sizeof(llama_token) + 16 + t0 + t1;
+        if (max_bytes > 0 && total > max_bytes) return false;
+        b.resize(total);
+        uint8_t * p = b.data();
+        auto poner = [&](const void * d, size_t k) { std::memcpy(p, d, k); p += k; };
+        const uint32_t lh = (uint32_t) huella_.size(), nt = (uint32_t) en_cache_.size();
+        poner(kMagiaLL, sizeof kMagiaLL);
+        poner(&lh, 4);
+        poner(huella_.data(), lh);
+        poner(&nt, 4);
+        poner(en_cache_.data(), nt * sizeof(llama_token));
+        // Detrás van los dos tamaños y los datos, que llama.cpp copia directamente en su sitio.
+        const size_t datos = (size_t) (p - b.data()) + 16;
+        const uint64_t k0 = llama_state_seq_get_data(ctx_, b.data() + datos, t0, 0);
+        const uint64_t k1 = t1 ? llama_state_seq_get_data(ctx_dft_, b.data() + datos + t0, t1, 0) : 0;
+        if (k0 == 0 || (t1 && k1 == 0)) { b.clear(); return false; }
+        poner(&k0, 8);
+        poner(&k1, 8);
+        if (k0 < t0 && k1) std::memmove(b.data() + datos + k0, b.data() + datos + t0, (size_t) k1);
+        b.resize(datos + (size_t) (k0 + k1));
         return true;
     }
-
-    // Devuelve cuántos tokens se recuperaron (0 si no había nada válido).
-    size_t cargar_estado(const fs::path & archivo) {
-        std::error_code ec;
-        if (!ctx_ || !fs::exists(archivo, ec)) return 0;
-        std::vector<llama_token> t(llama_n_ctx(ctx_));
-        size_t n = 0;
+    size_t cargar_estado_ram(const std::vector<uint8_t> & b) {
+        if (!ctx_) return 0;
+        const uint8_t * p = b.data(), * fin = b.data() + b.size();
+        auto tomar = [&](void * d, size_t k) {
+            if ((size_t) (fin - p) < k) return false;
+            std::memcpy(d, p, k);
+            p += k;
+            return true;
+        };
+        char magia[8];
+        uint32_t lh = 0, nt = 0;
+        if (!tomar(magia, 8) || std::memcmp(magia, kMagiaLL, 8) != 0 || !tomar(&lh, 4) || lh != huella_.size()) return 0;
+        std::string h(lh, '\0');
+        if (!tomar(h.data(), lh) || h != huella_ || !tomar(&nt, 4) || nt == 0 || nt >= llama_n_ctx(ctx_)) return 0;
+        std::vector<llama_token> t(nt);
+        uint64_t k0 = 0, k1 = 0;
+        if (!tomar(t.data(), nt * sizeof(llama_token)) || !tomar(&k0, 8) || !tomar(&k1, 8) || (uint64_t) (fin - p) < k0 + k1) return 0;
+        if ((k1 > 0) != (ctx_dft_ != nullptr)) return 0;  // la cabeza MTP también tiene su KV: sin él adivinaría a ciegas
         llama_memory_clear(llama_get_memory(ctx_), true);
         if (ctx_dft_) llama_memory_clear(llama_get_memory(ctx_dft_), true);
         en_cache_.clear();
         ckpt_.clear();
         g_silenciar_llama = true;
-        const size_t leidos = llama_state_seq_load_file(ctx_, ruta_txt(archivo).c_str(), 0, t.data(), t.size(), &n);
+        const bool ok = llama_state_seq_set_data(ctx_, p, (size_t) k0, 0) > 0 &&
+                        (!ctx_dft_ || llama_state_seq_set_data(ctx_dft_, p + k0, (size_t) k1, 0) > 0);
         g_silenciar_llama = false;
-        if (leidos == 0 || n == 0 || n > t.size()) {
+        if (!ok) {
             llama_memory_clear(llama_get_memory(ctx_), true);
+            if (ctx_dft_) llama_memory_clear(llama_get_memory(ctx_dft_), true);
             return 0;
-        }
-        t.resize(n);
-        if (ctx_dft_) {
-            // La cabeza MTP también tiene su KV; sin él adivinaría a ciegas, así que si no está se vacía la de los dos.
-            std::vector<llama_token> t2(n);
-            size_t n2 = 0;
-            fs::path dft = archivo;
-        dft += ".mtp";
-            g_silenciar_llama = true;
-            const bool ok = fs::exists(dft, ec) &&
-                            llama_state_seq_load_file(ctx_dft_, ruta_txt(dft).c_str(), 0, t2.data(), t2.size(), &n2) > 0 && n2 == n;
-            g_silenciar_llama = false;
-            if (!ok) {
-                llama_memory_clear(llama_get_memory(ctx_), true);
-                llama_memory_clear(llama_get_memory(ctx_dft_), true);
-                return 0;
-            }
         }
         en_cache_ = std::move(t);
         return en_cache_.size();
+    }
+    bool guardar_estado(const fs::path & archivo) {
+        std::vector<uint8_t> b;
+        return guardar_estado_ram(b, 0) && escribir_binario(archivo, b);
+    }
+    // Devuelve cuántos tokens se recuperaron (0 si no había nada válido).
+    size_t cargar_estado(const fs::path & archivo) {
+        std::vector<uint8_t> b;
+        return leer_binario(archivo, b) ? cargar_estado_ram(b) : 0;
     }
 
     // Lo que identifica un estado guardado: si cambia el modelo o cómo se creó el contexto, no se reutiliza.
