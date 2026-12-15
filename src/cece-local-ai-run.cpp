@@ -118,7 +118,7 @@ inline int cpu_take(const CpuBusRates& r, double blob, int n, const std::vector<
 }  // namespace cece::prefill
 // ==================================================================================================================================================
 
-static const char * kVersion = "3.11.0";
+static const char * kVersion = "3.12.0";
 static bool g_verbose = false;
 
 // ------------------------------------------------------------------ argumentos
@@ -199,6 +199,9 @@ static void ayuda() {
         "  Motor: --motor auto|externo|cece|llama|mixto (auto: externo, si no el propio, llama.cpp de respaldo) · --externo-dir D --externo-config J · --temp 0.7 · --max 4096 · --hilos N\n"
         "         --leer ik|llama|cece|auto  quién lee el prompt con el motor propio (ik, lo normal: ik_llama.cpp lee todos los\n"
         "         tokens y el propio escribe; llama: llama.cpp; cece: el propio; auto: el que mida más rápido en este equipo)\n"
+        "         --modo chat|agente  💬 chat (lo normal): los expertos activos de cada token se turnan en la gráfica y los demás\n"
+        "         esperan en la RAM · 🤖 agente: la VRAM se llena con los expertos que más usas en tus tareas y los activos; el\n"
+        "         resto, en la RAM\n"
         "  Precisión: --precision normal|estricta  (estricta: el mismo texto que llama.cpp; calcula llama.cpp y K/V en 16 bits)\n"
         "  %sperfil%s [16-32|5090-128]  equipos de referencia: qué modelo, qué cuantización y cuántos tok/s esperar\n"
         "        --equipo ID  limita VRAM/RAM a las de ese perfil y elige su modelo y cuantización (chat, bench, analizar)\n"
@@ -257,6 +260,7 @@ struct Ajuste {
 static const Ajuste kAjustes[] = {
     {"motor", "--motor", "auto|externo|cece|llama|mixto", "motor (mixto: llama.cpp lee el prompt y el propio escribe)"},
     {"leer", "--leer", "ik|llama|cece|auto", "quién lee el prompt con el motor propio (ik: ik_llama.cpp, lo normal)"},
+    {"modo", "--modo", "chat|agente", "chat: los expertos activos se turnan en la gráfica; agente: la VRAM llena con los más usados"},
     {"precision", "--precision", "normal|estricta", "estricta: el mismo texto que llama.cpp (calcula llama.cpp, K/V en 16 bits)"},
     {"contexto", "--contexto", "num", "tokens de contexto del chat"},
     {"pensar", "--pensar", "no|bajo|medio|alto|extra|max|xmax|personalizado", "cuánto razona antes de responder"},
@@ -606,6 +610,16 @@ static OpcionesCece opciones_cece(const Args & a, const InfoModelo * m = nullptr
     o.especulativa = !a.tiene("--sin-especulativa") && minus(a.str("--especulativa", "auto")) != "no";
     o.borrador_propio = minus(a.str("--especulativa", "auto")) != "ngram";  // ngram: solo lo ya escrito
     o.borrador = (int) a.num("--borrador", 6);
+    // 💬/🤖 --modo chat|agente: cómo se reparten los expertos entre la gráfica y la RAM.
+    {
+        std::string modo = minus(a.str("--modo", "chat"));
+        if (modo == "agent" || modo == "agentes" || modo == "tarea") modo = "agente";
+        if (modo != "chat" && modo != "agente") {
+            std::printf("%s⚠ --modo %s no existe (chat o agente): uso chat.%s\n", AMARILLO, modo.c_str(), RESET);
+            modo = "chat";
+        }
+        o.modo_agente = modo == "agente";
+    }
     // 🔀 Quién lee el prompt: --leer ik|llama|cece|auto.  Lo normal: ik_llama.cpp lee todos los tokens del prompt y el
     // motor propio escribe todos los de la respuesta (--motor mixto es lo mismo).
     const bool leer_pedido = a.tiene("--leer");

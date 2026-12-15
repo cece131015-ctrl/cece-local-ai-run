@@ -91,6 +91,20 @@ Dentro del chat: `/nuevo`, `/chats`, `/abrir N`, `/borrar N`, `/sistema TEXTO`, 
 `/temp 0.7`, `/plan`, `/salir`. Termina una línea con `\` para escribir varias líneas. **Ctrl+C** corta una respuesta;
 si no hay respuesta en marcha, sale guardando el chat y su contexto.
 
+## 🤖 3.12: modo chat y modo agente
+
+Cómo reparte el motor propio los expertos entre la gráfica y la RAM (`--modo chat|agente`, o
+`cece-local-ai-run config modo agente` para dejarlo puesto):
+
+- **💬 chat** (lo normal): los expertos activos de cada token se turnan en la gráfica, y los que no se usan esperan en
+  la RAM. Es lo que había hasta ahora.
+- **🤖 agente**: la VRAM se llena desde el principio con los expertos que más usa ese modelo en tus tareas (el perfil
+  de otras veces). Se quedan ahí: lo que decide quién sigue en la gráfica recuerda 8 veces más tiempo, así que no se
+  cambian por uno que sale una vez. Los activos que no estén entran si son más usados que alguno de los de dentro. Lo
+  que no cabe, en la RAM.
+- En la gráfica de software de la máquina de pruebas, con un prompt corto, el modo agente subió menos expertos por
+  token (119 frente a 165). La diferencia real se ve en tareas largas con gráfica de verdad.
+
 ## 🗜 3.11: compactación como Hermes Agent y contexto en la RAM
 
 - **Compactación de la conversación** (adaptada de [Hermes Agent](https://github.com/NousResearch/hermes-agent), de

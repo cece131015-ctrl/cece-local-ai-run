@@ -250,10 +250,12 @@ Charla::Charla(const fs::path & ruta, const OpcionesCharla & o) {
             }
             vram_densos_ = m_->usar_gpus(cs, reserva);
             if (cocina_) cocina_->usar_gpu(cocinero_principal_, cocinero_principal_->libre(), m_->hilos().n());
+            if (cocina_ && o.modo_agente) expertos_fijos_ = cocina_->modo_agente();
         } else if (!o.gpus.empty() || o.gpu >= 0 || !aviso_gpu_.empty()) {
             if (aviso_gpu_.empty()) aviso_gpu_ = "no se pudo usar la gráfica";
         }
     }
+    agente_ = o.modo_agente;
     rng_.seed(std::random_device{}());
     if (tok_->bos() >= 0) bos_txt_ = tok_->pieza(tok_->bos(), true);
     const int64_t eos = m_->gguf().entero("tokenizer.ggml.eos_token_id", -1);
@@ -294,8 +296,11 @@ std::string Charla::descripcion() const {
         std::snprintf(b, sizeof b, " · %s %s (Vulkan): %.2f GB de pesos densos", cocineros_.size() > 1 ? "GPUs" : "GPU",
                       nombres.c_str(), vram_densos_ / 1073741824.0);
         s += b;
-        if (cocina_ && cocina_->huecos_gpu() > 0)
+        if (cocina_ && cocina_->huecos_gpu() > 0) {
             s += ", " + std::to_string(cocina_->huecos_gpu()) + " expertos en VRAM";
+            s += agente_ ? " · 🤖 modo agente (" + std::to_string(expertos_fijos_) + " de los más usados ya puestos)"
+                         : " · 💬 modo chat (los activos se turnan)";
+        }
     }
     if (cocina_)
         s += " · cocina: " + std::to_string(cocina_->huecos()) + " expertos en RAM (" +

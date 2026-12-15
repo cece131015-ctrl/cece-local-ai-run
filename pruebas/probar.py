@@ -146,7 +146,7 @@ def main():
 
     # ------------------------------------------------------------------ órdenes básicas
     p("versión", ["--version"], ["cece-local-ai-run 3."])
-    p("ayuda", ["ayuda"], ["plugins nuevo", "Modelos/", "UserAndChats/", "actualizar programa", "config", "--leer"])
+    p("ayuda", ["ayuda"], ["plugins nuevo", "Modelos/", "UserAndChats/", "actualizar programa", "config", "--leer", "--modo chat|agente"])
     p("orden desconocida", ["orden-rara"], ["No conozco la orden"], rc=1)
     p("perfil 16-32", ["perfil", "16-32", "--prompt", "4096"], ["recomendada"])
     p("perfil 5090-128", ["perfil", "5090-128"], ["Kimi"])
@@ -402,6 +402,11 @@ def main():
             p("motor propio: la conversación se compacta sola", ["chat", "prueba-moe-F16", "--motor", "cece", "--contexto", "2048",
               "--max", "24", "--sin-revisar", "--sin-pensar"], ["Conversación compactada", "compactación nº 1"],
               entrada="".join(f"mensaje {i} {largo}\n" for i in range(9)), no_espera=["el mensaje no cabe", "se olvidaron"], timeout=1800)
+            # 💬/🤖 Modos: agente llena la VRAM con los expertos más usados (sin gráfica no cambia nada, pero arranca igual).
+            p("motor propio: --modo agente", ["chat", "prueba-moe-F16", "--motor", "cece", "--max", "4", "--sin-revisar", "--modo", "agente"],
+              ["tok/s", "Chat guardado"], entrada="hola\n", no_espera=["no existe"])
+            p("motor propio: --modo que no existe", ["chat", "prueba-moe-F16", "--motor", "cece", "--max", "4", "--sin-revisar", "--modo", "raro"],
+              ["--modo raro no existe", "tok/s"], entrada="hola\n")
             # 🧠 Con el programa abierto, el contexto del chat que se deja espera en la RAM (no en el disco).
             p("motor propio: al cambiar de chat el contexto espera en la RAM", ["chat", "prueba-moe-F16", "--motor", "cece", "--max", "4",
               "--sin-revisar"], ["Contexto recuperado de la RAM", "Chat guardado"], entrada="uno\n/nuevo\ndos\n/abrir 2\ntres\n")

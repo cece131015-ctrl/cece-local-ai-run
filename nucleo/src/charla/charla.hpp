@@ -41,6 +41,9 @@ struct OpcionesCharla {
     int borrador = 6;            // tokens como mucho por comprobación (0 = apagado)
     // ⚡ Borrador propio (solo MoE sin capas recurrentes): cuando lo escrito no da pistas, el mismo modelo con menos
     // expertos propone los tokens siguientes y se comprueban de golpe con el modelo entero.  El texto no cambia.
+    // 🤖 Modo agente (si no, chat): con gráfica, la VRAM se llena con los expertos que más se usan en tus tareas y se
+    // quedan; en chat, los activos de cada token se turnan en la gráfica y los demás esperan en la RAM.
+    bool modo_agente = false;
     bool borrador_propio = true;
     bool borrador_propio_forzado = false;  // solo pruebas: el borrador propio en cada token aunque no compense
     // Solo para pruebas: propone en cada token (lo que haya en lo escrito, aunque no compense), para que haya muchos
@@ -111,6 +114,7 @@ class Charla {
     const std::vector<std::unique_ptr<Cocinero>> & cocineros() const { return cocineros_; }
     const std::string & aviso_gpu() const { return aviso_gpu_; }
     std::string descripcion() const;
+    int expertos_fijos() const { return expertos_fijos_; }
     // Memoria entre sesiones: guarda en disco lo que el modelo ya ha leído (caché K/V y estado recurrente) para no volver a
     // leer la conversación.  `cargar_estado` devuelve cuántos tokens se recuperaron (0 si no hay nada válido).
     bool guardar_estado(const fs::path & archivo);
@@ -198,6 +202,8 @@ class Charla {
         void soltar() { toks.clear(); lg.clear(); conf.clear(); propio.clear(); fila = 0; }  // lo de la comprobación en curso
     } borr_;
     bool espec_ = true, forzar_borr_ = false, propio_ = false, forzar_propio_ = false;
+    bool agente_ = false;
+    int expertos_fijos_ = 0;  // modo agente: los que se pusieron en la VRAM al cargar
     int k_borr_ = 6;
     // Candidatos del borrador propio: los tokens que ya salieron en la conversación y los 8192 primeros del vocabulario
     // (en los BPE, los más frecuentes van primero).  Ordenados, sin repetir.

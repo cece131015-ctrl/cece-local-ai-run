@@ -730,8 +730,43 @@ void Cocina::nuevo_paso() {
     if (++pasos_ % 128 == 0)
     {
         for (auto & v : calor_) for (float & x : v) x *= 0.5f;
-        for (auto & v : calor_gpu_) for (float & x : v) x *= 0.5f;
+        if (!agente_ || pasos_ % 1024 == 0)
+            for (auto & v : calor_gpu_) for (float & x : v) x *= 0.5f;
     }
+}
+
+int Cocina::modo_agente() {
+    std::lock_guard<std::mutex> l(mu_);
+    agente_ = true;
+    if (!cocinero_ || gpu_.empty()) return 0;
+    // Los más usados según el perfil, de más a menos, a los huecos libres de la VRAM.  Quedan como suyos y sus datos se
+    // copian la primera vez que se usan (como los que sube el adivino).  Su calor de esta sesión empieza con el del
+    // perfil, así los turnos los mantienen.
+    std::vector<std::pair<float, uint64_t>> todos;
+    for (size_t il = 0; il < calor_.size(); ++il)
+        for (size_t e = 0; e < calor_[il].size(); ++e)
+            if (calor_[il][e] > 0 && sabe_gpu((int) il, (int) e)) todos.push_back({calor_[il][e], clave((int) il, (int) e)});
+    std::stable_sort(todos.begin(), todos.end(), [](auto & a, auto & b) { return a.first > b.first; });
+    // El calor del perfil, a escala de 0 a 2: si en esta tarea se usan otros, dos usos bastan para cambiarlos (el perfil
+    // es de otras veces y puede no parecerse a lo de ahora).
+    const float max_calor = todos.empty() ? 1.0f : todos.front().first;
+    int puestos = 0;
+    size_t j = 0;
+    for (const auto & [c, k] : todos) {
+        while (j < gpu_.size() && gpu_[j].capa >= 0) ++j;
+        if (j >= gpu_.size()) break;
+        if (donde_gpu_.count(k)) continue;
+        HuecoGpu & g = gpu_[j];
+        g.capa = (int) (k >> 32);
+        g.e = (int) (k & 0xffffffffu);
+        g.uso = ++reloj_gpu_;
+        g.pendiente = true;
+        g.adelantado = false;
+        donde_gpu_[k] = (int) j;
+        calor_gpu_[(size_t) g.capa][(size_t) g.e] = 2.0f * c / max_calor;
+        ++puestos;
+    }
+    return puestos;
 }
 
 void Cocina::elegidos(int capa, const std::vector<int> & expertos) {
