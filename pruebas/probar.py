@@ -80,8 +80,10 @@ def probar_carga(modelo, env):
     with socket.socket() as so:
         so.bind(("127.0.0.1", 0))
         puerto = so.getsockname()[1]
+    windows = os.name == "nt"  # (allí Ctrl+C llega como CTRL_BREAK a un grupo de procesos propio)
     proc = subprocess.Popen([PROGRAMA, "servir", modelo, "--puerto", str(puerto), "--sin-revisar", "--motor", "cece", "--sin-color",
-                             "--paralelo", "3", "--cola", "6"], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env=env)
+                             "--paralelo", "3", "--cola", "6"], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env=env,
+                            creationflags=subprocess.CREATE_NEW_PROCESS_GROUP if windows else 0)
     registro = []
     threading.Thread(target=lambda: registro.extend(l.decode("utf-8", "replace") for l in proc.stdout), daemon=True).start()
 
@@ -185,14 +187,15 @@ def probar_carga(modelo, env):
         h = threading.Thread(target=cliente, args=(0, res, None, "hola"))
         h.start()
         time.sleep(0.3)
-        proc.send_signal(sig.SIGINT)
+        proc.send_signal(sig.CTRL_BREAK_EVENT if windows else sig.SIGINT)
         try:
             rc = proc.wait(60)
         except subprocess.TimeoutExpired:
             rc = -999
         h.join(30)
         time.sleep(0.2)
-        comprobar("carga: parada ordenada con Ctrl+C", rc, "".join(registro[-12:]), 0, ["Parando", "Parado"])
+        # (en Windows el aviso solo llega si hay consola; sin ella no es un fallo del programa)
+        comprobar("carga: parada ordenada con Ctrl+C", rc, "".join(registro[-12:]), 0, ["Parando", "Parado"], opcional=windows)
     finally:
         if proc.poll() is None:
             proc.kill()
