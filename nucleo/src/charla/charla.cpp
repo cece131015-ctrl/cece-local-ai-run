@@ -1204,12 +1204,30 @@ void LoteCharla::leer_trozo(Hueco & h) {
     // mientras se lee un prompt largo (y la lectura sigue en lotes de al menos 32 tokens).
     bool otros = false;
     for (auto & o : huecos_) otros = otros || (o.get() != &h && o->p && o->escribiendo);
+    // (Con lector de fuera, trozos de al menos 128: con menos, sus núcleos de lectura en lote apenas ganan.)
     if (otros && ms_tok_lectura_ > 0 && ms_paso_ > 0)
-        n = std::min<int64_t>(n, std::clamp<int64_t>((int64_t) (2.0 * ms_paso_ / ms_tok_lectura_), 32, 512));
+        n = std::min<int64_t>(n, std::clamp<int64_t>((int64_t) (2.0 * ms_paso_ / ms_tok_lectura_), ch_.lector_ ? 128 : 32, 512));
     const auto t0 = Reloj::now();
-    ch_.m_->evaluar(h.st, h.prompt.data() + h.leido, (int) n, h.lg, false);
+    // 🔀 Como en Charla: si hay lector de fuera (ik_llama.cpp), lee él hasta el penúltimo token del prompt y el último
+    // lo calcula el motor propio (sus logits son los que escriben).  Los huecos se leen por orden de llegada, así que
+    // la caché del lector sigue al mismo hueco de trozo en trozo y no relee nada.
+    const size_t fin_lector = h.prompt.size() - 1;
+    bool de_fuera = false;
+    if (ch_.lector_ && h.leido < fin_lector && (int64_t) (fin_lector - h.leido) >= ch_.lector_minimo_) {
+        const int desde = (int) h.leido, hasta = (int) std::min<size_t>(fin_lector, h.leido + (size_t) std::max<int64_t>(n, ch_.lector_minimo_));
+        if (ch_.lector_(h.prompt, desde, hasta, h.st)) {
+            h.st.n_pos = hasta;
+            n = hasta - desde;
+            de_fuera = true;
+        }
+    }
+    if (!de_fuera) {
+        if (ch_.lector_ && h.leido < fin_lector && h.leido + (size_t) n > fin_lector) n = (int64_t) (fin_lector - h.leido);  // (el último, aparte)
+        ch_.m_->evaluar(h.st, h.prompt.data() + h.leido, (int) n, h.lg, false);
+    }
     const double ms = std::chrono::duration<double, std::milli>(Reloj::now() - t0).count();
-    ms_tok_lectura_ = ms_tok_lectura_ > 0 ? 0.7 * ms_tok_lectura_ + 0.3 * ms / (double) n : ms / (double) n;
+    // (el último token solo, para los logits, no cuenta: diría que leer es tan lento como escribir)
+    if (n >= 16) ms_tok_lectura_ = ms_tok_lectura_ > 0 ? 0.7 * ms_tok_lectura_ + 0.3 * ms / (double) n : ms / (double) n;
     h.en_memoria.insert(h.en_memoria.end(), h.prompt.begin() + (long) h.leido, h.prompt.begin() + (long) (h.leido + (size_t) n));
     h.leido += (size_t) n;
     if (h.leido < h.prompt.size()) return;

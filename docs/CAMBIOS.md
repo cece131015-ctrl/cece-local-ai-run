@@ -2,6 +2,18 @@
 
 Lo nuevo arriba. Volver al [README](../README.md).
 
+## ⚡ 4.1.1: ik_llama.cpp lee a ~890 tok/s, también con varias conversaciones
+
+- **RoPE en caché** en ik_llama.cpp: los senos y cosenos se calculan una vez, no en cada lectura (~6 % más rápido,
+  medido en 3 rondas alternas; THP, fijar los hilos o juntar Q/K/V no mejoraban).
+- **Sin esperas tontas:** el vigía de Ctrl+C mientras lee dormía 20 ms y había que esperarle al acabar; ahora se le
+  despierta al momento.
+- Prompt de 512 tokens (MoE de 1 GB, 2 núcleos): **696–746 → 869–910 tok/s** de media en el programa.
+- **El lote de conversaciones (`servir --paralelo`, `bench --a-la-vez`) también lee con ik_llama.cpp** (antes, el motor
+  propio a ~440 tok/s). Se lee por orden de llegada, así que su caché sigue a la misma conversación y no relee nada.
+  Mientras otras escriben, lee trozos de al menos 128 tokens. Primer token con 1 / 2 / 4 a la vez: **0,70 / 0,80 / 2,55 s**
+  (antes 1,38 / 1,41 / 3,57 s).
+
 ## ⚙️ 4.1: motor más eficiente, escalable y fiable
 
 - **🧠 Memoria K/V que crece según hace falta.** Antes cada conversación reservaba todo su contexto al empezar; ahora crece a

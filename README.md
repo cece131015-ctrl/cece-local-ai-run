@@ -163,7 +163,7 @@ Máquina de pruebas: **2 núcleos, sin gráfica, RAM de 26 GB/s**. En tu equipo:
 
 | | tok/s | |
 |---|--:|---|
-| ⚡ **ik_llama.cpp** (lo normal) | **851** | `████████████████████` |
+| ⚡ **ik_llama.cpp** (lo normal) | **~890** | `████████████████████` |
 | 🧠 motor propio | 441 | `██████████` |
 | 🦙 llama.cpp b12931 | 292 | `███████` |
 

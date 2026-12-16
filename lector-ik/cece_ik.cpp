@@ -185,6 +185,9 @@ cece_ik * cece_ik_abrir(const char * ruta, int n_ctx, int hilos, int lote, int o
         cp.flash_attn = true;                   // V sin trasponer (y, en MLA, sin V)
         cp.fused_moe_up_gate = true;
         cp.offload_kqv = false;
+        // ⚡ Senos y cosenos de RoPE calculados una vez y no en cada lectura: ~6 % más rápido leyendo (medido con
+        // 3 rondas alternas; las demás opciones de ik_llama.cpp, como THP, fijar hilos o juntar Q/K/V, no mejoraban).
+        cp.rope_cache = true;
         const int h = hilos > 0 ? hilos : (int) std::max(1u, std::thread::hardware_concurrency());
         cp.n_threads = cp.n_threads_batch = (uint32_t) h;
         ik->ctx = llama_init_from_model(ik->modelo, cp);

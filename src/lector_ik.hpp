@@ -10,6 +10,9 @@
 
 #include "../lector-ik/cece_ik.h"
 
+#include <condition_variable>
+#include <mutex>
+
 #if defined(_WIN32)
 #include <intrin.h>
 #else
@@ -264,15 +267,25 @@ class LectorIk : public Lector {
         static volatile int parar = 0;
         parar = 0;
         int leidos = 0;
-        std::atomic<bool> fin{false};
-        std::thread vigia([&] {  // Ctrl+C mientras lee
-            while (!fin.load()) {
-                if (hay_que_parar()) parar = 1;
-                std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        // Vigía de Ctrl+C mientras lee.  Duerme en una variable de condición: al acabar se le despierta y no hay que
+        // esperar a que termine su siesta (antes, hasta 20 ms por lectura).
+        bool fin = false;
+        std::mutex mf;
+        std::condition_variable cf;
+        const bool para_hilo = g_parar_hilo;  // (la señal de parar de quien pide: el vigía es otro hilo)
+        std::thread vigia([&] {
+            std::unique_lock<std::mutex> l(mf);
+            while (!fin) {
+                if (g_parar.load() || para_hilo) parar = 1;
+                cf.wait_for(l, std::chrono::milliseconds(20));
             }
         });
         const int rc = b.leer(ik_, prompt.data(), desde, hasta, &parar, &leidos);
-        fin = true;
+        {
+            std::lock_guard<std::mutex> l(mf);
+            fin = true;
+        }
+        cf.notify_one();
         vigia.join();
         if (rc != 0) { en_cache_.clear(); formato_ = false; return fallo(b.motivo_f(ik_)); }
         en_cache_.assign(prompt.begin(), prompt.begin() + hasta);
