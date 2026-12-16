@@ -1,9 +1,12 @@
 // chats.hpp - la IA guarda los chats: un JSON por conversación en <datos>/UserAndChats/chats/.
 #pragma once
 
+#include "imagenes.hpp"
 #include "util.hpp"
 
 #include <nlohmann/json.hpp>
+
+#include <algorithm>
 
 namespace cece {
 
@@ -11,8 +14,45 @@ struct Mensaje {
     std::string rol;  // system | user | assistant
     std::string texto, razonamiento, hora;
     double tok_s = 0;
-    std::vector<std::string> imagenes;  // 🖼 capturas (rutas de PNG) que van con el mensaje (modo agente)
+    std::vector<std::string> imagenes;  // 🖼 imágenes que van con el mensaje: adjuntas o capturas de pantalla (rutas)
 };
+
+// Llega una captura nueva: las anteriores dejan de ir al modelo (siguen en el disco).  Las imágenes adjuntas se quedan.
+inline void quitar_capturas(std::vector<Mensaje> & v) {
+    for (auto & m : v)
+        m.imagenes.erase(std::remove_if(m.imagenes.begin(), m.imagenes.end(), [](const std::string & f) { return adjuntos::es_captura(f); }),
+                         m.imagenes.end());
+}
+
+// 👁 Las imágenes que llegan al modelo.  Si no ve imágenes: ninguna (una nota en su lugar, para que sepa que estaban).
+// Si ve: la última captura de pantalla y las `max_img` imágenes adjuntas más recientes (cada imagen ocupa cientos o
+// miles de tokens); de las que ya no van queda una nota.  Las que ya no existen en el disco, fuera.
+inline void preparar_imagenes(std::vector<Mensaje> & v, bool ve, size_t max_img = 4) {
+    size_t adjuntas = 0;
+    bool captura = false;
+    for (auto it = v.rbegin(); it != v.rend(); ++it) {
+        if (it->imagenes.empty()) continue;
+        std::vector<std::string> quedan;
+        size_t fuera = 0;
+        for (auto k = it->imagenes.rbegin(); k != it->imagenes.rend(); ++k) {
+            std::error_code ec;
+            const bool cap = adjuntos::es_captura(*k);
+            if (!fs::exists(ruta(*k), ec)) continue;
+            if (ve && (cap ? !captura : adjuntas < max_img)) {
+                quedan.insert(quedan.begin(), *k);
+                if (cap) captura = true;
+                else ++adjuntas;
+            } else if (!cap) {
+                ++fuera;
+            }
+        }
+        it->imagenes = quedan;
+        if (fuera > 0 && it->rol == "user")
+            it->texto += ve ? (fuera == 1 ? "\n[una imagen anterior que ya no se muestra]" : "\n[" + std::to_string(fuera) + " imágenes anteriores que ya no se muestran]")
+                            : (fuera == 1 ? "\n[adjuntó una imagen, pero este modelo no ve imágenes]"
+                                          : "\n[adjuntó " + std::to_string(fuera) + " imágenes, pero este modelo no ve imágenes]");
+    }
+}
 
 struct Chat {
     std::string id, titulo, modelo, creado, actualizado, sistema;

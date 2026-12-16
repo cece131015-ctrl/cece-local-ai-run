@@ -85,6 +85,14 @@ Todo el detalle (rutas de la API, seguridad, agentes, herramientas): [docs/SERVI
 
 ## 🧩 Cómo funciona
 
+| Modelo | Quién lo calcula |
+|---|---|
+| Lo que sabe el motor propio | ⚡ ik_llama.cpp **lee** el prompt → 🧠 el motor propio **escribe** |
+| Lo demás (Qwen4, Gemma 4, Phi…) o con visión | ⚡ **ik_llama.cpp entero** (`cece-ik-servidor`, en tu equipo y solo para el programa) |
+| Si ik_llama.cpp no puede, o `--precision estricta` | llama.cpp (respaldo) |
+
+Elegirlo a mano: `--motor ik`, `--motor cece`, `--motor llama` (o `cece config motor ik`).
+
 ```mermaid
 flowchart LR
     P["📝 Tu mensaje"] --> IK["⚡ ik_llama.cpp<br/>lee el prompt"]
@@ -110,8 +118,10 @@ flowchart LR
 
 | Qué | En una línea |
 |---|---|
-| 🧠 **Motor propio** | Qwen 2/3/3.5/3.6, Qwen3 MoE, Qwen3-Next, DeepSeek/Kimi (MLA), Llama, Mistral, Mixtral. Lo demás, por llama.cpp |
+| 🧠 **Motor propio** | Qwen 2/3/3.5/3.6, Qwen3 MoE, Qwen3-Next, DeepSeek/Kimi (MLA), Llama, Mistral, Mixtral |
 | ⚡ **Lectura con ik_llama.cpp** | Lee todos los tokens del prompt; el motor propio escribe todos los de la respuesta (Windows, Linux y Mac con Apple Silicon) |
+| ⚡ **ik_llama.cpp entero** | Lo que el motor propio aún no sabe (Qwen4, Gemma 4…) lo **lee y escribe ik_llama.cpp**, con la gráfica, su visión y su especulativa (MTP o DFlash). llama.cpp queda de respaldo |
+| 👁 **Visión** | Imágenes, archivos, PDF y la **pantalla en directo**: `/imagen`, `/archivo`, `/pantalla`, `/directo` o arrastrar el archivo a la terminal; 📎 y 🖥 en el panel; imágenes por la API. Al instalar un modelo con visión se baja también su `mmproj` |
 | 🏎️ **Escritura especulativa** | Siempre activa: lo **más usado en la tarea actual** y **borrador propio** (el mismo modelo con menos expertos). El texto sale igual |
 | 🔮 **Adivino** | Trae los expertos antes de tiempo; lo mal adivinado que aún no se leyó, ya no se lee |
 | 🤖 **Modo agente** | La IA controla tu equipo (pantalla, ratón, teclado, apps, terminal) para programar y probar (abajo) |
@@ -152,9 +162,24 @@ cece config modo agente          # siempre
 > 🛑 **Para pararlo:** `Ctrl+C`, o lleva el ratón a la **esquina de arriba a la izquierda**. 📝 Todo lo que hace queda en
 > `UserAndChats/agente/registro-FECHA.txt`.
 
-**👁 Para que vea la pantalla:** un modelo con visión. Local: deja su `mmproj-….gguf` en la misma carpeta que el modelo
-(Qwen3-VL, Gemma 3, …) y calcula llama.cpp. Por API: OpenAI, Anthropic o Google. Sin visión, recibe la lista de ventanas
-con sus posiciones y trabaja con la terminal y el teclado.
+**👁 Para que vea la pantalla:** un modelo con visión. Local: `cece instalar qwen3.5-9b` (o `gemma-4-12b`, `qwen3-vl-8b`,
+`qwen4-35b-a3b`…) se baja **con su `mmproj`** y lo calcula ik_llama.cpp (o llama.cpp). Por API: OpenAI, Anthropic o
+Google. Con visión, **tras cada clic, tecla o app que abre le llega una captura nueva** (en directo). Sin visión, recibe la
+lista de ventanas con sus posiciones y trabaja con la terminal y el teclado.
+
+### 👁 Que vea imágenes, archivos y tu pantalla
+
+| En el chat | Qué hace |
+|---|---|
+| `/imagen foto.png ¿qué ves?` | la imagen va al modelo (PNG, JPG, GIF, BMP; WebP por API) |
+| `/archivo informe.pdf` | texto, código, PDF (con `pdftotext`) o una carpeta entera (su lista), dentro del mensaje |
+| `/pantalla ¿qué falla aquí?` | una captura de tu pantalla, ahora |
+| `/directo` | cada mensaje lleva una captura nueva (lo que tengas delante, en directo) |
+| arrastrar un archivo | se adjunta solo; luego escribes la pregunta |
+
+En el panel: 📎 (o arrastrar, o pegar), 🖥 y «en directo». Por la API de OpenAI (`image_url` con `data:`), Anthropic
+(`image` en base64) y Responses (`input_image`). Van al modelo las 4 imágenes más recientes y la última captura; si el
+modelo no ve, le llega una nota.
 
 | Sistema | Para el modo agente |
 |---|---|
@@ -238,6 +263,7 @@ Máquina de pruebas: **2 núcleos, sin gráfica, RAM de 26 GB/s**. En tu equipo:
 | `/recordar` · `/memoria` · `/olvidar` | memoria |
 | `/sistema TEXTO` · `/temp 0.7` | instrucciones · temperatura |
 | `/plugins` · `/plan` · `/cocina` | herramientas · reparto · expertos |
+| `/imagen` · `/archivo` · `/pantalla` · `/directo` | 👁 enseñarle imágenes, archivos, PDF y tu pantalla |
 | `/salir` · **Ctrl+C** | guardar y salir · cortar la respuesta |
 
 ## 🖥️ Funciona con cualquier gráfica

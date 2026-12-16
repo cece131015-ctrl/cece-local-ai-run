@@ -21,6 +21,18 @@ inline json catalogo_de_serie() {
   {"id": "qwen3.8-27b", "nombre": "Qwen3.8 27B", "tipo": "denso 27B",
    "repo": "unsloth/Qwen3.8-27B-GGUF", "alternativas": ["bartowski/Qwen3.8-27B-GGUF"], "buscar": "Qwen3.8-27B",
    "nota": "Programación y uso general. Con 8 GB de VRAM y 16 GB de RAM entra a unos 3 bits."},
+  {"id": "qwen3.5-9b", "nombre": "Qwen3.5 9B", "tipo": "denso 9B · 👁 visión", "vision": true,
+   "repo": "unsloth/Qwen3.5-9B-GGUF", "alternativas": ["bartowski/Qwen_Qwen3.5-9B-GGUF"], "buscar": "Qwen3.5-9B",
+   "nota": "Ve imágenes, archivos y la pantalla (modo agente). Va bien con 8 GB de VRAM o 16 GB de RAM."},
+  {"id": "qwen3.5-4b", "nombre": "Qwen3.5 4B", "tipo": "denso 4B · 👁 visión", "vision": true,
+   "repo": "unsloth/Qwen3.5-4B-GGUF", "alternativas": ["bartowski/Qwen_Qwen3.5-4B-GGUF"], "buscar": "Qwen3.5-4B",
+   "nota": "Pequeño y con visión: para equipos modestos o para probar el modo agente."},
+  {"id": "gemma-4-12b", "nombre": "Gemma 4 12B", "tipo": "denso 12B · 👁 visión", "vision": true,
+   "repo": "unsloth/gemma-4-12b-it-GGUF", "alternativas": ["ggml-org/gemma-4-12b-it-GGUF"], "buscar": "gemma-4-12b-it",
+   "nota": "De Google, ve imágenes. Con 12 GB de VRAM entra a 4-5 bits."},
+  {"id": "qwen3-vl-8b", "nombre": "Qwen3-VL 8B", "tipo": "denso 8B · 👁 visión", "vision": true,
+   "repo": "Qwen/Qwen3-VL-8B-Instruct-GGUF", "alternativas": ["unsloth/Qwen3-VL-8B-Instruct-GGUF"], "buscar": "Qwen3-VL-8B-Instruct",
+   "nota": "Especialista en visión: lee capturas, documentos e interfaces."},
   {"id": "qwen3.8-flash-next", "nombre": "Qwen3.8 Flash Next", "tipo": "MoE 125B (6B activos) + tabla n-grama 51B",
    "repo": "ISTA-DASLab/Qwen3.8-Flash-Next-GSQ-RCO-GGUF", "alternativas": ["unsloth/Qwen3.8-Flash-Next-GGUF"],
    "buscar": "Qwen3.8-Flash-Next",
@@ -155,7 +167,7 @@ inline std::vector<fs::path> modelos_sueltos(const json & cat) {
         std::error_code e2;
         if (!it->is_regular_file(e2)) continue;
         const std::string n = minus(ruta_txt(it->path().filename()));
-        if (!termina(n, ".gguf") || empieza(n, "mtp") || contiene(n, "-mtp-") || contiene(n, "mtp-only")) continue;
+        if (!termina(n, ".gguf") || es_acompanante(n)) continue;
         if (contiene(n, "-of-") && !contiene(n, "-00001-of-")) continue;
         if (std::find(conocidos.begin(), conocidos.end(), normalizar(ruta_txt(it->path()))) != conocidos.end()) continue;
         r.push_back(it->path());
@@ -336,9 +348,7 @@ inline std::vector<Cuant> agrupar_cuant(const std::vector<ArchivoRepo> & archivo
     for (const auto & a : archivos) {
         const std::string n = minus(a.ruta);
         if (!termina(n, ".gguf")) continue;
-        if (contiene(n, "mmproj") || contiene(n, "imatrix") || contiene(n, "tokenizer") || contiene(n, "mtp-only") ||
-            empieza(n.substr(n.rfind('/') == std::string::npos ? 0 : n.rfind('/') + 1), "mtp"))
-            continue;
+        if (es_acompanante(n)) continue;  // (mmproj, MTP suelto, borradores DFlash/EAGLE3/DSpark: no son el modelo)
         std::string e = etiqueta_cuant(a.ruta);
         if (e.empty()) e = "GGUF";
         auto & c = g[e];

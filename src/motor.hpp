@@ -288,6 +288,8 @@ class Motor {
   public:
     // 👁 Ve imágenes (capturas del modo agente) si el modelo trae su proyector (mmproj) y se cargó.
     bool ve_imagenes() const { return vis_ != nullptr; }
+    // Tokens que ocupa una imagen (la última medida; antes de medir, una estimación).
+    int tokens_por_imagen() const { return tok_img_ > 0 ? tok_img_ : 1200; }
     const std::string & aviso_vision() const { return aviso_vis_; }
     Muestreo muestreo;
 
@@ -360,7 +362,7 @@ class Motor {
         lote_ = std::make_unique<common_batch>(ctx_);
         // 👁 Visión: el proyector de imágenes, si está junto al modelo.  (Con visión, sin escritura especulativa: el
         // borrador no sabe de imágenes.)
-        if (!m.mmproj.empty() && !recurrente_ && !std::getenv("CECE_SIN_VISION")) {
+        if (!m.mmproj.empty() && !std::getenv("CECE_SIN_VISION")) {
             mtmd_context_params vp = mtmd_context_params_default();
             vp.use_gpu = p.mp.n_gpu_layers != 0;
             vp.n_threads = std::max(1, (int) p.cp.n_threads);
@@ -369,8 +371,6 @@ class Motor {
             vis_ = mtmd_init_from_file(ruta_txt(m.mmproj).c_str(), model_, vp);
             if (vis_ && !mtmd_support_vision(vis_)) { mtmd_free(vis_); vis_ = nullptr; }
             if (!vis_) aviso_vis_ = "no se pudo cargar la visión (" + ruta_txt(m.mmproj.filename()) + ")";
-        } else if (!m.mmproj.empty() && recurrente_) {
-            aviso_vis_ = "visión aún no con modelos de memoria recurrente";
         }
         if (!vis_) preparar_especulativa(p);
         // ¿Se puede borrar el final de la memoria?  (También sirve de calentamiento: decodifica 2 tokens.)
@@ -435,7 +435,11 @@ class Motor {
         for (;;) {
             if (!renderizar(historial, sistema_final, nivel, params, r.error)) return r;
             prompt = tokenizar(params.prompt, fin_usuario);
-            const uint32_t reserva = reserva_para(params.supports_thinking);
+            // 👁 Cada imagen ocupa en la memoria bastante más que su marca: se cuenta aparte (estimación prudente).
+            size_t n_img = 0;
+            if (vis_) for (const auto & m : historial) n_img += m.imagenes.size();
+            const size_t extra_img = n_img * (size_t) tokens_por_imagen();
+            const uint32_t reserva = reserva_para(params.supports_thinking) + (uint32_t) extra_img;
             // Cuando hay que olvidar, se olvida de sobra (hasta dejar el 60% del contexto): así se relee el chat una
             // vez cada muchos turnos y no en todos.
             const size_t meta = recortando ? (size_t) n_ctx * 6 / 10 : (size_t) n_ctx;
@@ -692,6 +696,7 @@ class Motor {
     common_sampler * smpl_ = nullptr;
     common_speculative * spec_ = nullptr;
     mtmd_context * vis_ = nullptr;  // 👁 visión (mmproj)
+    int tok_img_ = 0;               // 👁 tokens de la imagen más grande vista (para calcular si el chat cabe)
     std::string aviso_vis_;
     std::unique_ptr<common_batch> lote_;
     Hilos hilos_;
@@ -978,26 +983,31 @@ class Motor {
         std::vector<mtmd_bitmap *> bms;
         auto soltar = [&]() { for (auto * b : bms) mtmd_bitmap_free(b); };
         std::vector<int32_t> ids;
-        for (const auto & f : imagenes) {
+        std::vector<size_t> fallidas;  // imágenes que no se pudieron leer: su marca se quita (la que les toca, no otra)
+        for (size_t k = 0; k < imagenes.size(); ++k) {
+            const std::string & f = imagenes[k];
             std::string datos;
-            if (!leer_archivo(ruta(f), datos)) continue;  // (una captura que ya no está: sin ella)
+            if (!leer_archivo(ruta(f), datos)) { fallidas.push_back(k); continue; }  // (una captura que ya no está: sin ella)
             const mtmd_helper_bitmap_wrapper w = mtmd_helper_bitmap_init_from_buf(vis_, (const unsigned char *) datos.data(), datos.size(),
                                                                                    false, mtmd_helper_init_opt_default());
             if (w.video_ctx) mtmd_helper_video_free(w.video_ctx);
             mtmd_bitmap * b = w.bitmap;
-            if (!b) continue;
+            if (!b) { fallidas.push_back(k); continue; }
             uint32_t h = 2166136261u;
             for (unsigned char c : datos) h = (h ^ c) * 16777619u;
             mtmd_bitmap_set_id(b, fmt("%08x", h).c_str());
             ids.push_back((int32_t) (h & 0x3FFFFFFF));
             bms.push_back(b);
         }
-        // (si falta alguna imagen, sus marcas sobran: se quitan las del final)
+        // Si falta alguna imagen, sobra su marca: se quita justo la suya (la k-ésima), para que las demás no se corran.
         std::string t = texto;
         const std::string marca = mtmd_default_marker();
-        size_t marcas = 0;
-        for (size_t i = t.find(marca); i != std::string::npos; i = t.find(marca, i + marca.size())) ++marcas;
-        for (; marcas > bms.size(); --marcas) t.erase(t.rfind(marca), marca.size());
+        std::vector<size_t> pos;
+        for (size_t i = t.find(marca); i != std::string::npos; i = t.find(marca, i + marca.size())) pos.push_back(i);
+        for (auto k = fallidas.rbegin(); k != fallidas.rend(); ++k)
+            if (*k < pos.size()) t.erase(pos[*k], marca.size());
+        if (pos.size() > imagenes.size())  // (marcas escritas a mano en el texto: también fuera)
+            for (size_t i = pos.size(); i-- > imagenes.size();) t.erase(pos[i], marca.size());
         const llama_token bos = llama_vocab_bos(vocab_);
         bool con_bos = llama_vocab_get_add_bos(vocab_);
         if (con_bos && bos != LLAMA_TOKEN_NULL) {
@@ -1032,6 +1042,7 @@ class Motor {
                 ++img;
                 const llama_pos np = mtmd_input_chunk_get_n_pos(k);
                 for (llama_pos q = 0; q < np; ++q) v.push_back(-1 - (int32_t) ((id + q) & 0x3FFFFFFF));
+                tok_img_ = std::max(tok_img_, (int) mtmd_input_chunk_get_n_tokens(k));
             }
         }
         ini.push_back(v.size());
@@ -1045,10 +1056,16 @@ class Motor {
         size_t comun = 0;
         while (comun < en_cache_.size() && comun < n && en_cache_[comun] == v[comun]) ++comun;
         comun = std::min(comun, n - 1);
-        for (size_t c = 0; c < n_trozos; ++c)  // a mitad de una imagen: desde su principio
-            if (mtmd_input_chunk_get_type(mtmd_input_chunks_get(trozos, c)) != MTMD_INPUT_CHUNK_TYPE_TEXT && comun > ini[c] && comun < ini[c + 1])
-                comun = ini[c];
-        comun = recortar_memoria(comun);
+        // A mitad de una imagen: desde su principio.  (Con memoria recurrente, recortar puede volver más atrás, a su
+        // punto guardado o al principio: si cae dentro de una imagen, otra vez desde su principio.)
+        for (int vueltas = 0; vueltas < 4; ++vueltas) {
+            for (size_t c = 0; c < n_trozos; ++c)
+                if (mtmd_input_chunk_get_type(mtmd_input_chunks_get(trozos, c)) != MTMD_INPUT_CHUNK_TYPE_TEXT && comun > ini[c] && comun < ini[c + 1])
+                    comun = ini[c];
+            const size_t quedan = recortar_memoria(comun);
+            if (quedan == comun) break;
+            comun = quedan;
+        }
         r.reutilizados = (int) comun;
         const auto t0 = std::chrono::steady_clock::now();
         const size_t n_lote = std::max<uint32_t>(1, llama_n_batch(ctx_));

@@ -5,7 +5,7 @@ name: Pruebas (Windows, macOS, Linux)
 on:
   push:
     branches: [main]
-    paths: ["src/**", "nucleo/**", "lector-ik/**", "plugins/**", "plantillas/**", "cmake/**", "CMakeLists.txt", "instalar*", "pruebas/**",
+    paths: ["src/**", "nucleo/**", "lector-ik/**", "ik-servidor/**", "plugins/**", "plantillas/**", "cmake/**", "CMakeLists.txt", "instalar*", "pruebas/**",
             ".github/workflows/pruebas.yml"]
   workflow_dispatch:
 permissions:

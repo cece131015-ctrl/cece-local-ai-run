@@ -2,6 +2,43 @@
 
 Lo nuevo arriba. Volver al [README](../README.md).
 
+## ⚡ 4.3: ik_llama.cpp entero · 👁 ve imágenes, archivos y la pantalla en directo · 🩹 instalación de Qwen4
+
+- **🩹 Arreglado: Qwen4 35B-A3B no cargaba** («dflash requires ctx_other to be set»). Su repo publica, junto al modelo,
+  el borrador DFlash (`dflash-Qwen4-35B-A3B-Q4_K_M.gguf`, 0,2 GB) y el instalador lo tomaba por una cuantización y lo
+  instalaba **en vez del modelo**. Ahora los archivos que acompañan al modelo (borradores DFlash, EAGLE3 y DSpark, cabezas
+  MTP sueltas, `mmproj`, imatrix) nunca cuentan como el modelo, y una instalación rota se **repara sola** al volver a
+  instalar (`cece instalar qwen4-35b-a3b`: borra lo que bajó mal y baja el modelo de verdad). Abrir un borrador suelto
+  dice qué es y qué hacer, en vez del error de llama.cpp.
+- **⚡ ik_llama.cpp entero:** lo que el motor propio aún no sabe ejecutar (Qwen4, Gemma 4, Phi…) y los modelos con visión
+  ya no van con llama.cpp: los **lee y escribe ik_llama.cpp**. Va en su propio programa (`cece-ik-servidor`, su
+  llama-server, con su ggml estático para no chocar con llama.cpp), que el programa arranca en `127.0.0.1` con un puerto
+  libre y para al salir (en Windows, también si se cierra de golpe). Con la gráfica si se compiló con CUDA (`--fit` reparte
+  lo que cabe), su `mmproj` (ve imágenes) y su especulativa: **MTP** del modelo o un **borrador DFlash** de su carpeta. Si
+  no arranca así, prueba sin especulativa y después solo con la CPU; si no puede con el modelo, sigue llama.cpp.
+  `--motor ik` lo pide a mano. Chat, `bench` y `servir` (panel y API).
+- **👁 Instalar con visión:** al instalar un modelo cuyo repo tiene `mmproj-*.gguf`, se baja también (F16 si lo hay) a su
+  carpeta. Los modelos ya instalados lo completan al volver a ejecutar `cece instalar NOMBRE`. Nuevos en el catálogo:
+  `qwen3.5-9b`, `qwen3.5-4b`, `gemma-4-12b`, `qwen3-vl-8b`. `--sin-vision` para no bajarlo.
+- **👁 Ver imágenes, archivos y la pantalla:**
+  - chat: `/imagen RUTA [pregunta]`, `/archivo RUTA` (texto, código, PDF con `pdftotext`, o una carpeta), `/pantalla`,
+    `/directo` (una captura nueva con cada mensaje), `/adjuntos [quitar]` y **arrastrar un archivo** a la terminal;
+  - panel: 📎 (también arrastrar y pegar), 🖥 y «en directo»; las imágenes se ven en el historial;
+  - API: imágenes en `/v1/chat/completions` (`image_url` con `data:`), `/v1/messages` (`image` en base64, y documentos
+    de texto) y `/v1/responses` (`input_image`), también dentro de los resultados de herramientas;
+  - modo agente: **en directo**, tras cada clic, tecla, app abierta o ventana enfocada le llega una captura nueva (una vuelta
+    menos por acción); `leer_archivo` de una imagen se la enseña y de un PDF le da el texto.
+  - Van al modelo las 4 imágenes adjuntas más recientes y la última captura (cada imagen ocupa cientos o miles de tokens,
+    que ahora se cuentan al ver si el chat cabe). Si el modelo no ve, le llega una nota. Por API, cada imagen con su tipo
+    (antes todas iban como PNG).
+- **🐞 Errores arreglados:**
+  - visión local: si una imagen no se podía leer, se quitaba la marca de otra (las imágenes se corrían);
+  - visión local con modelos de memoria recurrente (Qwen3.5, Qwen4…): ya funciona (al volver atrás en la memoria podía caer
+    a mitad de una imagen);
+  - «delegar» del servidor: un emisor sin padre podía cerrar el programa (lo vio cppcheck);
+  - plantillas jinja: una posición sin valor inicial.
+- Comprobado: la suite entera con AddressSanitizer y UBSan (221 pruebas, sin un solo aviso de memoria).
+
 ## 🔎 4.2.1: revisión para Windows, macOS y Linux
 
 - **🍎 macOS: el lector ik_llama.cpp ya funciona** (Apple Silicon). No compilaba porque el clang de Apple no anuncia

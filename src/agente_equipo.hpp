@@ -6,6 +6,7 @@
 // 📝 Todo lo que hace queda apuntado en UserAndChats/agente/registro-FECHA.txt.
 #pragma once
 
+#include "adjuntos.hpp"
 #include "agentes.hpp"
 #include "equipo.hpp"
 
@@ -52,7 +53,7 @@ inline const std::vector<HerramientaAPI> & herramientas_equipo() {
                           "code and output. Use it to build, run tests, install packages, use git, etc. segundo_plano: starts it and "
                           "returns at once (servers, apps); its output goes to the log file it tells you.",
               R"J({"type":"object","properties":{"orden":{"type":"string"},"carpeta":{"type":"string"},"segundos":{"type":"integer","description":"time limit, default 120"},"segundo_plano":{"type":"boolean"}},"required":["orden"]})J");
-        poner("leer_archivo", "Reads a text file anywhere (absolute path, or relative to the working folder). desde/lineas: a range of lines.",
+        poner("leer_archivo", "Reads a text file, a PDF or an image (you see it, if you can see images) anywhere (absolute path, or relative to the working folder). desde/lineas: a range of lines.",
               R"J({"type":"object","properties":{"ruta":{"type":"string"},"desde":{"type":"integer"},"lineas":{"type":"integer"}},"required":["ruta"]})J");
         poner("escribir_archivo", "Creates or replaces a text file anywhere (creates the folders).",
               R"J({"type":"object","properties":{"ruta":{"type":"string"},"contenido":{"type":"string"}},"required":["ruta","contenido"]})J");
@@ -81,7 +82,9 @@ class AgenteEquipo {
   public:
     std::function<std::string(const std::string &)> preguntar;  // cómo se le pregunta al usuario (terminal o panel)
     bool ve_imagenes = false;
+    bool en_directo = true;  // 👁 tras cada acción en la pantalla, una captura nueva (si el modelo ve imágenes)
     int lado = 1280;  // lado mayor de las capturas que ve el modelo
+    bool directo() const { return ve_imagenes && en_directo; }
     fs::path carpeta;
 
     static fs::path casa() {  // (en Windows, en UTF-8: vale con acentos en el nombre de usuario)
@@ -121,6 +124,9 @@ class AgenteEquipo {
             "- When the task is finished, answer with a short summary of what you did and what you checked, without calling tools.\n"
             "- Answer the user in their language.\n"
             "Working folder: " + ruta_txt(carpeta) + " · today: " + ahora("%Y-%m-%d") + ".";
+        if (directo())
+            s += "\nAfter every mouse, keyboard, open or window action you automatically get a fresh screenshot of the result "
+                 "(you don't need to call «pantalla» again). «leer_archivo» on an image shows you the image.";
         if (!ve_imagenes)
             s += "\nThis model cannot see images: «pantalla» gives you the windows and their positions instead. Rely on the terminal, "
                  "the files, keyboard shortcuts and window positions.";
@@ -131,6 +137,22 @@ class AgenteEquipo {
         ResultadoEquipo r;
         try {
             r = hacer(nombre, a);
+            // 👁 En directo: lo que pasó en la pantalla tras la acción, sin otra vuelta del modelo.
+            const bool en_pantalla = nombre == "raton" || nombre == "teclado" || nombre == "abrir" || (nombre == "ventanas" && a.contains("enfocar"));
+            if (directo() && en_pantalla && r.imagen.empty() && !empieza(r.texto, "ERROR") && r.texto != "PARADO" &&
+                !equipo::frenado().load() && !g_parar.load()) {
+                equipo::dormir_ms(nombre == "abrir" ? 1500 : 150);
+                int mx = 0, my = 0;
+                equipo::posicion(mx, my);
+                equipo::Imagen im;
+                std::string err;
+                if (equipo::ver(im, lado, err)) {
+                    r.imagen = guardar_captura(im);
+                    equipo::a_captura(mx, my);
+                    r.texto += "\n[Captura nueva tras la acción: " + std::to_string(im.ancho) + "x" + std::to_string(im.alto) +
+                               ", ratón en (" + std::to_string(mx) + ", " + std::to_string(my) + ")]";
+                }
+            }
         } catch (const std::exception & e) {
             r.texto = std::string("ERROR: ") + e.what();
         }
@@ -243,7 +265,7 @@ class AgenteEquipo {
             else { r.texto = "ERROR: acción de ratón desconocida: " + acc; return r; }
             equipo::dormir_ms(250);  // (que la app reaccione antes de la próxima captura)
             r.texto = ok ? "Hecho: " + acc + (x >= 0 ? " en (" + std::to_string(x) + ", " + std::to_string(y) + ")" : std::string()) +
-                               ". Haz una captura para ver el resultado."
+                               (directo() ? "." : ". Haz una captura para ver el resultado.")
                          : "ERROR: el sistema no dejó usar el ratón";
             return r;
         }
@@ -280,7 +302,7 @@ class AgenteEquipo {
             if (q.empty()) { r.texto = "ERROR: falta qué abrir"; return r; }
             const bool es_ruta = q.find("://") == std::string::npos && (q.find('/') != std::string::npos || q.find('\\') != std::string::npos);
             const std::string que = es_ruta ? ruta_txt(ruta_de(q)) : q;
-            r.texto = equipo::abrir(que, err) ? "Abriendo «" + que + "». Espera un poco y haz una captura para verlo." : "ERROR: " + err;
+            r.texto = equipo::abrir(que, err) ? "Abriendo «" + que + (directo() ? "»." : "». Espera un poco y haz una captura para verlo.") : "ERROR: " + err;
             return r;
         }
         if (n == "terminal") return terminal(a);
@@ -288,6 +310,18 @@ class AgenteEquipo {
             std::string t;
             const fs::path p = ruta_de(texto("ruta"));
             if (!leer_archivo(p, t)) { r.texto = "ERROR: no existe o no se puede leer: " + ruta_txt(p); return r; }
+            // 👁 Una imagen: el modelo la ve (si puede).  Un PDF: su texto.
+            if (!adjuntos::mime(t).empty()) {
+                if (!ve_imagenes) { r.texto = "Es una imagen (" + adjuntos::mime(t) + ", " + gb(t.size()) + "), pero este modelo no ve imágenes."; return r; }
+                r.imagen = adjuntos::guardar_imagen(t);
+                r.texto = r.imagen.empty() ? "ERROR: no se pudo leer la imagen" : "Imagen " + ruta_txt(p) + " (" + adjuntos::mime(t) + "): la tienes delante.";
+                return r;
+            }
+            if (t.size() >= 5 && t.compare(0, 5, "%PDF-") == 0) {
+                const adjuntos::Adjunto x = adjuntos::leer(p);
+                r.texto = x.ok ? x.texto : "ERROR: " + x.error;
+                return r;
+            }
             const int desde = entero("desde", 0), lineas = entero("lineas", 0);
             if (desde > 0 || lineas > 0) {
                 std::string o;

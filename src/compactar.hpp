@@ -109,6 +109,13 @@ inline std::vector<Mensaje> vista_modelo(const Chat & c) {
     return std::vector<Mensaje>(c.mensajes.begin() + (long) desde, c.mensajes.end());
 }
 
+// Lo mismo, con las imágenes como las verá el modelo (si no ve: una nota; si ve: solo las últimas).
+inline std::vector<Mensaje> vista_con_imagenes(const Chat & c, bool ve) {
+    std::vector<Mensaje> v = vista_modelo(c);
+    preparar_imagenes(v, ve);
+    return v;
+}
+
 // Lo que se guarda para la respuesta (y para pensar): lo mismo que reservan los motores antes de olvidar mensajes.
 inline int reserva_respuesta(uint32_t ctx, const NivelPensar & nivel, int max_tokens) {
     int r = std::max(256, max_tokens > 0 ? max_tokens : (int) ctx / 4);

@@ -276,7 +276,7 @@ def probar_servidor(modelo, env, ia_clave):
         so.bind(("127.0.0.1", 0))
         puerto = so.getsockname()[1]
     base = f"http://127.0.0.1:{puerto}"
-    env = dict(env, OPENAI_API_KEY=ia_clave)
+    env = dict(env, OPENAI_API_KEY=ia_clave, DEEPSEEK_API_KEY=ia_clave)
     proc = subprocess.Popen([PROGRAMA, "servir", modelo, "--puerto", str(puerto), "--sin-revisar", "--motor", "cece", "--sin-color",
                              "--paralelo", "2"], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env=env)
     registro = []
@@ -327,6 +327,22 @@ def probar_servidor(modelo, env, ia_clave):
                                       "messages": [{"role": "user", "content": "¿tiempo?"}],
                                       "tools": [{"name": "tiempo", "input_schema": {"type": "object"}}]}, cab={"anthropic-version": "2023-06-01"}, crudo=True)
         comprobar("servir: Anthropic /v1/messages con herramientas", c, t, 200, ["message_start", '"tool_use"', "input_json_delta", "message_stop"])
+        # 👁 Imágenes por la API (data URL de OpenAI y bloque «image» de Anthropic): llegan al modelo como imagen.
+        import base64
+        dimg = pathlib.Path(tempfile.mkdtemp(prefix="cece-img-"))
+        png_prueba(dimg / "i.png")
+        b64 = base64.b64encode((dimg / "i.png").read_bytes()).decode()
+        c, j = pedir("/v1/chat/completions", {"model": "openai:gpt-5.5", "messages": [{"role": "user", "content": [
+            {"type": "text", "text": "¿qué ves?"}, {"type": "image_url", "image_url": {"url": "data:image/png;base64," + b64}}]}]})
+        comprobar("servir: imagen por /v1/chat/completions", c, json.dumps(j, ensure_ascii=False), 200, ["imagenes=1"])
+        c, t = pedir("/v1/messages", {"model": "openai:gpt-5.5", "max_tokens": 100, "messages": [{"role": "user", "content": [
+            {"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": b64}}, {"type": "text", "text": "¿qué ves?"}]}]},
+            cab={"anthropic-version": "2023-06-01"}, crudo=True)
+        comprobar("servir: imagen por /v1/messages (Anthropic)", c, t, 200, ["imagenes=1"])
+        c, j = pedir("/v1/chat/completions", {"model": "deepseek:deepseek-v4-pro", "messages": [{"role": "user", "content": [
+            {"type": "text", "text": "hola"}, {"type": "image_url", "image_url": {"url": "data:image/png;base64," + b64}}]}]})
+        comprobar("servir: imagen a un modelo que no ve (una nota, sin error)", c, json.dumps(j, ensure_ascii=False), 200, ["eco: modelo="],
+                  ["imagenes="])
         c, j = pedir("/v1/messages/count_tokens", {"model": "x", "messages": [{"role": "user", "content": "hola que tal"}]})
         comprobar("servir: count_tokens", c, json.dumps(j), 200, ["input_tokens"])
         c, t = pedir("/v1/responses", {"model": "openai:modelo-herramienta", "stream": True, "input": "usa shell",
@@ -596,6 +612,29 @@ def main():
         ["Conversación compactada", "4 mensajes", "turnos=2"], entrada="uno\ndos\ntres\n/compactar\ncuatro\n",
         no_espera=["respaldo"])
     api("API: clave que no vale", ["chat", "openai:gpt-5.5"], ["401", "revisa la clave"], env=dict(env_api, OPENAI_API_KEY="mala"))
+    # 👁 Imágenes, archivos y la pantalla en el chat (el servidor falso cuenta las imágenes que le llegan de verdad).
+    dadj = pathlib.Path(tempfile.mkdtemp(prefix="cece-adj-"))
+    png_prueba(dadj / "foto prueba.png")
+    (dadj / "notas.txt").write_text("línea uno\nlínea dos\n", encoding="utf-8")
+    api("chat: /imagen RUTA pregunta (la imagen llega al modelo)", ["chat", "openai:gpt-5.5", "--pensar", "no"],
+        ["foto prueba.png", "imagenes=1"], entrada=f'/imagen "{dadj / "foto prueba.png"}" ¿qué ves?\n/salir\n')
+    api("chat: /archivo de texto va dentro del mensaje", ["chat", "openai:gpt-5.5", "--pensar", "no"],
+        ["notas.txt", "archivo=sí"], entrada=f"/archivo {dadj / 'notas.txt'}\nresúmelo\n/salir\n")
+    api("chat: arrastrar un archivo (ruta suelta) lo adjunta", ["chat", "anthropic:claude-sonnet-5-5", "--pensar", "no"],
+        ["foto prueba.png", "imagenes=1"], entrada=f"'{dadj / 'foto prueba.png'}'\n¿qué es?\n/salir\n")
+    api("chat: /imagen con un modelo que no ve", ["chat", "deepseek:deepseek-v4-pro", "--pensar", "no"],
+        ["no ve imágenes"], entrada=f'/imagen "{dadj / "foto prueba.png"}"\n/salir\n')
+    api("chat: /archivo binario se rechaza", ["chat", "openai:gpt-5.5", "--pensar", "no"],
+        ["archivo binario"], entrada=f"/archivo {PROGRAMA}\n/salir\n")
+    # 📦 Los archivos que acompañan al modelo (borrador DFlash, MTP suelto, mmproj) no son una cuantización: antes el
+    # borrador DFlash de Qwen4 (0,2 GB) se instalaba como si fuera el modelo.
+    api("instalar: el borrador DFlash no se toma por el modelo", ["__probar-cuant",
+        "dflash-Qwen4-35B-A3B-Q4_K_M.gguf:240357440", "mtp-Qwen4-35B-A3B-Q4_K.gguf:1578429920", "mmproj-F16.gguf:900000000",
+        "mmproj-F32.gguf:1800000000", "eagle3-Qwen4-Q8_0.gguf:500000000",
+        "UD-IQ2_XXS/Qwen4-35B-A3B-UD-IQ2_XXS-00001-of-00002.gguf:12000000000",
+        "UD-IQ2_XXS/Qwen4-35B-A3B-UD-IQ2_XXS-00002-of-00002.gguf:11400000000", "Qwen4-35B-A3B-UD-Q4_K_XL.gguf:36200000000"],
+        ["cuant UD-IQ2_XXS 23.4 GB 2 archivo(s)", "cuant UD-Q4_K_XL 36.2 GB", "mmproj=mmproj-F16.gguf"],
+        no_espera=["dflash-Qwen4", "cuant Q4_K_M", "cuant Q4_K ", "eagle3", "mtp-Qwen4"])
     api("claves: quitar", ["claves", "quitar", "deepseek"], ["quitada"])
     api("API: bench no aplica", ["bench", "openai:gpt-5.5"], ["por API"], rc=1)
     claves = datos / "UserAndChats" / "claves.json"
@@ -793,6 +832,14 @@ def main():
             carpeta = pathlib.Path(PROGRAMA).resolve().parent
             lib_ik = next((carpeta / n for n in ("cece_ik.dll", "libcece_ik.so", "libcece_ik.dylib") if (carpeta / n).is_file()), None)
             comprobar("lector ik_llama.cpp compilado junto al programa", 0 if lib_ik else 1, str(lib_ik), 0, opcional=True)
+            # ⚡ ik_llama.cpp entero (su servidor) para lo que el propio no sabe: aquí los modelos de prueba tienen un
+            # tokenizador que ik_llama.cpp no conoce, así que se comprueba que lo intenta y que sigue llama.cpp sin más.
+            srv_ik = carpeta / ("cece-ik-servidor.exe" if WIN else "cece-ik-servidor")
+            comprobar("ik_llama.cpp entero compilado junto al programa", 0 if srv_ik.is_file() else 1, str(srv_ik), 0, opcional=True)
+            if srv_ik.is_file():
+                p("ik entero: lo que el propio no sabe lo intenta ik_llama.cpp y, si no puede, llama.cpp", ["chat", "phi3-dense", "--max", "4",
+                  "--sin-revisar", "--sin-plugins", "--sin-memoria"], ["lo ejecuta ik_llama.cpp", "sigo con llama.cpp", "tok/s"],
+                  entrada="hola\n", timeout=600)
             if lib_ik:
                 s_ik = p("ik: lee ik_llama.cpp", bench + ["--leer", "ik"], ["Motor mixto: ik_llama.cpp", "media"], timeout=900)
                 hi = huellas(s_ik)

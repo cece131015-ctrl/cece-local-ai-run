@@ -129,6 +129,24 @@ if(CECE_IK)
     INSTALL_COMMAND ""
     BUILD_ALWAYS TRUE
     EXCLUDE_FROM_ALL TRUE)
+
+  # ⚡ ik_llama.cpp entero (su servidor): lee y escribe los modelos que el motor propio aún no sabe ejecutar, en vez de
+  # llama.cpp.  Programa aparte (cece-ik-servidor) con su ggml estático; con CUDA si el programa va con CUDA.  Los
+  # instaladores lo compilan con «--target cece-ik-servidor»; si falla, esos modelos los ejecuta llama.cpp.
+  set(_ik_cuda OFF)
+  if(GGML_CUDA)
+    set(_ik_cuda ON)
+  endif()
+  ExternalProject_Add(cece-ik-servidor
+    SOURCE_DIR ${CMAKE_CURRENT_SOURCE_DIR}/ik-servidor
+    BINARY_DIR ${CMAKE_BINARY_DIR}/ik-servidor
+    CMAKE_ARGS -DCMAKE_BUILD_TYPE=Release -DCECE_IK_SALIDA=${_ik_salida} -DCECE_IK_NATIVO=${CECE_IK_NATIVO} -DCECE_IK_CUDA=${_ik_cuda}
+               -DCECE_IK_DIR=${CMAKE_BINARY_DIR}/lector-ik/ik_llama.cpp
+               -DCMAKE_C_COMPILER=${CMAKE_C_COMPILER} -DCMAKE_CXX_COMPILER=${CMAKE_CXX_COMPILER}
+    BUILD_COMMAND ${CMAKE_COMMAND} --build <BINARY_DIR> --config Release --target cece-ik-servidor --parallel ${_ik_hilos}
+    INSTALL_COMMAND ""
+    BUILD_ALWAYS TRUE
+    EXCLUDE_FROM_ALL TRUE)
 endif()
 
 install(DIRECTORY ${CMAKE_BINARY_DIR}/bin/ DESTINATION bin USE_SOURCE_PERMISSIONS)

@@ -68,6 +68,9 @@ details.razon{margin-bottom:6px;color:var(--tenue)}
 details.razon summary{cursor:pointer;font-size:12px}
 details.razon div{white-space:pre-wrap;font-size:12.5px;border-left:2px solid var(--borde);padding-left:10px;margin-top:4px}
 .evento{font-size:12.5px;color:var(--tenue);border-left:2px solid var(--violeta);padding:4px 10px;margin:6px 0;white-space:pre-wrap}
+.adjuntos{display:flex;flex-wrap:wrap;gap:6px;padding:0 12px}.adjuntos:empty{display:none}
+.adjunto{display:flex;align-items:center;gap:6px;border:1px solid var(--borde,#444);border-radius:8px;padding:3px 8px;font-size:12px}
+.adjunto img{height:34px;border-radius:4px}.adjunto button{background:none;border:0;color:inherit;cursor:pointer}
 .captura{display:block;max-width:100%;max-height:340px;margin-top:6px;border-radius:8px;border:1px solid var(--borde,#444);cursor:zoom-in}
 .permiso{border:1px solid var(--aviso);background:color-mix(in srgb,var(--aviso) 10%,transparent);border-radius:10px;padding:10px 12px;margin:8px 0}
 .entrada{display:flex;gap:8px;padding:10px;border-top:1px solid var(--borde)}
@@ -122,11 +125,16 @@ details.razon div{white-space:pre-wrap;font-size:12.5px;border-left:2px solid va
         </select>
         <label class="chip"><input type="checkbox" id="c-mem" checked> 🧠 memoria</label>
         <label class="chip"><input type="checkbox" id="c-docs"> 📚 documentos</label>
+        <label class="chip" title="Cada mensaje lleva una captura nueva de la pantalla de este equipo"><input type="checkbox" id="c-directo"> 🖥 en directo</label>
         <span class="tenue" id="c-info" style="margin-left:auto"></span>
       </div>
       <div class="mensajes" id="mensajes"><div class="vacio">Escribe algo para empezar.<br><small>Elige «agente:…» para que use herramientas (código, archivos, documentos) o trabaje con otros agentes.</small></div></div>
+      <div class="adjuntos" id="c-adjuntos"></div>
       <div class="entrada">
-        <textarea id="c-texto" placeholder="Escribe… (Enter envía, Mayús+Enter salto de línea)"></textarea>
+        <button class="btn" title="Adjuntar imágenes o archivos (también puedes arrastrarlos o pegarlos)" onclick="$('#c-archivo').click()">📎</button>
+        <button class="btn" title="Adjuntar una captura de la pantalla de este equipo" id="c-pantalla" onclick="pedirPantalla()">🖥</button>
+        <input type="file" id="c-archivo" multiple hidden>
+        <textarea id="c-texto" placeholder="Escribe… (Enter envía, Mayús+Enter salto de línea · 📎 imágenes, archivos, PDF)"></textarea>
         <button class="btn prim" id="c-enviar" onclick="enviar()">Enviar</button>
       </div>
     </div>
@@ -290,7 +298,10 @@ function nuevoChat() { chatId = ""; $("#mensajes").innerHTML = '<div class="vaci
 async function abrirChat(id) {
   const c = await api("/api/chats/" + encodeURIComponent(id));
   chatId = id; const z = $("#mensajes"); z.innerHTML = "";
-  for (const m of c.mensajes) { const d = burbuja(m.rol, m.rol === "user" ? "tú" : c.modelo); if (m.razonamiento) razon(d).textContent = m.razonamiento; pintar(d, m.texto); }
+  for (const m of c.mensajes) {
+    const d = burbuja(m.rol, m.rol === "user" ? "tú" : c.modelo); if (m.razonamiento) razon(d).textContent = m.razonamiento; pintar(d, m.texto);
+    for (const f of m.imagenes || []) captura(evento(d, ""), f.split(/[\\/]/).pop());
+  }
   if (c.modelo.startsWith("agente:")) $("#c-modelo").value = c.modelo;
   cargarChat(); z.scrollTop = z.scrollHeight;
 }
@@ -316,13 +327,20 @@ function evento(d, html, clase) { const e = document.createElement("div"); e.cla
 async function enviar() {
   const ta = $("#c-texto"), texto = ta.value.trim();
   if (controlador) { controlador.abort(); return; }
-  if (!texto) return;
+  if (!texto && !adjuntos.length && !pantallaPedida) return;
   ta.value = "";
-  pintar(burbuja("user", "tú"), texto);
+  const d0 = burbuja("user", "tú");
+  pintar(d0, texto);
   const modelo = $("#c-modelo").value, d = burbuja("assistant", modelo || "IA");
   let acumulado = "";
   const btn = $("#c-enviar"); btn.textContent = "Parar"; controlador = new AbortController();
   const cuerpo = {mensaje: texto, chat: chatId, nivel: $("#c-nivel").value, memoria: $("#c-mem").checked, documentos: $("#c-docs").checked};
+  // 📎 Lo adjuntado: imágenes (data URL) y archivos (base64); la pantalla, si está «en directo» o se pidió con 🖥.
+  cuerpo.imagenes = adjuntos.filter(a => a.imagen).map(a => a.datos);
+  cuerpo.archivos = adjuntos.filter(a => !a.imagen).map(a => ({nombre: a.nombre, datos: a.datos}));
+  cuerpo.pantalla = $("#c-directo").checked || pantallaPedida;
+  for (const a of adjuntos) evento(d0, a.imagen ? `<img class="captura" src="${a.datos}">` : "📎 " + esc(a.nombre));
+  adjuntos = []; pantallaPedida = false; pintarAdjuntos();
   if (modelo.startsWith("agente:")) cuerpo.agente = modelo.slice(7); else cuerpo.modelo = modelo;
   const t0 = performance.now();
   try {
@@ -345,7 +363,7 @@ async function enviar() {
           else if (ev.tipo === "pregunta") pregunta(d, ev);
           else if (ev.tipo === "sub") { let s = d.querySelector(".sub-" + CSS.escape(ev.agente)); if (!s) { s = evento(d, "🤝 <b>" + esc(ev.agente) + "</b>: <span></span>"); s.classList.add("sub-" + ev.agente); } s.querySelector("span").textContent += ev.texto; }
           else if (ev.tipo === "permiso") permiso(d, ev);
-          else if (ev.tipo === "aviso") evento(d, esc(ev.texto));
+          else if (ev.tipo === "aviso") { const e = evento(d, esc(ev.texto)); if (ev.imagen) captura(e, ev.imagen); }
           else if (ev.tipo === "error") evento(d, "✗ " + esc(ev.texto)).style.borderColor = "var(--mal)";
           else if (ev.tipo === "fin") { chatId = ev.chat; d.querySelector(".quien").textContent = ev.modelo + (ev.tok_s ? " · " + ev.tok_s.toFixed(1) + " tok/s" : "");
             $("#c-info").textContent = ev.tokens + " tokens en " + ((performance.now() - t0) / 1000).toFixed(1) + " s"; }
@@ -356,6 +374,33 @@ async function enviar() {
   } catch (e) { if (e.name !== "AbortError") evento(d, "✗ " + esc(e.message)); }
   controlador = null; btn.textContent = "Enviar"; cargarChat();
 }
+// 📎 Adjuntos del próximo mensaje: imágenes y archivos (botón, arrastrar o pegar) y la pantalla.
+let adjuntos = [], pantallaPedida = false;
+function pintarAdjuntos() {
+  const z = $("#c-adjuntos"); z.innerHTML = "";
+  adjuntos.forEach((a, i) => {
+    const e = document.createElement("div"); e.className = "adjunto";
+    e.innerHTML = (a.imagen ? `<img src="${a.datos}">` : "📎") + " " + esc(a.nombre) + ' <button title="Quitar">✕</button>';
+    e.querySelector("button").onclick = () => { adjuntos.splice(i, 1); pintarAdjuntos(); };
+    z.appendChild(e);
+  });
+  if (pantallaPedida) { const e = document.createElement("div"); e.className = "adjunto"; e.textContent = "🖥 captura de la pantalla"; z.appendChild(e); }
+}
+function leerAdjunto(f) {
+  if (f.size > 40 * 1024 * 1024) { toast(f.name + ": demasiado grande (más de 40 MB)", true); return; }
+  const r = new FileReader();
+  r.onload = () => {
+    const url = r.result, imagen = /^data:image\/(png|jpe?g|gif|bmp|webp);base64,/.test(url);
+    adjuntos.push({nombre: f.name, imagen, datos: imagen ? url : url.slice(url.indexOf(",") + 1)});
+    pintarAdjuntos();
+  };
+  r.readAsDataURL(f);
+}
+function pedirPantalla() { pantallaPedida = !pantallaPedida; pintarAdjuntos(); }
+$("#c-archivo").addEventListener("change", e => { for (const f of e.target.files) leerAdjunto(f); e.target.value = ""; });
+$("#c-texto").addEventListener("paste", e => { for (const it of e.clipboardData.items) if (it.kind === "file") { const f = it.getAsFile(); if (f) { e.preventDefault(); leerAdjunto(f); } } });
+document.addEventListener("dragover", e => { if (e.dataTransfer.types.includes("Files")) e.preventDefault(); });
+document.addEventListener("drop", e => { if (!e.dataTransfer.files.length) return; e.preventDefault(); for (const f of e.dataTransfer.files) leerAdjunto(f); });
 // 🖼 Las capturas del agente que controla el equipo (con la cabecera del panel: van por fetch).
 async function captura(e, nombre) {
   try {

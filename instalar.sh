@@ -294,6 +294,15 @@ else
   grep -E "error[: ]" build/lector-ik.log | head -n 25 || true
 fi
 
+# ⚡ ik_llama.cpp entero (su servidor): ejecuta los modelos que el motor propio aún no sabe, en vez de llama.cpp.
+echo "👨‍🍳 Compilando ik_llama.cpp entero (motor de los modelos que el propio aún no sabe ejecutar; tarda)…"
+if cmake --build build --config Release --target cece-ik-servidor -j "$nucleos" > build/ik-servidor.log 2>&1; then
+  echo "✓ ik_llama.cpp entero listo (cece-ik-servidor)"
+else
+  echo "⚠ No se pudo compilar ik_llama.cpp entero: esos modelos los ejecutará llama.cpp (detalles en build/ik-servidor.log)"
+  grep -E "error[: ]" build/ik-servidor.log | head -n 25 || true
+fi
+
 # SYCL (Intel Arc) necesita el compilador de oneAPI: se compila solo su biblioteca y se pone al lado.  [experimental]
 if [[ $sycl_aparte == 1 && $nativo == 0 ]]; then
   # shellcheck disable=SC1091

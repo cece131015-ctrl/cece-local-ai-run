@@ -543,4 +543,20 @@ inline uint64_t disco_libre(const fs::path & p) {
     return ec ? 0 : (uint64_t) si.available;
 }
 
+// 📎 Archivos que acompañan a un modelo pero no lo son: el proyector de imágenes (mmproj), las cabezas MTP sueltas, los
+// borradores de la especulativa (DFlash, EAGLE3, DSpark), la imatrix...  Nunca se instalan ni se abren como el modelo.
+inline bool es_acompanante(const std::string & ruta_o_nombre) {
+    std::string n = minus(ruta_o_nombre);
+    if (n.rfind('/') != std::string::npos) n = n.substr(n.rfind('/') + 1);
+    if (n.rfind('\\') != std::string::npos) n = n.substr(n.rfind('\\') + 1);
+    for (const char * k : {"mmproj", "imatrix", "tokenizer", "mtp-only", "dflash", "eagle3", "eagle-3", "dspark"})
+        if (n.find(k) != std::string::npos) return true;
+    return n.rfind("mtp", 0) == 0 || n.find("-mtp-") != std::string::npos || n.rfind("draft-", 0) == 0;
+}
+
+// Arquitecturas que son el borrador de otro modelo (necesitan el modelo grande al lado: solos no se pueden usar).
+inline bool arch_de_borrador(const std::string & arch) {
+    return arch == "dflash" || arch == "dflash2" || arch == "eagle3" || arch == "dspark" || arch == "gemma4-assistant";
+}
+
 }  // namespace cece

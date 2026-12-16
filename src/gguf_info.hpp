@@ -248,6 +248,12 @@ inline fs::path buscar_mmproj(const InfoModelo & m) {
 
 // ¿Sabe esta versión de llama.cpp ejecutar la arquitectura?  Carga solo el vocabulario (rápido).
 inline bool arquitectura_soportada(const InfoModelo & m, std::string & error) {
+    if (arch_de_borrador(m.arch) || (m.capas_mtp > 0 && m.archivos.size() == 1 && es_acompanante(ruta_txt(m.archivos[0].filename())))) {
+        error = "«" + ruta_txt(m.archivos.at(0).filename()) + "» no es el modelo: es el borrador (" + m.arch +
+                ") que acelera a otro modelo, y solo no sirve. Vuelve a instalarlo («cece-local-ai-run instalar NOMBRE»: "
+                "ahora baja el modelo de verdad) o elige el .gguf grande.";
+        return false;
+    }
     llama_model_params p = llama_model_default_params();
     p.vocab_only = true;
     g_silenciar_llama = true;

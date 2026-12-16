@@ -210,7 +210,9 @@ struct Peticion {
     std::string modelo, sistema;
     struct Turno {
         std::string rol, texto, razon;  // rol: user o assistant; razon: lo que razonó (Kimi y DeepSeek lo quieren de vuelta)
-        std::vector<std::string> imagenes;  // 🖼 PNG en base64 (capturas del modo agente)
+        std::vector<std::string> imagenes;  // 🖼 imágenes en base64
+        std::vector<std::string> tipos;     // su tipo (image/png, image/jpeg…), uno por imagen
+        std::string tipo(size_t i) const { return i < tipos.size() && !tipos[i].empty() ? tipos[i] : "image/png"; }
     };
     std::vector<Turno> mensajes;
     int escala = 2;
@@ -220,6 +222,8 @@ struct Peticion {
     bool tope_del_usuario = false;
     bool enviar_temp = false;
     float temp = 0.7f;
+    float top_p = 0.95f, min_p = 0.05f;  // (los usa el servidor local de ik_llama.cpp)
+    int top_k = 40;
     Retoques ret;
 };
 
@@ -261,7 +265,8 @@ inline json cuerpo_openai(const Proveedor & p, const Peticion & q) {
         json t = {{"role", x.rol}, {"content", x.texto}};
         if (!x.imagenes.empty()) {
             json c = json::array({{{"type", "text"}, {"text", x.texto}}});
-            for (const auto & b : x.imagenes) c.push_back({{"type", "image_url"}, {"image_url", {{"url", "data:image/png;base64," + b}}}});
+            for (size_t i = 0; i < x.imagenes.size(); ++i)
+                c.push_back({{"type", "image_url"}, {"image_url", {{"url", "data:" + x.tipo(i) + ";base64," + x.imagenes[i]}}}});
             t["content"] = c;
         }
         if (x.rol == "assistant" && !x.razon.empty() && id != "openai") t["reasoning_content"] = x.razon;
@@ -291,6 +296,17 @@ inline json cuerpo_openai(const Proveedor & p, const Peticion & q) {
         // Con razonamiento, el tope deja sitio de sobra: quien corta el razonamiento es el presupuesto del nivel.
         if (piensa && !q.tope_del_usuario) tope = std::max(tope, 16000);
         j["max_tokens"] = tope;
+    } else if (id == "ik") {
+        // ⚡ El servidor local de ik_llama.cpp: el razonamiento se enciende y se apaga con la plantilla del modelo, el
+        // muestreo va siempre (es el del modelo, no el de un proveedor) y se reutiliza lo ya leído del prompt.
+        j["chat_template_kwargs"] = {{"enable_thinking", piensa}};
+        j["temperature"] = q.temp;
+        j["top_p"] = q.top_p;
+        j["top_k"] = q.top_k;
+        j["min_p"] = q.min_p;
+        j["cache_prompt"] = true;
+        if (piensa && !q.tope_del_usuario) tope = std::max(tope, 16000);
+        j["max_tokens"] = q.tope_del_usuario ? std::max(1, q.tope) : tope;  // (--max: justo eso)
     } else {  // kimi
         if (contiene(m, "kimi-k3")) {
             const std::string e = esfuerzo_para(p, q, q.modelo);  // k3 razona siempre: «no» y el cierre piden lo mínimo
@@ -334,8 +350,8 @@ inline json cuerpo_anthropic(const Proveedor & p, const Peticion & q) {
     for (const auto & x : q.mensajes) {
         if (x.imagenes.empty()) { msgs.push_back({{"role", x.rol}, {"content", x.texto}}); continue; }
         json c = json::array({{{"type", "text"}, {"text", x.texto}}});
-        for (const auto & b : x.imagenes)
-            c.push_back({{"type", "image"}, {"source", {{"type", "base64"}, {"media_type", "image/png"}, {"data", b}}}});
+        for (size_t i = 0; i < x.imagenes.size(); ++i)
+            c.push_back({{"type", "image"}, {"source", {{"type", "base64"}, {"media_type", x.tipo(i)}, {"data", x.imagenes[i]}}}});
         msgs.push_back({{"role", x.rol}, {"content", c}});
     }
     j["messages"] = msgs;
@@ -349,7 +365,7 @@ inline json cuerpo_google(const Proveedor &, const Peticion & q) {
     json cont = json::array();
     for (const auto & x : q.mensajes) {
         json partes = json::array({{{"text", x.texto}}});
-        for (const auto & b : x.imagenes) partes.push_back({{"inline_data", {{"mime_type", "image/png"}, {"data", b}}}});
+        for (size_t i = 0; i < x.imagenes.size(); ++i) partes.push_back({{"inline_data", {{"mime_type", x.tipo(i)}, {"data", x.imagenes[i]}}}});
         cont.push_back({{"role", x.rol == "assistant" ? "model" : "user"}, {"parts", partes}});
     }
     j["contents"] = cont;
@@ -439,6 +455,7 @@ struct Salida {
     bool cortada_por_presupuesto = false;   // se abandonó el razonamiento al llegar al presupuesto
     bool parada = false;                    // Ctrl+C
     bool hubo_datos = false;
+    double lee_tok_s = 0, escribe_tok_s = 0;  // ⚡ las que mide el servidor local (ik_llama.cpp: «timings»)
 };
 
 inline int est_tokens(size_t bytes) { return (int) ((double) bytes / 3.5) + 1; }
@@ -537,6 +554,7 @@ class MotorRemoto {
     // 🖼 ¿Ve imágenes?  OpenAI, Anthropic y Google sí; Kimi con sus modelos de visión; DeepSeek no.
     bool ve_imagenes() const {
         const std::string id = d_.prov ? d_.prov->id : "", m = minus(d_.modelo);
+        if (id == "ik") return ve_local_;
         if (id == "openai" || id == "anthropic" || id == "google") return true;
         if (id == "kimi") return contiene(m, "vision") || contiene(m, "-vl") || contiene(m, "k2.5") || contiene(m, "k3");
         return false;
@@ -577,6 +595,9 @@ class MotorRemoto {
         q.presupuesto = nivel.activo() ? nivel.presupuesto() : 0;
         q.enviar_temp = enviar_temp_;
         q.temp = muestreo.temp;
+        q.top_p = muestreo.top_p;
+        q.top_k = muestreo.top_k;
+        q.min_p = muestreo.min_p;
         const int reserva = nivel.personalizado() ? nivel.respuesta_personalizada() : 4096;
         const int maximo = d_.prov->max_salida;
         if (max_tokens > 0) { q.tope = max_tokens; q.tope_del_usuario = true; }
@@ -599,11 +620,13 @@ class MotorRemoto {
             if (mensajes[i].texto.empty()) continue;
             const std::string rol = mensajes[i].rol == "assistant" ? "assistant" : "user";
             if (!q.mensajes.empty() && q.mensajes.back().rol == rol) q.mensajes.back().texto += "\n\n" + mensajes[i].texto;  // sin turnos repetidos
-            else q.mensajes.push_back({rol, mensajes[i].texto, rol == "assistant" ? mensajes[i].razonamiento : std::string(), {}});
+            else q.mensajes.push_back({rol, mensajes[i].texto, rol == "assistant" ? mensajes[i].razonamiento : std::string(), {}, {}});
             if (rol == "user" && ve_imagenes())
                 for (const auto & f : mensajes[i].imagenes) {
                     std::string datos;
-                    if (leer_archivo(ruta(f), datos)) q.mensajes.back().imagenes.push_back(equipo::base64(std::vector<uint8_t>(datos.begin(), datos.end())));
+                    if (!leer_archivo(ruta(f), datos) || adjuntos::mime(datos).empty()) continue;
+                    q.mensajes.back().imagenes.push_back(equipo::base64(std::vector<uint8_t>(datos.begin(), datos.end())));
+                    q.mensajes.back().tipos.push_back(adjuntos::mime(datos));
                 }
         }
         r.olvidados = olvidados;
@@ -654,7 +677,7 @@ class MotorRemoto {
             if (s.tok_out >= 0 && s2.tok_out >= 0) tok_out += s2.tok_out;
             s.parada = s2.parada;
             r.razon_recortada = s.cortada_por_presupuesto;
-        } else if (s.error.empty() && !s.parada && truncada) {
+        } else if (s.error.empty() && !s.parada && truncada && !(q.tope_del_usuario && std::string(d_.prov->id) == "ik")) {
             s.error = fmt("la respuesta llegó al tope de %d tokens (sube --max o el nivel)", q.tope);
         }
         if (en_razon) std::printf("%s", RESET);
@@ -669,7 +692,11 @@ class MotorRemoto {
         r.tokens = tok_out >= 0 ? tok_out : est_tokens(texto.size() + razon.size());
         r.tokens_razon = tok_razon >= 0 ? tok_razon : est_tokens(razon.size());
         r.tok_s = r.segundos > 0 ? r.tokens / r.segundos : 0;
-        if (s.error.empty() && !s.parada && (tok_in >= 0 || tok_out >= 0) && !g_callado)
+        if (s.escribe_tok_s > 0) r.tok_s = s.escribe_tok_s;  // ⚡ el servidor local mide la escritura sola
+        if (s.lee_tok_s > 0) r.lectura_tok_s = s.lee_tok_s;
+        if (d_.prov && std::string(d_.prov->id) == "ik") {
+            // (en tu equipo: el chat ya dice la velocidad)
+        } else if (s.error.empty() && !s.parada && (tok_in >= 0 || tok_out >= 0) && !g_callado)
             std::printf("\n%s   ☁ %s · %s%s%s%s%s\n", TENUE, d_.modelo.c_str(), tok_in >= 0 ? (std::to_string(tok_in) + " tokens de entrada").c_str() : "",
                         tok_in >= 0 && tok_out >= 0 ? " · " : "", tok_out >= 0 ? (std::to_string(tok_out) + " de salida").c_str() : "",
                         tok_razon > 0 ? (" (" + std::to_string(tok_razon) + " razonando)").c_str() : "", RESET);
@@ -720,6 +747,9 @@ class MotorRemoto {
         return r;
     }
 
+  protected:
+    bool ve_local_ = false;  // ⚡ servidor local de ik_llama.cpp: ve imágenes si se arrancó con su mmproj
+
   private:
     Destino d_;
     std::string clave_, url_;
@@ -741,7 +771,7 @@ class MotorRemoto {
     std::vector<std::string> cabeceras(bool continuo = true) const {
         std::vector<std::string> h = {"Content-Type: application/json", continuo ? "Accept: text/event-stream" : "Accept: application/json"};
         switch (d_.prov->forma) {
-            case FormaApi::OpenAI: h.push_back("Authorization: Bearer " + clave_); break;
+            case FormaApi::OpenAI: if (!clave_.empty()) h.push_back("Authorization: Bearer " + clave_); break;
             case FormaApi::Anthropic: h.push_back("x-api-key: " + clave_); h.push_back("anthropic-version: 2023-06-01"); break;
             case FormaApi::Google: h.push_back("x-goog-api-key: " + clave_); break;
         }
@@ -890,6 +920,11 @@ class MotorRemoto {
                 if (c.contains("usage") && c["usage"].is_object()) usar_openai(c["usage"], s);   // Kimi lo da dentro de la opción
             }
             if (j.contains("usage") && j["usage"].is_object()) usar_openai(j["usage"], s);
+            if (j.contains("timings") && j["timings"].is_object()) {  // (llama-server / ik_llama.cpp)
+                const json & t = j["timings"];
+                if (t.contains("prompt_per_second") && t["prompt_per_second"].is_number()) s.lee_tok_s = t["prompt_per_second"].get<double>();
+                if (t.contains("predicted_per_second") && t["predicted_per_second"].is_number()) s.escribe_tok_s = t["predicted_per_second"].get<double>();
+            }
         } else if (d_.prov->forma == FormaApi::Anthropic) {
             const std::string t = cadena(j, "type");
             if (t == "content_block_delta" && j.contains("delta")) {

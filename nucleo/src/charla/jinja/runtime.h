@@ -157,7 +157,7 @@ static std::vector<const statement *> stmts_to_ptr(const statements & stmts) {
  * The AST is shared between threads, so visit and execute must be const.
  */
 struct statement {
-    size_t pos; // position in source, for debugging
+    size_t pos = 0; // position in source, for debugging
     virtual ~statement() = default;
     virtual std::string type() const { return "Statement"; }
     virtual void visit(context & ctx) const { ctx.visitor(true, this, {}); }

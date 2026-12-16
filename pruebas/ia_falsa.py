@@ -12,6 +12,30 @@ import http.server, json, os, re, threading
 CLAVE = "clave-prueba"
 
 
+def _adjuntos_openai(mensajes):
+    """📎 Lo que llegó adjunto: imágenes de verdad (data:image/…;base64, que se puedan decodificar y empiecen como un PNG o
+    un JPEG) y archivos de texto metidos en el mensaje.  Vacío si no hay nada (así los ecos de siempre no cambian)."""
+    import base64
+    imgs, archivo = 0, False
+    for x in mensajes:
+        cont = x.get("content")
+        if isinstance(cont, str):
+            archivo = archivo or "📎 Archivo" in cont
+            continue
+        for p in cont or []:
+            if not isinstance(p, dict):
+                continue
+            if p.get("type") == "text":
+                archivo = archivo or "📎 Archivo" in (p.get("text") or "")
+            if p.get("type") == "image_url":
+                url = (p.get("image_url") or {}).get("url", "")
+                if url.startswith("data:image/") and ";base64," in url:
+                    d = base64.b64decode(url.split(",", 1)[1])
+                    if d[:8] == b"\x89PNG\r\n\x1a\n" or d[:3] == b"\xff\xd8\xff":
+                        imgs += 1
+    return (f" imagenes={imgs}" if imgs else "") + (" archivo=sí" if archivo else "")
+
+
 class _Manejador(http.server.BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.0"
 
@@ -85,6 +109,7 @@ class _Manejador(http.server.BaseHTTPRequestHandler):
             for i in range(veces):
                 self._dato({"choices": [{"index": 0, "delta": {"reasoning_content": f"pienso {i}. "}}]})
         eco = f"eco: modelo={m} esfuerzo={esf} thinking={(c.get('thinking') or {}).get('type')} tope={tope} turnos={turnos} razones={razones}"
+        eco += _adjuntos_openai(c.get("messages", []))
         if cierre:
             eco = "respuesta tras cerrar el razonamiento"
         if "herramienta" in m:
@@ -113,6 +138,10 @@ class _Manejador(http.server.BaseHTTPRequestHandler):
             for i in range(veces):
                 self._dato({"type": "content_block_delta", "index": 0, "delta": {"type": "thinking_delta", "thinking": f"pienso {i}. "}}, "content_block_delta")
         eco = f"eco: modelo={m} thinking={th.get('type')} presupuesto={th.get('budget_tokens')} esfuerzo={esf} tope={c.get('max_tokens')} temp={c.get('temperature')}"
+        imgs = sum(1 for x in c.get("messages", []) if isinstance(x.get("content"), list)
+                   for b in x["content"] if isinstance(b, dict) and b.get("type") == "image" and (b.get("source") or {}).get("data"))
+        if imgs:
+            eco += f" imagenes={imgs}"
         if cierre:
             eco = "respuesta tras cerrar el razonamiento"
         self._dato({"type": "content_block_delta", "index": 1, "delta": {"type": "text_delta", "text": eco}}, "content_block_delta")

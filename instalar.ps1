@@ -411,6 +411,16 @@ $ErrorActionPreference = $antes
 if ($codigoIk -eq 0 -and (Test-Path "$bin\cece_ik.dll")) { Bien "Lector ik_llama.cpp listo (cece_ik.dll)" }
 else { Write-Host "⚠ No se pudo compilar el lector ik_llama.cpp: el prompt lo leerá llama.cpp (registro: $registro)" -ForegroundColor Yellow }
 
+# ⚡ ik_llama.cpp entero (su servidor): ejecuta los modelos que el motor propio aún no sabe, en vez de llama.cpp.
+Write-Host "Compilando ik_llama.cpp entero (motor de los modelos que el propio aún no sabe ejecutar; tarda)…" -ForegroundColor Cyan
+$antes = $ErrorActionPreference
+$ErrorActionPreference = "Continue"
+cmake --build build --config Release --target cece-ik-servidor -j 2>&1 | ForEach-Object { $l = "$_"; if ($l -eq 'System.Management.Automation.RemoteException') { '' } else { $l } } | Tee-Object -FilePath $registro -Append | Out-Host
+$codigoIkS = $LASTEXITCODE
+$ErrorActionPreference = $antes
+if ($codigoIkS -eq 0 -and (Test-Path "$bin\cece-ik-servidor.exe")) { Bien "ik_llama.cpp entero listo (cece-ik-servidor.exe)" }
+else { Write-Host "⚠ No se pudo compilar ik_llama.cpp entero: esos modelos los ejecutará llama.cpp (registro: $registro)" -ForegroundColor Yellow }
+
 # Backends extra que necesitan otro compilador: se compila solo su biblioteca y se pone junto al programa.
 function BackendAparte($nombre, $cmakeFlags, $preparar) {
     if ($Nativo) { Write-Host "⚠ -$nombre solo en modo universal (sin -Nativo)" -ForegroundColor Yellow; return }

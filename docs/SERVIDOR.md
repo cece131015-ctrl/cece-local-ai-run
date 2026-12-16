@@ -42,6 +42,12 @@ respuesta se traduce a `tool_calls` (OpenAI), `tool_use` (Anthropic) o `function
 (`tool`, `tool_result`, `function_call_output`) llega al modelo como `<tool_response>`. Cuánto acierta llamando herramientas
 depende del modelo: los entrenados para ello (Qwen3, Qwen3-Coder, gpt-oss, DeepSeek, Kimi…) lo hacen bien.
 
+**👁 Imágenes.** En `/v1/chat/completions` (`{"type":"image_url","image_url":{"url":"data:image/png;base64,…"}}`),
+`/v1/messages` (`{"type":"image","source":{"type":"base64",…}}`, también dentro de `tool_result`, y documentos de texto) y
+`/v1/responses` (`input_image`). Se guardan en `UserAndChats/adjuntos` y le llegan al modelo como imagen si la ve (local con su
+`mmproj`, o por API); si no, una nota. Las URL `http(s)` no se descargan (el servidor no sale a internet solo): mándalas en
+base64. El panel manda imágenes, archivos (texto, código, PDF) y capturas de la pantalla del equipo (`pantalla: true`).
+
 **Razonamiento.** `reasoning_effort` / `reasoning.effort` / `thinking.budget_tokens` se convierten en los niveles de siempre
 (`none` → no, `low` → bajo, `medium` → medio, `high` → alto, `xhigh` → extra). Sin decir nada: el nivel `pensar` de `config`, o
 `medio`. El razonamiento sale como `reasoning_content` (OpenAI), bloques `thinking` (Anthropic, si los pidió) o `reasoning`.
@@ -63,6 +69,10 @@ cece integrar codex --escribir   # lo añade a ~/.codex/config.toml (guarda una 
 | Cline, Roo Code y otras | proveedor «OpenAI compatible» con `http://127.0.0.1:8080/v1` | Chat Completions |
 
 ## Motor
+
+- **⚡ Qué motor.** El propio (con ik_llama.cpp leyendo el prompt) si sabe ejecutar el modelo; si no, o si el modelo tiene
+  visión, **ik_llama.cpp entero** (`cece-ik-servidor`, un proceso aparte en `127.0.0.1`, solo para el programa; registro en
+  `registros/ik-servidor.log`); llama.cpp de respaldo. `--motor ik|cece|llama` para elegirlo.
 
 - **🧠 Caché de contexto por conversación.** Cada conversación (sus instrucciones y su primer mensaje la identifican) deja su
   memoria K/V en la RAM cuando se atiende a otra; al volver, se recupera y solo se lee lo nuevo. Las más antiguas salen
@@ -149,3 +159,7 @@ código, CSV/JSON/YAML, HTML y PDF (con `pdftotext`). Se usan en el chat con «�
 Con Claude Code, Codex, OpenCode o VS Code de verdad (aquí no están): se probaron sus formatos de API de punta a punta con
 peticiones como las suyas y un modelo falso que llama herramientas. Tampoco con una gráfica real ni en Windows/macOS más allá
 de las pruebas automáticas.
+
+ik_llama.cpp entero con un modelo de verdad y con CUDA: aquí solo con la CPU y un modelo de prueba con pesos al azar
+(arranca, lee, escribe y respeta `max_tokens`); la visión con ik_llama.cpp no se pudo probar (los modelos de prueba usan un
+tokenizador que ik_llama.cpp no conoce, y desde aquí no se pueden bajar modelos reales).

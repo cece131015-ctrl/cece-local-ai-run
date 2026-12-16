@@ -15,6 +15,7 @@
 #include "motor_cece.hpp"
 #include "motor_externo.hpp"
 #include "motor_remoto.hpp"
+#include "motor_ik.hpp"
 #include "compactar.hpp"
 #include "controladores.hpp"
 #include "plan.hpp"
@@ -120,7 +121,7 @@ inline int cpu_take(const CpuBusRates& r, double blob, int n, const std::vector<
 }  // namespace cece::prefill
 // ==================================================================================================================================================
 
-static const char * kVersion = "4.2.1";
+static const char * kVersion = "4.3.0";
 static bool g_verbose = false;
 
 // ------------------------------------------------------------------ argumentos
@@ -149,7 +150,7 @@ static Args leer_args(const std::vector<std::string> & a) {
     static const char * banderas[] = {"--si", "--verbose", "--sin-color", "--sin-pensar", "--cpu", "--kv-f16", "--elegir",
                                       "--ayuda", "-h", "--help", "--version", "--medir", "--sin-especulativa",
                                       "--repetitivo", "--sin-mtp", "--sin-adivino", "--sin-revisar", "--sin-perfil", "--sin-memoria", "--sin-plugins", "--todos",
-                                      "--reordenar", "--abrir", "--escribir", "--accion"};
+                                      "--reordenar", "--abrir", "--escribir", "--accion", "--sin-vision"};
     Args r;
     for (size_t i = 1; i < a.size(); ++i) {
         const std::string & x = a[i];
@@ -203,7 +204,7 @@ static void ayuda() {
         "  %splugins%s                       herramientas de la IA, en cualquier lenguaje: plugins nuevo <nombre> [--lenguajes python,javascript]\n"
         "        · plugins probar <herramienta> [texto=hola | '{json}'] · plugins lenguajes · plugins carpeta · plugins restaurar\n\n"
         "  Gráficas: --backend cuda|rocm|sycl|vulkan|metal · --gpu 0,1 · --cpu (sin GPU) · equipo --medir\n"
-        "  Motor: --motor auto|externo|cece|llama|mixto (auto: externo, si no el propio, llama.cpp de respaldo) · --externo-dir D --externo-config J · --temp 0.7 · --max 4096 · --hilos N\n"
+        "  Motor: --motor auto|externo|cece|ik|llama|mixto (auto: externo, el propio, ik_llama.cpp entero para lo demás, llama.cpp de respaldo) · --externo-dir D --externo-config J · --temp 0.7 · --max 4096 · --hilos N\n"
         "         --leer ik|llama|cece|auto  quién lee el prompt con el motor propio (ik, lo normal: ik_llama.cpp lee todos los\n"
         "         tokens y el propio escribe; llama: llama.cpp; cece: el propio; auto: el que mida más rápido en este equipo)\n"
         "         --modo chat|agente  💬 chat (lo normal) · 🤖 agente: la IA controla tu equipo entero (pantalla, ratón,\n"
@@ -265,9 +266,10 @@ struct Ajuste {
     const char * ayuda;
 };
 static const Ajuste kAjustes[] = {
-    {"motor", "--motor", "auto|externo|cece|llama|mixto", "motor (mixto: llama.cpp lee el prompt y el propio escribe)"},
+    {"motor", "--motor", "auto|externo|cece|ik|llama|mixto", "motor (ik: ik_llama.cpp lee y escribe todo; mixto: llama.cpp lee el prompt y el propio escribe)"},
     {"leer", "--leer", "ik|llama|cece|auto", "quién lee el prompt con el motor propio (ik: ik_llama.cpp, lo normal)"},
     {"modo", "--modo", "chat|agente", "chat: conversar; agente: la IA controla el equipo entero para programar y probar"},
+    {"vision", "--vision", "auto|no", "👁 auto: un modelo con su mmproj ve imágenes y la pantalla (con llama.cpp); no: el motor propio, sin ver"},
     {"precision", "--precision", "normal|estricta", "estricta: el mismo texto que llama.cpp (calcula llama.cpp, K/V en 16 bits)"},
     {"contexto", "--contexto", "num", "tokens de contexto del chat"},
     {"pensar", "--pensar", "no|bajo|medio|alto|extra|max|xmax|personalizado", "cuánto razona antes de responder"},
@@ -455,7 +457,7 @@ static int cmd_completar(const Args & a) {
                                          "actualizar", "usar", "desinstalar", "comprimir", "perfil", "plugins", "config", "completar", "ayuda", "agente", "servir"};
     static const char * kOtras[] = {"--continuar", "--verbose", "--si", "--prompt", "--gen", "--rep", "--cuant", "--elegir", "--medir",
                                     "--todos", "--proveedor", "--url", "--externo-dir", "--externo-config", "--margen-vram", "--repetitivo", "--sin-mtp",
-                                    "--a-la-vez", "--cola", "--paralelo", "--carpeta", "--accion", "--kv-f16", "--sin-especulativa", "--version", "--borrar-original"};
+                                    "--a-la-vez", "--cola", "--paralelo", "--carpeta", "--accion", "--kv-f16", "--sin-especulativa", "--version", "--borrar-original", "--sin-vision", "--vision"};
     std::vector<std::string> ordenes(std::begin(kOrdenesTab), std::end(kOrdenesTab)), opciones(std::begin(kOtras), std::end(kOtras)),
         claves;
     std::vector<std::pair<std::string, std::string>> valores;  // clave/opción → valores separados por espacios
@@ -709,6 +711,39 @@ static std::string elegir_mtp(const std::vector<ArchivoRepo> & todos, const std:
     return mejor;
 }
 
+// 👁 El proyector de imágenes (mmproj-….gguf) del repo: en la carpeta del modelo o en la raíz; mejor F16, BF16 o Q8_0
+// (F32 pesa el doble sin ganar nada visible).
+static std::string elegir_mmproj(const std::vector<ArchivoRepo> & todos, const std::string & primero) {
+    const std::string carpeta = primero.rfind('/') == std::string::npos ? "" : primero.substr(0, primero.rfind('/') + 1);
+    std::string mejor;
+    int mejor_p = 1 << 30;
+    for (const auto & f : todos) {
+        const std::string base = f.ruta.substr(f.ruta.rfind('/') == std::string::npos ? 0 : f.ruta.rfind('/') + 1);
+        const std::string b = minus(base), dir = f.ruta.substr(0, f.ruta.size() - base.size());
+        if (!termina(b, ".gguf") || !contiene(b, "mmproj")) continue;
+        if (!dir.empty() && dir != carpeta) continue;
+        const int prec = contiene(b, "bf16") ? 1 : contiene(b, "f16") ? 0 : contiene(b, "q8_0") ? 2 : contiene(b, "f32") ? 4 : 3;
+        const int p = prec * 2 + (dir == carpeta ? 0 : 1);
+        if (p < mejor_p) { mejor_p = p; mejor = f.ruta; }
+    }
+    return mejor;
+}
+
+// 👁 Descarga el proyector de imágenes junto al modelo (si el repo lo tiene).  Devuelve la ruta local o "".
+static std::string bajar_mmproj(const std::string & repo, const std::vector<ArchivoRepo> & todos, const std::string & primero,
+                                const fs::path & carpeta_local) {
+    const std::string mm = elegir_mmproj(todos, primero);
+    if (mm.empty()) return "";
+    const std::string base = mm.substr(mm.rfind('/') == std::string::npos ? 0 : mm.rfind('/') + 1);
+    uint64_t bytes = 0;
+    for (const auto & f : todos) if (f.ruta == mm) bytes = f.bytes;
+    std::printf("⬇️  %s %s(%s · visión: ve imágenes, archivos y la pantalla)%s\n", base.c_str(), TENUE, gb(bytes).c_str(), RESET);
+    std::string err;
+    if (descargar(repo, mm, carpeta_local / ruta(base), err)) return ruta_txt(carpeta_local / ruta(base));
+    std::printf("   %s⚠ %s (el modelo funciona igual, sin ver imágenes; vuelve a instalarlo para reintentar)%s\n", AMARILLO, err.c_str(), RESET);
+    return "";
+}
+
 static Instalado instalar(const std::string & spec_in, const Args & a, const Equipo & e) {
     Instalado res;
     json cat = cargar_catalogo();
@@ -789,12 +824,67 @@ static Instalado instalar(const std::string & spec_in, const Args & a, const Equ
         std::printf("📒 Catálogo actualizado: %s%s%s → %s\n", NEGRITA, spec.c_str(), RESET, encontrados[elegido].id.c_str());
     }
 
+    // 🩹 Instalaciones rotas de antes: se instaló un archivo que no es el modelo (el borrador DFlash de un repo, por
+    // ejemplo, que se colaba como una cuantización de 0,2 GB).  Se quita y se instala bien.
+    if (ent->contains("instalado") && (*ent)["instalado"].is_object()) {
+        const fs::path f = ruta((*ent)["instalado"].value("archivo", ""));
+        bool roto = !f.empty() && es_acompanante(ruta_txt(f.filename()));
+        if (!roto && fs::exists(f, ec)) {
+            std::string arq;
+            int capas = 0;
+            bool solo = false;
+            roto = cabecera_mtp(f, arq, capas, solo) && (arch_de_borrador(arq) || solo);
+        }
+        if (roto) {
+            std::printf("%s🩹 La instalación de %s estaba mal: solo se bajó «%s», que no es el modelo (es un archivo que lo "
+                        "acompaña). La rehago.%s\n", AMARILLO, ent->value("nombre", spec).c_str(), ruta_txt(f.filename()).c_str(), RESET);
+            // Fuera lo que se bajó entonces (solo si está en la carpeta de modelos y no es un modelo).
+            const fs::path base = fs::weakly_canonical(carpeta_modelos(), ec);
+            for (const char * k : {"archivo", "mtp"}) {
+                const fs::path x = ruta((*ent)["instalado"].value(k, ""));
+                if (x.empty() || !fs::exists(x, ec) || !es_acompanante(ruta_txt(x.filename()))) continue;
+                const std::string cx = ruta_txt(fs::weakly_canonical(x, ec));
+                if (!empieza(cx, ruta_txt(base))) continue;
+                if (fs::remove(x, ec)) std::printf("%s   🗑 %s%s\n", TENUE, ruta_txt(x.filename()).c_str(), RESET);
+            }
+            ent->erase("instalado");
+            ent->erase("cuantizaciones");
+            guardar_catalogo(cat);
+            ent = buscar_entrada(cat, spec);
+            if (ent == nullptr) { std::printf("%s✗ No encuentro «%s» en el catálogo%s\n", ROJO, spec.c_str(), RESET); return res; }
+        }
+    }
+
     // ¿Ya está instalado (y no se pide otra cuantización)?
     if (ent->contains("instalado") && cuant.empty() && fs::exists(ruta((*ent)["instalado"].value("archivo", "")), ec)) {
-        std::printf("%s✓ %s ya está instalado%s (%s). Chatea con: %scece-local-ai-run chat %s%s\n", VERDE,
-                    ent->value("nombre", spec).c_str(), RESET, (*ent)["instalado"].value("cuant", "").c_str(), CIAN,
-                    ent->value("id", "").c_str(), RESET);
-        res = {true, ent->value("id", ""), ruta((*ent)["instalado"].value("archivo", ""))};
+        const fs::path arch = ruta((*ent)["instalado"].value("archivo", ""));
+        // 👁 Instalado antes de que se bajara la visión: si el repo tiene mmproj, se completa ahora.
+        if (!a.tiene("--sin-vision") && !ent->value("repo", "").empty() && buscar_mmproj(leer_gguf(arch)).empty() &&
+            !ent->value("sin_mmproj", false)) {
+            std::vector<ArchivoRepo> todos;
+            std::string e2;
+            const std::string repo = (*ent)["repo"];
+            if (hf_archivos(repo, todos, e2)) {
+                std::string primero_repo;  // el archivo del repo que corresponde al instalado
+                for (const auto & f : todos)
+                    if (f.ruta.size() >= ruta_txt(arch.filename()).size() &&
+                        f.ruta.substr(f.ruta.size() - ruta_txt(arch.filename()).size()) == ruta_txt(arch.filename()))
+                        primero_repo = f.ruta;
+                const std::string mm = bajar_mmproj(repo, todos, primero_repo, arch.parent_path());
+                cat = cargar_catalogo();
+                if (json * x = buscar_entrada(cat, ent->value("id", ""))) {
+                    if (!mm.empty()) { (*x)["instalado"]["mmproj"] = mm; (*x)["vision"] = true; }
+                    else if (elegir_mmproj(todos, primero_repo).empty()) (*x)["sin_mmproj"] = true;  // no volver a preguntar
+                    guardar_catalogo(cat);
+                }
+                ent = buscar_entrada(cat, spec);
+                if (ent == nullptr) { res = {true, "", arch}; return res; }
+            }
+        }
+        std::printf("%s✓ %s ya está instalado%s (%s%s). Chatea con: %scece-local-ai-run chat %s%s\n", VERDE,
+                    ent->value("nombre", spec).c_str(), RESET, (*ent)["instalado"].value("cuant", "").c_str(),
+                    buscar_mmproj(leer_gguf(arch)).empty() ? "" : " · 👁 ve imágenes", CIAN, ent->value("id", "").c_str(), RESET);
+        res = {true, ent->value("id", ""), arch};
         return res;
     }
 
@@ -865,6 +955,9 @@ static Instalado instalar(const std::string & spec_in, const Args & a, const Equ
         else std::printf("   %s⚠ %s (el modelo funciona igual, sin la cabeza MTP)%s\n", AMARILLO, err.c_str(), RESET);
     }
 
+    // 👁 El proyector de imágenes, si el repo lo publica: así el modelo ve imágenes, archivos y la pantalla.
+    if (!a.tiene("--sin-vision")) (void) bajar_mmproj(repo, todos, c->archivos[0], dir / c->nombre);
+
     // 📖 Lo lee y entiende qué necesita.
     const InfoModelo m = leer_gguf(primero);
     if (!m.ok) { std::printf("%s✗ %s%s\n", ROJO, m.error.c_str(), RESET); return res; }
@@ -877,6 +970,7 @@ static Instalado instalar(const std::string & spec_in, const Args & a, const Equ
     if (json * x = buscar_entrada(cat, id)) {
         (*x)["instalado"] = {{"cuant", c->nombre}, {"archivo", ruta_txt(primero)}, {"bytes", m.bytes_total}, {"fecha", ahora()}};
         if (!mtp_local.empty()) (*x)["instalado"]["mtp"] = mtp_local;
+        if (!m.mmproj.empty()) { (*x)["instalado"]["mmproj"] = ruta_txt(m.mmproj); (*x)["vision"] = true; }
         (*x)["analisis"] = {{"arquitectura", m.arch}, {"params_b", std::round(m.params_total / 1e8) / 10}, {"moe", m.es_moe()},
                             {"expertos", m.expertos}, {"expertos_por_token", m.expertos_usados},
                             {"activos_b", std::round(m.params_activos() / 1e8) / 10}, {"contexto", m.contexto_entrenado},
@@ -893,6 +987,9 @@ static Instalado instalar(const std::string & spec_in, const Args & a, const Equ
         Plan p = planificar(m, e, opciones_motor(a));
         imprimir_plan(m, e, p);
     }
+    if (!m.mmproj.empty())
+        std::printf("%s👁 Con visión:%s en el chat, %s/imagen RUTA%s, %s/archivo RUTA%s, %s/pantalla%s o %s/directo%s; en el modo agente ve la pantalla solo.\n",
+                    NEGRITA, RESET, CIAN, RESET, CIAN, RESET, CIAN, RESET, CIAN, RESET);
     std::printf("\n%s✓ Instalado.%s Chatea con: %scece-local-ai-run chat %s%s\n", VERDE, RESET, CIAN, id.c_str(), RESET);
     res = {true, id, primero};
     return res;
@@ -1005,6 +1102,8 @@ static void mostrar_historial(const Chat & c, size_t ultimos = 6) {
 
 static void ayuda_chat() {
     std::printf("%s  /nuevo · /chats · /abrir N · /borrar N · /sistema TEXTO · /pensar NIVEL · /temp X · /plan · /salir\n"
+                "  👁 /imagen RUTA [pregunta] · /archivo RUTA (texto, código, PDF o carpeta) · /pantalla [pregunta] · /directo\n"
+                "     (una captura nueva con cada mensaje) · /adjuntos [quitar] · o arrastra un archivo a la terminal\n"
                 "  💭 /pensar bajo (1024) · medio (4096) · alto (12000) · extra (20000) · max (56000) · xmax · no · N\n"
                 "     · personalizado ENTRADA SALIDA (tokens para leer y para escribir)\n"
                 "  🔌 /plugins (herramientas que la IA puede usar; --sin-plugins las quita)\n"
@@ -1145,10 +1244,10 @@ static OpcionesExterno opciones_externo(const Args & a) {
     if (a.tiene("--externo-config")) o.config = a.str("--externo-config");
     return o;
 }
-// 🤖👁 En modo agente, un modelo con proyector de imágenes (mmproj) va con llama.cpp: así ve la pantalla.
+// 👁 Un modelo con su proyector de imágenes (mmproj) va con llama.cpp: así ve imágenes, archivos y la pantalla.
+// --sin-vision (o «cece config vision no»): el motor propio, más rápido, pero sin ver.
 static bool agente_con_vision(const Args & a, const InfoModelo & m) {
-    const std::string modo = minus(a.str("--modo", "chat"));
-    return (modo == "agente" || modo == "agent") && !m.mmproj.empty() && !a.tiene("--motor");
+    return !m.mmproj.empty() && !a.tiene("--motor") && !a.tiene("--sin-vision") && minus(a.str("--vision", "auto")) != "no";
 }
 
 static bool usar_motor_externo(const Args & a, const InfoModelo & m) {
@@ -1198,8 +1297,32 @@ static void avisar_precision(const Args & a) {
         std::printf("%s⚠ --precision %s no existe (normal o estricta): uso normal.%s\n", AMARILLO, v.c_str(), RESET);
 }
 
+// ⚡ ¿Lo ejecuta ik_llama.cpp entero (su servidor)?  --motor ik lo pide; en auto, va con lo que el motor propio aún no
+// sabe ejecutar (o con visión), antes que llama.cpp.  llama.cpp queda de respaldo (y para --precision estricta).
+static bool usar_motor_ik(const Args & a, const InfoModelo & m, bool avisar = true) {
+    const std::string q = a.tiene("--motor") ? minus(a.str("--motor")) : "auto";
+    if (q != "auto" && q != "ik" && q != "ik_llama.cpp" && q != "ik_llama") return false;
+    if (precision_estricta(a)) return false;
+    std::string por_que;
+    if (!ik_servidor_disponible(&por_que)) {
+        if (q != "auto" && avisar) std::printf("%s⚠ ik_llama.cpp: %s → sigo con otro motor.%s\n", AMARILLO, por_que.c_str(), RESET);
+        return false;
+    }
+    if (q != "auto") return true;
+    return !motor_cece_sabe(m) || agente_con_vision(a, m);
+}
+
+static OpcionesIk opciones_ik(const Args & a) {
+    OpcionesIk o;
+    o.vision = !a.tiene("--sin-vision") && minus(a.str("--vision", "auto")) != "no";
+    o.especulativa = !a.tiene("--sin-especulativa") && minus(a.str("--especulativa", "auto")) != "no";
+    o.gpu = minus(a.str("--gpu", "auto")) != "no" && minus(a.str("--gpu", "auto")) != "ninguna";
+    return o;
+}
+
 // ¿Lo va a ejecutar el motor propio?  Sin avisar de nada: solo para no medir con llama.cpp lo que no va a usar.
 static bool previsto_propio(const Args & a, const InfoModelo & m) {
+    if (usar_motor_ik(a, m, false)) return true;  // (ik_llama.cpp se reparte la memoria él solo)
     if (precision_estricta(a) || agente_con_vision(a, m)) return false;
     const std::string q = a.tiene("--motor") ? minus(a.str("--motor")) : "auto";
     if (q != "auto" && q != "cece" && q != "mixto") return false;
@@ -1220,10 +1343,10 @@ static Plan planificar_para(const Args & a, const InfoModelo & m, const Equipo &
 // --motor cece | llama | auto (auto: el propio si sabe ejecutar esa arquitectura).
 static bool usar_motor_cece(const Args & a, const InfoModelo & m) {
     const std::string q = a.tiene("--motor") ? minus(a.str("--motor")) : "auto";
-    if (q == "llama" || q == "llama.cpp") return false;
+    if (q == "llama" || q == "llama.cpp" || q == "ik" || q == "ik_llama.cpp" || q == "ik_llama") return false;
     if (agente_con_vision(a, m)) {
-        std::printf("%s👁 Modo agente con visión (%s): calcula llama.cpp, que lee las capturas de pantalla.%s\n", TENUE,
-                    ruta_txt(m.mmproj.filename()).c_str(), RESET);
+        std::printf("%s👁 Con visión (%s): calcula %s, que ve imágenes y la pantalla (--sin-vision: el motor propio, sin ver).%s\n",
+                    TENUE, ruta_txt(m.mmproj.filename()).c_str(), ik_servidor_disponible() ? "ik_llama.cpp" : "llama.cpp", RESET);
         return false;
     }
     if (precision_estricta(a)) {
@@ -1233,8 +1356,25 @@ static bool usar_motor_cece(const Args & a, const InfoModelo & m) {
     }
     const bool sabe = motor_cece_sabe(m);
     if ((q == "cece" || q == "mixto") && !sabe)
-        std::printf("%s⚠ El motor propio aún no sabe ejecutar «%s»: uso llama.cpp.%s\n", AMARILLO, m.arch.c_str(), RESET);
+        std::printf("%s⚠ El motor propio aún no sabe ejecutar «%s»: uso %s.%s\n", AMARILLO, m.arch.c_str(),
+                    ik_servidor_disponible() ? "ik_llama.cpp" : "llama.cpp", RESET);
+    else if (q == "auto" && !sabe)
+        std::printf("%s🔀 El motor propio aún no sabe ejecutar «%s»: lo ejecuta %s.%s\n", TENUE, m.arch.c_str(),
+                    ik_servidor_disponible() ? "ik_llama.cpp (lee y escribe)" : "llama.cpp", RESET);
     return sabe;
+}
+
+// ⚡ Carga con ik_llama.cpp.  false: no pudo (y dice por qué); sigue llama.cpp.
+static bool cargar_ik(MotorIk & motor, const Args & a, const InfoModelo & m, const Equipo & e, const Plan & plan) {
+    std::string err;
+    std::printf("\n%s⚡ ik_llama.cpp:%s arrancando su servidor en este equipo (lee y escribe todo el modelo)…\n", NEGRITA, RESET);
+    if (motor.cargar(m, plan, e, err, opciones_ik(a))) {
+        std::printf("   %s%s%s\n", TENUE, motor.descripcion().c_str(), RESET);
+        if (a.tiene("--temp")) { motor.muestreo.temp = (float) a.num("--temp", 0.7); motor.rehacer_muestreo(); }
+        return true;
+    }
+    std::printf("%s⚠ %s → sigo con llama.cpp%s\n", AMARILLO, err.c_str(), RESET);
+    return false;
 }
 
 static int cmd_chat(const Args & a, const Equipo & e) {
@@ -1311,8 +1451,15 @@ static int cmd_chat(const Args & a, const Equipo & e) {
             if (a.tiene("--temp")) { motor.muestreo.temp = (float) a.num("--temp", 0.7); motor.rehacer_muestreo(); }
             return conversar(motor, a, m, e, plan, chat, id);
         }
-        // Cualquier modelo: si el motor propio no puede con este, sigue llama.cpp.
-        std::printf("%s⚠ %s → sigo con llama.cpp%s\n", AMARILLO, err.c_str(), RESET);
+        // Cualquier modelo: si el motor propio no puede con este, sigue ik_llama.cpp (o llama.cpp).
+        std::printf("%s⚠ %s → sigo con %s%s\n", AMARILLO, err.c_str(), ik_servidor_disponible() ? "ik_llama.cpp" : "llama.cpp", RESET);
+        if (ik_servidor_disponible()) {
+            MotorIk mik;
+            if (cargar_ik(mik, a, m, e, plan)) return conversar(mik, a, m, e, plan, chat, id);
+        }
+    } else if (usar_motor_ik(a, m)) {
+        MotorIk motor;
+        if (cargar_ik(motor, a, m, e, plan)) return conversar(motor, a, m, e, plan, chat, id);
     }
     if (sin_medir) plan = planificar(m, e, opc);  // ahora sí lo ejecuta llama.cpp: con sus medidas
     imprimir_plan(m, e, plan);
@@ -1550,12 +1697,86 @@ static int conversar(M & motor, const Args & a, const InfoModelo & m, const Equi
             std::printf("%s   ⚠ %s%s%s\n", AMARILLO, por_que.c_str(), pantalla ? "" : " (la terminal y los archivos sí funcionan)", RESET);
         if constexpr (std::is_same_v<M, Motor>)
             if (!motor.aviso_vision().empty()) std::printf("%s   ⚠ %s%s\n", AMARILLO, motor.aviso_vision().c_str(), RESET);
-        if (ag.ve_imagenes) std::printf("%s   👁 Ve la pantalla: recibe una captura cada vez que la pide.%s\n", TENUE, RESET);
+        if (ag.ve_imagenes) std::printf("%s   👁 Ve la pantalla en directo: una captura nueva tras cada clic, tecla o app que abre.%s\n", TENUE, RESET);
         else
-            std::printf("%s   👁 Este modelo no ve imágenes: en vez de capturas recibe las ventanas y sus posiciones (para que vea: un modelo "
-                        "con visión con su mmproj-….gguf en la misma carpeta, como Qwen3-VL, o uno de OpenAI, Anthropic o Google por API).%s\n",
+            std::printf("%s   👁 Este modelo no ve imágenes: en vez de capturas recibe las ventanas y sus posiciones (para que vea: "
+                        "«cece-local-ai-run instalar qwen3.5-9b», que se baja con su archivo de visión, o uno de OpenAI, Anthropic o Google por API).%s\n",
                         TENUE, RESET);
+    } else if (motor.ve_imagenes()) {
+        std::printf("%s👁 Ve imágenes: /imagen RUTA · /archivo RUTA · /pantalla · /directo (o arrastra un archivo aquí)%s\n", TENUE, RESET);
     }
+    // 📎 Lo que se adjunta al próximo mensaje (imágenes y archivos) y el modo «en directo» (una captura con cada mensaje).
+    std::vector<std::string> pend_img;
+    std::string pend_txt;
+    bool en_directo = false;
+    auto no_ve = [&]() {
+        std::printf("%s👁 Este modelo no ve imágenes. Uno que sí: «cece-local-ai-run instalar qwen3.5-9b» (se baja con su archivo de "
+                    "visión) o uno por API (openai:, anthropic:, google:).%s\n", AMARILLO, RESET);
+    };
+    // Adjunta lo que hay en `arg` (una ruta, entre comillas si tiene espacios, y quizá una pregunta detrás).  Devuelve
+    // false si no se pudo; en `resto`, la pregunta que venía detrás.
+    auto adjuntar = [&](const std::string & arg, bool solo_imagen, std::string & resto) -> bool {
+        resto.clear();
+        std::string camino = recortar(arg);
+        if (camino.empty()) {
+            std::printf("%sUsa %s RUTA [pregunta] (con comillas si la ruta tiene espacios).%s\n", AMARILLO, solo_imagen ? "/imagen" : "/archivo", RESET);
+            return false;
+        }
+        std::error_code ec;
+        if (camino[0] == '"' || camino[0] == '\'') {
+            const size_t fin = camino.find(camino[0], 1);
+            if (fin != std::string::npos) { resto = recortar(camino.substr(fin + 1)); camino = camino.substr(1, fin - 1); }
+        } else if (!fs::exists(ruta(camino), ec)) {
+            // Sin comillas: la parte más larga que existe es la ruta; lo demás, la pregunta.
+            for (size_t i = camino.size(); i-- > 0;)
+                if (camino[i] == ' ' && fs::exists(ruta(camino.substr(0, i)), ec)) { resto = recortar(camino.substr(i + 1)); camino = camino.substr(0, i); break; }
+        }
+        if (!camino.empty() && camino[0] == '~') camino = ruta_txt(AgenteEquipo::casa()) + camino.substr(1);
+        const adjuntos::Adjunto x = adjuntos::leer(ruta(camino));
+        if (!x.ok) { std::printf("%s✗ %s%s\n", ROJO, x.error.c_str(), RESET); return false; }
+        if (solo_imagen && x.imagenes.empty()) { std::printf("%s✗ No es una imagen (PNG, JPG, GIF, BMP o WebP).%s\n", ROJO, RESET); return false; }
+        if (!x.imagenes.empty()) {
+            if (!motor.ve_imagenes()) { no_ve(); return false; }
+            std::string d;
+            if constexpr (std::is_same_v<M, Motor>)
+                if (leer_archivo(ruta(x.imagenes[0]), d) && !adjuntos::legible_en_local(adjuntos::mime(d))) {
+                    std::printf("%s✗ El motor local no lee WebP: conviértela a PNG o JPG.%s\n", ROJO, RESET);
+                    return false;
+                }
+            pend_img.insert(pend_img.end(), x.imagenes.begin(), x.imagenes.end());
+        }
+        if (!x.texto.empty()) pend_txt += (pend_txt.empty() ? "" : "\n\n") + x.texto;
+        std::printf("%s✓ %s%s\n", VERDE, x.resumen.c_str(), RESET);
+        return true;
+    };
+    auto capturar_pantalla = [&]() -> bool {
+        if (!motor.ve_imagenes()) { no_ve(); return false; }
+        std::string err;
+        const std::string f = adjuntos::captura(1280, err);
+        if (f.empty()) { std::printf("%s✗ %s%s\n", ROJO, err.c_str(), RESET); return false; }
+        quitar_capturas(chat.mensajes);  // (solo la última captura va al modelo)
+        pend_img.push_back(f);
+        return true;
+    };
+    // Una ruta suelta (arrastrar un archivo a la terminal la escribe): absoluta, con ~ o file://, entre comillas o con
+    // los espacios escapados.
+    auto ruta_soltada = [](std::string t) -> std::string {
+        t = recortar(t);
+        if (t.size() < 2 || t.size() > 2048 || t.find('\n') != std::string::npos) return "";
+        if ((t.front() == '"' || t.front() == '\'') && t.back() == t.front()) t = t.substr(1, t.size() - 2);
+        if (empieza(t, "file://")) t = t.substr(7);
+        std::string u;
+        for (size_t i = 0; i < t.size(); ++i) {
+#if !defined(_WIN32)
+            if (t[i] == '\\' && i + 1 < t.size()) { u += t[++i]; continue; }
+#endif
+            u += t[i];
+        }
+        if (!u.empty() && u[0] == '~') u = ruta_txt(AgenteEquipo::casa()) + u.substr(1);
+        const fs::path p = ruta(u);
+        std::error_code ec;
+        return p.is_absolute() && fs::exists(p, ec) ? u : std::string();
+    };
     // 🔌 Plugins: herramientas que la IA puede pedir (siempre te pregunta antes de ejecutarlas).  (En modo agente no hacen
     // falta: tiene la terminal entera.)
     const std::vector<HerramientaPlugin> plugins = a.tiene("--sin-plugins") || agente ? std::vector<HerramientaPlugin>{} : cargar_plugins();
@@ -1599,6 +1820,44 @@ static int conversar(M & motor, const Args & a, const InfoModelo & m, const Equi
         if (fin) break;
         texto = recortar(texto);
         if (texto.empty()) continue;
+
+        // 📎 Imágenes, archivos y la pantalla.
+        if (const std::string soltada = ruta_soltada(texto); !soltada.empty()) {
+            std::string resto;
+            if (adjuntar("\"" + soltada + "\"", false, resto)) std::printf("%s   Escribe tu pregunta (va con lo adjuntado).%s\n", TENUE, RESET);
+            continue;
+        }
+        if (texto[0] == '/') {
+            const std::string cmd = minus(texto.substr(0, texto.find(' ')));
+            const std::string arg = texto.find(' ') == std::string::npos ? "" : recortar(texto.substr(texto.find(' ') + 1));
+            if (cmd == "/imagen" || cmd == "/img" || cmd == "/archivo" || cmd == "/pantalla" || cmd == "/captura") {
+                std::string resto;
+                if (cmd == "/pantalla" || cmd == "/captura") {
+                    if (!capturar_pantalla()) continue;
+                    std::printf("%s✓ 🖥 Captura de la pantalla adjuntada.%s\n", VERDE, RESET);
+                    resto = arg;
+                } else if (!adjuntar(arg, cmd != "/archivo", resto)) {
+                    continue;
+                }
+                if (resto.empty()) { std::printf("%s   Escribe tu pregunta (va con lo adjuntado).%s\n", TENUE, RESET); continue; }
+                texto = resto;
+            } else if (cmd == "/directo") {
+                const std::string q = minus(arg);
+                const bool quiero = q.empty() ? !en_directo : (q == "si" || q == "sí" || q == "on" || q == "1");
+                if (quiero && !motor.ve_imagenes()) { no_ve(); continue; }
+                std::string por_que;
+                if (quiero && !equipo::disponible(por_que)) { std::printf("%s✗ No puedo ver la pantalla: %s%s\n", ROJO, por_que.c_str(), RESET); continue; }
+                en_directo = quiero;
+                std::printf("%s✓ En directo %s%s\n", VERDE, en_directo ? "activado: cada mensaje lleva una captura nueva de la pantalla." : "desactivado.", RESET);
+                continue;
+            } else if (cmd == "/adjuntos") {
+                if (pend_img.empty() && pend_txt.empty()) std::printf("%sNo hay nada adjuntado para el próximo mensaje.%s\n", TENUE, RESET);
+                else if (minus(arg) == "quitar" || minus(arg) == "borrar") { pend_img.clear(); pend_txt.clear(); std::printf("%s✓ Quitados.%s\n", VERDE, RESET); }
+                else std::printf("%s📎 %zu imagen%s%s para el próximo mensaje (/adjuntos quitar para quitarlos).%s\n", TENUE, pend_img.size(),
+                                 pend_img.size() == 1 ? "" : "es", pend_txt.empty() ? "" : " y texto de archivos", RESET);
+                continue;
+            }
+        }
 
         if (texto[0] == '/') {
             const std::string cmd = minus(texto.substr(0, texto.find(' ')));
@@ -1722,17 +1981,21 @@ static int conversar(M & motor, const Args & a, const InfoModelo & m, const Equi
             else if (que < 0 && memoria_quitar_texto(memoria, dato) > 0 && guardar_memoria(memoria))
                 std::printf("%s🧠 Olvidado (%zu en la memoria).%s\n", VERDE, memoria.size(), RESET);
         }
+        if (en_directo && !capturar_pantalla()) en_directo = false;
         Mensaje u;
         u.rol = "user";
-        u.texto = texto;
+        u.texto = pend_txt.empty() ? texto : pend_txt + "\n\n" + texto;
+        u.imagenes = pend_img;
         u.hora = ahora();
+        pend_img.clear();
+        pend_txt.clear();
         chat.mensajes.push_back(u);
         std::printf("%sIA ›%s ", MAGENTA, RESET);
         std::fflush(stdout);
         // 🗜 Si la conversación casi no cabe, se compacta (resumen de lo antiguo) antes de responder.
         compactar_conversacion(motor, chat, sistema_actual(), nivel, max_tokens, false);
         const int olvidados_antes = chat.olvidados;
-        const Respuesta r = motor.responder(vista_modelo(chat), sistema_con_resumen(sistema_actual(), chat), nivel, max_tokens, chat.olvidados);
+        const Respuesta r = motor.responder(vista_con_imagenes(chat, motor.ve_imagenes()), sistema_con_resumen(sistema_actual(), chat), nivel, max_tokens, chat.olvidados);
         std::printf("\n");
         if (!r.error.empty() && r.texto.empty() && r.razonamiento.empty()) {
             std::printf("%s✗ %s%s\n", ROJO, r.error.c_str(), RESET);
@@ -1782,8 +2045,8 @@ static int conversar(M & motor, const Args & a, const InfoModelo & m, const Equi
                 if (x.parar || g_parar.load()) { parar = true; break; }
             }
             g_generando = false;
-            // Solo la última captura va al modelo (las anteriores se quedan en el disco).
-            if (!imagen.empty()) for (auto & m : chat.mensajes) m.imagenes.clear();
+            // Solo la última captura va al modelo (las anteriores se quedan en el disco; las imágenes adjuntas siguen).
+            if (!imagen.empty()) quitar_capturas(chat.mensajes);
             Mensaje rm;
             rm.rol = "user";
             rm.texto = resultados;
@@ -1800,7 +2063,7 @@ static int conversar(M & motor, const Args & a, const InfoModelo & m, const Equi
             std::printf("%sIA ›%s ", MAGENTA, RESET);
             std::fflush(stdout);
             compactar_conversacion(motor, chat, sistema_actual(), nivel, max_tokens, false);
-            const Respuesta r2 = motor.responder(vista_modelo(chat), sistema_con_resumen(sistema_actual(), chat), nivel, max_tokens, chat.olvidados);
+            const Respuesta r2 = motor.responder(vista_con_imagenes(chat, motor.ve_imagenes()), sistema_con_resumen(sistema_actual(), chat), nivel, max_tokens, chat.olvidados);
             std::printf("\n");
             if (!r2.error.empty() && r2.texto.empty()) { std::printf("%s✗ %s%s\n", ROJO, r2.error.c_str(), RESET); break; }
             Mensaje ia2;
@@ -1839,7 +2102,7 @@ static int conversar(M & motor, const Args & a, const InfoModelo & m, const Equi
             std::printf("%sIA ›%s ", MAGENTA, RESET);
             std::fflush(stdout);
             compactar_conversacion(motor, chat, sistema_actual(), nivel, max_tokens, false);
-            const Respuesta r2 = motor.responder(vista_modelo(chat), sistema_con_resumen(sistema_actual(), chat), nivel, max_tokens, chat.olvidados);
+            const Respuesta r2 = motor.responder(vista_con_imagenes(chat, motor.ve_imagenes()), sistema_con_resumen(sistema_actual(), chat), nivel, max_tokens, chat.olvidados);
             std::printf("\n");
             if (!r2.error.empty() && r2.texto.empty()) { std::printf("%s✗ %s%s\n", ROJO, r2.error.c_str(), RESET); break; }
             Mensaje ia2;
@@ -2058,6 +2321,14 @@ static int cmd_bench(const Args & a, const Equipo & e) {
         }
         std::printf("%s⚠ %s → sigo con llama.cpp%s\n", AMARILLO, err.c_str(), RESET);
         err.clear();
+    } else if (usar_motor_ik(a, m)) {
+        MotorIk motor;
+        if (cargar_ik(motor, a, m, e, plan)) {
+            g_callado = true;
+            const int r = medir_con(motor, a, n_prompt, n_gen, reps);
+            g_callado = false;
+            return r;
+        }
     }
     if (sin_medir) plan = planificar(m, e, o);  // ahora sí lo ejecuta llama.cpp: con sus medidas
     imprimir_plan(m, e, plan);
@@ -2935,7 +3206,7 @@ int main(int argc, char ** argv) {
                                           "graficas", "gráficas", "controladores", "actualizar", "update", "usar", "desinstalar",
                                           "perfil", "perfiles", "plugins", "plugin", "config", "configurar", "ajustes",
                                           "completar", "comprimir", "cuantizar", "claves", "api", "apikeys", "__probar-ik", "servir", "serve",
-                                          "servidor", "integrar", "integraciones", "agente", "agent", "__probar-vision", "__probar-equipo"};
+                                          "servidor", "integrar", "integraciones", "agente", "agent", "__probar-vision", "__probar-equipo", "__probar-cuant"};
         bool conocida = false;
         for (const char * o : kOrdenes) conocida |= a.orden == o;
         if (!conocida) {
@@ -2961,6 +3232,19 @@ int main(int argc, char ** argv) {
     if (a.orden == "claves" || a.orden == "api" || a.orden == "apikeys") return cmd_claves(a);
     if (a.orden == "__probar-ik") return probar_ik_aqui(a.sueltos.empty() ? std::string() : a.sueltos[0], a.tiene("--reordenar"));
     if (a.orden == "__probar-equipo") return probar_equipo_aqui(a);
+    if (a.orden == "__probar-cuant") {
+        // (para las pruebas) Cómo se agrupan los archivos de un repo en cuantizaciones: «ruta:bytes» … → una línea por
+        // cuantización, y qué proyector de imágenes se bajaría con la primera.
+        std::vector<ArchivoRepo> v;
+        for (const auto & x : a.sueltos) {
+            const size_t i = x.rfind(':');
+            v.push_back({x.substr(0, i), i == std::string::npos ? 0 : (uint64_t) std::strtoull(x.c_str() + i + 1, nullptr, 10)});
+        }
+        const auto cs = agrupar_cuant(v);
+        for (const auto & c : cs) std::printf("cuant %s %.1f GB %zu archivo(s) primero=%s\n", c.nombre.c_str(), c.bytes / 1e9, c.archivos.size(), c.archivos[0].c_str());
+        if (!cs.empty()) std::printf("mmproj=%s\n", elegir_mmproj(v, cs[0].archivos[0]).c_str());
+        return 0;
+    }
     if (a.orden == "integrar" || a.orden == "integraciones") return cmd_integrar(a);
     if (a.orden == "chat") {   // ☁️ por API: sin cargar gráficas ni llama.cpp
         const int rc = chat_remoto(a);

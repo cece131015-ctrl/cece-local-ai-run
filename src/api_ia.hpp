@@ -216,7 +216,26 @@ inline bool cortar_en_paradas(std::string & t, const std::vector<std::string> & 
 }
 
 // ------------------------------------------------------------------ de las API a mensajes
-inline std::string texto_de_contenido(const jsonv & c) {
+// 🖼 Una parte de imagen de cualquiera de las API → guardada en adjuntos (su ruta), o "" si no se pudo.
+//   OpenAI: {"type":"image_url","image_url":{"url":"data:…"}} · Responses: {"type":"input_image","image_url":"data:…"}
+//   Anthropic: {"type":"image","source":{"type":"base64","media_type":"image/png","data":"…"}}
+inline std::string imagen_de_parte(const jsonv & p) {
+    if (p.contains("image_url")) {
+        const jsonv & u = p["image_url"];
+        if (u.is_string()) return adjuntos::imagen_de_api(u.get<std::string>());
+        if (u.is_object() && u.contains("url") && u["url"].is_string()) return adjuntos::imagen_de_api(u["url"].get<std::string>());
+    }
+    if (p.contains("source") && p["source"].is_object()) {
+        const jsonv & s = p["source"];
+        if (s.value("type", "") == "base64" && s.contains("data") && s["data"].is_string()) return adjuntos::imagen_de_api(s["data"].get<std::string>());
+        if (s.value("type", "") == "url" && s.contains("url") && s["url"].is_string()) return adjuntos::imagen_de_api(s["url"].get<std::string>());
+    }
+    return "";
+}
+
+// El texto de un contenido de las API.  Con `imagenes`, las imágenes se guardan y sus rutas van ahí; sin él (o si no se
+// pueden leer: por URL, por ejemplo), queda una nota en el texto.
+inline std::string texto_de_contenido(const jsonv & c, std::vector<std::string> * imagenes = nullptr) {
     if (c.is_string()) return c.get<std::string>();
     if (!c.is_array()) return c.is_null() ? "" : c.dump();
     std::string r;
@@ -225,21 +244,28 @@ inline std::string texto_de_contenido(const jsonv & c) {
         if (!p.is_object()) continue;
         const std::string t = p.value("type", "");
         if (t == "text" || t == "input_text" || t == "output_text") r += p.value("text", "");
-        else if (t == "image_url" || t == "image" || t == "input_image") r += "[imagen: este modelo no ve imágenes]";
-        else if (t == "tool_result") r += texto_de_contenido(p.contains("content") ? p["content"] : jsonv());
+        else if (t == "image_url" || t == "image" || t == "input_image") {
+            const std::string f = imagenes ? imagen_de_parte(p) : std::string();
+            if (!f.empty()) imagenes->push_back(f);
+            else r += imagenes ? "[imagen que no se pudo leer: mándala en base64 (data:image/…;base64,…)]" : "[imagen: este modelo no ve imágenes]";
+        }
+        else if (t == "tool_result") r += texto_de_contenido(p.contains("content") ? p["content"] : jsonv(), imagenes);
         else if (p.contains("text")) r += p.value("text", "");
     }
     return r;
 }
 
-inline void anadir_mensaje(std::vector<Mensaje> & v, const std::string & rol, const std::string & texto) {
+inline void anadir_mensaje(std::vector<Mensaje> & v, const std::string & rol, const std::string & texto,
+                           const std::vector<std::string> & imagenes = {}) {
     if (!v.empty() && v.back().rol == rol) {  // dos seguidos del mismo: se juntan (las plantillas lo prefieren)
         v.back().texto += (v.back().texto.empty() ? "" : "\n") + texto;
+        v.back().imagenes.insert(v.back().imagenes.end(), imagenes.begin(), imagenes.end());
         return;
     }
     Mensaje m;
     m.rol = rol;
     m.texto = texto;
+    m.imagenes = imagenes;
     v.push_back(m);
 }
 
@@ -307,7 +333,9 @@ inline PeticionIA peticion_openai(const jsonv & j) {
     for (const auto & m : j["messages"]) {
         if (!m.is_object()) continue;
         const std::string rol = m.value("role", "user");
-        const std::string t = texto_de_contenido(m.contains("content") ? m["content"] : jsonv());
+        std::vector<std::string> imgs;
+        const bool de_usuario = rol != "system" && rol != "developer" && rol != "assistant";
+        const std::string t = texto_de_contenido(m.contains("content") ? m["content"] : jsonv(), de_usuario ? &imgs : nullptr);
         if (rol == "system" || rol == "developer") p.sistema += (p.sistema.empty() ? "" : "\n\n") + t;
         else if (rol == "assistant") {
             std::string x = t;
@@ -323,9 +351,9 @@ inline PeticionIA peticion_openai(const jsonv & j) {
                 }
             anadir_mensaje(p.mensajes, "assistant", x);
         } else if (rol == "tool" || rol == "function") {
-            anadir_mensaje(p.mensajes, "user", texto_resultado(t));
+            anadir_mensaje(p.mensajes, "user", texto_resultado(t), imgs);
         } else {
-            anadir_mensaje(p.mensajes, "user", t);
+            anadir_mensaje(p.mensajes, "user", t, imgs);
         }
     }
     return p;
@@ -373,19 +401,33 @@ inline PeticionIA peticion_anthropic(const jsonv & j) {
         const jsonv & c = m.contains("content") ? m["content"] : jsonv();
         if (!c.is_array()) { anadir_mensaje(p.mensajes, rol, texto_de_contenido(c)); continue; }
         std::string x;
+        std::vector<std::string> imgs;
         for (const auto & b : c) {
             if (!b.is_object()) continue;
             const std::string t = b.value("type", "");
             if (t == "text") x += (x.empty() ? "" : "\n") + b.value("text", "");
             else if (t == "tool_use") x += (x.empty() ? "" : "\n") + texto_llamada(b.value("name", ""), b.value("input", jsonv::object()));
             else if (t == "tool_result") {
-                std::string r = texto_de_contenido(b.contains("content") ? b["content"] : jsonv());
+                std::string r = texto_de_contenido(b.contains("content") ? b["content"] : jsonv(), rol == "user" ? &imgs : nullptr);
                 if (b.value("is_error", false)) r = "ERROR: " + r;
                 x += (x.empty() ? "" : "\n") + texto_resultado(r);
-            } else if (t == "image" || t == "document") x += (x.empty() ? "" : "\n") + std::string("[adjunto: este modelo no lo puede ver]");
+            } else if (t == "image" && rol == "user") {
+                const std::string f = imagen_de_parte(b);
+                if (!f.empty()) imgs.push_back(f);
+                else x += (x.empty() ? "" : "\n") + std::string("[imagen que no se pudo leer: mándala en base64]");
+            } else if (t == "document") {
+                // PDF o texto en base64/texto plano: va como texto (el PDF, con pdftotext si está).
+                const jsonv & s = b.contains("source") ? b["source"] : jsonv();
+                std::string doc;
+                if (s.is_object() && s.value("type", "") == "text") doc = s.value("data", "");
+                else if (s.is_object() && s.value("type", "") == "base64" && s.value("media_type", "") == "text/plain")
+                    doc = adjuntos::desde_base64(s.value("data", ""));
+                x += (x.empty() ? "" : "\n") + (doc.empty() ? std::string("[documento adjunto: mándalo como texto]")
+                                                              : "📎 " + b.value("title", std::string("documento")) + ":\n" + doc);
+            }
             // thinking / redacted_thinking: no vuelven al modelo
         }
-        anadir_mensaje(p.mensajes, rol, x);
+        anadir_mensaje(p.mensajes, rol, x, imgs);
     }
     return p;
 }
@@ -413,9 +455,11 @@ inline PeticionIA peticion_responses(const jsonv & j) {
         const std::string tipo = it.value("type", it.contains("role") ? "message" : "");
         if (tipo == "message") {
             const std::string rol = it.value("role", "user");
-            const std::string t = texto_de_contenido(it.contains("content") ? it["content"] : jsonv());
+            std::vector<std::string> imgs;
+            const bool de_usuario = rol != "system" && rol != "developer" && rol != "assistant";
+            const std::string t = texto_de_contenido(it.contains("content") ? it["content"] : jsonv(), de_usuario ? &imgs : nullptr);
             if (rol == "system" || rol == "developer") p.sistema += (p.sistema.empty() ? "" : "\n\n") + t;
-            else anadir_mensaje(p.mensajes, rol == "assistant" ? "assistant" : "user", t);
+            else anadir_mensaje(p.mensajes, rol == "assistant" ? "assistant" : "user", t, imgs);
         } else if (tipo == "function_call") {
             jsonv args = jsonv::parse(it.value("arguments", "{}"), nullptr, false);
             anadir_mensaje(p.mensajes, "assistant", texto_llamada(it.value("name", ""), args.is_discarded() ? jsonv::object() : args));
@@ -423,7 +467,8 @@ inline PeticionIA peticion_responses(const jsonv & j) {
             anadir_mensaje(p.mensajes, "assistant", texto_llamada(it.value("name", ""), {{"input", it.value("input", "")}}));
         } else if (tipo == "function_call_output" || tipo == "custom_tool_call_output") {
             const jsonv & o = it.contains("output") ? it["output"] : jsonv();
-            anadir_mensaje(p.mensajes, "user", texto_resultado(o.is_string() ? o.get<std::string>() : texto_de_contenido(o)));
+            std::vector<std::string> imgs;
+            anadir_mensaje(p.mensajes, "user", texto_resultado(o.is_string() ? o.get<std::string>() : texto_de_contenido(o, &imgs)), imgs);
         }
         // reasoning, local_shell_call…: no vuelven al modelo
     }

@@ -461,8 +461,7 @@ class Servidor {
         if (!resolver_modelo(nombre, archivo, id, en_cat)) { err = "«" + nombre + "» no está instalado"; return nullptr; }
         const InfoModelo m = leer_gguf(archivo);
         if (!m.ok) { err = m.error; return nullptr; }
-        // 👁 Un modelo con su proyector de imágenes va con llama.cpp: así el operador ve la pantalla.
-        if (!m.mmproj.empty() && !a.tiene("--motor")) a.v["--modo"] = "agente";
+        // 👁 Un modelo con su proyector de imágenes va con llama.cpp (ve imágenes y la pantalla); ver agente_con_vision.
         std::string e_arch;
         if (!arquitectura_soportada(m, e_arch)) { err = e_arch; return nullptr; }
         Opciones opc = opciones_motor(a);
@@ -486,8 +485,15 @@ class Servidor {
                 x->fijar_base();
                 return x;
             }
-            std::printf("%s⚠ %s → sigo con llama.cpp%s\n", AMARILLO, err.c_str(), RESET);
+            std::printf("%s⚠ %s → sigo con %s%s\n", AMARILLO, err.c_str(), ik_servidor_disponible() ? "ik_llama.cpp" : "llama.cpp", RESET);
             err.clear();
+            if (ik_servidor_disponible()) {
+                auto y = std::make_unique<Adaptador<MotorIk>>("ik");
+                if (cargar_ik(y->m, a, m, e_, plan)) { y->desc = y->m.descripcion(); y->fijar_base(); return y; }
+            }
+        } else if (usar_motor_ik(a, m)) {
+            auto y = std::make_unique<Adaptador<MotorIk>>("ik");
+            if (cargar_ik(y->m, a, m, e_, plan)) { y->desc = y->m.descripcion(); y->fijar_base(); return y; }
         }
         if (sin_medir) plan = planificar(m, e_, opc);
         auto x = std::make_unique<Adaptador<Motor>>("llama");
@@ -573,6 +579,7 @@ class Servidor {
     // ---------------------------------------------------------------- generar
     ResultadoIA ejecutar(ModeloCargado & mc, PeticionIA & p, Emisor & em) {
         ResultadoIA x;
+        preparar_imagenes(p.mensajes, mc.motor->ve_imagenes());  // 👁 si no ve imágenes, una nota en su lugar
         const bool con_herr = !p.herramientas.empty() && !p.sin_herramientas;
         std::string sistema = p.sistema;
         if (con_herr) sistema += (sistema.empty() ? "" : "\n\n") + bloque_herramientas(p.herramientas);
@@ -1136,8 +1143,37 @@ class Servidor {
     void chat_panel(const httplib::Request & q, httplib::Response & res) {
         jsonv j;
         if (!leer_cuerpo(q, j)) return error_openai(res, 400, "el cuerpo no es JSON");
-        const std::string texto = j.value("mensaje", "");
-        if (recortar(texto).empty()) return error_openai(res, 400, "falta el mensaje");
+        std::string texto = j.value("mensaje", "");
+        // 📎 Lo que se adjunta desde el panel: imágenes (data URL), archivos (base64, con su nombre) y la pantalla.
+        std::vector<std::string> imagenes;
+        std::string adjunto, aviso_adj;
+        if (j.contains("imagenes") && j["imagenes"].is_array())
+            for (const auto & x : j["imagenes"])
+                if (x.is_string()) {
+                    const std::string f = adjuntos::imagen_de_api(x.get<std::string>());
+                    if (!f.empty()) imagenes.push_back(f);
+                    else aviso_adj += "una imagen no se pudo leer (PNG, JPG, GIF, BMP o WebP). ";
+                }
+        if (j.contains("archivos") && j["archivos"].is_array())
+            for (const auto & x : j["archivos"]) {
+                if (!x.is_object()) continue;
+                std::string nombre = ruta_txt(ruta(x.value("nombre", std::string("archivo"))).filename());
+                if (nombre.empty() || nombre == "." || nombre == "..") nombre = "archivo";
+                const std::string datos = adjuntos::desde_base64(x.value("datos", std::string()));
+                if (datos.empty()) continue;
+                std::error_code ec;
+                const fs::path dir = adjuntos::carpeta() / ("panel-" + id_aleatorio("", 8));
+                fs::create_directories(dir, ec);
+                const fs::path f = dir / ruta(nombre);
+                if (!escribir_archivo(f, datos)) continue;
+                const adjuntos::Adjunto a = adjuntos::leer(f);
+                if (!a.ok) { aviso_adj += a.error + ". "; continue; }
+                imagenes.insert(imagenes.end(), a.imagenes.begin(), a.imagenes.end());
+                if (!a.texto.empty()) adjunto += (adjunto.empty() ? "" : "\n\n") + a.texto;
+            }
+        const bool con_pantalla = j.value("pantalla", false);
+        if (recortar(texto).empty() && imagenes.empty() && adjunto.empty() && !con_pantalla) return error_openai(res, 400, "falta el mensaje");
+        if (recortar(texto).empty()) texto = "¿Qué ves?";
         auto chat = std::make_shared<Chat>();
         const std::string cid = j.value("chat", "");
         if (!cid.empty() && (!std::regex_match(cid, std::regex("[A-Za-z0-9._-]{1,120}")) || !cargar_chat(cid, *chat)))
@@ -1147,15 +1183,27 @@ class Servidor {
         const std::string nivel = j.value("nivel", "");
         const bool con_memoria = j.value("memoria", true);
         const bool con_docs = j.value("documentos", false);
-        sse(res, [this, chat, texto, agente, pedido, nivel, con_memoria, con_docs](httplib::DataSink & sink) {
+        sse(res, [this, chat, texto, agente, pedido, nivel, con_memoria, con_docs, imagenes, adjunto, aviso_adj, con_pantalla](httplib::DataSink & sink) {
             struct E : EmisorSSE {
                 void razon(const std::string & s) override { dato({{"tipo", "razon"}, {"texto", s}}); }
                 void texto(const std::string & s) override { dato({{"tipo", "texto"}, {"texto", s}}); }
             } em;
             em.sink = &sink;
+            if (!aviso_adj.empty()) em.dato({{"tipo", "aviso"}, {"texto", "⚠ " + aviso_adj}});
             Mensaje u;
             u.rol = "user";
-            u.texto = texto;
+            u.texto = adjunto.empty() ? texto : adjunto + "\n\n" + texto;
+            u.imagenes = imagenes;
+            if (con_pantalla) {  // 🖥 la pantalla de este equipo, ahora (las capturas anteriores dejan de ir al modelo)
+                std::string err;
+                const std::string f = adjuntos::captura(1280, err);
+                if (f.empty()) em.dato({{"tipo", "aviso"}, {"texto", "⚠ " + err}});
+                else {
+                    quitar_capturas(chat->mensajes);
+                    u.imagenes.push_back(f);
+                    em.dato({{"tipo", "aviso"}, {"texto", "🖥 Con una captura de la pantalla"}, {"imagen", ruta_txt(ruta(f).filename())}});
+                }
+            }
             u.hora = ahora();
             chat->mensajes.push_back(u);
             // 🧠 memoria: «recuerda que…» / «olvida que…»
@@ -1255,10 +1303,10 @@ class Servidor {
                 resultados += (resultados.empty() ? "" : "\n") + texto_resultado(r);
                 if (parar) break;
             }
-            // Solo la última captura va al modelo.
+            // Solo la última captura va al modelo (las imágenes que adjuntaste se quedan).
             if (!imagen.empty()) {
-                for (auto & m : mensajes) m.imagenes.clear();
-                for (auto & m : p.mensajes) m.imagenes.clear();
+                quitar_capturas(mensajes);
+                quitar_capturas(p.mensajes);
             }
             Mensaje rm;
             rm.rol = "user";
@@ -1313,8 +1361,8 @@ class Servidor {
             struct Silencio : EmisorSSE {
                 EmisorSSE * padre = nullptr;
                 std::string quien;
-                void texto(const std::string & s) override { padre->dato({{"tipo", "sub"}, {"agente", quien}, {"texto", s}}); }
-                bool vivo() override { return padre->vivo(); }
+                void texto(const std::string & s) override { if (padre) padre->dato({{"tipo", "sub"}, {"agente", quien}, {"texto", s}}); }
+                bool vivo() override { return !padre || padre->vivo(); }
             } s;
             s.padre = conv.emisor;
             s.quien = otro;
@@ -1535,10 +1583,13 @@ class Servidor {
             responder_json(r, {{"ok", true}});
         });
         // 🖼 Las capturas del agente (solo por su nombre, dentro de su carpeta).
-        srv_.Get(R"(/api/captura/([A-Za-z0-9_\-]+\.png))", [](const httplib::Request & q, httplib::Response & r) {
+        srv_.Get(R"(/api/captura/([A-Za-z0-9_\-]+\.(png|jpg|gif|bmp|webp)))", [](const httplib::Request & q, httplib::Response & r) {
+            // Capturas del agente y lo adjuntado (imágenes y capturas del panel y del chat).
             std::string datos;
-            if (!leer_archivo(carpeta_usuario() / "agente" / "capturas" / q.matches[1].str(), datos)) { r.status = 404; return; }
-            r.set_content(datos, "image/png");
+            if (!leer_archivo(carpeta_usuario() / "agente" / "capturas" / q.matches[1].str(), datos) &&
+                !leer_archivo(adjuntos::carpeta() / q.matches[1].str(), datos)) { r.status = 404; return; }
+            const std::string tipo = adjuntos::mime(datos);
+            r.set_content(datos, tipo.empty() ? "application/octet-stream" : tipo.c_str());
         });
         srv_.Post("/api/permiso", [this](const httplib::Request & q, httplib::Response & r) {
             jsonv j;
