@@ -4,7 +4,7 @@
 
 **Entorno de ejecución de IA local: modelos gigantes en tu PC, rápidos y sin un equipo caro.**
 
-Motor propio en C++ · API compatible con OpenAI y Anthropic · panel web · agentes · Windows, macOS y Linux
+Motor propio en C++ · API compatible con OpenAI y Anthropic · panel web · agente que controla el equipo · Windows, macOS y Linux
 
 [![Pruebas](https://github.com/cece131015-ctrl/cece-local-ai-run/actions/workflows/pruebas.yml/badge.svg)](https://github.com/cece131015-ctrl/cece-local-ai-run/actions/workflows/pruebas.yml)
 ![Versión](https://img.shields.io/badge/versi%C3%B3n-4.0.0-blue)
@@ -112,9 +112,9 @@ flowchart LR
 |---|---|
 | 🧠 **Motor propio** | Qwen 2/3/3.5/3.6, Qwen3 MoE, Qwen3-Next, DeepSeek/Kimi (MLA), Llama, Mistral, Mixtral. Lo demás, por llama.cpp |
 | ⚡ **Lectura con ik_llama.cpp** | Lee todos los tokens del prompt; el motor propio escribe todos los de la respuesta |
-| 🏎️ **Escritura especulativa** | Siempre activa: n-gramas y **borrador propio** (el mismo modelo con menos expertos). El texto sale igual |
+| 🏎️ **Escritura especulativa** | Siempre activa: lo **más usado en la tarea actual** y **borrador propio** (el mismo modelo con menos expertos). El texto sale igual |
 | 🔮 **Adivino** | Trae los expertos antes de tiempo; lo mal adivinado que aún no se leyó, ya no se lee |
-| 💬🤖 **Modo chat / agente** | Cómo se reparten los expertos entre la gráfica y la RAM (abajo) |
+| 🤖 **Modo agente** | La IA controla tu equipo (pantalla, ratón, teclado, apps, terminal) para programar y probar (abajo) |
 | 💭 **Niveles de razonamiento** | De `bajo` a `xmax`, y `personalizado` con tus tokens de entrada y salida |
 | 🗜️ **Compactación** | Al llenarse el contexto, el modelo resume lo antiguo (método de Hermes Agent) en vez de olvidarlo |
 | ⚡ **Contexto en la RAM** | Al cambiar de chat queda en la RAM; al cerrar, en el disco. No se vuelve a leer |
@@ -127,15 +127,40 @@ flowchart LR
 
 ## 💬🤖 Dos modos
 
-| Modo | 🍳 Gráfica | 🧑‍🍳 RAM | Para |
-|---|---|---|---|
-| 💬 **chat** (por defecto) | Los expertos activos de cada token, que se turnan | El resto | Conversar |
-| 🤖 **agente** | Los más usados en tus tareas + los activos | Lo que no cabe | Tareas largas |
+| Modo | Qué hace | Para |
+|---|---|---|
+| 💬 **chat** (por defecto) | Conversa contigo | Preguntar, escribir, pensar |
+| 🤖 **agente** | **Controla tu equipo entero**: ve la pantalla, mueve el ratón, escribe, maneja ventanas, abre apps, usa la terminal y los archivos de cualquier carpeta. **No pide permiso para nada; solo te hace preguntas** | Programar y probar como lo haría una persona |
 
 ```bash
-cece chat --modo agente          # una vez
+cece agente                      # 🤖 (lo mismo: cece chat --modo agente)
+cece agente --carpeta ~/proyecto # donde trabaja
 cece config modo agente          # siempre
 ```
+
+| 🤖 Herramientas del agente | |
+|---|---|
+| 🖥️ `pantalla` | captura de la pantalla (el modelo la ve) + ventanas y ratón |
+| 🖱️ `raton` | mover, clic, doble clic, clic derecho, arrastrar, rueda |
+| ⌨️ `teclado` | escribir texto y atajos (`ctrl+s`, `alt+tab`, `cmd+space`…) |
+| 🪟 `ventanas` · 🚀 `abrir` | ver y traer ventanas al frente · abrir apps, archivos y webs |
+| 💻 `terminal` | cualquier orden, en cualquier carpeta (también en segundo plano) |
+| 📄 `leer/escribir/editar_archivo` · `listar_archivos` · `buscar_en_archivos` | en todo el equipo |
+| ⏳ `esperar` · ❓ `preguntar` | esperar a una app · preguntarte algo que le falte |
+
+> [!WARNING]
+> 🛑 **Para pararlo:** `Ctrl+C`, o lleva el ratón a la **esquina de arriba a la izquierda**. 📝 Todo lo que hace queda en
+> `UserAndChats/agente/registro-FECHA.txt`.
+
+**👁 Para que vea la pantalla:** un modelo con visión. Local: deja su `mmproj-….gguf` en la misma carpeta que el modelo
+(Qwen3-VL, Gemma 3, …) y calcula llama.cpp. Por API: OpenAI, Anthropic o Google. Sin visión, recibe la lista de ventanas
+con sus posiciones y trabaja con la terminal y el teclado. En macOS, dale a tu Terminal permiso de **Accesibilidad** y
+**Grabación de pantalla** (Ajustes del Sistema → Privacidad y seguridad). En Linux: X11 (o Wayland con `grim` y
+`ydotool`).
+
+**🎯 Adivino de tokens:** la escritura especulativa propone lo que **más se ha usado en la tarea actual** (instrucciones,
+archivos leídos, salidas de la terminal, respuestas…), no solo lo último: al reescribir un archivo que leyó al principio,
+acierta **3,99 tokens por paso en vez de 1,73**.
 
 ## 💭 Niveles de razonamiento
 
@@ -245,6 +270,7 @@ ajustes). Se cambia con `CECE_HOME`, `CECE_MODELOS` y `CECE_USUARIO`.
 ```text
 src/          el programa: órdenes, chat, motores, compactación, plugins
 src/servidor.hpp · api_ia.hpp · agentes.hpp · rag.hpp   🌐 servir: API, agentes, documentos
+src/equipo.hpp · agente_equipo.hpp   🤖 modo agente: pantalla, ratón, teclado, ventanas, apps, terminal
 panel/        🖥️ el panel web (va dentro del programa)
 nucleo/       🧠 el motor propio: modelos, CPU, gráfica, cocina, adivino
 nucleo/rust/  🔁 turnos de la gráfica y la RAM
@@ -256,7 +282,7 @@ pruebas/      ✅ las pruebas de los tres sistemas
 
 ## ✅ Pruebas
 
-Cada cambio se prueba solo en Windows, macOS y Linux (224 pruebas en Linux): instalar, chatear con los dos motores,
+Cada cambio se prueba solo en Windows, macOS y Linux (228 pruebas en Linux): instalar, chatear con los dos motores,
 el motor propio contra llama.cpp, el mismo texto con y sin especulativa, plugins, compactación, modos y más.
 
 ```bash

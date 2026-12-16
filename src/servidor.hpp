@@ -12,6 +12,7 @@
 // Se incluye al final de cece-local-ai-run.cpp: usa sus funciones para abrir modelos.
 #pragma once
 
+#include "agente_equipo.hpp"
 #include "agentes.hpp"
 #include "api_ia.hpp"
 #include "integrar.hpp"
@@ -42,6 +43,7 @@ class MotorServidor {
     virtual void muestreo(double temp, double top_p) = 0;  // < 0: el de siempre
     virtual const char * tipo() const = 0;                 // "cece", "llama", "externo", "api"
     virtual bool concurrente() const { return false; }     // 🚦 atiende varias peticiones a la vez (lote continuo)
+    virtual bool ve_imagenes() const { return false; }     // 🖼 entiende capturas de pantalla (modo agente)
     virtual jsonv lote() const { return jsonv(); }
     bool local() const { return std::string(tipo()) != "api"; }
 };
@@ -78,6 +80,7 @@ template <class M> class Adaptador : public MotorServidor {
         m.rehacer_muestreo();
     }
     const char * tipo() const override { return tipo_; }
+    bool ve_imagenes() const override { return m.ve_imagenes(); }
     bool concurrente() const override {
         if constexpr (std::is_same_v<M, MotorCece>) return m.en_lote();
         return false;
@@ -297,6 +300,28 @@ class Servidor {
     std::condition_variable cv_perm_;
     std::map<std::string, Permiso> permisos_;
 
+    // ❓ Preguntas del agente que controla el equipo (el panel contesta con /api/respuesta).
+    std::map<std::string, std::pair<bool, std::string>> preguntas_;
+
+    std::string preguntar_usuario(const std::string & q, EmisorSSE * em) {
+        if (!em) return "(no hay nadie a quien preguntar: decide tú lo más razonable)";
+        const std::string id = id_aleatorio("preg_", 16);
+        {
+            std::lock_guard<std::mutex> l(mu_perm_);
+            preguntas_[id] = {false, ""};
+        }
+        em->dato({{"tipo", "pregunta"}, {"id", id}, {"texto", q}});
+        std::unique_lock<std::mutex> l(mu_perm_);
+        const auto fin = std::chrono::steady_clock::now() + std::chrono::minutes(30);
+        while (!preguntas_[id].first && std::chrono::steady_clock::now() < fin) {
+            cv_perm_.wait_for(l, std::chrono::milliseconds(500));
+            if (!em->vivo() || parando_) break;
+        }
+        const auto r = preguntas_[id];
+        preguntas_.erase(id);
+        return r.first ? r.second : "(el usuario no contestó: decide tú lo más razonable)";
+    }
+
     bool pedir_permiso(const std::string & nombre, const jsonv & args, ConversacionAgente & conv) {
         if (conv.permisos && conv.permisos->count(nombre)) return true;  // «sí a todas» en esta conversación
         if (!conv.emisor) return false;
@@ -436,6 +461,8 @@ class Servidor {
         if (!resolver_modelo(nombre, archivo, id, en_cat)) { err = "«" + nombre + "» no está instalado"; return nullptr; }
         const InfoModelo m = leer_gguf(archivo);
         if (!m.ok) { err = m.error; return nullptr; }
+        // 👁 Un modelo con su proyector de imágenes va con llama.cpp: así el operador ve la pantalla.
+        if (!m.mmproj.empty() && !a.tiene("--motor")) a.v["--modo"] = "agente";
         std::string e_arch;
         if (!arquitectura_soportada(m, e_arch)) { err = e_arch; return nullptr; }
         Opciones opc = opciones_motor(a);
@@ -1181,7 +1208,17 @@ class Servidor {
         const std::vector<std::string> permitidas = ag ? ag->herramientas : std::vector<std::string>{};
         conv.aprobar_auto = ag && ag->aprobar_auto;
         conv.emisor = &em;
-        for (int ronda = 0; ronda < 8; ++ronda) {
+        // 🤖 Un agente con «equipo» controla el ordenador entero (sin pedir permiso; solo puede preguntar).
+        std::unique_ptr<AgenteEquipo> eq;
+        if (ag && std::find(ag->herramientas.begin(), ag->herramientas.end(), "equipo") != ag->herramientas.end()) {
+            eq = std::make_unique<AgenteEquipo>();
+            eq->ve_imagenes = mc && mc->motor->ve_imagenes();
+            eq->preguntar = [this, &em](const std::string & q) { return preguntar_usuario(q, &em); };
+            for (const auto & h : herramientas_equipo()) p.herramientas.push_back(h);
+            p.sistema = eq->instrucciones() + "\n\n" + p.sistema;
+            conv.aprobar_auto = true;
+        }
+        for (int ronda = 0; ronda < (eq ? 400 : 8); ++ronda) {
             if (!mc && !(mc = obtener(modelo, err))) { em.dato({{"tipo", "error"}, {"texto", err}}); break; }
             ResultadoIA x = ejecutar(*mc, p, em);
             mc.reset();  // (mientras van las herramientas, otro agente puede necesitar la memoria)
@@ -1198,19 +1235,43 @@ class Servidor {
             mensajes.push_back(ia);
             p.mensajes.push_back(ia);
             if (x.llamadas.empty() || !em.vivo()) break;
-            std::string resultados;
+            std::string resultados, imagen;
+            bool parar = false;
             for (const auto & ll : x.llamadas) {
                 em.dato({{"tipo", "herramienta"}, {"nombre", ll.nombre}, {"args", ll.args}});
-                std::string r = herramientas_ejecutar(ll.nombre, ll.args, conv, permitidas);
-                em.dato({{"tipo", "resultado"}, {"nombre", ll.nombre}, {"texto", cortar(r, 2000)}});
+                std::string r;
+                if (eq && es_herramienta_equipo(ll.nombre)) {
+                    const ResultadoEquipo re = eq->ejecutar(ll.nombre, ll.args);
+                    r = re.texto;
+                    if (!re.imagen.empty()) imagen = re.imagen;
+                    parar = parar || re.parar;
+                    jsonv ev = {{"tipo", "resultado"}, {"nombre", ll.nombre}, {"texto", cortar(r, 2000)}};
+                    if (!re.imagen.empty()) ev["imagen"] = ruta_txt(ruta(re.imagen).filename());
+                    em.dato(ev);
+                } else {
+                    r = herramientas_ejecutar(ll.nombre, ll.args, conv, permitidas);
+                    em.dato({{"tipo", "resultado"}, {"nombre", ll.nombre}, {"texto", cortar(r, 2000)}});
+                }
                 resultados += (resultados.empty() ? "" : "\n") + texto_resultado(r);
+                if (parar) break;
+            }
+            // Solo la última captura va al modelo.
+            if (!imagen.empty()) {
+                for (auto & m : mensajes) m.imagenes.clear();
+                for (auto & m : p.mensajes) m.imagenes.clear();
             }
             Mensaje rm;
             rm.rol = "user";
             rm.texto = resultados;
             rm.hora = ahora();
+            if (!imagen.empty()) rm.imagenes = {imagen};
             mensajes.push_back(rm);
             p.mensajes.push_back(rm);
+            if (parar) {
+                equipo::frenado() = false;
+                em.dato({{"tipo", "aviso"}, {"texto", "🛑 Agente parado (ratón en la esquina de arriba a la izquierda)."}});
+                break;
+            }
         }
         return modelo;
     }
@@ -1463,6 +1524,22 @@ class Servidor {
             responder_json(r, integraciones_json(base_url(), o_.clave, modelo_defecto()));
         });
         srv_.Get("/api/herramientas", [](const httplib::Request &, httplib::Response & r) { responder_json(r, herramientas_json()); });
+        srv_.Post("/api/respuesta", [this](const httplib::Request & q, httplib::Response & r) {
+            jsonv j;
+            if (!leer_cuerpo(q, j)) return error_openai(r, 400, "JSON");
+            std::lock_guard<std::mutex> l(mu_perm_);
+            auto it = preguntas_.find(j.value("id", ""));
+            if (it == preguntas_.end()) return error_openai(r, 404, "esa pregunta ya no está pendiente");
+            it->second = {true, j.value("texto", std::string())};
+            cv_perm_.notify_all();
+            responder_json(r, {{"ok", true}});
+        });
+        // 🖼 Las capturas del agente (solo por su nombre, dentro de su carpeta).
+        srv_.Get(R"(/api/captura/([A-Za-z0-9_\-]+\.png))", [](const httplib::Request & q, httplib::Response & r) {
+            std::string datos;
+            if (!leer_archivo(carpeta_usuario() / "agente" / "capturas" / q.matches[1].str(), datos)) { r.status = 404; return; }
+            r.set_content(datos, "image/png");
+        });
         srv_.Post("/api/permiso", [this](const httplib::Request & q, httplib::Response & r) {
             jsonv j;
             if (!leer_cuerpo(q, j)) return error_openai(r, 400, "JSON");

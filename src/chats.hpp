@@ -11,6 +11,7 @@ struct Mensaje {
     std::string rol;  // system | user | assistant
     std::string texto, razonamiento, hora;
     double tok_s = 0;
+    std::vector<std::string> imagenes;  // 🖼 capturas (rutas de PNG) que van con el mensaje (modo agente)
 };
 
 struct Chat {
@@ -61,6 +62,7 @@ inline nlohmann::ordered_json chat_a_json(const Chat & c) {
         if (!m.razonamiento.empty()) x["razonamiento"] = m.razonamiento;
         x["hora"] = m.hora;
         if (m.tok_s > 0) x["tok_s"] = std::round(m.tok_s * 10) / 10;
+        if (!m.imagenes.empty()) x["imagenes"] = m.imagenes;
         j["mensajes"].push_back(x);
     }
     return j;
@@ -108,6 +110,8 @@ inline bool cargar_chat(const std::string & id, Chat & c) {
             m.razonamiento = x.value("razonamiento", "");
             m.hora = x.value("hora", "");
             m.tok_s = x.value("tok_s", 0.0);
+            if (x.contains("imagenes") && x["imagenes"].is_array())
+                for (const auto & i : x["imagenes"]) if (i.is_string()) m.imagenes.push_back(i.get<std::string>());
             c.mensajes.push_back(m);
         }
         if (c.resumen.empty() || c.resumidos > (int) c.mensajes.size()) c.resumen.clear(), c.resumidos = 0;

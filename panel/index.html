@@ -68,6 +68,7 @@ details.razon{margin-bottom:6px;color:var(--tenue)}
 details.razon summary{cursor:pointer;font-size:12px}
 details.razon div{white-space:pre-wrap;font-size:12.5px;border-left:2px solid var(--borde);padding-left:10px;margin-top:4px}
 .evento{font-size:12.5px;color:var(--tenue);border-left:2px solid var(--violeta);padding:4px 10px;margin:6px 0;white-space:pre-wrap}
+.captura{display:block;max-width:100%;max-height:340px;margin-top:6px;border-radius:8px;border:1px solid var(--borde,#444);cursor:zoom-in}
 .permiso{border:1px solid var(--aviso);background:color-mix(in srgb,var(--aviso) 10%,transparent);border-radius:10px;padding:10px 12px;margin:8px 0}
 .entrada{display:flex;gap:8px;padding:10px;border-top:1px solid var(--borde)}
 .entrada textarea{flex:1;min-height:44px;max-height:200px}
@@ -146,7 +147,7 @@ details.razon div{white-space:pre-wrap;font-size:12.5px;border-left:2px solid va
 
 <section class="vista" id="v-agentes">
   <h1>🤖 Agentes</h1>
-  <p class="tenue">Cada agente tiene su modelo (<code>auto</code> = lo elige el router), sus instrucciones y sus herramientas. El <b>coordinador</b> reparte tareas entre los demás con <code>delegar</code>. En el chat, elige <code>agente:nombre</code>. Ejecutar código, escribir archivos o usar plugins pide permiso (salvo <code>"aprobar": "auto"</code>).</p>
+  <p class="tenue">Cada agente tiene su modelo (<code>auto</code> = lo elige el router), sus instrucciones y sus herramientas. El <b>coordinador</b> reparte tareas entre los demás con <code>delegar</code>. En el chat, elige <code>agente:nombre</code>. Ejecutar código, escribir archivos o usar plugins pide permiso (salvo <code>"aprobar": "auto"</code>). 🤖 El <b>operador</b> (herramienta <code>equipo</code>) controla tu equipo entero —pantalla, ratón, teclado, ventanas, apps, terminal y archivos— sin pedir permiso; solo te hace preguntas. Para pararlo: el ratón a la esquina de arriba a la izquierda.</p>
   <div class="rejilla" id="agentes"></div>
   <h2>Router</h2>
   <p class="tenue">Reglas <code>{"palabras": ["python","bug"], "modelo": "id"}</code>: si el mensaje tiene alguna palabra, ese modelo. Con <code>"router_automatico": true</code> y varios modelos instalados, también elige por tipo de tarea (código, razonar, rápido).</p>
@@ -340,7 +341,8 @@ async function enviar() {
           if (ev.tipo === "texto") { acumulado += ev.texto; pintar(d, acumulado); }
           else if (ev.tipo === "razon") razon(d).textContent += ev.texto;
           else if (ev.tipo === "herramienta") { evento(d, "🔧 <b>" + esc(ev.nombre) + "</b> " + esc(JSON.stringify(ev.args))); acumulado = ""; }
-          else if (ev.tipo === "resultado") evento(d, "↩ " + esc(ev.texto));
+          else if (ev.tipo === "resultado") { const e = evento(d, "↩ " + esc(ev.texto)); if (ev.imagen) captura(e, ev.imagen); }
+          else if (ev.tipo === "pregunta") pregunta(d, ev);
           else if (ev.tipo === "sub") { let s = d.querySelector(".sub-" + CSS.escape(ev.agente)); if (!s) { s = evento(d, "🤝 <b>" + esc(ev.agente) + "</b>: <span></span>"); s.classList.add("sub-" + ev.agente); } s.querySelector("span").textContent += ev.texto; }
           else if (ev.tipo === "permiso") permiso(d, ev);
           else if (ev.tipo === "aviso") evento(d, esc(ev.texto));
@@ -353,6 +355,27 @@ async function enviar() {
     }
   } catch (e) { if (e.name !== "AbortError") evento(d, "✗ " + esc(e.message)); }
   controlador = null; btn.textContent = "Enviar"; cargarChat();
+}
+// 🖼 Las capturas del agente que controla el equipo (con la cabecera del panel: van por fetch).
+async function captura(e, nombre) {
+  try {
+    const r = await fetch("/api/captura/" + encodeURIComponent(nombre), {headers: {"X-Cece-Token": TOKEN}});
+    if (!r.ok) return;
+    const img = document.createElement("img");
+    img.src = URL.createObjectURL(await r.blob());
+    img.className = "captura";
+    img.onclick = () => window.open(img.src);
+    e.appendChild(img);
+  } catch (_) {}
+}
+// ❓ El agente pregunta algo (lo único que hace contigo).
+function pregunta(d, ev) {
+  const p = evento(d, `❓ <b>${esc(ev.texto)}</b><div class="fila"><input class="resp" style="flex:1" placeholder="Tu respuesta"><button class="btn prim">Responder</button></div>`, "permiso");
+  const inp = p.querySelector(".resp"), b = p.querySelector("button");
+  const enviarR = async () => { b.disabled = inp.disabled = true; await api("/api/respuesta", {id: ev.id, texto: inp.value}).catch(e => toast(e.message, true)); p.querySelector(".fila").textContent = "→ " + inp.value; };
+  b.onclick = enviarR;
+  inp.addEventListener("keydown", e => { if (e.key === "Enter") enviarR(); });
+  inp.focus();
 }
 function permiso(d, ev) {
   const p = evento(d, `🔐 La IA quiere usar <b>${esc(ev.nombre)}</b>:<pre>${esc(JSON.stringify(ev.args, null, 2))}</pre>

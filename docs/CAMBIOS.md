@@ -2,6 +2,27 @@
 
 Lo nuevo arriba. Volver al [README](../README.md).
 
+## 🤖 4.2: el agente controla el equipo · 🎯 el adivino aprende de la tarea
+
+- **🤖 Modo agente = la IA controla tu equipo** (`cece agente`, `cece chat --modo agente`, o el agente `operador` del
+  panel). Ve la pantalla, mueve el ratón, escribe, usa atajos, maneja ventanas, abre apps, archivos y webs, usa la terminal
+  (también en segundo plano) y lee, escribe y edita archivos en cualquier carpeta. **No pide permiso para nada; solo puede
+  hacerte preguntas.** Windows (GDI + SendInput), macOS (CoreGraphics; con los permisos de Accesibilidad y Grabación de
+  pantalla que da el sistema) y Linux (X11 con XTest, cargados al usarse; Wayland con `grim` y `ydotool`).
+- 🛑 Freno: `Ctrl+C` o el ratón a la esquina de arriba a la izquierda (corta también la orden que esté corriendo). 📝 Registro
+  de todo lo que hace en `UserAndChats/agente/registro-FECHA.txt`; capturas en `UserAndChats/agente/capturas`.
+- **👁 Visión:** las capturas van al modelo como imagen (solo la última, para no llenar el contexto). Por API: OpenAI,
+  Anthropic y Google. Local: llama.cpp con el proyector `mmproj-….gguf` del modelo (biblioteca mtmd de llama.cpp, sin
+  tocarla); lo leído, imágenes incluidas, se reutiliza en el turno siguiente. Sin visión, recibe ventanas y posiciones.
+- El modo agente ya no cambia cómo se reparten los expertos en la gráfica (era un malentendido): los activos se turnan.
+- **🎯 Adivino de tokens por tarea:** la escritura especulativa cuenta, para cada secuencia de 1 a 4 tokens de toda la
+  conversación, qué vino después y cuántas veces, y propone lo más usado en la tarea (antes: solo los últimos 4096 tokens).
+  Simulado con una tarea real (leer un archivo de código y reescribirlo con cambios): **3,99 tokens por paso frente a 1,73**.
+  El texto sale igual (se comprueba siempre).
+- Las órdenes con tiempo límite ya se cortan aunque no paren de escribir.
+- Pruebas nuevas: agente en la terminal (con pantalla virtual Xvfb: captura, ratón, teclado y ventanas), operador en el panel
+  (con su pregunta), y visión con un proyector de prueba (`scripts/crear_mmproj_prueba.py`).
+
 ## ⚡ 4.1.1: ik_llama.cpp lee a ~890 tok/s, también con varias conversaciones
 
 - **RoPE en caché** en ik_llama.cpp: los senos y cosenos se calculan una vez, no en cada lectura (~6 % más rápido,

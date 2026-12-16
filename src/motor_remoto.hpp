@@ -25,6 +25,7 @@
 #pragma once
 
 #include "motor.hpp"
+#include "equipo.hpp"
 
 #include <nlohmann/json.hpp>
 
@@ -209,6 +210,7 @@ struct Peticion {
     std::string modelo, sistema;
     struct Turno {
         std::string rol, texto, razon;  // rol: user o assistant; razon: lo que razonó (Kimi y DeepSeek lo quieren de vuelta)
+        std::vector<std::string> imagenes;  // 🖼 PNG en base64 (capturas del modo agente)
     };
     std::vector<Turno> mensajes;
     int escala = 2;
@@ -257,6 +259,11 @@ inline json cuerpo_openai(const Proveedor & p, const Peticion & q) {
     if (!q.sistema.empty()) msgs.push_back({{"role", "system"}, {"content", q.sistema}});
     for (const auto & x : q.mensajes) {
         json t = {{"role", x.rol}, {"content", x.texto}};
+        if (!x.imagenes.empty()) {
+            json c = json::array({{{"type", "text"}, {"text", x.texto}}});
+            for (const auto & b : x.imagenes) c.push_back({{"type", "image_url"}, {"image_url", {{"url", "data:image/png;base64," + b}}}});
+            t["content"] = c;
+        }
         if (x.rol == "assistant" && !x.razon.empty() && id != "openai") t["reasoning_content"] = x.razon;
         msgs.push_back(t);
     }
@@ -324,7 +331,13 @@ inline json cuerpo_anthropic(const Proveedor & p, const Peticion & q) {
     j["max_tokens"] = tope;
     if (!q.sistema.empty()) j["system"] = q.sistema;
     json msgs = json::array();
-    for (const auto & x : q.mensajes) msgs.push_back({{"role", x.rol}, {"content", x.texto}});
+    for (const auto & x : q.mensajes) {
+        if (x.imagenes.empty()) { msgs.push_back({{"role", x.rol}, {"content", x.texto}}); continue; }
+        json c = json::array({{{"type", "text"}, {"text", x.texto}}});
+        for (const auto & b : x.imagenes)
+            c.push_back({{"type", "image"}, {"source", {{"type", "base64"}, {"media_type", "image/png"}, {"data", b}}}});
+        msgs.push_back({{"role", x.rol}, {"content", c}});
+    }
     j["messages"] = msgs;
     // Con thinking, Anthropic exige la temperatura por defecto.
     if (q.enviar_temp && !q.ret.sin_temp && (!piensa || q.ret.sin_thinking)) j["temperature"] = std::min(1.0f, q.temp);
@@ -334,8 +347,11 @@ inline json cuerpo_anthropic(const Proveedor & p, const Peticion & q) {
 inline json cuerpo_google(const Proveedor &, const Peticion & q) {
     json j;
     json cont = json::array();
-    for (const auto & x : q.mensajes)
-        cont.push_back({{"role", x.rol == "assistant" ? "model" : "user"}, {"parts", json::array({{{"text", x.texto}}})}});
+    for (const auto & x : q.mensajes) {
+        json partes = json::array({{{"text", x.texto}}});
+        for (const auto & b : x.imagenes) partes.push_back({{"inline_data", {{"mime_type", "image/png"}, {"data", b}}}});
+        cont.push_back({{"role", x.rol == "assistant" ? "model" : "user"}, {"parts", partes}});
+    }
     j["contents"] = cont;
     if (!q.sistema.empty()) j["systemInstruction"] = {{"parts", json::array({{{"text", q.sistema}}})}};
     json g = json::object();
@@ -518,6 +534,14 @@ class MotorRemoto {
   public:
     Muestreo muestreo;
 
+    // 🖼 ¿Ve imágenes?  OpenAI, Anthropic y Google sí; Kimi con sus modelos de visión; DeepSeek no.
+    bool ve_imagenes() const {
+        const std::string id = d_.prov ? d_.prov->id : "", m = minus(d_.modelo);
+        if (id == "openai" || id == "anthropic" || id == "google") return true;
+        if (id == "kimi") return contiene(m, "vision") || contiene(m, "-vl") || contiene(m, "k2.5") || contiene(m, "k3");
+        return false;
+    }
+
     void configurar(const Destino & d, const std::string & clave, const std::string & url_base, uint32_t contexto) {
         d_ = d;
         clave_ = clave;
@@ -566,7 +590,7 @@ class MotorRemoto {
         olvidados = std::clamp(olvidados, 0, std::max(0, (int) mensajes.size() - 1));
         auto coste = [&](size_t desde) {
             int t = est_tokens(sistema.size());
-            for (size_t i = desde; i < mensajes.size(); ++i) t += est_tokens(mensajes[i].texto.size()) + 4;
+            for (size_t i = desde; i < mensajes.size(); ++i) t += est_tokens(mensajes[i].texto.size()) + 4 + 1600 * (int) mensajes[i].imagenes.size();
             return t;
         };
         while ((size_t) olvidados + 1 < mensajes.size() && coste((size_t) olvidados) > limite_entrada) ++olvidados;
@@ -575,7 +599,12 @@ class MotorRemoto {
             if (mensajes[i].texto.empty()) continue;
             const std::string rol = mensajes[i].rol == "assistant" ? "assistant" : "user";
             if (!q.mensajes.empty() && q.mensajes.back().rol == rol) q.mensajes.back().texto += "\n\n" + mensajes[i].texto;  // sin turnos repetidos
-            else q.mensajes.push_back({rol, mensajes[i].texto, rol == "assistant" ? mensajes[i].razonamiento : std::string()});
+            else q.mensajes.push_back({rol, mensajes[i].texto, rol == "assistant" ? mensajes[i].razonamiento : std::string(), {}});
+            if (rol == "user" && ve_imagenes())
+                for (const auto & f : mensajes[i].imagenes) {
+                    std::string datos;
+                    if (leer_archivo(ruta(f), datos)) q.mensajes.back().imagenes.push_back(equipo::base64(std::vector<uint8_t>(datos.begin(), datos.end())));
+                }
         }
         r.olvidados = olvidados;
         if (q.mensajes.empty()) { r.error = "no hay nada que enviar"; return r; }

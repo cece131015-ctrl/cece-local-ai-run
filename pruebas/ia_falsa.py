@@ -6,7 +6,8 @@ tope mandó el programa.  Modelos especiales:
   · «…-piensa-mucho»: razona sin parar (más de lo que deja el nivel) → el programa corta y pide la respuesta.
 Uso desde probar.py:  ia = IaFalsa(); ia.url → http://127.0.0.1:PUERTO
 """
-import http.server, json, re, threading
+import tempfile
+import http.server, json, os, re, threading
 
 CLAVE = "clave-prueba"
 
@@ -88,6 +89,8 @@ class _Manejador(http.server.BaseHTTPRequestHandler):
             eco = "respuesta tras cerrar el razonamiento"
         if "herramienta" in m:
             eco = _con_herramienta(sistema, c.get("messages", []))
+        if "modelo-agente" in m:
+            eco = _agente(sistema, c.get("messages", []))
         for trozo in (eco[: len(eco) // 2], eco[len(eco) // 2:]):
             self._dato({"choices": [{"index": 0, "delta": {"content": trozo}}]})
         self._dato({"choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}]})
@@ -158,6 +161,35 @@ def _con_herramienta(sistema, mensajes):
     elif nombre == "escribir_archivo":
         args = {"ruta": "hola.txt", "contenido": "hola desde el agente"}
     return "Voy a usarla.\n<tool_call>\n" + json.dumps({"name": nombre, "arguments": args}) + "\n</tool_call>"
+
+
+CARPETA_AGENTE = tempfile.mkdtemp(prefix="cece-agente-")  # donde escribe el «modelo-agente»
+
+
+def _agente(sistema, mensajes):
+    """«modelo-agente»: un guion del modo agente (terminal, archivos, captura, ratón, teclado y ventanas).  Al final
+    cuenta cuántas imágenes le llegaron y qué le devolvió la última herramienta."""
+    hechos = sum(_texto(x.get("content")).count("<tool_response>") for x in mensajes if x.get("role") == "user")
+    f = os.path.join(CARPETA_AGENTE, "sub", "agente-prueba.txt")
+    pasos = [("terminal", {"orden": "echo hola-agente-42"}),
+             ("escribir_archivo", {"ruta": f, "contenido": "hola mundo\nsegunda línea"}),
+             ("editar_archivo", {"ruta": f, "buscar": "hola", "reemplazar": "adiós"}),
+             ("leer_archivo", {"ruta": f}),
+             ("pantalla", {}),
+             ("raton", {"accion": "clic", "x": 10, "y": 10}),
+             ("teclado", {"texto": "abc", "teclas": "enter"}),
+             ("ventanas", {}),
+             ("preguntar", {"pregunta": "¿De qué color lo quieres?"})]
+    if "PARADO" in "".join(_texto(x.get("content")) for x in mensajes):
+        hechos = len(pasos)
+    if hechos < len(pasos):
+        n, a = pasos[hechos]
+        return "Paso %d.\n<tool_call>\n%s\n</tool_call>" % (hechos + 1, json.dumps({"name": n, "arguments": a}, ensure_ascii=False))
+    imgs = sum(1 for x in mensajes for p in (x.get("content") if isinstance(x.get("content"), list) else [])
+               if isinstance(p, dict) and p.get("type") == "image_url")
+    ultimo = next((_texto(x.get("content")) for x in reversed(mensajes) if x.get("role") == "user"), "")
+    dentro = ultimo.split("<tool_response>")[-1].split("</tool_response>")[0].strip().replace("\n", " ")
+    return f"terminado · herramientas={'pantalla' in sistema and 'terminal' in sistema} · imagenes={imgs} · ultimo={dentro[:60]}"
 
 
 class IaFalsa:

@@ -134,7 +134,7 @@ inline int correr_con_tiempo(const std::vector<std::string> & args, const fs::pa
         if (PeekNamedPipe(lee, nullptr, 0, nullptr, &hay, nullptr) && hay > 0) {
             DWORD n = 0;
             if (ReadFile(lee, b, std::min<DWORD>(hay, sizeof b), &n, nullptr) && n > 0 && salida.size() < max_bytes) salida.append(b, n);
-            continue;
+            if (std::chrono::steady_clock::now() <= fin && !g_parar.load()) continue;
         }
         if (WaitForSingleObject(pi.hProcess, 50) == WAIT_OBJECT_0) {
             DWORD n = 0;
@@ -142,7 +142,7 @@ inline int correr_con_tiempo(const std::vector<std::string> & args, const fs::pa
                 if (salida.size() < max_bytes) salida.append(b, n);
             break;
         }
-        if (std::chrono::steady_clock::now() > fin) { TerminateProcess(pi.hProcess, 124); tiempo = true; break; }
+        if (std::chrono::steady_clock::now() > fin || g_parar.load()) { TerminateProcess(pi.hProcess, 124); tiempo = !g_parar.load(); break; }
     }
     DWORD codigo = 1;
     GetExitCodeProcess(pi.hProcess, &codigo);
@@ -180,6 +180,8 @@ inline int correr_con_tiempo(const std::vector<std::string> & args, const fs::pa
     bool tiempo = false;
     char b[4096];
     for (;;) {
+        // (el tiempo y Ctrl+C se miran siempre, también con un programa que no para de escribir)
+        if (std::chrono::steady_clock::now() >= fin || g_parar.load()) { kill(-pid, SIGKILL); tiempo = !g_parar.load(); break; }
         const int ms = (int) std::max<int64_t>(0, std::chrono::duration_cast<std::chrono::milliseconds>(fin - std::chrono::steady_clock::now()).count());
         pollfd pf{tubo[0], POLLIN, 0};
         const int r = poll(&pf, 1, std::min(ms, 200));
@@ -187,9 +189,7 @@ inline int correr_con_tiempo(const std::vector<std::string> & args, const fs::pa
             const ssize_t n = read(tubo[0], b, sizeof b);
             if (n <= 0) break;
             if (salida.size() < max_bytes) salida.append(b, (size_t) n);
-            continue;
         }
-        if (std::chrono::steady_clock::now() >= fin) { kill(-pid, SIGKILL); tiempo = true; break; }
     }
     close(tubo[0]);
     int st = 0;
@@ -298,6 +298,7 @@ inline jsonv herramientas_json() {
     for (const auto & h : herramientas_programa())
         r.push_back({{"nombre", h.nombre}, {"descripcion", h.descripcion}, {"permiso", h.permiso}});
     r.push_back({{"nombre", "plugin_*"}, {"descripcion", "los plugins instalados (cece-local-ai-run plugins)"}, {"permiso", true}});
+    r.push_back({{"nombre", "equipo"}, {"descripcion", "🤖 controla el equipo entero (pantalla, ratón, teclado, ventanas, apps, terminal y archivos en cualquier carpeta), sin pedir permiso; solo pregunta"}, {"permiso", false}});
     r.push_back({{"espacio", ruta_txt(carpeta_espacio())}});
     return r;
 }
@@ -312,6 +313,14 @@ class Agentes {
         if (!j_.is_object() || !j_.contains("agentes") || !j_["agentes"].is_array()) {
             if (!t.empty()) escribir_archivo(ruta(ruta_txt(archivo()) + ".roto"), t);  // (lo que había, por si acaso)
             j_ = de_serie();
+            escribir_archivo(archivo(), j_.dump(2));
+        }
+        // 4.2: el agente «operador» (controla el equipo) se añade una vez a los agentes.json de antes.
+        if (j_.value("version", 1) < 2) {
+            bool hay = false;
+            for (const auto & a : j_["agentes"]) hay = hay || (a.is_object() && a.value("nombre", "") == "operador");
+            if (!hay) j_["agentes"].push_back(operador());
+            j_["version"] = 2;
             escribir_archivo(archivo(), j_.dump(2));
         }
         try {
@@ -471,8 +480,18 @@ class Agentes {
         }
     }
 
+    // 🤖 Controla el equipo entero (herramienta «equipo»: pantalla, ratón, teclado, ventanas, apps, terminal y archivos).
+    static jsonv operador() {
+        return {{"nombre", "operador"},
+                {"descripcion", "Controls the whole computer to program and test: screen, mouse, keyboard, windows, apps, terminal and files."},
+                {"modelo", "auto"},
+                {"herramientas", {"equipo", "recordar"}},
+                {"aprobar", "auto"}};
+    }
+
     static jsonv de_serie() {
         return {
+            {"version", 2},
             {"espacio", ""},
             {"router_automatico", true},
             {"router", jsonv::array()},
@@ -485,7 +504,8 @@ class Agentes {
               {{"nombre", "investigador"}, {"descripcion", "Searches the user's local documents and files and summarises with sources."},
                {"modelo", "auto"}, {"herramientas", {"buscar_documentos", "leer_archivo", "listar_archivos", "buscar_en_archivos"}}},
               {{"nombre", "coordinador"}, {"descripcion", "Splits a big task into parts and delegates each part to the right agent, then joins the results."},
-               {"modelo", "auto"}, {"herramientas", {"delegar", "recordar"}}}}}};
+               {"modelo", "auto"}, {"herramientas", {"delegar", "recordar"}}},
+              operador()}}};
     }
 };
 

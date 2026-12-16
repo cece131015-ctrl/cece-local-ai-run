@@ -249,12 +249,10 @@ Charla::Charla(const fs::path & ruta, const OpcionesCharla & o) {
             }
             vram_densos_ = m_->usar_gpus(cs, reserva);
             if (cocina_) cocina_->usar_gpu(cocinero_principal_, cocinero_principal_->libre(), m_->hilos().n());
-            if (cocina_ && o.modo_agente) expertos_fijos_ = cocina_->modo_agente();
         } else if (!o.gpus.empty() || o.gpu >= 0 || !aviso_gpu_.empty()) {
             if (aviso_gpu_.empty()) aviso_gpu_ = "no se pudo usar la gráfica";
         }
     }
-    agente_ = o.modo_agente;
     rng_.seed(std::random_device{}());
     if (tok_->bos() >= 0) bos_txt_ = tok_->pieza(tok_->bos(), true);
     const int64_t eos = m_->gguf().entero("tokenizer.ggml.eos_token_id", -1);
@@ -297,8 +295,7 @@ std::string Charla::descripcion() const {
         s += b;
         if (cocina_ && cocina_->huecos_gpu() > 0) {
             s += ", " + std::to_string(cocina_->huecos_gpu()) + " expertos en VRAM";
-            s += agente_ ? " · 🤖 modo agente (" + std::to_string(expertos_fijos_) + " de los más usados ya puestos)"
-                         : " · 💬 modo chat (los activos se turnan)";
+            s += " · los activos se turnan";
         }
     }
     if (cocina_)
@@ -523,49 +520,87 @@ size_t Charla::cargar_estado(const std::vector<uint8_t> & bloque) {
 // Borrador por n-gramas: se busca el final de lo escrito (4, 3 o 2 tokens) en lo anterior y se propone lo que vino
 // después.  Si el final aparece varias veces, se toma lo que vino después más a menudo (no solo la última vez), y se
 // sigue token a token mientras la mayoría esté clara.  Así acierta más en textos que se repiten con variaciones.
+void Charla::TablaTarea::contar(size_t p, int signo) {
+    const int32_t sig = toks[p];
+    for (int o = 1; o <= kOrden && (size_t) o <= p; ++o) {
+        const uint64_t c = clave(o, toks.data() + (p - (size_t) o));
+        if (signo > 0) {
+            Sig & e = m[c];
+            e.ultimo = sig;
+            ++e.total;
+            int i = 0;
+            while (i < e.k && e.tok[i] != sig) ++i;
+            if (i < e.k) { ++e.n[i]; continue; }
+            if (e.k < kSig) { e.tok[e.k] = sig; e.n[e.k++] = 1; continue; }
+            // Lleno: entra en lugar del que menos ha salido, si ese solo salió una vez (los raros no se guardan).
+            int menor = 0;
+            for (int j = 1; j < kSig; ++j) if (e.n[j] < e.n[menor]) menor = j;
+            if (e.n[menor] <= 1) { e.tok[menor] = sig; e.n[menor] = 1; }
+        } else {
+            const auto it = m.find(c);
+            if (it == m.end()) continue;
+            Sig & e = it->second;
+            if (e.total) --e.total;
+            for (int i = 0; i < e.k; ++i) {
+                if (e.tok[i] != sig) continue;
+                if (--e.n[i] == 0) { e.tok[i] = e.tok[e.k - 1]; e.n[i] = e.n[e.k - 1]; --e.k; }
+                break;
+            }
+            if (e.total == 0) m.erase(it);
+        }
+    }
+}
+
+void Charla::TablaTarea::seguir(const std::vector<int32_t> & memoria) {
+    // Lo común con lo ya contado (lo normal: todo, y solo hay que añadir lo nuevo del final).
+    size_t c = std::min(toks.size(), memoria.size());
+    if (c && std::memcmp(toks.data(), memoria.data(), c * sizeof(int32_t)) != 0)
+        c = (size_t) (std::mismatch(toks.begin(), toks.begin() + (long) c, memoria.begin()).first - toks.begin());
+    for (size_t p = toks.size(); p-- > c;) contar(p, -1);
+    toks.resize(c);
+    if (memoria.size() > c) m.reserve(m.size() + (memoria.size() - c) * 2);
+    for (size_t p = c; p < memoria.size(); ++p) {
+        toks.push_back(memoria[p]);
+        contar(p, +1);
+    }
+}
+
 std::vector<int32_t> Charla::proponer(int32_t t, int max, std::vector<float> * conf) const {
     std::vector<int32_t> d;
     if (conf) conf->clear();
     const std::vector<int32_t> & h = en_memoria_;   // `t` va al final de la historia aunque aún no esté
     const long n0 = (long) h.size() + 1;
-    if (n0 < 4 || max <= 0) return d;
-    const long ventana = std::max<long>(0, n0 - 4096);
+    if (n0 < 2 || max <= 0) return d;
     // en(i): la historia, luego `t` y luego lo ya propuesto
     auto en = [&](long i) -> int32_t {
         if (i < n0 - 1) return h[(size_t) i];
         if (i == n0 - 1) return t;
         return d[(size_t) (i - n0)];
     };
-    std::vector<std::pair<int32_t, int>> cuenta;
+    int32_t ult[TablaTarea::kOrden];
     while ((int) d.size() < max) {
         const long n = n0 + (long) d.size();
         int32_t mejor = -1;
         float seguro = 0.0f;
-        for (int largo = 4; largo >= 2 && mejor < 0; --largo) {
-            if (n < largo + 1) continue;
-            cuenta.clear();
-            int vistas = 0;
-            for (long j = n - 2; j >= ventana + largo - 1 && vistas < 64; --j) {
-                bool igual = true;
-                for (int q = 0; q < largo && igual; ++q) igual = en(j - q) == en(n - 1 - q);
-                if (!igual) continue;
-                ++vistas;
-                const int32_t sig = en(j + 1);
-                auto it = std::find_if(cuenta.begin(), cuenta.end(), [&](const auto & c) { return c.first == sig; });
-                if (it == cuenta.end()) cuenta.push_back({sig, 1});
-                else ++it->second;
+        // 🎯 De la secuencia más larga a la más corta (4 → 1): lo que más veces ha venido detrás en TODA la tarea.
+        for (int largo = TablaTarea::kOrden; largo >= 1 && mejor < 0; --largo) {
+            if (n < largo) continue;
+            for (int q = 0; q < largo; ++q) ult[q] = en(n - largo + q);
+            const TablaTarea::Sig * e = tarea_.buscar(TablaTarea::clave(largo, ult));
+            if (!e) continue;
+            int b = 0;
+            for (int i = 1; i < e->k; ++i)
+                if (e->n[i] > e->n[b] || (e->n[i] == e->n[b] && e->tok[i] == e->ultimo)) b = i;  // empate: el más reciente
+            if (e->k && 2 * e->n[b] >= e->total) {  // claro: la mitad o más de las veces
+                mejor = e->tok[b];
+                seguro = (float) (e->n[b] + 1) / (float) (e->total + 2);
+            } else if (d.empty() && largo >= 2 && e->ultimo >= 0) {  // al menos uno: lo que vino la última vez
+                uint32_t veces = 1;
+                for (int i = 0; i < e->k; ++i) if (e->tok[i] == e->ultimo) veces = e->n[i];
+                mejor = e->ultimo;
+                seguro = (float) (veces + 1) / (float) (e->total + 2);
             }
-            if (!vistas) continue;
-            // el que más veces vino después; con empate, el más reciente (está antes en `cuenta`)
-            auto it = std::max_element(cuenta.begin(), cuenta.end(), [](const auto & x, const auto & y) { return x.second < y.second; });
-            // Solo si está claro: la mitad o más de las veces (o una sola vez vista).
-            if (2 * it->second >= vistas) {
-                mejor = it->first;
-                seguro = (float) (it->second + 1) / (float) (vistas + 2);
-            } else if (d.empty()) {  // al menos uno: lo que vino la última vez
-                mejor = cuenta.front().first;
-                seguro = (float) (cuenta.front().second + 1) / (float) (vistas + 2);
-            }
+            // (con 1 solo token de contexto, solo si está claro: si no, casi nunca acierta)
         }
         if (mejor < 0) break;
         d.push_back(mejor);
@@ -710,6 +745,7 @@ void Charla::avanzar(int32_t t, std::vector<float> & lg, ResultadoCharla & r) {
         // (aprendido de los aciertos de antes, por niveles); L propuestos dan de media 1 + a1 + a1·a2 + … tokens y
         // cuestan lo medido para 1 + L tokens a la vez (en un MoE cada uno trae sus expertos).  Si ni uno compensa,
         // no se propone nada; aun así, cada 16 tokens se prueba con uno para seguir aprendiendo.
+        tarea_.seguir(en_memoria_);  // (lo normal: solo los tokens nuevos)
         d = proponer(t, std::min(k_borr_, n_ctx_ - 2 - st_.n_pos), &conf);
         const double c0 = m_->hp().n_expertos > 1 ? 0.25 : 0.1;  // hasta medirlo: coste de cada token de más
         int largo = 0;

@@ -19,6 +19,7 @@
 #include "controladores.hpp"
 #include "plan.hpp"
 #include "util.hpp"
+#include "agente_equipo.hpp"
 
 #include "llama.h"
 
@@ -118,7 +119,7 @@ inline int cpu_take(const CpuBusRates& r, double blob, int n, const std::vector<
 }  // namespace cece::prefill
 // ==================================================================================================================================================
 
-static const char * kVersion = "4.1.1";
+static const char * kVersion = "4.2.0";
 static bool g_verbose = false;
 
 // ------------------------------------------------------------------ argumentos
@@ -190,6 +191,7 @@ static void ayuda() {
         "  graficas                      revisa las gráficas y ofrece el controlador recomendado para IA\n"
         "  %sbench%s [modelo] [--prompt 512] [--gen 128] [--rep 3] [--repetitivo]   mide tok/s de verdad\n"
         "  bench [modelo] --a-la-vez 1,2,4,8   🚦 escalado: tok/s con varias conversaciones a la vez (motor propio)\n"
+        "  %sagente%s [modelo]   🤖 la IA controla tu equipo (pantalla, ratón, teclado, apps, terminal) para programar y probar\n"
         "  %sactualizar%s [--todos]          pone al día el catálogo; --todos añade todos los DeepSeek, Qwen y Kimi con GGUF\n"
         "  actualizar programa           pone al día cece-local-ai-run y sus herramientas (Git, CMake, Vulkan...) y recompila\n"
         "  config [clave valor]          ajustes por defecto (contexto, motor, leer, adivino-extra, pensar...) · alias: cece\n"
@@ -203,9 +205,9 @@ static void ayuda() {
         "  Motor: --motor auto|externo|cece|llama|mixto (auto: externo, si no el propio, llama.cpp de respaldo) · --externo-dir D --externo-config J · --temp 0.7 · --max 4096 · --hilos N\n"
         "         --leer ik|llama|cece|auto  quién lee el prompt con el motor propio (ik, lo normal: ik_llama.cpp lee todos los\n"
         "         tokens y el propio escribe; llama: llama.cpp; cece: el propio; auto: el que mida más rápido en este equipo)\n"
-        "         --modo chat|agente  💬 chat (lo normal): los expertos activos de cada token se turnan en la gráfica y los demás\n"
-        "         esperan en la RAM · 🤖 agente: la VRAM se llena con los expertos que más usas en tus tareas y los activos; el\n"
-        "         resto, en la RAM\n"
+        "         --modo chat|agente  💬 chat (lo normal) · 🤖 agente: la IA controla tu equipo entero (pantalla, ratón,\n"
+        "         teclado, ventanas, apps, terminal y archivos) para programar y probar, sin pedir permiso (solo hace preguntas).\n"
+        "         Para pararla: Ctrl+C o el ratón a la esquina de arriba a la izquierda.  --carpeta DIR: donde trabaja\n"
         "  Precisión: --precision normal|estricta  (estricta: el mismo texto que llama.cpp; calcula llama.cpp y K/V en 16 bits)\n"
         "  %sperfil%s [16-32|5090-128]  equipos de referencia: qué modelo, qué cuantización y cuántos tok/s esperar\n"
         "        --equipo ID  limita VRAM/RAM a las de ese perfil y elige su modelo y cuantización (chat, bench, analizar)\n"
@@ -224,7 +226,7 @@ static void ayuda() {
         "     Modelos/       todos los modelos (también los .gguf que dejes ahí)  · CECE_MODELOS\n"
         "     UserAndChats/  chats, recuerdos (memoria) y datos del usuario        · CECE_USUARIO\n",
         NEGRITA, kVersion, RESET, CECE_LLAMA_TAG, CIAN, RESET, CIAN, RESET, CIAN, RESET, CIAN, RESET, CIAN, RESET, CIAN, RESET, CIAN, RESET, CIAN,
-        RESET, CIAN, RESET, CIAN, RESET, CIAN, RESET, CIAN, RESET, CIAN, RESET, CIAN, RESET, CIAN, RESET, CIAN, RESET,
+        RESET, CIAN, RESET, CIAN, RESET, CIAN, RESET, CIAN, RESET, CIAN, RESET, CIAN, RESET, CIAN, RESET, CIAN, RESET, CIAN, RESET,
         ruta_txt(carpeta_datos()).c_str());
 }
 
@@ -264,7 +266,7 @@ struct Ajuste {
 static const Ajuste kAjustes[] = {
     {"motor", "--motor", "auto|externo|cece|llama|mixto", "motor (mixto: llama.cpp lee el prompt y el propio escribe)"},
     {"leer", "--leer", "ik|llama|cece|auto", "quién lee el prompt con el motor propio (ik: ik_llama.cpp, lo normal)"},
-    {"modo", "--modo", "chat|agente", "chat: los expertos activos se turnan en la gráfica; agente: la VRAM llena con los más usados"},
+    {"modo", "--modo", "chat|agente", "chat: conversar; agente: la IA controla el equipo entero para programar y probar"},
     {"precision", "--precision", "normal|estricta", "estricta: el mismo texto que llama.cpp (calcula llama.cpp, K/V en 16 bits)"},
     {"contexto", "--contexto", "num", "tokens de contexto del chat"},
     {"pensar", "--pensar", "no|bajo|medio|alto|extra|max|xmax|personalizado", "cuánto razona antes de responder"},
@@ -452,7 +454,7 @@ static int cmd_completar(const Args & a) {
                                          "actualizar", "usar", "desinstalar", "comprimir", "perfil", "plugins", "config", "completar", "ayuda"};
     static const char * kOtras[] = {"--continuar", "--verbose", "--si", "--prompt", "--gen", "--rep", "--cuant", "--elegir", "--medir",
                                     "--todos", "--proveedor", "--url", "--externo-dir", "--externo-config", "--margen-vram", "--repetitivo", "--sin-mtp",
-                                    "--a-la-vez", "--cola", "--paralelo", "--kv-f16", "--sin-especulativa", "--version", "--borrar-original"};
+                                    "--a-la-vez", "--cola", "--paralelo", "--carpeta", "--kv-f16", "--sin-especulativa", "--version", "--borrar-original"};
     std::vector<std::string> ordenes(std::begin(kOrdenesTab), std::end(kOrdenesTab)), opciones(std::begin(kOtras), std::end(kOtras)),
         claves;
     std::vector<std::pair<std::string, std::string>> valores;  // clave/opción → valores separados por espacios
@@ -620,16 +622,6 @@ static OpcionesCece opciones_cece(const Args & a, const InfoModelo * m = nullptr
     o.especulativa = !a.tiene("--sin-especulativa") && minus(a.str("--especulativa", "auto")) != "no";
     o.borrador_propio = minus(a.str("--especulativa", "auto")) != "ngram";  // ngram: solo lo ya escrito
     o.borrador = (int) a.num("--borrador", 6);
-    // 💬/🤖 --modo chat|agente: cómo se reparten los expertos entre la gráfica y la RAM.
-    {
-        std::string modo = minus(a.str("--modo", "chat"));
-        if (modo == "agent" || modo == "agentes" || modo == "tarea") modo = "agente";
-        if (modo != "chat" && modo != "agente") {
-            std::printf("%s⚠ --modo %s no existe (chat o agente): uso chat.%s\n", AMARILLO, modo.c_str(), RESET);
-            modo = "chat";
-        }
-        o.modo_agente = modo == "agente";
-    }
     // 🔀 Quién lee el prompt: --leer ik|llama|cece|auto.  Lo normal: ik_llama.cpp lee todos los tokens del prompt y el
     // motor propio escribe todos los de la respuesta (--motor mixto es lo mismo).
     const bool leer_pedido = a.tiene("--leer");
@@ -1152,9 +1144,16 @@ static OpcionesExterno opciones_externo(const Args & a) {
     if (a.tiene("--externo-config")) o.config = a.str("--externo-config");
     return o;
 }
+// 🤖👁 En modo agente, un modelo con proyector de imágenes (mmproj) va con llama.cpp: así ve la pantalla.
+static bool agente_con_vision(const Args & a, const InfoModelo & m) {
+    const std::string modo = minus(a.str("--modo", "chat"));
+    return (modo == "agente" || modo == "agent") && !m.mmproj.empty() && !a.tiene("--motor");
+}
+
 static bool usar_motor_externo(const Args & a, const InfoModelo & m) {
     const std::string q = a.tiene("--motor") ? minus(a.str("--motor")) : "auto";
     if (q != "auto" && q != "externo") return false;
+    if (agente_con_vision(a, m)) return false;
     if (precision_estricta(a)) {
         if (q == "externo") std::printf("%s⚠ Precisión estricta: calcula llama.cpp, no el motor externo.%s\n", AMARILLO, RESET);
         return false;
@@ -1200,7 +1199,7 @@ static void avisar_precision(const Args & a) {
 
 // ¿Lo va a ejecutar el motor propio?  Sin avisar de nada: solo para no medir con llama.cpp lo que no va a usar.
 static bool previsto_propio(const Args & a, const InfoModelo & m) {
-    if (precision_estricta(a)) return false;
+    if (precision_estricta(a) || agente_con_vision(a, m)) return false;
     const std::string q = a.tiene("--motor") ? minus(a.str("--motor")) : "auto";
     if (q != "auto" && q != "cece" && q != "mixto") return false;
     if (!motor_cece_sabe(m)) return false;
@@ -1221,6 +1220,11 @@ static Plan planificar_para(const Args & a, const InfoModelo & m, const Equipo &
 static bool usar_motor_cece(const Args & a, const InfoModelo & m) {
     const std::string q = a.tiene("--motor") ? minus(a.str("--motor")) : "auto";
     if (q == "llama" || q == "llama.cpp") return false;
+    if (agente_con_vision(a, m)) {
+        std::printf("%s👁 Modo agente con visión (%s): calcula llama.cpp, que lee las capturas de pantalla.%s\n", TENUE,
+                    ruta_txt(m.mmproj.filename()).c_str(), RESET);
+        return false;
+    }
     if (precision_estricta(a)) {
         if (q == "cece" || q == "mixto")
             std::printf("%s⚠ Precisión estricta: calcula llama.cpp (el motor propio suma los decimales en otro orden).%s\n", AMARILLO, RESET);
@@ -1512,16 +1516,57 @@ static int conversar(M & motor, const Args & a, const InfoModelo & m, const Equi
                 m.nombre.empty() ? ruta_txt(m.archivos.at(0).filename()).c_str() : m.nombre.c_str(),
                 RESET, motor.contexto(), nivel.nombre.c_str(), nivel.explicar().c_str(), CIAN, RESET);
     avisar_contexto();
-    // 🔌 Plugins: herramientas que la IA puede pedir (siempre te pregunta antes de ejecutarlas).
-    const std::vector<HerramientaPlugin> plugins = a.tiene("--sin-plugins") ? std::vector<HerramientaPlugin>{} : cargar_plugins();
+    // 🤖 Modo agente: la IA controla el equipo entero (pantalla, ratón, teclado, ventanas, apps, terminal y archivos) para
+    // programar y probar, sin pedir permiso; solo puede hacerte preguntas.  Para pararla: Ctrl+C o el ratón a la esquina
+    // de arriba a la izquierda.
+    std::string modo = minus(a.str("--modo", "chat"));
+    if (modo == "agent" || modo == "agentes" || modo == "tarea" || modo == "equipo" || modo == "ordenador") modo = "agente";
+    if (modo != "chat" && modo != "agente") {
+        std::printf("%s⚠ --modo %s no existe (chat o agente): uso chat.%s\n", AMARILLO, modo.c_str(), RESET);
+        modo = "chat";
+    }
+    const bool agente = modo == "agente";
+    AgenteEquipo ag;
+    if (agente) {
+        ag.ve_imagenes = motor.ve_imagenes();
+        if (a.tiene("--carpeta")) ag.carpeta = fs::absolute(ruta(a.str("--carpeta")));
+        ag.preguntar = [&](const std::string & q) {
+            std::printf("\n%s❓ %s%s\n%stú ›%s ", AMARILLO, q.c_str(), RESET, VERDE, RESET);
+            std::fflush(stdout);
+            std::string resp;
+            g_esperando = true;
+            leer_linea(resp);
+            g_esperando = false;
+            return recortar(resp);
+        };
+        std::string por_que;
+        const bool pantalla = equipo::disponible(por_que);
+        std::printf("%s🤖 Modo agente:%s controla todo el equipo (pantalla, ratón, teclado, ventanas, apps, terminal y archivos) sin pedir "
+                    "permiso; solo te hará preguntas.\n%s   🛑 Para pararlo: Ctrl+C, o lleva el ratón a la esquina de arriba a la "
+                    "izquierda · 📝 todo queda en %s · 📁 trabaja en %s%s\n",
+                    NEGRITA, RESET, TENUE, ruta_txt(carpeta_usuario() / "agente").c_str(), ruta_txt(ag.carpeta).c_str(), RESET);
+        if (!pantalla || !por_que.empty())
+            std::printf("%s   ⚠ %s%s%s\n", AMARILLO, por_que.c_str(), pantalla ? "" : " (la terminal y los archivos sí funcionan)", RESET);
+        if constexpr (std::is_same_v<M, Motor>)
+            if (!motor.aviso_vision().empty()) std::printf("%s   ⚠ %s%s\n", AMARILLO, motor.aviso_vision().c_str(), RESET);
+        if (ag.ve_imagenes) std::printf("%s   👁 Ve la pantalla: recibe una captura cada vez que la pide.%s\n", TENUE, RESET);
+        else
+            std::printf("%s   👁 Este modelo no ve imágenes: en vez de capturas recibe las ventanas y sus posiciones (para que vea: un modelo "
+                        "con visión con su mmproj-….gguf en la misma carpeta, como Qwen3-VL, o uno de OpenAI, Anthropic o Google por API).%s\n",
+                        TENUE, RESET);
+    }
+    // 🔌 Plugins: herramientas que la IA puede pedir (siempre te pregunta antes de ejecutarlas).  (En modo agente no hacen
+    // falta: tiene la terminal entera.)
+    const std::vector<HerramientaPlugin> plugins = a.tiene("--sin-plugins") || agente ? std::vector<HerramientaPlugin>{} : cargar_plugins();
     bool plugins_todo = false;
     // Como mucho una cuarta parte del contexto para describir los plugins (≈ 3 letras por token).
     const size_t max_plugins = (size_t) std::max<uint32_t>(motor.contexto(), 512) * 3 / 4;
     int modo_plugins = 0;
     plugins_bloque(plugins, max_plugins, &modo_plugins);
     auto sistema_actual = [&]() {
-        const std::string b = plugins_bloque(plugins, max_plugins);
         const std::string s0 = sistema_con_memoria(chat.sistema, memoria);
+        if (agente) return ag.instrucciones() + "\n\n" + bloque_herramientas(herramientas_equipo()) + (s0.empty() ? "" : "\n\n" + s0);
+        const std::string b = plugins_bloque(plugins, max_plugins);
         return b.empty() ? s0 : (s0.empty() ? b : s0 + "\n\n" + b);
     };
     if (!plugins.empty() && modo_plugins == 2)
@@ -1716,6 +1761,58 @@ static int conversar(M & motor, const Args & a, const InfoModelo & m, const Equi
         std::printf("%s   %.1f tok/s · %d tokens%s%s%s%s%s%s\n", TENUE, r.tok_s, r.tokens, extra.c_str(), r.parada ? " · cortada" : "",
                     r.olvidados > olvidados_antes ? fmt(" · se olvidaron %d mensajes antiguos (no caben en el contexto)", r.olvidados).c_str() : "",
                     !r.error.empty() ? (" · " + r.error).c_str() : "", guardado ? " · guardado" : " · ⚠ no se pudo guardar", RESET);
+        // 🤖 Modo agente: mientras pida herramientas, se ejecutan (sin preguntar) y sigue con lo que salió.
+        for (int ronda = 0; agente && !r.parada && ronda < 400; ++ronda) {
+            std::string resto;
+            const auto llamadas = extraer_llamadas(chat.mensajes.back().texto, resto, herramientas_equipo());
+            if (llamadas.empty()) break;
+            g_parar = false;
+            g_generando = true;  // (Ctrl+C para al agente, también mientras corre una orden)
+            std::string resultados, imagen;
+            bool parar = false;
+            for (const auto & c : llamadas) {
+                std::string args = c.args.dump();
+                std::printf("%s🖥  %s%s %s%s\n", CIAN, c.nombre.c_str(), RESET, TENUE, cortar(args, 160).c_str());
+                const ResultadoEquipo x = ag.ejecutar(c.nombre, c.args);
+                std::string ver = x.texto.substr(0, x.texto.find('\n'));
+                std::printf("   → %s%s\n", cortar(ver, 200).c_str(), RESET);
+                resultados += (resultados.empty() ? "" : "\n") + texto_resultado(x.texto);
+                if (!x.imagen.empty()) imagen = x.imagen;
+                if (x.parar || g_parar.load()) { parar = true; break; }
+            }
+            g_generando = false;
+            // Solo la última captura va al modelo (las anteriores se quedan en el disco).
+            if (!imagen.empty()) for (auto & m : chat.mensajes) m.imagenes.clear();
+            Mensaje rm;
+            rm.rol = "user";
+            rm.texto = resultados;
+            rm.hora = ahora();
+            if (!imagen.empty()) rm.imagenes = {imagen};
+            chat.mensajes.push_back(rm);
+            if (parar) {
+                equipo::frenado() = false;
+                g_parar = false;
+                std::printf("%s🛑 Agente parado.%s Escribe para seguir o darle otra tarea.\n", AMARILLO, RESET);
+                guardar_chat(chat);
+                break;
+            }
+            std::printf("%sIA ›%s ", MAGENTA, RESET);
+            std::fflush(stdout);
+            compactar_conversacion(motor, chat, sistema_actual(), nivel, max_tokens, false);
+            const Respuesta r2 = motor.responder(vista_modelo(chat), sistema_con_resumen(sistema_actual(), chat), nivel, max_tokens, chat.olvidados);
+            std::printf("\n");
+            if (!r2.error.empty() && r2.texto.empty()) { std::printf("%s✗ %s%s\n", ROJO, r2.error.c_str(), RESET); break; }
+            Mensaje ia2;
+            ia2.rol = "assistant";
+            ia2.texto = r2.texto;
+            ia2.razonamiento = r2.razonamiento;
+            ia2.hora = ahora();
+            ia2.tok_s = r2.tok_s;
+            chat.mensajes.push_back(ia2);
+            guardar_chat(chat);
+            std::printf("%s   %.1f tok/s · %d tokens%s%s\n", TENUE, r2.tok_s, r2.tokens, r2.parada ? " · cortada" : "", RESET);
+            if (r2.parada) { std::printf("%s🛑 Agente parado.%s\n", AMARILLO, RESET); break; }
+        }
         // 🔌 La IA pide una herramienta: se te pregunta, se ejecuta y ella sigue con el resultado (hasta 5 veces seguidas).
         for (int ronda = 0; !plugins.empty() && ronda < 5; ++ronda) {
             LlamadaPlugin ll;
@@ -1834,6 +1931,50 @@ template <class M> static int medir_con(M & motor, const Args & a, int n_prompt,
 
 // ⏱️ Mide de verdad: lectura del prompt y generación, con el mismo plan que el chat.
 static int medir_a_la_vez(MotorCece & motor, const Args & a, const Equipo & e, const std::string & id, int n_prompt, int n_gen);
+
+// 👁 (para las pruebas) La visión con llama.cpp: un mensaje con una imagen, la respuesta, otro mensaje sin imagen (lo
+// leído, imagen incluida, se reutiliza) y otro con una imagen nueva.
+static int probar_vision_aqui(const Args & a, const Equipo & e) {
+    if (a.sueltos.size() < 2) { std::printf("uso: __probar-vision MODELO.gguf IMAGEN.png\n"); return 2; }
+    const InfoModelo m = leer_gguf(ruta(a.sueltos[0]));
+    if (!m.ok) { std::printf("✗ %s\n", m.error.c_str()); return 1; }
+    std::printf("mmproj: %s\n", m.mmproj.empty() ? "(ninguno)" : ruta_txt(m.mmproj.filename()).c_str());
+    Opciones o = opciones_motor(a);
+    o.contexto = 2048;
+    Plan plan = planificar(m, e, o);
+    Motor motor;
+    std::string err;
+    if (!motor.cargar(m, plan, err)) { std::printf("✗ %s\n", err.c_str()); return 1; }
+    std::printf("ve imágenes: %s%s\n", motor.ve_imagenes() ? "sí" : "no", motor.aviso_vision().empty() ? "" : (" · " + motor.aviso_vision()).c_str());
+    if (!motor.ve_imagenes()) return 1;
+    motor.muestreo.temp = 0;
+    motor.rehacer_muestreo();
+    g_callado = true;
+    std::vector<Mensaje> h;
+    Mensaje u;
+    u.rol = "user";
+    u.texto = "¿Qué ves?";
+    u.imagenes = {a.sueltos[1]};
+    h.push_back(u);
+    int olv = 0;
+    const Respuesta r1 = motor.responder(h, "", NivelPensar{}, 8, olv);
+    std::printf("1: error='%s' leídos=%d reutilizados=%d tokens=%d\n", r1.error.c_str(), r1.leidos, r1.reutilizados, r1.tokens);
+    Mensaje ia;
+    ia.rol = "assistant";
+    ia.texto = r1.texto;
+    h.push_back(ia);
+    u.texto = "¿Y ahora?";
+    u.imagenes.clear();
+    h.push_back(u);
+    const Respuesta r2 = motor.responder(h, "", NivelPensar{}, 8, olv);
+    std::printf("2: error='%s' leídos=%d reutilizados=%d tokens=%d\n", r2.error.c_str(), r2.leidos, r2.reutilizados, r2.tokens);
+    const Respuesta r3 = motor.responder(h, "", NivelPensar{}, 8, olv);  // lo mismo otra vez: mismo texto
+    std::printf("3: igual=%s reutilizados=%d\n", r3.texto == r2.texto ? "sí" : "no", r3.reutilizados);
+    g_callado = false;
+    const bool ok = r1.error.empty() && r2.error.empty() && r1.leidos > 16 && r2.reutilizados > r1.leidos / 2 && r3.texto == r2.texto;
+    std::printf("%s\n", ok ? "VISIÓN BIEN" : "VISIÓN MAL");
+    return ok ? 0 : 1;
+}
 
 static int cmd_bench(const Args & a, const Equipo & e) {
     fs::path archivo;
@@ -2738,6 +2879,9 @@ int main(int argc, char ** argv) {
     llama_log_set([](ggml_log_level nivel, const char * texto, void *) {
         if (g_verbose || (nivel == GGML_LOG_LEVEL_ERROR && !g_silenciar_llama.load())) std::fputs(texto, stderr);
     }, nullptr);
+    mtmd_helper_log_set([](ggml_log_level nivel, const char * texto, void *) {  // (la visión: lo mismo)
+        if (g_verbose || (nivel == GGML_LOG_LEVEL_ERROR && !g_silenciar_llama.load())) std::fputs(texto, stderr);
+    }, nullptr);
     if (a.tiene("--version")) { std::printf("cece-local-ai-run %s (llama.cpp %s)\n", kVersion, CECE_LLAMA_TAG); return 0; }
     if (a.orden.empty() || a.orden == "ayuda" || a.tiene("--ayuda") || a.tiene("-h") || a.tiene("--help")) {
         ayuda();
@@ -2748,7 +2892,7 @@ int main(int argc, char ** argv) {
                                           "graficas", "gráficas", "controladores", "actualizar", "update", "usar", "desinstalar",
                                           "perfil", "perfiles", "plugins", "plugin", "config", "configurar", "ajustes",
                                           "completar", "comprimir", "cuantizar", "claves", "api", "apikeys", "__probar-ik", "servir", "serve",
-                                          "servidor", "integrar", "integraciones"};
+                                          "servidor", "integrar", "integraciones", "agente", "agent", "__probar-vision"};
         bool conocida = false;
         for (const char * o : kOrdenes) conocida |= a.orden == o;
         if (!conocida) {
@@ -2758,6 +2902,11 @@ int main(int argc, char ** argv) {
         }
     }
     instalar_plugins_de_serie();  // los plugins que trae el programa (solo escribe lo que falte o haya cambiado)
+    // 🤖 «agente» es el chat en modo agente (controla el equipo).
+    if (a.orden == "agente" || a.orden == "agent") {
+        a.orden = "chat";
+        a.v["--modo"] = "agente";
+    }
 
     if (a.orden == "config" || a.orden == "configurar" || a.orden == "ajustes") return cmd_config(a);
     if (a.orden == "completar") return cmd_completar(a);
@@ -2815,6 +2964,7 @@ int main(int argc, char ** argv) {
     if (servir) rc = cmd_servir(a, e);
     else if (a.orden == "chat") rc = cmd_chat(a, e);
     else if (a.orden == "bench") rc = cmd_bench(a, e);
+    else if (a.orden == "__probar-vision") rc = probar_vision_aqui(a, e);
     else if (a.orden == "modelos") rc = cmd_modelos();
     else if (a.orden == "instalar" || a.orden == "install") {
         if (a.sueltos.empty()) { std::printf("Uso: cece-local-ai-run instalar <modelo|hf:repo[:CUANT]|archivo.gguf|URL>\n"); rc = 1; }

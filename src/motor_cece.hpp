@@ -31,7 +31,6 @@ struct OpcionesCece {
     int lote = 0;                // tokens por trozo al leer el prompt (0 = plan automático)
     bool especulativa = true;    // comprobar de golpe lo que ya se escribió antes (n-gramas)
     bool borrador_propio = true; // ⚡ y, si eso no da pistas, lo que propone el propio modelo con menos expertos
-    bool modo_agente = false;    // 🤖 --modo agente: la VRAM llena con los expertos más usados (si no, chat)
     int borrador = 6;
     std::string leer = "auto";   // 🔀 quién lee el prompt: ik (ik_llama.cpp) | llama (llama.cpp) | cece (el propio) | auto (el más rápido)
     bool leer_pedido = false;    // lo pidió el usuario (--leer o config), no es el valor por defecto
@@ -39,6 +38,7 @@ struct OpcionesCece {
 
 class MotorCece {
   public:
+    bool ve_imagenes() const { return false; }  // 🖼 (el motor propio aún no tiene visión)
     Muestreo muestreo;
 
     uint32_t contexto() const { return ch_ ? (uint32_t) ch_->contexto() : 0; }
@@ -63,7 +63,6 @@ class MotorCece {
             o.trozo_prompt = oc.lote;
             o.especulativa = oc.especulativa;
             o.borrador_propio = oc.borrador_propio;
-            o.modo_agente = oc.modo_agente;
             o.borrador = oc.borrador;
             {   // la caché K/V (en float) como mucho en el 40 % de la RAM libre, como con llama.cpp
                 uint64_t total = 0, libre = 0;

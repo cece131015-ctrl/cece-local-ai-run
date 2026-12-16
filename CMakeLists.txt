@@ -63,6 +63,10 @@ else()
   set(BUILD_SHARED_LIBS OFF CACHE BOOL "" FORCE)
 endif()
 
+# 👁 La visión de llama.cpp (mtmd): con el proyector de imágenes del modelo (mmproj), el agente ve la pantalla.
+set(LLAMA_BUILD_MTMD ON CACHE BOOL "" FORCE)
+set(MTMD_VIDEO OFF CACHE BOOL "" FORCE)
+
 if(CECE_LLAMA_DIR)
   add_subdirectory(${CECE_LLAMA_DIR} llama.cpp)
 else()
@@ -87,9 +91,9 @@ cece_incrustar("${CMAKE_CURRENT_SOURCE_DIR}/panel" kPanel "${CMAKE_CURRENT_BINAR
 add_executable(cece-local-ai-run src/cece-local-ai-run.cpp)
 target_include_directories(cece-local-ai-run PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/generado")
 # 🌐 cpp-httplib (el de llama.cpp, MIT) para «servir»: la API local y el panel web.
-target_link_libraries(cece-local-ai-run PRIVATE llama llama-common cece-nucleo cpp-httplib)
+target_link_libraries(cece-local-ai-run PRIVATE llama llama-common cece-nucleo cpp-httplib mtmd)
 if(WIN32)
-  target_link_libraries(cece-local-ai-run PRIVATE ws2_32)
+  target_link_libraries(cece-local-ai-run PRIVATE ws2_32 user32 gdi32 shell32)  # (user32, gdi32 y shell32: el modo agente)
 endif()
 target_compile_definitions(cece-local-ai-run PRIVATE CECE_LLAMA_TAG="${CECE_LLAMA_TAG}")
 if(CECE_UNIVERSAL)

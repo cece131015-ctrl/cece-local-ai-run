@@ -16,6 +16,7 @@
 #include <mutex>
 #include <string>
 #include <thread>
+#include <unordered_map>
 #include <vector>
 
 namespace cece::nucleo {
@@ -47,7 +48,6 @@ struct OpcionesCharla {
     // expertos propone los tokens siguientes y se comprueban de golpe con el modelo entero.  El texto no cambia.
     // 🤖 Modo agente (si no, chat): con gráfica, la VRAM se llena con los expertos que más se usan en tus tareas y se
     // quedan; en chat, los activos de cada token se turnan en la gráfica y los demás esperan en la RAM.
-    bool modo_agente = false;
     bool borrador_propio = true;
     bool borrador_propio_forzado = false;  // solo pruebas: el borrador propio en cada token aunque no compense
     // Solo para pruebas: propone en cada token (lo que haya en lo escrito, aunque no compense), para que haya muchos
@@ -120,7 +120,6 @@ class Charla {
     const std::vector<std::unique_ptr<Cocinero>> & cocineros() const { return cocineros_; }
     const std::string & aviso_gpu() const { return aviso_gpu_; }
     std::string descripcion() const;
-    int expertos_fijos() const { return expertos_fijos_; }
     // Memoria entre sesiones: guarda en disco lo que el modelo ya ha leído (caché K/V y estado recurrente) para no volver a
     // leer la conversación.  `cargar_estado` devuelve cuántos tokens se recuperaron (0 si no hay nada válido).
     bool guardar_estado(const fs::path & archivo);
@@ -175,6 +174,37 @@ class Charla {
     void avanzar(int32_t t, std::vector<float> & lg, ResultadoCharla & r);
     // Borrador por n-gramas.  En `conf`, la seguridad de cada token propuesto: (veces que vino + 1) / (vistas + 2).
     std::vector<int32_t> proponer(int32_t t, int max, std::vector<float> * conf = nullptr) const;
+    // 🎯 Los tokens más usados en la tarea actual: para cada secuencia de 1 a 4 tokens de la conversación (instrucciones,
+    // mensajes, salidas de herramientas, archivos leídos, respuestas…), qué token vino después y cuántas veces.  El
+    // borrador propone el que más se ha usado en la tarea (con empate, el más reciente).  Sigue a la memoria: lo que se
+    // olvida o se rehace deja de contar.  Solo cambia la velocidad: lo propuesto siempre se comprueba.
+    struct TablaTarea {
+        static constexpr int kOrden = 4, kSig = 6;
+        struct Sig {
+            int32_t tok[kSig];
+            uint32_t n[kSig];
+            uint32_t total = 0;
+            int32_t ultimo = -1;  // lo que vino la última vez
+            uint8_t k = 0;
+        };
+        std::unordered_map<uint64_t, Sig> m;
+        std::vector<int32_t> toks;  // lo que está contado (sigue a en_memoria_)
+        static uint64_t clave(int orden, const int32_t * t) {  // los `orden` tokens que acaban justo antes
+            uint64_t h = 0x9E3779B97F4A7C15ULL * (uint64_t) (orden + 1);
+            for (int q = 0; q < orden; ++q) {
+                h = (h ^ (uint32_t) t[q]) * 0x100000001B3ULL;
+                h ^= h >> 29;
+            }
+            return h;
+        }
+        void contar(size_t p, int signo);           // el token de la posición p tras sus 1..4 anteriores
+        void seguir(const std::vector<int32_t> & memoria);  // se pone al día con la memoria (descuenta lo que ya no está)
+        const Sig * buscar(uint64_t c) const {
+            const auto it = m.find(c);
+            return it == m.end() || it->second.total == 0 ? nullptr : &it->second;
+        }
+        void vaciar() { m.clear(); toks.clear(); }
+    } tarea_;
     void cerrar_borrador();
     struct Borrador {
         std::vector<int32_t> toks;   // lo adivinado que ya está en la caché K/V, sin confirmar
@@ -209,8 +239,6 @@ class Charla {
         void soltar() { toks.clear(); lg.clear(); conf.clear(); propio.clear(); fila = 0; }  // lo de la comprobación en curso
     } borr_;
     bool espec_ = true, forzar_borr_ = false, propio_ = false, forzar_propio_ = false;
-    bool agente_ = false;
-    int expertos_fijos_ = 0;  // modo agente: los que se pusieron en la VRAM al cargar
     int k_borr_ = 6;
     // Candidatos del borrador propio: los tokens que ya salieron en la conversación y los 8192 primeros del vocabulario
     // (en los BPE, los más frecuentes van primero).  Ordenados, sin repetir.

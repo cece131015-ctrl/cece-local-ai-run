@@ -54,6 +54,7 @@ inline bool externo_disponible(const OpcionesExterno & o, std::string * por_que 
 
 class MotorExterno {
   public:
+    bool ve_imagenes() const { return false; }
     Muestreo muestreo;
 
     ~MotorExterno() { parar(); }

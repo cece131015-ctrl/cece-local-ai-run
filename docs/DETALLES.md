@@ -193,7 +193,7 @@ nucleo/                     🧠 el motor propio (biblioteca cece-nucleo)
                             atención por grupos y softmax con AVX2 (simd_avx2.cpp)
   src/kernels/vulkan/       👨‍🍳 el cocinero: shaders (matvec.comp y matmul.comp → spirv.h), Vulkan cargado al arrancar
   src/modelos/modelo.*      Qwen2/3, Qwen3 MoE, Qwen3.5 (DeltaNet), DeepSeek/Kimi (MLA)
-  src/cocina/cocina.*       🥫🧑‍🍳🏃🔮 despensa, ayudante, pasaplatos y adivino; huecos de expertos en la VRAM; modo agente
+  src/cocina/cocina.*       🥫🧑‍🍳🏃🔮 despensa, ayudante, pasaplatos y adivino; huecos de expertos en la VRAM
   src/cocina/turnos.*       turnos de los expertos entre la gráfica y la RAM (en C++, o en Rust si se compila con él)
   rust/turnos/              los mismos turnos escritos en Rust
   src/cocina/adivino/        código de terceros (ver AVISOS.md): RouterLookahead v2 y page_cache_drop

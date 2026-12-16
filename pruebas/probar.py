@@ -73,6 +73,45 @@ def p(nombre, args, espera=(), rc=0, entrada=None, timeout=900, no_espera=(), op
     return s
 
 
+def png_prueba(ruta, ancho=64, alto=48):
+    """Un PNG pequeño con un degradado (para la prueba de visión)."""
+    import struct, zlib
+    filas = b"".join(b"\x00" + bytes((x * 4 % 256, y * 5 % 256, (x + y) * 3 % 256) [i % 3] for x in range(ancho) for i in range(3))
+                     for y in range(alto))
+    trozo = lambda t, d: struct.pack(">I", len(d)) + t + d + struct.pack(">I", zlib.crc32(t + d) & 0xFFFFFFFF)
+    pathlib.Path(ruta).write_bytes(b"\x89PNG\r\n\x1a\n" + trozo(b"IHDR", struct.pack(">IIBBBBB", ancho, alto, 8, 2, 0, 0, 0)) +
+                                   trozo(b"IDAT", zlib.compress(filas)) + trozo(b"IEND", b""))
+
+
+def probar_agente(env):
+    """🤖 Modo agente en la terminal: terminal, archivos en cualquier carpeta, captura (con pantalla virtual si hay Xvfb),
+    ratón, teclado, ventanas y una pregunta al usuario.  Sin pedir permiso para nada."""
+    import ia_falsa
+    xvfb = None
+    env = dict(env)
+    if platform.system() == "Linux" and shutil.which("Xvfb"):
+        pantalla = ":%d" % (90 + os.getpid() % 9)
+        xvfb = subprocess.Popen(["Xvfb", pantalla, "-screen", "0", "1600x900x24"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        time.sleep(1.5)
+        env["DISPLAY"] = pantalla
+        env.pop("WAYLAND_DISPLAY", None)
+    try:
+        c, s = correr([PROGRAMA, "agente", "openai:modelo-agente", "--sin-color"], entrada="haz la tarea\nazul\n/salir\n", timeout=300, env=env)
+        f = pathlib.Path(ia_falsa.CARPETA_AGENTE) / "sub" / "agente-prueba.txt"
+        s += "\narchivo: " + (f.read_text(encoding="utf-8") if f.is_file() else "(no está)")
+        registro = list((pathlib.Path(env["CECE_HOME"]) / "UserAndChats" / "agente").glob("registro-*.txt"))
+        s += "\nregistro: " + (registro[0].read_text(encoding="utf-8") if registro else "(no está)")
+        comprobar("agente: controla el equipo sin pedir permiso (terminal, archivos, ratón, teclado, preguntar)", c, s, 0,
+                  ["Modo agente", "Ctrl+C", "esquina", "terminado", "Respuesta del usuario: azul", "archivo: adiós mundo",
+                   "hola-agente-42", "teclado"], ["¿Ejecutarla?"])
+        if xvfb:
+            comprobar("agente: ve la pantalla (captura PNG enviada al modelo con visión)", c, s, 0, ["imagenes=1", "Captura de 1280x720"])
+    finally:
+        if xvfb:
+            xvfb.terminate()
+            xvfb.wait()
+
+
 def probar_carga(modelo, env):
     """🏋 Carga: muchos clientes en streaming a la vez (algunos se van a medias, uno durante la lectura del prompt),
     sobrecarga con 503 + Retry-After, /health y /metrics, y parada ordenada con Ctrl+C."""
@@ -297,6 +336,28 @@ def probar_servidor(modelo, env, ia_clave):
             eventos.append({"error": str(e)})
         comprobar("servir: agente que ejecuta código con permiso", 0, json.dumps(eventos, ensure_ascii=False), 0,
                   ['"permiso"', "42", '"fin"'])
+        # 🤖 operador: controla el equipo sin pedir permiso; solo pregunta (se le contesta desde «el panel»)
+        import ia_falsa
+        q = urllib.request.Request(base + "/api/chat", data=json.dumps({"mensaje": "haz la tarea", "agente": "operador",
+                                   "modelo": "openai:modelo-agente"}).encode(), headers=dict(tok, **{"Content-Type": "application/json"}))
+        eventos = []
+        try:
+            with urllib.request.urlopen(q, timeout=300) as r:
+                for linea in r:
+                    linea = linea.decode().strip()
+                    if not linea.startswith("data: "):
+                        continue
+                    ev = json.loads(linea[6:])
+                    eventos.append(ev)
+                    if ev.get("tipo") == "pregunta":
+                        pedir("/api/respuesta", {"id": ev["id"], "texto": "azul"}, cab=tok)
+        except Exception as e:  # noqa: BLE001
+            eventos.append({"error": str(e)})
+        f = pathlib.Path(ia_falsa.CARPETA_AGENTE) / "sub" / "agente-prueba.txt"
+        todo = json.dumps(eventos, ensure_ascii=False) + "\narchivo: " + (f.read_text(encoding="utf-8") if f.is_file() else "(no está)")
+        comprobar("servir: operador controla el equipo sin pedir permiso (terminal, archivos, preguntar)", 0, todo, 0,
+                  ["hola-agente-42", "Editado", '"pregunta"', "Respuesta del usuario: azul", "terminado", "archivo: adiós mundo"],
+                  ['"permiso"'])
         # 📚 documentos y 🧠 memoria
         c, j = pedir("/api/documentos", {"nombre": "notas", "texto": "El gato Pepito vive en Albacete y le gustan las sardinas."}, cab=tok)
         c, j = pedir("/api/documentos/buscar?q=Pepito", cab=tok)
@@ -479,6 +540,7 @@ def main():
         api(f"claves: poner {prov} (oculta)", ["claves", "poner", prov], ["guardada"], entrada=CLAVE + "\n", no_espera=[CLAVE])
     api("claves: probar", ["claves", "probar", "openai"], ["La clave de OpenAI vale", "2 modelos"])
     api("claves: modelos de Google", ["claves", "modelos", "google"], ["google:gemini-3.1-pro-preview", "google:gemini-2.5-flash"])
+    probar_agente(env_api)
     # Los niveles de esfuerzo llegan traducidos a cada API (el servidor falso repite lo que recibe).
     niveles = [
         ("openai:gpt-5.5", "bajo", "esfuerzo=low"), ("openai:gpt-5.5", "medio", "esfuerzo=medium"), ("openai:gpt-5.5", "alto", "esfuerzo=high"),
@@ -657,9 +719,9 @@ def main():
             p("motor propio: la conversación se compacta sola", ["chat", "prueba-moe-F16", "--motor", "cece", "--contexto", "2048",
               "--max", "24", "--sin-revisar", "--sin-pensar"], ["Conversación compactada", "compactación nº 1"],
               entrada="".join(f"mensaje {i} {largo}\n" for i in range(9)), no_espera=["el mensaje no cabe", "se olvidaron"], timeout=1800)
-            # 💬/🤖 Modos: agente llena la VRAM con los expertos más usados (sin gráfica no cambia nada, pero arranca igual).
+            # 🤖 Modo agente con el motor propio (el modelo de prueba no pide herramientas: responde y espera).
             p("motor propio: --modo agente", ["chat", "prueba-moe-F16", "--motor", "cece", "--max", "4", "--sin-revisar", "--modo", "agente"],
-              ["tok/s", "Chat guardado"], entrada="hola\n", no_espera=["no existe"])
+              ["Modo agente", "esquina", "tok/s", "Chat guardado"], entrada="hola\n", no_espera=["no existe"])
             p("motor propio: --modo que no existe", ["chat", "prueba-moe-F16", "--motor", "cece", "--max", "4", "--sin-revisar", "--modo", "raro"],
               ["--modo raro no existe", "tok/s"], entrada="hola\n")
             # 🧠 Con el programa abierto, el contexto del chat que se deja espera en la RAM (no en el disco).
@@ -788,6 +850,16 @@ def main():
             if charla and (m / "hibrido-prueba-F16.gguf").is_file():
                 rc, s = correr([str(charla), str(m / "hibrido-prueba-F16.gguf"), "--especulativa-igual"], timeout=600)
                 comprobar("especulativa con capas recurrentes: mismo texto con y sin", rc, s, 0, ["IGUAL"], no_espera=["DISTINTO"])
+            # 👁 Visión con llama.cpp (modo agente): una imagen entra en el prompt con el proyector (mmproj) del modelo, lo
+            # leído con la imagen se reutiliza en el turno siguiente y repetir da lo mismo.
+            mmproj = m / "vision" / "mmproj-prueba-F32.gguf"
+            if mmproj.is_file() and (m / "prueba-moe-F16.gguf").is_file():
+                dv = pathlib.Path(tempfile.mkdtemp(prefix="cece-vision-"))
+                shutil.copy(m / "prueba-moe-F16.gguf", dv)
+                shutil.copy(mmproj, dv)
+                png_prueba(dv / "captura.png")
+                p("visión: llama.cpp lee capturas con el mmproj del modelo", ["__probar-vision", str(dv / "prueba-moe-F16.gguf"),
+                  str(dv / "captura.png")], ["mmproj: mmproj-prueba-F32.gguf", "ve imágenes: sí", "VISIÓN BIEN"], timeout=600)
             # 🚦 Lote de conversaciones: el mismo texto que Charla de una en una, y un prompt que empieza como el de otra
             # conversación copia su caché K/V en vez de volver a leerlo (con capas recurrentes no se copia: no se puede).
             if charla and (m / "prueba-moe-F16.gguf").is_file():

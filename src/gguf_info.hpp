@@ -27,6 +27,7 @@ struct InfoModelo {
     bool recurrente = false;    // memoria recurrente o híbrida (Qwen3.5+, Mamba...): no se puede recortar a mitad
     bool solo_mtp = false;      // archivo que solo trae la cabeza MTP (se usa junto al modelo, no solo)
     fs::path mtp_aparte;        // cabeza MTP en un archivo aparte (mtp-….gguf en la misma carpeta)
+    fs::path mmproj;            // 👁 visión: el proyector de imágenes (mmproj-….gguf en la misma carpeta), si lo hay
 
     bool es_moe() const { return expertos > 1 && bytes_expertos > 0; }
     uint64_t bytes_densos() const { return bytes_total - bytes_expertos - bytes_tablas; }
@@ -93,6 +94,7 @@ inline std::string gguf_texto(const gguf_context * g, const std::string & clave)
 }
 
 inline fs::path buscar_mtp_aparte(const struct InfoModelo & m);
+inline fs::path buscar_mmproj(const struct InfoModelo & m);
 
 inline InfoModelo leer_gguf(const fs::path & primero) {
     InfoModelo m;
@@ -169,6 +171,7 @@ inline InfoModelo leer_gguf(const fs::path & primero) {
     // Un archivo con capas MTP pero sin ninguna capa del tronco es solo la cabeza MTP.
     m.solo_mtp = m.capas_mtp > 0 && m.bytes_mtp > 0 && !tronco;
     if (!m.solo_mtp && m.capas_mtp == 0) m.mtp_aparte = buscar_mtp_aparte(m);
+    m.mmproj = buscar_mmproj(m);
     m.ok = true;
     return m;
 }
@@ -225,6 +228,20 @@ inline fs::path buscar_mtp_aparte(const InfoModelo & m) {
         if (!cabecera_mtp(e.path(), arch, capas, solo) || !solo || arch != m.arch) continue;
         const int dif = std::abs(bits_en_nombre(n) - bits);
         if (dif < mejor_dif) { mejor_dif = dif; mejor = e.path(); }
+    }
+    return mejor;
+}
+
+// 👁 El proyector de imágenes del modelo (mmproj-….gguf en su carpeta; con varios, el de más bits, que suele ser F16).
+inline fs::path buscar_mmproj(const InfoModelo & m) {
+    if (m.archivos.empty()) return {};
+    std::error_code ec;
+    const fs::path dir = m.archivos[0].parent_path().empty() ? fs::path(".") : m.archivos[0].parent_path();
+    fs::path mejor;
+    for (const auto & e : fs::directory_iterator(dir, ec)) {
+        const std::string n = minus(ruta_txt(e.path().filename()));
+        if (!e.is_regular_file(ec) || !termina(n, ".gguf") || !contiene(n, "mmproj")) continue;
+        if (mejor.empty() || contiene(n, "f16") || contiene(n, "bf16")) mejor = e.path();
     }
     return mejor;
 }

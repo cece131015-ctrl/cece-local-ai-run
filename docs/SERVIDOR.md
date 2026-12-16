@@ -18,7 +18,7 @@ cece servir --host 0.0.0.0 --clave MI-CLAVE     # para otros equipos de tu red (
 | `--ram-contextos GB` | RAM para la caché de contexto de las conversaciones (un tercio de la libre) | |
 | `--abrir` | abre el panel en el navegador | |
 
-Además valen las opciones de siempre del motor (`--motor`, `--vram`, `--ram-expertos`, `--modo agente`, `--contexto`…).
+Además valen las opciones de siempre del motor (`--motor`, `--vram`, `--ram-expertos`, `--contexto`…).
 
 ## API
 
@@ -115,6 +115,12 @@ cece integrar codex --escribir   # lo añade a ~/.codex/config.toml (guarda una 
 | `recordar` | memoria a largo plazo | |
 | `delegar` | pasa una parte a otro agente (multiagente) | |
 | `plugins` | todos tus plugins | 🔐 |
+
+| `equipo` | 🤖 controla el equipo entero: pantalla, ratón, teclado, ventanas, apps, terminal y archivos en cualquier carpeta | — |
+
+**🤖 El agente `operador`** (de serie, con `equipo`) es el modo agente en el panel: no pide permiso para nada y solo puede
+preguntarte algo (sale en el chat con una caja para contestar). Sus capturas se ven en el chat. Para pararlo: el ratón a la
+esquina de arriba a la izquierda. Un modelo local con su `mmproj-….gguf` al lado se carga con llama.cpp para que vea.
 
 🔐 = el panel pregunta antes («Sí», «Sí a todas» o «No»), salvo que el agente tenga `"aprobar": "auto"`. Las herramientas de
 archivos no salen de la carpeta de trabajo (`espacio`, por defecto `UserAndChats/espacio`). Ejecutar código **no** está aislado

@@ -72,11 +72,6 @@ class Cocina : public FuenteExpertos {
     // `hilos_cpu`: los que calculan en la CPU (para los precios de los turnos).
     int usar_gpu(Cocinero * c, uint64_t bytes, int hilos_cpu = 0);
     int huecos_gpu() const { return (int) gpu_.size(); }
-    // 🤖 Modo agente: la VRAM se llena ya con los expertos que más usa este modelo en tus tareas (el perfil de otras
-    // veces) y el calor que decide quién se queda en la gráfica recuerda más (se enfría 8 veces más despacio): los más
-    // usados de la tarea no se cambian por uno que sale una vez.  Devuelve cuántos dejó puestos.  (Modo chat, lo normal:
-    // los activos de cada token se turnan en la gráfica y el resto espera en la RAM.)
-    int modo_agente();
 
     EstadisticasCocina estadisticas();
     int huecos() const { return (int) huecos_.size(); }
@@ -151,7 +146,6 @@ class Cocina : public FuenteExpertos {
     // calor: cuántas veces se eligió cada experto (se va enfriando: se divide entre 2 cada 128 pasos)
     std::vector<std::vector<float>> calor_;
     uint64_t pasos_ = 0;
-    bool agente_ = false;
     // adivino: lo último que se adivinó para cada capa
     std::vector<std::vector<int>> adivinado_;
 
