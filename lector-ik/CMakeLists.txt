@@ -68,6 +68,12 @@ else()
     endforeach()
   endif()
 endif()
+# 🍎 Apple Silicon (M1 y siguientes) tiene dotprod y fp16, pero el clang de Apple no lo anuncia si no se le dice: sin
+# esto ik_llama.cpp no activa sus núcleos ARM y no compila.  (En Linux ARM lo dice -mcpu=native; si la CPU no tiene
+# dotprod, como la Raspberry Pi 4, no compila y el programa lee con llama.cpp.)
+if(APPLE AND CMAKE_SYSTEM_PROCESSOR MATCHES "arm64|aarch64")
+  add_compile_options(-march=armv8.4-a+fp16+dotprod)
+endif()
 add_subdirectory(${_ik} ik EXCLUDE_FROM_ALL)
 
 # La biblioteca va junto al programa (CECE_IK_SALIDA: su carpeta bin).
