@@ -313,7 +313,7 @@ pruebas/      ✅ las pruebas de los tres sistemas
 
 ## ✅ Pruebas
 
-Cada cambio se prueba solo en Windows (264 pruebas), Linux (248) y macOS (243): instalar, chatear con los dos motores,
+Cada cambio se prueba solo en Windows (275 pruebas), Linux (259) y macOS (254): instalar, chatear con los dos motores,
 el motor propio contra llama.cpp, la lectura con ik_llama.cpp, el mismo texto con y sin especulativa, el agente (captura
 de pantalla y ratón de verdad en los tres), la visión, plugins, compactación y más.
 

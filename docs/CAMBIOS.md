@@ -37,7 +37,8 @@ Lo nuevo arriba. Volver al [README](../README.md).
     a mitad de una imagen);
   - «delegar» del servidor: un emisor sin padre podía cerrar el programa (lo vio cppcheck);
   - plantillas jinja: una posición sin valor inicial.
-- Comprobado: la suite entera con AddressSanitizer y UBSan (221 pruebas, sin un solo aviso de memoria).
+- Comprobado: la suite entera con AddressSanitizer y UBSan (221 pruebas, sin un solo aviso de memoria) y en la CI de los
+  tres sistemas, que ya compila también `cece-ik-servidor`: Windows 275, Linux 259 y macOS 254 pruebas, sin fallos ni avisos.
 
 ## 🔎 4.2.1: revisión para Windows, macOS y Linux
 
