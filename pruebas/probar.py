@@ -83,6 +83,33 @@ def png_prueba(ruta, ancho=64, alto=48):
                                    trozo(b"IDAT", zlib.compress(filas)) + trozo(b"IEND", b""))
 
 
+def probar_equipo(env):
+    """🖥 El control del equipo de este sistema de verdad: captura de la pantalla y el ratón (Linux con una pantalla
+    virtual Xvfb; Windows con su escritorio; en macOS hacen falta permisos que la CI no tiene: solo aviso)."""
+    xvfb = None
+    env = dict(env)
+    sistema = platform.system()
+    if sistema == "Linux":
+        if not shutil.which("Xvfb"):
+            comprobar("equipo: captura y ratón (Linux)", 0, "sin Xvfb", 0, ["no se prueba"], opcional=True)
+            return
+        pantalla = ":%d" % (80 + os.getpid() % 9)
+        xvfb = subprocess.Popen(["Xvfb", pantalla, "-screen", "0", "1600x900x24"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        time.sleep(1.5)
+        env["DISPLAY"] = pantalla
+        env.pop("WAYLAND_DISPLAY", None)
+    try:
+        c, s = correr([PROGRAMA, "__probar-equipo", "--accion", "--sin-color"], timeout=120, env=env)
+        import ctypes.util
+        sin_xtst = sistema == "Linux" and not ctypes.util.find_library("Xtst")  # (sin libXtst no hay ratón por X11)
+        comprobar(f"equipo: captura de la pantalla y ratón ({sistema})", c, s, 0, ["EQUIPO: captura bien", "EQUIPO: ratón bien"],
+                  ["MAL"], opcional=sistema != "Linux" or sin_xtst)
+    finally:
+        if xvfb:
+            xvfb.terminate()
+            xvfb.wait()
+
+
 def probar_agente(env):
     """🤖 Modo agente en la terminal: terminal, archivos en cualquier carpeta, captura (con pantalla virtual si hay Xvfb),
     ratón, teclado, ventanas y una pregunta al usuario.  Sin pedir permiso para nada."""
@@ -540,6 +567,7 @@ def main():
         api(f"claves: poner {prov} (oculta)", ["claves", "poner", prov], ["guardada"], entrada=CLAVE + "\n", no_espera=[CLAVE])
     api("claves: probar", ["claves", "probar", "openai"], ["La clave de OpenAI vale", "2 modelos"])
     api("claves: modelos de Google", ["claves", "modelos", "google"], ["google:gemini-3.1-pro-preview", "google:gemini-2.5-flash"])
+    probar_equipo(ENV)
     probar_agente(env_api)
     # Los niveles de esfuerzo llegan traducidos a cada API (el servidor falso repite lo que recibe).
     niveles = [

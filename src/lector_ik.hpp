@@ -13,15 +13,15 @@
 #include <condition_variable>
 #include <mutex>
 
-#if defined(_WIN32)
+#if defined(_MSC_VER)
 #include <intrin.h>
-#else
+#elif defined(__x86_64__) || defined(__i386__)
+#include <cpuid.h>  // (también con MinGW en Windows)
+#endif
+#if !defined(_WIN32)
 #include <dlfcn.h>
 #if defined(__APPLE__)
 #include <mach-o/dyld.h>
-#endif
-#if defined(__x86_64__) || defined(__i386__)
-#include <cpuid.h>
 #endif
 #endif
 
@@ -69,7 +69,7 @@ inline fs::path ruta_del_programa() {
 inline bool cpu_tiene(const std::string & marca) {
 #if defined(_M_X64) || defined(__x86_64__)
     auto cpuid = [](int hoja, int sub, unsigned r[4]) {
-#if defined(_WIN32)
+#if defined(_MSC_VER)
         int x[4];
         __cpuidex(x, hoja, sub);
         for (int i = 0; i < 4; ++i) r[i] = (unsigned) x[i];

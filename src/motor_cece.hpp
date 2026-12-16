@@ -71,7 +71,7 @@ class MotorCece {
             }
             espec_ = oc.especulativa;
             // Perfil de expertos de este modelo (#477): qué expertos usa más, para tenerlos listos la próxima vez.
-            if (oc.perfil) o.perfil = carpeta_datos() / "perfiles" / (m.archivos.at(0).stem().string() + ".perfil");
+            if (oc.perfil) o.perfil = carpeta_datos() / "perfiles" / ruta(ruta_txt(m.archivos.at(0).stem()) + ".perfil");
             ch_ = std::make_unique<nucleo::Charla>(m.archivos.at(0), o);
             if (!ch_->aviso_gpu().empty()) aviso_ = "gráfica: " + ch_->aviso_gpu() + " (sigo en la CPU)";
             preparar_lector(m, p, oc);
@@ -321,7 +321,7 @@ class MotorCece {
     // 🔀 ik_llama.cpp con este modelo: se prueba una vez (aparte, por si se para) y se comprueba que deja la misma memoria
     // que calcularía el motor propio.  El resultado se guarda en perfiles/<modelo>.ik (se repite si cambia el modelo, la
     // versión de ik_llama.cpp o la del programa).
-    fs::path archivo_ik(const InfoModelo & m) const { return carpeta_datos() / "perfiles" / (m.archivos.at(0).stem().string() + ".ik"); }
+    fs::path archivo_ik(const InfoModelo & m) const { return carpeta_datos() / "perfiles" / ruta(ruta_txt(m.archivos.at(0).stem()) + ".ik"); }
     std::string firma_ik(const InfoModelo & m) const {
         std::error_code ec;
         const auto t = fs::last_write_time(m.archivos.at(0), ec).time_since_epoch().count();
@@ -425,7 +425,7 @@ class MotorCece {
         const bool probar_ik = oc.leer != "llama";
         BibliotecaIk & bik = BibliotecaIk::una();
         lector_pedido_ = probar_ik && bik.ok && lector_ik_sabe(m.arch) ? "ik_llama.cpp" : "llama.cpp";
-        archivo_lectura_ = carpeta_datos() / "perfiles" / (m.archivos.at(0).stem().string() + ".lectura");
+        archivo_lectura_ = carpeta_datos() / "perfiles" / ruta(ruta_txt(m.archivos.at(0).stem()) + ".lectura");
         firma_lectura_ = std::string("3.9 · ") + lector_pedido_ + " · " + ch_->descripcion() + " · ctx " + std::to_string(ch_->contexto());
         cargar_velocidades();
         if (!forzado && n_llama_ >= 2 && n_cece_ >= 2 && vel_cece_ > 1.15 * vel_llama_) {

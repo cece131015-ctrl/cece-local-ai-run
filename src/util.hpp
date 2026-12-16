@@ -513,7 +513,7 @@ inline void organizar_carpetas() {
         // Los nombres exactos que hay: Windows y macOS no distinguen mayúsculas, así que "modelos" y "Modelos" serían la
         // misma carpeta y hay que cambiarle el nombre a la antigua.
         std::vector<std::string> nombres;
-        for (const auto & x : fs::directory_iterator(datos, ec)) nombres.push_back(x.path().filename().string());
+        for (const auto & x : fs::directory_iterator(datos, ec)) nombres.push_back(ruta_txt(x.path().filename()));
         const auto hay = [&](const char * n) { return std::find(nombres.begin(), nombres.end(), std::string(n)) != nombres.end(); };
         if (entorno("CECE_MODELOS").empty()) {
             // En dos pasos: un cambio de solo mayúsculas directo no siempre lo hace el sistema de archivos.

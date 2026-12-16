@@ -32,10 +32,10 @@ jobs:
           git clone "https://github.com/${{ github.repository }}" repo
           git -C repo checkout --detach "${{ github.sha }}"
           git clone --depth 1 --branch datos-pruebas "https://github.com/${{ github.repository }}" datos
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v6
         with:
           python-version: "3.12"
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v5
         with:
           node-version: "22"
 

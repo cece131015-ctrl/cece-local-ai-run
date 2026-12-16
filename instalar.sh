@@ -47,6 +47,10 @@ paquetes_de() {
       pacman:vulkan)                   echo vulkan-headers vulkan-icd-loader shaderc spirv-headers ;;
       apk:compilador)                  echo build-base ;;
       apk:vulkan)                      echo vulkan-headers vulkan-loader-dev shaderc spirv-headers ;;
+      apt-get:xtst)                    echo libxtst6 ;;
+      dnf:xtst)                        echo libXtst ;;
+      zypper:xtst)                     echo libXtst6 ;;
+      pacman:xtst|apk:xtst)            echo libxtst ;;
       *)                               echo "$w" ;;
     esac
   done
@@ -133,6 +137,20 @@ actualizar_codigo() {
   echo "✓ Código al día."
 }
 
+# 🤖 Modo agente en Linux: el ratón y el teclado van por X11 con libXtst (casi todos los escritorios ya la traen).  En
+# Wayland, además: grim, spectacle o gnome-screenshot para ver la pantalla e ydotool (con ydotoold) para el ratón.
+agente_linux() {
+  [[ "$(uname)" == Linux && -n "${DISPLAY:-}${WAYLAND_DISPLAY:-}" ]] || return 0
+  if ! { ldconfig -p 2>/dev/null || /sbin/ldconfig -p 2>/dev/null || true; } | grep -q 'libXtst\.so\.6'; then
+    echo "🤖 Para el modo agente (ratón y teclado) instalo libXtst…"
+    sistema_instalar xtst || true
+  fi
+  if [[ -n "${WAYLAND_DISPLAY:-}" ]] && ! { tengo ydotool && { tengo grim || tengo spectacle || tengo gnome-screenshot; }; }; then
+    echo "  (Wayland: para que el modo agente controle todas las apps, instala ydotool —y arranca ydotoold— y grim, spectacle o"
+    echo "   gnome-screenshot; sin ellos solo maneja las apps de X11)"
+  fi
+}
+
 # Lo básico: compilador, make, git y curl.  Si falta algo se instala solo.
 if [[ "$(uname)" == "Darwin" ]]; then
   if ! xcode-select -p >/dev/null 2>&1; then
@@ -199,6 +217,7 @@ conseguir_cmake() {
   cmake_ok
 }
 conseguir_cmake || falta "CMake 3.18 o más nuevo" "Instálalo (brew install cmake / sudo apt install cmake / https://cmake.org/download)."
+agente_linux
 
 pedido="auto"; nativo=0
 for arg in "$@"; do
@@ -266,16 +285,13 @@ cmake --build build --config Release -j "$nucleos"
 
 # 🔀 Lector ik_llama.cpp: lee el prompt más rápido en la CPU y el motor propio escribe.  Biblioteca aparte: si no se puede
 # compilar, el programa lee con llama.cpp como antes.
-if [[ "$(uname)" == Darwin ]]; then
-  # (ik_llama.cpp, en su versión fijada, no compila sus núcleos en Mac: lo comprobé en la CI con Apple Silicon)
-  echo "  (lector ik_llama.cpp: aún no compila en Mac; el prompt lo leen llama.cpp o el motor propio)"
+echo "👨‍🍳 Compilando el lector ik_llama.cpp (lee el prompt; la primera vez descarga ik_llama.cpp y tarda)…"
+if cmake --build build --config Release --target cece-ik -j "$nucleos" > build/lector-ik.log 2>&1; then
+  echo "✓ Lector ik_llama.cpp listo"
 else
-  echo "👨‍🍳 Compilando el lector ik_llama.cpp (lee el prompt; la primera vez descarga ik_llama.cpp y tarda)…"
-  if cmake --build build --config Release --target cece-ik -j "$nucleos"; then
-    echo "✓ Lector ik_llama.cpp listo"
-  else
-    echo "⚠ No se pudo compilar el lector ik_llama.cpp: el prompt lo leerá llama.cpp"
-  fi
+  # (si no compila en este equipo, el programa lee con llama.cpp o con el motor propio: no es un error)
+  echo "⚠ No se pudo compilar el lector ik_llama.cpp: el prompt lo leerá llama.cpp (detalles en build/lector-ik.log)"
+  grep -E "error[: ]" build/lector-ik.log | head -n 25 || true
 fi
 
 # SYCL (Intel Arc) necesita el compilador de oneAPI: se compila solo su biblioteca y se pone al lado.  [experimental]

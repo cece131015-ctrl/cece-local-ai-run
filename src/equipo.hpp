@@ -41,6 +41,22 @@
 #  include <unistd.h>
 #endif
 
+#if !defined(_WIN32) && !defined(CECE_EQUIPO_SIN_STB)
+#  define STB_IMAGE_STATIC
+#  define STB_IMAGE_IMPLEMENTATION
+#  define STBI_ONLY_PNG
+#  define STBI_ONLY_BMP
+#  define STBI_ONLY_PNM
+#  if defined(__GNUC__)
+#    pragma GCC diagnostic push
+#    pragma GCC diagnostic ignored "-Wunused-function"
+#  endif
+#  include <stb/stb_image.h>
+#  if defined(__GNUC__)
+#    pragma GCC diagnostic pop
+#  endif
+#endif
+
 namespace cece::equipo {
 
 // ------------------------------------------------------------------ imagen y PNG
@@ -270,6 +286,22 @@ inline bool leer_ppm(const std::vector<uint8_t> & f, Imagen & im) {
     return true;
 }
 
+#if !defined(_WIN32) && !defined(CECE_EQUIPO_SIN_STB)
+// PNG, BMP o PPM (lo que den las herramientas de captura del sistema).
+inline bool leer_imagen(const std::vector<uint8_t> & f, Imagen & im) {
+    int w = 0, h = 0, c = 0;
+    unsigned char * p = stbi_load_from_memory(f.data(), (int) f.size(), &w, &h, &c, 3);
+    if (!p) return leer_bmp(f, im) || leer_ppm(f, im);
+    im.ancho = w;
+    im.alto = h;
+    im.rgb.assign(p, p + (size_t) w * h * 3);
+    stbi_image_free(p);
+    return w > 0 && h > 0;
+}
+#else
+inline bool leer_imagen(const std::vector<uint8_t> & f, Imagen & im) { return leer_bmp(f, im) || leer_ppm(f, im); }
+#endif
+
 // ------------------------------------------------------------------ estado y utilidades
 
 struct Ventana {
@@ -359,11 +391,42 @@ inline int orden(const std::string & cmd, std::vector<uint8_t> * salida = nullpt
     const int st = pclose(f);
     return WIFEXITED(st) ? WEXITSTATUS(st) : -1;
 }
-inline bool hay_programa(const char * nombre) { return orden(std::string("command -v ") + nombre) == 0; }
 inline std::string comillas(const std::string & s) {
     std::string r = "'";
     for (char c : s) r += c == '\'' ? std::string("'\\''") : std::string(1, c);
     return r + "'";
+}
+inline bool hay_programa(const char * nombre) { return orden(std::string("command -v ") + nombre) == 0; }
+// Un archivo temporal de la carpeta temporal del usuario con esta extensión (vacío si no se pudo).
+inline std::string temporal(const char * ext) {
+    std::error_code ec;
+    std::string base = std::filesystem::temp_directory_path(ec).string();
+    if (ec || base.empty()) base = "/tmp";
+    std::string plantilla = base + "/cece-captura-XXXXXX";
+    std::vector<char> nombre(plantilla.begin(), plantilla.end());
+    nombre.push_back('\0');
+    const int fd = mkstemp(nombre.data());
+    if (fd < 0) return "";
+    close(fd);
+    const std::string r = std::string(nombre.data()) + ext;
+    std::rename(nombre.data(), r.c_str());
+    return r;
+}
+// Captura con una orden que deja la imagen en el archivo (lo que va en {} es su ruta).
+inline bool capturar_con(const std::string & plantilla, const char * ext, Imagen & im) {
+    const std::string f = temporal(ext);
+    if (f.empty()) return false;
+    std::string cmd = plantilla;
+    const size_t i = cmd.find("{}");
+    if (i != std::string::npos) cmd.replace(i, 2, comillas(f));
+    const int rc = orden(cmd);
+    std::vector<uint8_t> d;
+    {
+        std::ifstream in(f, std::ios::binary);
+        d.assign(std::istreambuf_iterator<char>(in), {});
+    }
+    std::remove(f.c_str());
+    return rc == 0 && !d.empty() && leer_imagen(d, im);
 }
 #endif
 
@@ -745,24 +808,10 @@ inline bool tamano(int & w, int & h) {
 }
 
 inline bool capturar(Imagen & im, std::string & err) {
-    char nombre[] = "/tmp/cece-captura-XXXXXX";
-    const int fd = mkstemp(nombre);
-    if (fd < 0) { err = "no pude crear un archivo temporal"; return false; }
-    close(fd);
-    const std::string ruta = std::string(nombre) + ".bmp";
-    std::rename(nombre, ruta.c_str());
-    const int rc = orden("screencapture -x -m -t bmp " + comillas(ruta));
-    std::vector<uint8_t> f;
-    {
-        std::ifstream in(ruta, std::ios::binary);
-        f.assign(std::istreambuf_iterator<char>(in), {});
-    }
-    std::remove(ruta.c_str());
-    if (rc != 0 || !leer_bmp(f, im)) {
-        err = "no se pudo capturar la pantalla (¿permiso de Grabación de pantalla para tu Terminal?)";
-        return false;
-    }
-    return true;
+    // -x: sin sonido · -m: la pantalla principal
+    if (capturar_con("screencapture -x -m -t png {}", ".png", im) || capturar_con("screencapture -x -m -t bmp {}", ".bmp", im)) return true;
+    err = "no se pudo capturar la pantalla (¿permiso de Grabación de pantalla para tu Terminal?)";
+    return false;
 }
 
 inline bool posicion(int & x, int & y) {
@@ -1052,24 +1101,47 @@ inline std::vector<XID> propiedad_ids(XID w, const char * nombre) {
 }
 }  // namespace x11
 
+// 🐧 Wayland (GNOME, KDE, Sway, Hyprland…): no deja a nadie leer la pantalla ni mover el ratón por X11 (con XWayland solo
+// se ven y se tocan las apps de X11).  Se usan las herramientas de cada escritorio si están: grim (Sway/Hyprland),
+// spectacle (KDE) o gnome-screenshot (GNOME) para ver, y ydotool (cualquiera; necesita su servicio ydotoold) para el
+// ratón y el teclado.  Si no están, se dice cuáles instalar y se sigue por X11 con lo que se pueda.
+inline bool sesion_wayland() {
+    const char * w = std::getenv("WAYLAND_DISPLAY");
+    const char * t = std::getenv("XDG_SESSION_TYPE");
+    return (w && *w) || (t && std::string(t) == "wayland");
+}
+inline bool con_ydotool() {
+    static const bool si = sesion_wayland() && hay_programa("ydotool");
+    return si;
+}
+inline const char * captura_wayland() {  // la orden de captura de este escritorio ("" si no hay ninguna)
+    static const char * c = [] {
+        if (!sesion_wayland()) return "";
+        if (hay_programa("grim")) return "grim -t ppm {}";
+        if (hay_programa("spectacle")) return "spectacle -b -n -f -o {}";
+        if (hay_programa("gnome-screenshot")) return "gnome-screenshot -f {}";
+        return "";
+    }();
+    return c;
+}
+
 inline bool disponible(std::string & por_que) {
     por_que.clear();
-    const char * w = std::getenv("WAYLAND_DISPLAY");
-    if (w && *w && !x11::api().ok) {
-        std::string falta;
-        if (!hay_programa("grim")) falta += " grim (ver la pantalla)";
-        if (!hay_programa("ydotool")) falta += " ydotool (ratón y teclado)";
-        if (!falta.empty()) por_que = "en Wayland hacen falta:" + falta;
-        return falta.size() < 30;
-    }
     auto & a = x11::api();
+    if (sesion_wayland()) {
+        std::string falta;
+        if (!*captura_wayland()) falta += " grim, spectacle o gnome-screenshot (para ver la pantalla)";
+        if (!con_ydotool()) falta += std::string(falta.empty() ? "" : " ·") + " ydotool con ydotoold en marcha (para el ratón y el teclado)";
+        if (!falta.empty()) por_que = "Wayland: instala" + falta + (a.ok ? "; mientras, solo con las apps de X11" : "");
+        return a.ok || (*captura_wayland() && con_ydotool());
+    }
     por_que = a.por_que;
     return a.ok;
 }
 
 inline bool tamano(int & w, int & h) {
     auto & a = x11::api();
-    if (a.ok) {
+    if (a.ok && !*captura_wayland()) {
         x11::XID r;
         int x, y;
         unsigned ww, hh, b, d;
@@ -1078,22 +1150,34 @@ inline bool tamano(int & w, int & h) {
         h = (int) hh;
         return true;
     }
-    Imagen im;
-    std::vector<uint8_t> f;
-    if (orden("grim -t ppm -", &f) == 0 && leer_ppm(f, im)) { w = im.ancho; h = im.alto; return true; }
-    return false;
+    static int cw = 0, ch = 0;  // (en Wayland, el de la primera captura)
+    if (cw == 0) {
+        Imagen im;
+        if (*captura_wayland() && capturar_con(captura_wayland(), strstr(captura_wayland(), "ppm") ? ".ppm" : ".png", im)) {
+            cw = im.ancho;
+            ch = im.alto;
+        }
+    }
+    w = cw;
+    h = ch;
+    return w > 0;
 }
 
 inline bool capturar(Imagen & im, std::string & err) {
+    if (*captura_wayland() && capturar_con(captura_wayland(), strstr(captura_wayland(), "ppm") ? ".ppm" : ".png", im)) return true;
     auto & a = x11::api();
     if (!a.ok) {
-        std::vector<uint8_t> f;
-        if (orden("grim -t ppm -", &f) == 0 && leer_ppm(f, im)) return true;
         err = a.por_que.empty() ? "no puedo ver la pantalla" : a.por_que;
+        if (sesion_wayland()) err = "Wayland: instala grim, spectacle o gnome-screenshot para que vea la pantalla";
         return false;
     }
     int w, h;
-    if (!tamano(w, h)) { err = "no sé el tamaño de la pantalla"; return false; }
+    x11::XID r0;
+    int x0, y0;
+    unsigned uw, uh, b0, d0;
+    if (!a.XGetGeometry(a.d, a.raiz, &r0, &x0, &y0, &uw, &uh, &b0, &d0)) { err = "no sé el tamaño de la pantalla"; return false; }
+    w = (int) uw;
+    h = (int) uh;
     x11::XImage * x = a.XGetImage(a.d, a.raiz, 0, 0, (unsigned) w, (unsigned) h, ~0ul, 2 /* ZPixmap */);
     if (!x) { err = "X11 no dio la imagen de la pantalla"; return false; }
     auto desplazar = [](unsigned long m) { int s = 0; while (m && !(m & 1)) { m >>= 1; ++s; } return s; };
@@ -1120,7 +1204,7 @@ inline bool capturar(Imagen & im, std::string & err) {
 
 inline bool posicion(int & x, int & y) {
     auto & a = x11::api();
-    if (!a.ok) return false;
+    if (!a.ok) return false;  // (en Wayland puro no se puede saber dónde está el ratón: el freno es Ctrl+C)
     x11::XID r, h;
     int wx, wy;
     unsigned m;
@@ -1129,20 +1213,25 @@ inline bool posicion(int & x, int & y) {
 
 inline bool mover(int x, int y) {
     auto & a = x11::api();
+    if (con_ydotool()) return orden("ydotool mousemove --absolute -x " + std::to_string(x) + " -y " + std::to_string(y)) == 0;
     if (a.ok && a.xtest) { a.XTestFakeMotionEvent(a.d, -1, x, y, 0); a.XFlush(a.d); return true; }
-    return orden("ydotool mousemove --absolute -x " + std::to_string(x) + " -y " + std::to_string(y)) == 0;
+    return false;
 }
 
 inline bool boton(const std::string & cual, bool abajo, int, int) {
     auto & a = x11::api();
     const unsigned b = cual == "derecho" ? 3 : cual == "medio" ? 2 : 1;
+    if (con_ydotool()) {
+        const char * cod = b == 3 ? (abajo ? "0x41" : "0x81") : b == 2 ? (abajo ? "0x42" : "0x82") : (abajo ? "0x40" : "0x80");
+        return orden(std::string("ydotool click ") + cod) == 0;
+    }
     if (a.ok && a.xtest) { a.XTestFakeButtonEvent(a.d, b, abajo ? 1 : 0, 0); a.XFlush(a.d); return true; }
-    const char * cod = b == 3 ? (abajo ? "0x41" : "0x81") : b == 2 ? (abajo ? "0x42" : "0x82") : (abajo ? "0x40" : "0x80");
-    return orden(std::string("ydotool click ") + cod) == 0;
+    return false;
 }
 
 inline bool rueda(int dy, int dx) {
     auto & a = x11::api();
+    if (con_ydotool()) return orden("ydotool mousemove --wheel -x " + std::to_string(dx) + " -y " + std::to_string(-dy)) == 0;
     if (a.ok && a.xtest) {
         auto pulsar = [&](unsigned b, int veces) {
             for (int i = 0; i < veces; ++i) { a.XTestFakeButtonEvent(a.d, b, 1, 0); a.XTestFakeButtonEvent(a.d, b, 0, 0); }
@@ -1152,7 +1241,27 @@ inline bool rueda(int dy, int dx) {
         a.XFlush(a.d);
         return true;
     }
-    return orden("ydotool mousemove --wheel -x " + std::to_string(dx) + " -y " + std::to_string(-dy)) == 0;
+    return false;
+}
+
+// Códigos de tecla de Linux (los que usa ydotool para «key»).
+inline int tecla_evdev(const std::string & k) {
+    static const struct { const char * n; int c; } t[] = {
+        {"esc", 1}, {"escape", 1}, {"1", 2}, {"2", 3}, {"3", 4}, {"4", 5}, {"5", 6}, {"6", 7}, {"7", 8}, {"8", 9}, {"9", 10}, {"0", 11},
+        {"-", 12}, {"=", 13}, {"backspace", 14}, {"retroceso", 14}, {"tab", 15}, {"q", 16}, {"w", 17}, {"e", 18}, {"r", 19},
+        {"t", 20}, {"y", 21}, {"u", 22}, {"i", 23}, {"o", 24}, {"p", 25}, {"[", 26}, {"]", 27}, {"enter", 28}, {"return", 28},
+        {"intro", 28}, {"ctrl", 29}, {"control", 29}, {"a", 30}, {"s", 31}, {"d", 32}, {"f", 33}, {"g", 34}, {"h", 35}, {"j", 36},
+        {"k", 37}, {"l", 38}, {";", 39}, {"'", 40}, {"`", 41}, {"shift", 42}, {"mayus", 42}, {"\\", 43}, {"z", 44}, {"x", 45},
+        {"c", 46}, {"v", 47}, {"b", 48}, {"n", 49}, {"m", 50}, {",", 51}, {".", 52}, {"/", 53}, {"alt", 56}, {"option", 56},
+        {"opcion", 56}, {"space", 57}, {"espacio", 57}, {"capslock", 58}, {"f1", 59}, {"f2", 60}, {"f3", 61}, {"f4", 62},
+        {"f5", 63}, {"f6", 64}, {"f7", 65}, {"f8", 66}, {"f9", 67}, {"f10", 68}, {"f11", 87}, {"f12", 88}, {"home", 102},
+        {"inicio", 102}, {"up", 103}, {"arriba", 103}, {"pageup", 104}, {"repag", 104}, {"left", 105}, {"izquierda", 105},
+        {"right", 106}, {"derecha", 106}, {"end", 107}, {"fin", 107}, {"down", 108}, {"abajo", 108}, {"pagedown", 109},
+        {"avpag", 109}, {"insert", 110}, {"delete", 111}, {"supr", 111}, {"suprimir", 111}, {"super", 125}, {"win", 125},
+        {"windows", 125}, {"cmd", 125}, {"command", 125}, {"meta", 125}, {"printscreen", 99}, {"menu", 127},
+    };
+    for (const auto & e : t) if (k == e.n) return e.c;
+    return -1;
 }
 
 inline x11::XID keysym_de(const std::string & k) {
@@ -1230,7 +1339,7 @@ inline void teclear_keysym(x11::XID ks) {
 
 inline bool escribir(const std::string & texto) {
     auto & a = x11::api();
-    if (!(a.ok && a.xtest)) return orden("ydotool type -- " + comillas(texto)) == 0;
+    if (con_ydotool() || !(a.ok && a.xtest)) return orden("ydotool type -- " + comillas(texto)) == 0;
     for (uint32_t cp : utf32(texto)) {
         if (cp == '\r') continue;
         teclear_keysym(cp == '\n' ? a.XStringToKeysym("Return") : cp == '\t' ? a.XStringToKeysym("Tab") : cp < 0x100 ? cp : 0x01000000u | cp);
@@ -1242,11 +1351,16 @@ inline bool escribir(const std::string & texto) {
 inline bool teclas(const std::string & combo, std::string & err) {
     auto & a = x11::api();
     const auto ks = partir_teclas(combo);
-    if (!(a.ok && a.xtest)) {
-        std::string c;
-        for (const auto & k : ks) c += (c.empty() ? "" : "+") + k;
-        if (orden("ydotool key " + comillas(c)) == 0) return true;
-        err = "no puedo pulsar teclas (¿ydotool?)";
+    if (con_ydotool() || !(a.ok && a.xtest)) {  // ydotool: «key 29:1 31:1 31:0 29:0» (Ctrl+S)
+        std::string abajo, arriba;
+        for (const auto & k : ks) {
+            const int c = tecla_evdev(k);
+            if (c < 0) { err = "no conozco la tecla «" + k + "»"; return false; }
+            abajo += " " + std::to_string(c) + ":1";
+            arriba = " " + std::to_string(c) + ":0" + arriba;
+        }
+        if (orden("ydotool key" + abajo + arriba) == 0) return true;
+        err = "no puedo pulsar teclas (instala ydotool y arranca ydotoold)";
         return false;
     }
     std::vector<unsigned char> cods;

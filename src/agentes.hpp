@@ -113,19 +113,30 @@ inline int correr_con_tiempo(const std::vector<std::string> & args, const fs::pa
     SetHandleInformation(lee, HANDLE_FLAG_INHERIT, 0);
     std::wstring linea;
     for (const auto & a : args) linea += (linea.empty() ? L"" : L" ") + citar(wide_de(a));
+    SetEnvironmentVariableW(L"PYTHONUTF8", L"1");  // (Python escribe en UTF-8 aunque la salida no sea una consola)
     STARTUPINFOW si{};
     si.cb = sizeof si;
     si.dwFlags = STARTF_USESTDHANDLES;
     si.hStdOutput = si.hStdError = escribe;
-    si.hStdInput = GetStdHandle(STD_INPUT_HANDLE);
+    // La entrada, vacía (como /dev/null): un programa que espera una tecla no se queda con la terminal del usuario.
+    HANDLE nada = CreateFileW(L"NUL", GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, &sa, OPEN_EXISTING, 0, nullptr);
+    si.hStdInput = nada != INVALID_HANDLE_VALUE ? nada : GetStdHandle(STD_INPUT_HANDLE);
     PROCESS_INFORMATION pi{};
     const std::wstring wdir = dir.wstring();
-    if (!CreateProcessW(nullptr, linea.data(), nullptr, nullptr, TRUE, CREATE_NO_WINDOW, nullptr, wdir.c_str(), &si, &pi)) {
+    // En un «job»: al cortar por tiempo o con Ctrl+C se cortan también sus hijos (como el grupo de procesos en Linux y
+    // macOS).  Sin «matar al cerrar»: lo que se deja en segundo plano a propósito sigue vivo.
+    HANDLE job = CreateJobObjectW(nullptr, nullptr);
+    if (!CreateProcessW(nullptr, linea.data(), nullptr, nullptr, TRUE, CREATE_NO_WINDOW | CREATE_SUSPENDED, nullptr, wdir.c_str(), &si, &pi)) {
         CloseHandle(lee);
         CloseHandle(escribe);
+        if (nada != INVALID_HANDLE_VALUE) CloseHandle(nada);
+        if (job) CloseHandle(job);
         return -1;
     }
+    if (job) AssignProcessToJobObject(job, pi.hProcess);
+    ResumeThread(pi.hThread);
     CloseHandle(escribe);
+    if (nada != INVALID_HANDLE_VALUE) CloseHandle(nada);
     const auto fin = std::chrono::steady_clock::now() + std::chrono::seconds(segundos);
     char b[4096];
     bool tiempo = false;
@@ -142,13 +153,18 @@ inline int correr_con_tiempo(const std::vector<std::string> & args, const fs::pa
                 if (salida.size() < max_bytes) salida.append(b, n);
             break;
         }
-        if (std::chrono::steady_clock::now() > fin || g_parar.load()) { TerminateProcess(pi.hProcess, 124); tiempo = !g_parar.load(); break; }
+        if (std::chrono::steady_clock::now() > fin || g_parar.load()) {
+            if (!job || !TerminateJobObject(job, 124)) TerminateProcess(pi.hProcess, 124);
+            tiempo = !g_parar.load();
+            break;
+        }
     }
     DWORD codigo = 1;
     GetExitCodeProcess(pi.hProcess, &codigo);
     CloseHandle(pi.hThread);
     CloseHandle(pi.hProcess);
     CloseHandle(lee);
+    if (job) CloseHandle(job);
     if (tiempo) salida += "\n[cortado: pasó de " + std::to_string(segundos) + " s]";
     return tiempo ? 124 : (int) codigo;
 #else
@@ -217,7 +233,11 @@ inline std::string herramienta_local(const std::string & nombre, const jsonv & a
             if (prog == "bash") { ext = ".ps1"; prog = "powershell"; }
 #endif
             const fs::path f = dir / (".cece_" + id_aleatorio("", 8) + ext);
-            if (!escribir_archivo(f, cod)) return "ERROR: no pude escribir el código";
+            std::string fuente = cod;
+            // PowerShell de Windows lee los .ps1 sin BOM como ANSI y escribe en la página de códigos de la consola:
+            // con BOM y salida en UTF-8, los acentos van bien.
+            if (ext == ".ps1") fuente = "\xEF\xBB\xBF[Console]::OutputEncoding=[Text.Encoding]::UTF8\n" + cod;
+            if (!escribir_archivo(f, fuente)) return "ERROR: no pude escribir el código";
             if (prog == "powershell" || prog == "pwsh") args = {prog, "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", ruta_txt(f)};
             else args = {prog, ruta_txt(f)};
             std::string out;

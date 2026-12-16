@@ -128,7 +128,7 @@ inline std::string normalizar(const std::string & s);
 
 // Nombre con el que se usa un .gguf suelto: el del archivo, sin «-00001-of-00003» si es la primera parte de uno partido.
 inline std::string nombre_suelto(const fs::path & p) {
-    std::string n = p.stem().string();
+    std::string n = ruta_txt(p.stem());
     const size_t k = n.size();
     if (k > 15 && n.compare(k - 15, 1, "-") == 0 && n.compare(k - 9, 4, "-of-") == 0) {
         bool cifras = true;
@@ -154,7 +154,7 @@ inline std::vector<fs::path> modelos_sueltos(const json & cat) {
     for (; !ec && it != fin; it.increment(ec)) {
         std::error_code e2;
         if (!it->is_regular_file(e2)) continue;
-        const std::string n = minus(it->path().filename().string());
+        const std::string n = minus(ruta_txt(it->path().filename()));
         if (!termina(n, ".gguf") || empieza(n, "mtp") || contiene(n, "-mtp-") || contiene(n, "mtp-only")) continue;
         if (contiene(n, "-of-") && !contiene(n, "-00001-of-")) continue;
         if (std::find(conocidos.begin(), conocidos.end(), normalizar(ruta_txt(it->path()))) != conocidos.end()) continue;

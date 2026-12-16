@@ -91,7 +91,7 @@ cece_incrustar("${CMAKE_CURRENT_SOURCE_DIR}/panel" kPanel "${CMAKE_CURRENT_BINAR
 add_executable(cece-local-ai-run src/cece-local-ai-run.cpp)
 target_include_directories(cece-local-ai-run PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/generado")
 # 🌐 cpp-httplib (el de llama.cpp, MIT) para «servir»: la API local y el panel web.
-target_link_libraries(cece-local-ai-run PRIVATE llama llama-common cece-nucleo cpp-httplib mtmd)
+target_link_libraries(cece-local-ai-run PRIVATE llama llama-common cece-nucleo cpp-httplib mtmd vendor::stb)  # (stb: leer PNG)
 if(WIN32)
   target_link_libraries(cece-local-ai-run PRIVATE ws2_32 user32 gdi32 shell32)  # (user32, gdi32 y shell32: el modo agente)
 endif()

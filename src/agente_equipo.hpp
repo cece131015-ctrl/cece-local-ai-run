@@ -84,15 +84,15 @@ class AgenteEquipo {
     int lado = 1280;  // lado mayor de las capturas que ve el modelo
     fs::path carpeta;
 
-    static fs::path casa() {
-        const char * h = std::getenv(
+    static fs::path casa() {  // (en Windows, en UTF-8: vale con acentos en el nombre de usuario)
+        const std::string h = entorno(
 #if defined(_WIN32)
             "USERPROFILE"
 #else
             "HOME"
 #endif
         );
-        return h && *h ? ruta(h) : fs::current_path();
+        return !h.empty() ? ruta(h) : fs::current_path();
     }
     AgenteEquipo() : carpeta(casa()) {}
 
@@ -411,11 +411,7 @@ class AgenteEquipo {
         // La orden va en una variable de entorno: así no hay que preocuparse de comillas en ninguna shell.
         static std::mutex mu;
         std::lock_guard<std::mutex> l(mu);
-#if defined(_WIN32)
-        _putenv_s("CECE_ORDEN", orden.c_str());
-#else
-        setenv("CECE_ORDEN", orden.c_str(), 1);
-#endif
+        poner_entorno("CECE_ORDEN", orden);  // (en Windows, con su texto en UTF-16: los acentos llegan bien)
         std::string out;
         int rc;
         if (fondo) {
@@ -423,14 +419,14 @@ class AgenteEquipo {
             std::error_code ec;
             fs::create_directories(dir_logs, ec);
             const fs::path log = dir_logs / ("proceso-" + ahora("%Y%m%d-%H%M%S") + "-" + id_aleatorio("", 4) + ".log");
+            poner_entorno("CECE_LOG", ruta_txt(log));
 #if defined(_WIN32)
-            _putenv_s("CECE_LOG", ruta_txt(log).c_str());
             rc = correr_con_tiempo({"powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command",
                                     "$p = Start-Process -FilePath powershell -ArgumentList @('-NoProfile','-ExecutionPolicy','Bypass','-Command', "
-                                    "$env:CECE_ORDEN + ' *> ''' + $env:CECE_LOG + '''') -WindowStyle Hidden -PassThru; $p.Id"},
+                                    "'[Console]::OutputEncoding=[Text.Encoding]::UTF8; ' + $env:CECE_ORDEN + ' *> ''' + $env:CECE_LOG + '''') "
+                                    "-WindowStyle Hidden -PassThru; $p.Id"},
                                    dir, 30, out);
 #else
-            setenv("CECE_LOG", ruta_txt(log).c_str(), 1);
             const std::string sh = fs::exists("/bin/bash") ? "/bin/bash" : "/bin/sh";
             rc = correr_con_tiempo({"/bin/sh", "-c", "nohup " + sh + " -c \"$CECE_ORDEN\" > \"$CECE_LOG\" 2>&1 < /dev/null & echo $!"}, dir, 30, out);
 #endif
@@ -439,7 +435,10 @@ class AgenteEquipo {
             return r;
         }
 #if defined(_WIN32)
-        rc = correr_con_tiempo({"powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", "Invoke-Expression $env:CECE_ORDEN"},
+        // (salida en UTF-8: la de PowerShell y la de los programas que lanza)
+        rc = correr_con_tiempo({"powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command",
+                                "[Console]::OutputEncoding=[Text.Encoding]::UTF8; $OutputEncoding=[Text.Encoding]::UTF8; "
+                                "Invoke-Expression $env:CECE_ORDEN"},
                                dir, segundos, out, 400000);
 #else
         const char * shell = fs::exists("/bin/bash") ? "/bin/bash" : "/bin/sh";

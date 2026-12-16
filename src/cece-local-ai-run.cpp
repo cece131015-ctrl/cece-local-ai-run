@@ -24,6 +24,7 @@
 #include "llama.h"
 
 #include <map>
+#include <set>
 #include <sstream>
 
 using namespace cece;
@@ -148,7 +149,7 @@ static Args leer_args(const std::vector<std::string> & a) {
     static const char * banderas[] = {"--si", "--verbose", "--sin-color", "--sin-pensar", "--cpu", "--kv-f16", "--elegir",
                                       "--ayuda", "-h", "--help", "--version", "--medir", "--sin-especulativa",
                                       "--repetitivo", "--sin-mtp", "--sin-adivino", "--sin-revisar", "--sin-perfil", "--sin-memoria", "--sin-plugins", "--todos",
-                                      "--reordenar", "--abrir", "--escribir"};
+                                      "--reordenar", "--abrir", "--escribir", "--accion"};
     Args r;
     for (size_t i = 1; i < a.size(); ++i) {
         const std::string & x = a[i];
@@ -451,10 +452,10 @@ static int cmd_config(const Args & a) {
 static int cmd_completar(const Args & a) {
     const std::string sh = a.sueltos.empty() ? "powershell" : minus(a.sueltos[0]);
     static const char * kOrdenesTab[] = {"chat", "chats", "bench", "analizar", "instalar", "buscar", "modelos", "equipo", "graficas", "claves",
-                                         "actualizar", "usar", "desinstalar", "comprimir", "perfil", "plugins", "config", "completar", "ayuda"};
+                                         "actualizar", "usar", "desinstalar", "comprimir", "perfil", "plugins", "config", "completar", "ayuda", "agente", "servir"};
     static const char * kOtras[] = {"--continuar", "--verbose", "--si", "--prompt", "--gen", "--rep", "--cuant", "--elegir", "--medir",
                                     "--todos", "--proveedor", "--url", "--externo-dir", "--externo-config", "--margen-vram", "--repetitivo", "--sin-mtp",
-                                    "--a-la-vez", "--cola", "--paralelo", "--carpeta", "--kv-f16", "--sin-especulativa", "--version", "--borrar-original"};
+                                    "--a-la-vez", "--cola", "--paralelo", "--carpeta", "--accion", "--kv-f16", "--sin-especulativa", "--version", "--borrar-original"};
     std::vector<std::string> ordenes(std::begin(kOrdenesTab), std::end(kOrdenesTab)), opciones(std::begin(kOtras), std::end(kOtras)),
         claves;
     std::vector<std::pair<std::string, std::string>> valores;  // clave/opción → valores separados por espacios
@@ -911,7 +912,7 @@ static fs::path gguf_en_carpeta(const std::string & id, bool mas_preciso) {
     for (; !ec && it != fin; it.increment(ec)) {
         std::error_code e2;
         if (!it->is_regular_file(e2)) continue;
-        const std::string n = minus(it->path().filename().string());
+        const std::string n = minus(ruta_txt(it->path().filename()));
         if (!termina(n, ".gguf") || empieza(n, "mtp") || contiene(n, "-mtp-") || contiene(n, "mtp-only") || contiene(n, "mmproj")) continue;
         if (contiene(n, "-of-") && !contiene(n, "-00001-of-")) continue;
         if (mas_preciso) {
@@ -967,7 +968,7 @@ static bool resolver_modelo(const std::string & nombre_in, fs::path & archivo, s
     if (ent == nullptr) {  // un .gguf que dejaste a mano en la carpeta Modelos
         const std::string n = normalizar(nombre);
         for (const auto & p : modelos_sueltos(cat))
-            if (normalizar(nombre_suelto(p)) == n || normalizar(p.stem().string()) == n) {
+            if (normalizar(nombre_suelto(p)) == n || normalizar(ruta_txt(p.stem())) == n) {
                 archivo = p;
                 id = slug(nombre_suelto(p), 48);
                 return true;
@@ -1976,6 +1977,48 @@ static int probar_vision_aqui(const Args & a, const Equipo & e) {
     return ok ? 0 : 1;
 }
 
+// 🖥 (para las pruebas) El control del equipo de este sistema: qué hay, captura, ventanas y, con --accion, el ratón
+// (lo mueve al centro y comprueba que llegó; no escribe nada para no tocar otras ventanas).
+static int probar_equipo_aqui(const Args & a) {
+    std::string por_que;
+    const bool ok = equipo::disponible(por_que);
+    std::printf("sistema: %s · disponible: %s%s\n", nombre_so(), ok ? "sí" : "no", por_que.empty() ? "" : (" · " + por_que).c_str());
+    if (!ok) return 1;
+    int w = 0, h = 0;
+    const bool hay = equipo::tamano(w, h);
+    std::printf("pantalla: %s %dx%d\n", hay ? "sí" : "no", w, h);
+    equipo::Imagen im;
+    std::string err;
+    int fallos = 0;
+    if (equipo::ver(im, 1280, err)) {
+        const auto png = equipo::png(im);
+        // ¿Es una imagen de verdad?  (cuántos colores distintos hay en una muestra)
+        std::set<uint32_t> colores;
+        for (size_t i = 0; i + 2 < im.rgb.size(); i += 3 * 97) colores.insert((uint32_t) im.rgb[i] << 16 | (uint32_t) im.rgb[i + 1] << 8 | im.rgb[i + 2]);
+        std::printf("EQUIPO: captura bien %dx%d · png %zu bytes · %zu colores\n", im.ancho, im.alto, png.size(), colores.size());
+    } else {
+        std::printf("EQUIPO: captura MAL · %s\n", err.c_str());
+        ++fallos;
+    }
+    const auto vs = equipo::ventanas();
+    std::printf("ventanas: %zu\n", vs.size());
+    for (size_t i = 0; i < vs.size() && i < 8; ++i) std::printf("  · %s (%s)\n", vs[i].titulo.c_str(), vs[i].app.c_str());
+    if (a.tiene("--accion")) {
+        auto & es = equipo::estado();
+        const int cx = es.cap_w / 2 + 7, cy = es.cap_h / 2 + 5;
+        equipo::mover_a(cx, cy);
+        equipo::dormir_ms(150);
+        int x = -1, y = -1;
+        equipo::posicion(x, y);
+        int ex = cx, ey = cy;
+        equipo::a_pantalla(ex, ey);
+        const bool bien = std::abs(x - ex) <= 2 && std::abs(y - ey) <= 2;
+        std::printf("EQUIPO: ratón %s (pedido %d,%d · está en %d,%d)\n", bien ? "bien" : "MAL", ex, ey, x, y);
+        if (!bien) ++fallos;
+    }
+    return fallos ? 1 : 0;
+}
+
 static int cmd_bench(const Args & a, const Equipo & e) {
     fs::path archivo;
     std::string id;
@@ -2008,7 +2051,7 @@ static int cmd_bench(const Args & a, const Equipo & e) {
             std::printf("\n%s🧠 Motor propio:%s %s\n", NEGRITA, RESET, motor.descripcion().c_str());
             if (!motor.aviso_memoria().empty()) std::printf("   %s⚠ %s%s\n", AMARILLO, motor.aviso_memoria().c_str(), RESET);
             contar_lector(motor);
-            if (a.tiene("--a-la-vez")) return medir_a_la_vez(motor, a, e, id.empty() ? archivo.stem().string() : id, n_prompt, n_gen);
+            if (a.tiene("--a-la-vez")) return medir_a_la_vez(motor, a, e, id.empty() ? ruta_txt(archivo.stem()) : id, n_prompt, n_gen);
             const int r = medir_con(motor, a, n_prompt, n_gen, reps);
             if (!motor.estadisticas().empty()) std::printf("   %s%s%s\n", TENUE, motor.estadisticas().c_str(), RESET);
             return r;
@@ -2108,7 +2151,7 @@ static int medir_a_la_vez(MotorCece & motor, const Args & a, const Equipo & e, c
     j["modelos"][id]["a_la_vez"] = filas;
     j["modelos"][id]["a_la_vez_medido"] = ahora();
     escribir_archivo(f, j.dump(2));
-    std::printf("   %s✓ Apuntado en %s%s\n", TENUE, f.string().c_str(), RESET);
+    std::printf("   %s✓ Apuntado en %s%s\n", TENUE, ruta_txt(f).c_str(), RESET);
     return 0;
 }
 
@@ -2254,7 +2297,7 @@ static int cmd_plugins(const Args & a) {
             return 1;
         }
         std::printf("%s✓ Plugin creado%s en %s\n", VERDE, RESET, ruta_txt(creados.front().parent_path()).c_str());
-        for (const auto & f : creados) std::printf("   %s\n", f.filename().string().c_str());
+        for (const auto & f : creados) std::printf("   %s\n", ruta_txt(f.filename()).c_str());
         std::string herramienta = minus(a.sueltos[1]);
         std::replace(herramienta.begin(), herramienta.end(), '-', '_');
         std::printf("\n   1. Edita los archivos (y la descripción en plugin.json: la IA la lee para decidir cuándo usarlo).\n"
@@ -2680,7 +2723,7 @@ static int cmd_comprimir(const Args & a) {
     }
     const uint64_t estimado = (uint64_t) ((double) m.bytes_total * tipo->bpw / bits_orig);
     // Nombre: el del original sin «-00001-of-00003» y con la cuantización en lugar de BF16/F16/F32.
-    std::string base = origen.stem().string();
+    std::string base = ruta_txt(origen.stem());
     {
         static const std::regex trozo("-[0-9]{5}-of-[0-9]{5}$");
         base = std::regex_replace(base, trozo, "");
@@ -2892,7 +2935,7 @@ int main(int argc, char ** argv) {
                                           "graficas", "gráficas", "controladores", "actualizar", "update", "usar", "desinstalar",
                                           "perfil", "perfiles", "plugins", "plugin", "config", "configurar", "ajustes",
                                           "completar", "comprimir", "cuantizar", "claves", "api", "apikeys", "__probar-ik", "servir", "serve",
-                                          "servidor", "integrar", "integraciones", "agente", "agent", "__probar-vision"};
+                                          "servidor", "integrar", "integraciones", "agente", "agent", "__probar-vision", "__probar-equipo"};
         bool conocida = false;
         for (const char * o : kOrdenes) conocida |= a.orden == o;
         if (!conocida) {
@@ -2917,6 +2960,7 @@ int main(int argc, char ** argv) {
     if (a.orden == "perfil" || a.orden == "perfiles") return cmd_perfil(a);
     if (a.orden == "claves" || a.orden == "api" || a.orden == "apikeys") return cmd_claves(a);
     if (a.orden == "__probar-ik") return probar_ik_aqui(a.sueltos.empty() ? std::string() : a.sueltos[0], a.tiene("--reordenar"));
+    if (a.orden == "__probar-equipo") return probar_equipo_aqui(a);
     if (a.orden == "integrar" || a.orden == "integraciones") return cmd_integrar(a);
     if (a.orden == "chat") {   // ☁️ por API: sin cargar gráficas ni llama.cpp
         const int rc = chat_remoto(a);
