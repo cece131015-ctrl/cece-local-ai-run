@@ -2,6 +2,28 @@
 
 Lo nuevo arriba. Volver al [README](../README.md).
 
+## ⚙️ 4.1: motor más eficiente, escalable y fiable
+
+- **🧠 Memoria K/V que crece según hace falta.** Antes cada conversación reservaba todo su contexto al empezar; ahora crece a
+  trozos (la mitad más cada vez) hasta el contexto. MoE de 1 GB con 32k de contexto: **3222 → 2222 MB** de RAM al abrirlo.
+  Con `--paralelo N` cada hueco solo ocupa lo que usa, así caben más conversaciones.
+- **🔗 Prefijo compartido entre conversaciones.** Si una petición nueva empieza igual que otra que ya está en un hueco (las
+  mismas instrucciones de sistema, el mismo documento), copia su memoria K/V en vez de leerlo otra vez. Medido: la segunda
+  leyó **10 tokens de 656**. (Con capas recurrentes no se puede y lee todo.)
+- **⏱️ Lectura del prompt que no frena a las demás.** Mientras otras conversaciones escriben, el trozo de prompt que se lee
+  entre paso y paso se ajusta a lo que tarda un paso (de 32 a 512 tokens).
+- **🚥 Sobrecarga controlada.** Con más de `--cola N` peticiones con un modelo (32 de serie, ajuste `servir-cola`) responde
+  `503` con `Retry-After` en vez de hacer esperar sin fin.
+- **🔌 Cortes.** Si el cliente se va mientras se lee su prompt en el lote, se deja de leer y el hueco queda libre.
+- **⏹ Parada ordenada.** Ctrl+C (o SIGTERM) en `servir`: deja de aceptar peticiones (503), corta las que van, descarga los
+  modelos en orden y sale con código 0. Otra vez Ctrl+C: salida inmediata.
+- **📈 `/metrics`** en el formato de Prometheus (peticiones, rechazadas, tokens, lote, adivino, contextos en RAM, CPU, RAM y
+  VRAM) y **`/health`** con el estado de cada modelo.
+- **🚦 `bench --a-la-vez 1,2,4,8`**: tok/s con varias conversaciones a la vez; se apunta en el perfil del equipo. Aquí (2
+  núcleos, MoE de 1 GB, 64 de prompt + 48 de respuesta): 1 → 45, 2 → 70, 4 → 88, 8 → **102 tok/s** en total.
+- Pruebas nuevas: carga con 12 clientes a la vez (cola 6, algunos se van a medias), parada ordenada, `/metrics`, escalado y
+  lote de conversaciones = Charla con prefijo compartido.
+
 ## 🌐 4.0: entorno de ejecución de IA local
 
 - **`cece servir`**: API local compatible con **OpenAI** (Chat Completions y Responses) y **Anthropic** (Messages), con

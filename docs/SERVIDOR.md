@@ -29,7 +29,8 @@ Además valen las opciones de siempre del motor (`--motor`, `--vram`, `--ram-exp
 | `POST /v1/responses` | OpenAI Responses (Codex) | `instructions`, `input`, herramientas `function` y `custom`, `reasoning.effort`, `stream` |
 | `POST /v1/messages` | Anthropic Messages (Claude Code) | `system`, bloques `text`/`tool_use`/`tool_result`, `tools`, `thinking`, `stop_sequences`, `stream` |
 | `POST /v1/messages/count_tokens` | Anthropic | |
-| `GET /health` | | |
+| `GET /health` | | estado (`ok` o `stopping`), modelos cargados, peticiones en marcha y capacidad |
+| `GET /metrics` | Prometheus | peticiones, rechazadas, tokens, lote, adivino, contextos en RAM, CPU, RAM y VRAM |
 
 **Qué modelo responde.** El nombre que mande el cliente: un modelo instalado, `proveedor:modelo` (por API key), `agente:NOMBRE`
 (sus instrucciones y su modelo) o `auto` (lo elige el router). Un nombre que no existe (p. ej. `claude-sonnet-…` de Claude Code
@@ -73,6 +74,15 @@ cece integrar codex --escribir   # lo añade a ~/.codex/config.toml (guarda una 
   especulativa (eso es para una sola conversación); con `--paralelo 1` (lo normal) cada petición usa el camino completo.
   - Medido aquí (2 núcleos, MoE de 1 GB Q4_K_M): 3 a la vez dan ~111 tok/s en total, frente a ~61 de una en una.
   - Cada conversación tiene el contexto del modelo, o menos si no caben todas en un tercio de la RAM libre (lo avisa).
+  - La memoria K/V de cada hueco crece según la usa (no se reserva entera al empezar).
+  - **Prefijo compartido:** quien llega con un prompt que empieza como el de otro hueco (mismas instrucciones, mismo
+    documento) copia esa parte de su memoria K/V y solo lee lo demás. No con capas recurrentes.
+  - Mientras otras escriben, el trozo de prompt que se lee entre paso y paso se ajusta a lo que tarda un paso (32–512 tokens).
+  - Medir en tu equipo: `cece bench modelo --a-la-vez 1,2,4,8` (se apunta en `rendimiento.json`).
+- **🚥 Fiabilidad.**
+  - Con más de `--cola N` peticiones con un modelo (32 de serie, ajuste `servir-cola`) contesta `503` con `Retry-After`.
+  - Si el cliente se va, se corta lo suyo (también mientras se lee su prompt en el lote).
+  - Ctrl+C o SIGTERM: parada ordenada (no acepta más, corta lo que va, descarga los modelos y sale con 0). Otra vez: ya.
 - **🔮 Adivino y expertos.** Los expertos se traen antes de pedirlos y lo mal adivinado que aún no se leyó no se lee. El panel
   enseña lo que acierta y lo que cubre, cuántos vinieron del SSD y cuánto se esperó.
 - **📊 Perfil de rendimiento.** Lo que mide cada modelo en este equipo (escribe y lee) se guarda en `UserAndChats/rendimiento.json`

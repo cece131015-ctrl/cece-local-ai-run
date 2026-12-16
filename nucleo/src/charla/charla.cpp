@@ -414,9 +414,8 @@ template <class W> void Charla::escribir_estado(W & w, size_t n) const {
     w.bytes(en_memoria_.data(), n * sizeof(int32_t));
     w.template num<uint32_t>((uint32_t) st_.k.size());
     for (size_t il = 0; il < st_.k.size(); ++il) {
-        // Solo las filas usadas: cada fila mide tamaño/n_ctx.
-        const size_t fk = st_.k[il].empty() ? 0 : st_.k[il].size() / (size_t) st_.n_ctx;
-        const size_t fv = st_.v[il].empty() ? 0 : st_.v[il].size() / (size_t) st_.n_ctx;
+        // Solo las filas usadas.
+        const size_t fk = (size_t) st_.dk[il], fv = (size_t) st_.dv[il];
         w.floats(st_.k[il].data(), fk * n);
         w.floats(st_.v[il].data(), fv * n);
         const auto & cv = usa_foto ? foto_.conv[il] : st_.conv[il];
@@ -476,9 +475,9 @@ template <class R> size_t Charla::leer_estado(R & r) {
     const uint32_t capas = r.template num<uint32_t>();
     if (!r.ok || (int) capas != m_->hp().n_capas) return 0;
     Estado nuevo = m_->nuevo_estado(n_ctx_);   // si algo falla, el estado actual no se toca
+    nuevo.reservar((int) n);
     for (uint32_t il = 0; il < capas && r.ok; ++il) {
-        const size_t fk = nuevo.k[il].empty() ? 0 : nuevo.k[il].size() / (size_t) n_ctx_;
-        const size_t fv = nuevo.v[il].empty() ? 0 : nuevo.v[il].size() / (size_t) n_ctx_;
+        const size_t fk = (size_t) nuevo.dk[il], fv = (size_t) nuevo.dv[il];
         r.floats(nuevo.k[il].data(), fk * n);
         r.floats(nuevo.v[il].data(), fv * n);
         r.floats(nuevo.conv[il].data(), nuevo.conv[il].size());
@@ -1151,6 +1150,33 @@ bool LoteCharla::admitir(Hueco & h, Pedido * p) {
         h.st = ch_.m_->nuevo_estado(ctx_hueco_);
         comun = 0;
     }
+    // 🔗 Prefijo compartido: si otra conversación ya tiene leído un principio más largo igual (p. ej. las mismas
+    // instrucciones de sistema de un agente), se copia su memoria K/V en vez de leerlo otra vez.  (Con capas recurrentes
+    // no: su estado no se puede partir por posiciones.)
+    if (!ch_.recurrente_) {
+        Hueco * mejor = nullptr;
+        size_t largo = comun;
+        for (auto & o : huecos_) {
+            if (o.get() == &h || o->en_memoria.empty() || o->st.n_ctx == 0) continue;
+            size_t c = 0;
+            const size_t lim = std::min({prompt.size() - 1, o->en_memoria.size(), (size_t) o->st.n_pos});
+            while (c < lim && prompt[c] == o->en_memoria[c]) ++c;
+            if (c > largo) { largo = c; mejor = o.get(); }
+        }
+        if (mejor && largo >= comun + 32) {
+            h.st.reservar((int) largo);
+            for (size_t il = 0; il < h.st.k.size(); ++il) {
+                if (h.st.dk[il]) std::memcpy(h.st.k[il].data() + comun * (size_t) h.st.dk[il], mejor->st.k[il].data() + comun * (size_t) h.st.dk[il],
+                                             (largo - comun) * (size_t) h.st.dk[il] * sizeof(float));
+                if (h.st.dv[il]) std::memcpy(h.st.v[il].data() + comun * (size_t) h.st.dv[il], mejor->st.v[il].data() + comun * (size_t) h.st.dv[il],
+                                             (largo - comun) * (size_t) h.st.dv[il] * sizeof(float));
+            }
+            h.en_memoria.resize(comun);
+            h.en_memoria.insert(h.en_memoria.end(), prompt.begin() + (long) comun, prompt.begin() + (long) largo);
+            est_.compartidos += largo - comun;
+            comun = largo;
+        }
+    }
     h.st.n_pos = (int) comun;
     h.en_memoria.resize(comun);
     h.p = p;
@@ -1173,8 +1199,17 @@ bool LoteCharla::admitir(Hueco & h, Pedido * p) {
 // listos los logits del último token y empieza a escribir.
 void LoteCharla::leer_trozo(Hueco & h) {
     const int64_t queda = (int64_t) (h.prompt.size() - h.leido);
-    const int64_t n = std::min<int64_t>(queda, std::max<int64_t>(64, ch_.trozos_prompt(queda).empty() ? 512 : ch_.trozos_prompt(queda).front()));
+    int64_t n = std::min<int64_t>(queda, std::max<int64_t>(64, ch_.trozos_prompt(queda).empty() ? 512 : ch_.trozos_prompt(queda).front()));
+    // ⏱ Si otras están escribiendo, trozos que tarden como mucho ~2 pasos de escritura: así su streaming no se para
+    // mientras se lee un prompt largo (y la lectura sigue en lotes de al menos 32 tokens).
+    bool otros = false;
+    for (auto & o : huecos_) otros = otros || (o.get() != &h && o->p && o->escribiendo);
+    if (otros && ms_tok_lectura_ > 0 && ms_paso_ > 0)
+        n = std::min<int64_t>(n, std::clamp<int64_t>((int64_t) (2.0 * ms_paso_ / ms_tok_lectura_), 32, 512));
+    const auto t0 = Reloj::now();
     ch_.m_->evaluar(h.st, h.prompt.data() + h.leido, (int) n, h.lg, false);
+    const double ms = std::chrono::duration<double, std::milli>(Reloj::now() - t0).count();
+    ms_tok_lectura_ = ms_tok_lectura_ > 0 ? 0.7 * ms_tok_lectura_ + 0.3 * ms / (double) n : ms / (double) n;
     h.en_memoria.insert(h.en_memoria.end(), h.prompt.begin() + (long) h.leido, h.prompt.begin() + (long) (h.leido + (size_t) n));
     h.leido += (size_t) n;
     if (h.leido < h.prompt.size()) return;
@@ -1268,7 +1303,10 @@ void LoteCharla::paso() {
     }
     if (sts.empty()) return;
     std::vector<float> lg;
+    const auto t0 = Reloj::now();
     ch_.m_->evaluar_lote(sts, toks.data(), lg);
+    const double ms = std::chrono::duration<double, std::milli>(Reloj::now() - t0).count();
+    ms_paso_ = ms_paso_ > 0 ? 0.8 * ms_paso_ + 0.2 * ms : ms;
     const size_t V = (size_t) ch_.m_->hp().n_vocab;
     for (size_t i = 0; i < siguen.size(); ++i) {
         siguen[i]->lg.assign(lg.begin() + (long) (i * V), lg.begin() + (long) ((i + 1) * V));
@@ -1330,6 +1368,12 @@ void LoteCharla::bucle() {
         try {
             Hueco * lector = nullptr;
             for (auto & h : huecos_) if (h->p && !h->escribiendo && (!lector || h->uso < lector->uso)) lector = h.get();
+            // (si quien espera ya se fue, no se sigue leyendo su prompt)
+            if (lector && !lector->p->t->salida("", false)) {
+                lector->p->r.parada = true;
+                terminar(*lector);
+                lector = nullptr;
+            }
             if (lector) leer_trozo(*lector);
             // 3. Un paso de escritura de todos los que escriben.
             paso();

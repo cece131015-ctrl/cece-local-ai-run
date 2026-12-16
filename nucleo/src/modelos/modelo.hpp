@@ -19,6 +19,7 @@
 #include <memory>
 #include <mutex>
 #include <string>
+#include <stdexcept>
 #include <vector>
 
 namespace cece::nucleo {
@@ -121,7 +122,11 @@ struct Capa {
 // Estado de una conversación: caché de atención y estados recurrentes.
 struct Estado {
     int n_ctx = 0, n_pos = 0;
-    std::vector<std::vector<float>> k, v;          // por capa: [n_ctx][dim]
+    // 🧠 Memoria K/V dinámica: k y v tienen sitio para `cap` tokens y crecen al usarse (de 256 en 256 al principio,
+    // luego un 50 % cada vez), hasta n_ctx.  Una conversación corta ocupa poco aunque el contexto sea grande.
+    int cap = 0;
+    std::vector<std::vector<float>> k, v;          // por capa: [cap][dk] y [cap][dv]
+    std::vector<int64_t> dk, dv;                   // floats por token de cada capa (0: la capa no guarda K/V)
     std::vector<std::vector<float>> conv, ssm;     // por capa recurrente
     // ⚡ Para volver atrás en las capas recurrentes tras comprobar un borrador de la escritura especulativa: con
     // `activo`, cada capa recurrente apunta su estado de antes del lote y lo que usó con cada token (ver volver_atras).
@@ -130,6 +135,23 @@ struct Estado {
         int n = 0;  // tokens del último lote apuntado
         std::vector<std::vector<float>> ssm0, ventana, conv, beta, alfa;  // por capa
     } deshacer;
+    // Que quepan `tokens` posiciones (crece si hace falta; nunca pasa de n_ctx).
+    void reservar(int tokens) {
+        if (tokens <= cap) return;
+        if (tokens > n_ctx) throw std::runtime_error("no cabe en el contexto");
+        int nueva = std::max(tokens, cap + std::max(256, cap / 2));
+        nueva = std::min(n_ctx, (nueva + 255) / 256 * 256);
+        for (size_t il = 0; il < k.size(); ++il) {
+            if (dk[il]) k[il].resize((size_t) nueva * (size_t) dk[il]);
+            if (dv[il]) v[il].resize((size_t) nueva * (size_t) dv[il]);
+        }
+        cap = nueva;
+    }
+    uint64_t bytes_kv() const {
+        uint64_t b = 0;
+        for (size_t il = 0; il < k.size(); ++il) b += (k[il].capacity() + v[il].capacity()) * sizeof(float);
+        return b;
+    }
 };
 
 struct Rendimiento {

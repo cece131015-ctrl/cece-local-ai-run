@@ -246,7 +246,7 @@ struct TrabajoLote {
 };
 
 struct EstadisticasLote {
-    uint64_t pasos = 0, tokens = 0, tokens_leidos = 0, reutilizados = 0;
+    uint64_t pasos = 0, tokens = 0, tokens_leidos = 0, reutilizados = 0, compartidos = 0;
     int max_juntos = 0, huecos = 0, activos = 0, esperando = 0;
     double juntos_medio() const { return pasos ? (double) tokens / (double) pasos : 0; }
 };
@@ -273,6 +273,7 @@ class LoteCharla {
     bool salir_ = false;
     uint64_t reloj_ = 0;
     EstadisticasLote est_;
+    double ms_tok_lectura_ = 0, ms_paso_ = 0;  // lo que tarda leer un token del prompt y un paso de escritura
     void bucle();
     bool admitir(Hueco & h, Pedido * p);
     void leer_trozo(Hueco & h);

@@ -88,7 +88,7 @@ template <class M> class Adaptador : public MotorServidor {
             const auto e = m.estadisticas_lote();
             return {{"huecos", e.huecos}, {"activos", e.activos}, {"esperando", e.esperando}, {"pasos", e.pasos}, {"tokens", e.tokens},
                     {"juntos_medio", std::round(e.juntos_medio() * 100) / 100}, {"max_juntos", e.max_juntos},
-                    {"reutilizados", e.reutilizados}, {"leidos", e.tokens_leidos}};
+                    {"reutilizados", e.reutilizados}, {"compartidos", e.compartidos}, {"leidos", e.tokens_leidos}};
         }
         return jsonv();
     }
@@ -203,6 +203,7 @@ struct OpcionesServidor {
     size_t ram_ranuras = 0;     // bytes para la caché de contexto (0: un tercio de la RAM libre)
     int max_ranuras = 16;
     int paralelo = 1;           // 🚦 conversaciones a la vez con el motor propio (lote continuo); 1: de una en una
+    int max_cola = 32;          // peticiones en marcha o esperando por modelo; más: 503 «ocupado» (con Retry-After)
     bool abrir_panel = false;
 };
 
@@ -227,7 +228,7 @@ class Servidor {
             return 1;
         }
         const std::string base = "http://" + (o_.host == "0.0.0.0" ? std::string("127.0.0.1") : o_.host) + ":" + std::to_string(o_.puerto);
-        std::printf("\n%s🌐 cece-local-ai-run %s sirviendo%s\n", NEGRITA, kVersionServidor, RESET);
+        std::printf("\n%s🌐 cece-local-ai-run %s sirviendo%s\n", NEGRITA, kVersion, RESET);
         std::printf("   %sPanel%s          %s%s/%s\n", NEGRITA, RESET, CIAN, base.c_str(), RESET);
         std::printf("   %sOpenAI%s         %s%s/v1%s   (chat/completions, responses, models)\n", NEGRITA, RESET, CIAN, base.c_str(), RESET);
         std::printf("   %sAnthropic%s      %s%s%s      (v1/messages)\n", NEGRITA, RESET, CIAN, base.c_str(), RESET);
@@ -238,19 +239,42 @@ class Servidor {
         std::fflush(stdout);
         g_servidor_activo = this;
         if (o_.abrir_panel) abrir_navegador(base + "/");
+        // Vigía de la parada ordenada (el manejador de la señal solo marca; aquí se para de verdad).
+        std::atomic<bool> fin{false};
+        std::thread vigia([&] {
+            while (!fin.load()) {
+                if (g_salir_servidor.load()) {
+                    std::printf("\n%s⏹  Parando: no acepto más peticiones y corto las que van (otra vez Ctrl+C: salida inmediata)…%s\n", AMARILLO, RESET);
+                    std::fflush(stdout);
+                    parando_ = true;
+                    g_parar = true;
+                    srv_.stop();
+                    break;
+                }
+                std::this_thread::sleep_for(std::chrono::milliseconds(150));
+            }
+        });
         srv_.listen_after_bind();
+        fin = true;
+        vigia.join();
+        {
+            std::lock_guard<std::mutex> l(mu_pool_);
+            cargados_.clear();  // (los motores se cierran en orden: lote, gráfica, memoria)
+        }
         g_servidor_activo = nullptr;
+        if (parando_) std::printf("%s✓ Parado.%s\n", VERDE, RESET);
         return 0;
     }
     void parar() { srv_.stop(); }
 
     static inline Servidor * g_servidor_activo = nullptr;
-    static constexpr const char * kVersionServidor = "4.0";
 
   private:
     Args a_;
     const Equipo & e_;
     OpcionesServidor o_;
+    std::atomic<bool> parando_{false};
+    std::atomic<uint64_t> rechazadas_{0}, errores_{0}, peticiones_{0};
     httplib::Server srv_;
     Monitor monitor_;
     std::string token_panel_;
@@ -543,6 +567,7 @@ class Servidor {
             }
         };
         DestinoTrozo destino = [&](const std::string & s, bool razon) -> bool {
+            if (s.empty()) return em.vivo();  // (el lote pregunta así si el cliente sigue ahí)
             contar();
             if (razon) { if (p.con_razon) em.razon(s); return em.vivo(); }
             if (!filtro.meter(s, [&](const std::string & t) { if (!t.empty()) em.texto(t); })) { parado_por_parada = true; return false; }
@@ -657,7 +682,26 @@ class Servidor {
         if (modelo_real.empty()) { err = "no hay ningún modelo instalado (instala uno desde el panel o con: cece-local-ai-run instalar …)"; return false; }
         if (!nota.empty()) std::printf("%s   %s → %s (%s)%s\n", TENUE, p.modelo.c_str(), modelo_real.c_str(), nota.c_str(), RESET);
         mc = obtener(modelo_real, err);
-        return mc != nullptr;
+        if (!mc) { ++errores_; return false; }
+        ++peticiones_;
+        // 🚥 Sobrecarga: si ya hay demasiadas en marcha o esperando con este modelo, mejor decirlo que hacer esperar
+        // sin fin (el cliente reintenta tras Retry-After).
+        if (mc->en_cola.load() >= o_.max_cola) {
+            ++rechazadas_;
+            err = "ocupado: " + std::to_string(mc->en_cola.load()) + " peticiones con este modelo (prueba en unos segundos)";
+            ocupado_ = true;
+            mc.reset();
+            return false;
+        }
+        return true;
+    }
+    static inline thread_local bool ocupado_ = false;
+    // Código y cabecera de un fallo al preparar: 503 + Retry-After si es por sobrecarga, 404 si no.
+    int codigo_fallo(httplib::Response & res) {
+        if (!ocupado_) return 404;
+        ocupado_ = false;
+        res.set_header("Retry-After", "5");
+        return 503;
     }
 
     void chat_completions(const httplib::Request & q, httplib::Response & res) {
@@ -666,7 +710,7 @@ class Servidor {
         auto p = std::make_shared<PeticionIA>(peticion_openai(j));
         std::shared_ptr<ModeloCargado> mc;
         std::string modelo, err;
-        if (!preparar(*p, mc, modelo, err)) return error_openai(res, 404, err, "model_not_found");
+        if (!preparar(*p, mc, modelo, err)) { const int c = codigo_fallo(res); return error_openai(res, c, err, c == 503 ? "server_overloaded" : "model_not_found"); }
         const std::string id = id_aleatorio("chatcmpl-"), nombre = p->modelo.empty() ? modelo : p->modelo;
         if (!p->stream) {
             Emisor nada;
@@ -714,7 +758,7 @@ class Servidor {
         auto p = std::make_shared<PeticionIA>(peticion_anthropic(j));
         std::shared_ptr<ModeloCargado> mc;
         std::string modelo, err;
-        if (!preparar(*p, mc, modelo, err)) return error_anthropic(res, 404, err, "not_found_error");
+        if (!preparar(*p, mc, modelo, err)) { const int c = codigo_fallo(res); return error_anthropic(res, c, err, c == 503 ? "overloaded_error" : "not_found_error"); }
         const std::string id = id_aleatorio("msg_"), nombre = p->modelo.empty() ? modelo : p->modelo;
         if (!p->stream) {
             Emisor nada;
@@ -803,7 +847,7 @@ class Servidor {
         auto p = std::make_shared<PeticionIA>(peticion_responses(j));
         std::shared_ptr<ModeloCargado> mc;
         std::string modelo, err;
-        if (!preparar(*p, mc, modelo, err)) return error_openai(res, 404, err, "model_not_found");
+        if (!preparar(*p, mc, modelo, err)) { const int c = codigo_fallo(res); return error_openai(res, c, err, c == 503 ? "server_overloaded" : "model_not_found"); }
         const std::string id = id_aleatorio("resp_"), id_msg = id_aleatorio("msg_"), nombre = p->modelo.empty() ? modelo : p->modelo;
         if (!p->stream) {
             Emisor nada;
@@ -907,7 +951,7 @@ class Servidor {
     // ---------------------------------------------------------------- panel
     jsonv estado_json() {
         jsonv j;
-        j["version"] = kVersionServidor;
+        j["version"] = kVersion;
         j["programa"] = std::string("cece-local-ai-run ") + kVersion;
         jsonv eq = {{"cpu", e_.cpu}, {"nucleos", e_.nucleos}, {"hilos", e_.hilos}, {"ram_total", e_.ram_total}, {"ram_gbs", e_.ram_gbs},
                     {"backends", e_.backends}, {"memoria_unificada", e_.memoria_unificada}};
@@ -1233,6 +1277,7 @@ class Servidor {
     void rutas() {
         srv_.set_pre_routing_handler([this](const httplib::Request & q, httplib::Response & r) {
             if (!host_valido(q)) { error_openai(r, 403, "Host no permitido"); return httplib::Server::HandlerResponse::Handled; }
+            if (parando_) { r.set_header("Retry-After", "10"); error_openai(r, 503, "el servidor se está parando"); return httplib::Server::HandlerResponse::Handled; }
             const bool v1 = empieza(q.path, "/v1/") || q.path == "/v1";
             const bool api = empieza(q.path, "/api/");
             if (v1 && !clave_valida(q)) { error_openai(r, 401, "falta la clave (Authorization: Bearer …)", "authentication_error"); return httplib::Server::HandlerResponse::Handled; }
@@ -1265,7 +1310,22 @@ class Servidor {
         srv_.Post("/v1/responses", [this](const httplib::Request & q, httplib::Response & r) { responses(q, r); });
         srv_.Post("/v1/messages", [this](const httplib::Request & q, httplib::Response & r) { messages(q, r); });
         srv_.Post("/v1/messages/count_tokens", [this](const httplib::Request & q, httplib::Response & r) { contar_tokens(q, r); });
-        srv_.Get("/health", [](const httplib::Request &, httplib::Response & r) { responder_json(r, {{"status", "ok"}}); });
+        srv_.Get("/health", [this](const httplib::Request &, httplib::Response & r) {
+            jsonv m = jsonv::array();
+            int cola = 0;
+            {
+                std::lock_guard<std::mutex> l(mu_pool_);
+                for (auto & [k, mc] : cargados_) {
+                    m.push_back({{"id", k}, {"en_cola", mc->en_cola.load()}, {"tipo", mc->motor->tipo()}});
+                    cola += mc->en_cola.load();
+                }
+            }
+            responder_json(r, {{"status", parando_ ? "stopping" : "ok"}, {"version", kVersion}, {"modelos", m}, {"en_marcha", cola},
+                               {"capacidad", o_.max_cola}, {"error_al_cargar", error_carga_}});
+        });
+        srv_.Get("/metrics", [this](const httplib::Request &, httplib::Response & r) {
+            r.set_content(metricas_prometheus(), "text/plain; version=0.0.4; charset=utf-8");
+        });
 
         // --- panel
         srv_.Get("/", [this](const httplib::Request &, httplib::Response & r) {
@@ -1414,6 +1474,66 @@ class Servidor {
             cv_perm_.notify_all();
             responder_json(r, {{"ok", true}});
         });
+    }
+
+    // 📈 Métricas en el formato de Prometheus (para Grafana y compañía).
+    std::string metricas_prometheus() {
+        std::string t;
+        auto linea = [&](const std::string & n, const std::string & etiquetas, double v) {
+            t += n + (etiquetas.empty() ? "" : "{" + etiquetas + "}") + " " + fmt("%.6g", v) + "\n";
+        };
+        auto tipo = [&](const char * n, const char * que, const char * clase) { t += std::string("# HELP ") + n + " " + que + "\n# TYPE " + n + " " + clase + "\n"; };
+        tipo("cece_peticiones_total", "peticiones a la API", "counter");
+        linea("cece_peticiones_total", "", (double) peticiones_.load());
+        tipo("cece_rechazadas_total", "peticiones rechazadas por sobrecarga (503)", "counter");
+        linea("cece_rechazadas_total", "", (double) rechazadas_.load());
+        tipo("cece_errores_total", "peticiones que no pudieron cargar el modelo", "counter");
+        linea("cece_errores_total", "", (double) errores_.load());
+        const jsonv mon = monitor_.json(1).value("ahora", jsonv::object());
+        tipo("cece_cpu_porcentaje", "uso de la CPU del equipo", "gauge");
+        linea("cece_cpu_porcentaje", "", mon.value("cpu", 0.0));
+        tipo("cece_ram_libre_bytes", "RAM libre", "gauge");
+        linea("cece_ram_libre_bytes", "", (double) mon.value("ram_libre", 0ULL));
+        tipo("cece_vram_libre_bytes", "VRAM libre por gráfica", "gauge");
+        int g = 0;
+        for (const auto & x : mon.value("gpus", jsonv::array())) linea("cece_vram_libre_bytes", "gpu=\"" + std::to_string(g++) + "\"", (double) x.value("libre", 0ULL));
+        std::lock_guard<std::mutex> l(mu_pool_);
+        const char * ms[] = {"cece_modelo_peticiones_total", "cece_modelo_tokens_escritos_total", "cece_modelo_tokens_leidos_total",
+                             "cece_modelo_tokens_reutilizados_total", "cece_modelo_en_marcha", "cece_modelo_escribe_tok_s", "cece_modelo_lee_tok_s",
+                             "cece_modelo_contextos_en_ram", "cece_modelo_contextos_bytes"};
+        for (const char * n : ms) tipo(n, "por modelo", contiene(n, "_total") ? "counter" : "gauge");
+        for (auto & [k, mc] : cargados_) {
+            std::string e = "modelo=\"";
+            for (char c : k) e += (c == '"' || c == '\\') ? '_' : c;
+            e += "\"";
+            std::lock_guard<std::mutex> lm(mc->mu_met);
+            linea(ms[0], e, (double) mc->peticiones);
+            linea(ms[1], e, (double) mc->tok_salida);
+            linea(ms[2], e, (double) mc->tok_entrada);
+            linea(ms[3], e, (double) mc->tok_reutilizados);
+            linea(ms[4], e, (double) mc->en_cola.load());
+            linea(ms[5], e, mc->ultimo_tok_s);
+            linea(ms[6], e, mc->ultima_lectura);
+            linea(ms[7], e, (double) mc->ranuras.size());
+            linea(ms[8], e, (double) mc->bytes_ranuras());
+            const jsonv lo = mc->motor->lote();
+            if (lo.is_object()) {
+                linea("cece_lote_huecos", e, lo.value("huecos", 0));
+                linea("cece_lote_activos", e, lo.value("activos", 0));
+                linea("cece_lote_esperando", e, lo.value("esperando", 0));
+                linea("cece_lote_juntos_medio", e, lo.value("juntos_medio", 0.0));
+                linea("cece_lote_tokens_compartidos_total", e, lo.value("compartidos", 0ULL));
+            }
+            const jsonv me = mc->motor->metricas();
+            if (me.contains("cocina")) {
+                const jsonv & c = me["cocina"];
+                linea("cece_expertos_en_ram_porcentaje", e, c.value("en_ram_pct", 0.0));
+                linea("cece_adivino_acierta_porcentaje", e, c.value("adivino_acierta_pct", 0.0));
+                linea("cece_adivino_cubre_porcentaje", e, c.value("adivino_cubre_pct", 0.0));
+                linea("cece_expertos_ssd_mb_total", e, c.value("mb_traidos", 0.0));
+            }
+        }
+        return t;
     }
 
     std::string base_url() const {

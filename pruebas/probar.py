@@ -73,6 +73,132 @@ def p(nombre, args, espera=(), rc=0, entrada=None, timeout=900, no_espera=(), op
     return s
 
 
+def probar_carga(modelo, env):
+    """🏋 Carga: muchos clientes en streaming a la vez (algunos se van a medias, uno durante la lectura del prompt),
+    sobrecarga con 503 + Retry-After, /health y /metrics, y parada ordenada con Ctrl+C."""
+    import http.client, signal as sig, socket, threading
+    with socket.socket() as so:
+        so.bind(("127.0.0.1", 0))
+        puerto = so.getsockname()[1]
+    proc = subprocess.Popen([PROGRAMA, "servir", modelo, "--puerto", str(puerto), "--sin-revisar", "--motor", "cece", "--sin-color",
+                             "--paralelo", "3", "--cola", "6"], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env=env)
+    registro = []
+    threading.Thread(target=lambda: registro.extend(l.decode("utf-8", "replace") for l in proc.stdout), daemon=True).start()
+
+    def get(ruta):
+        try:
+            c = http.client.HTTPConnection("127.0.0.1", puerto, timeout=10)
+            c.request("GET", ruta)
+            r = c.getresponse()
+            return r.status, r.read().decode("utf-8", "replace")
+        except Exception as e:  # noqa: BLE001
+            return 0, str(e)
+
+    def cliente(i, res, cortar_tras=None, prompt="hola"):
+        t0 = time.time()
+        try:
+            c = http.client.HTTPConnection("127.0.0.1", puerto, timeout=600)
+            cuerpo = json.dumps({"model": modelo, "stream": True, "max_tokens": 24, "reasoning_effort": "none",
+                                 "messages": [{"role": "user", "content": prompt}]})
+            c.request("POST", "/v1/chat/completions", cuerpo, {"Content-Type": "application/json"})
+            r = c.getresponse()
+            if r.status != 200:
+                res[i] = {"codigo": r.status, "retry": r.getheader("Retry-After")}
+                r.read()
+                return
+            primero, trozos, fin = None, 0, False
+            while True:
+                linea = r.fp.readline()
+                if not linea:
+                    break
+                if linea.startswith(b"data: [DONE]"):
+                    fin = True
+                    break
+                if linea.startswith(b"data: ") and b'"content"' in linea:
+                    trozos += 1
+                    primero = primero or time.time() - t0
+                    if cortar_tras is not None and trozos >= cortar_tras:
+                        c.sock.close()  # 🔌 el cliente se va a medias
+                        break
+            res[i] = {"codigo": 200, "primero": primero, "trozos": trozos, "fin": fin, "t": time.time() - t0}
+        except Exception as e:  # noqa: BLE001
+            res[i] = {"codigo": 0, "error": str(e)}
+
+    try:
+        listo = False
+        for _ in range(240):
+            if proc.poll() is not None:
+                break
+            if get("/health")[0] == 200:
+                listo = True
+                break
+            time.sleep(0.5)
+        comprobar("carga: arranca", 0 if listo else 1, "".join(registro), 0, ["sirviendo"])
+        if not listo:
+            return
+        # Calentar (carga el modelo) antes de medir.
+        res = {}
+        cliente(0, res)
+        # 1) 12 clientes a la vez con cola 6: unos 6 entran (3 escribiendo + 3 esperando), el resto recibe 503.
+        res = {}
+        largo = "cuéntame una historia " * 60
+        hilos = [threading.Thread(target=cliente, args=(i, res, 2 if i % 4 == 1 else None, largo if i == 2 else "hola")) for i in range(12)]
+        t0 = time.time()
+        for h in hilos:
+            h.start()
+        for h in hilos:
+            h.join(900)
+        t_total = time.time() - t0
+        ok = [r for r in res.values() if r["codigo"] == 200]
+        rech = [r for r in res.values() if r["codigo"] == 503]
+        otros = [r for r in res.values() if r["codigo"] not in (200, 503)]
+        completos = [r for r in ok if r["fin"]]
+        ttft = sorted(r["primero"] for r in ok if r.get("primero"))
+        trozos = sum(r["trozos"] for r in ok)
+        resumen = (f"{len(ok)} servidas ({len(completos)} enteras) · {len(rech)} «ocupado» · {len(otros)} otras · "
+                   f"{trozos} trozos en {t_total:.1f} s = {trozos / max(t_total, 1e-9):.1f} trozos/s · "
+                   f"primer token: mediana {ttft[len(ttft) // 2] if ttft else 0:.2f} s, peor {ttft[-1] if ttft else 0:.2f} s\n"
+                   + json.dumps(res, indent=None, default=str))
+        bien = not otros and ok and rech and all(r["retry"] for r in rech) and len(completos) >= 2
+        comprobar("carga: 12 a la vez con cola 6 (503 + Retry-After, cortes a medias)", 0 if bien else 1, resumen, 0)
+        # 2) Tras los cortes no queda nada colgado y el servidor sigue sano.
+        en_marcha = None
+        for _ in range(60):
+            c, t = get("/health")
+            try:
+                en_marcha = json.loads(t).get("en_marcha")
+            except Exception:  # noqa: BLE001
+                en_marcha = None
+            if en_marcha == 0:
+                break
+            time.sleep(0.5)
+        comprobar("carga: no queda nada colgado", 0 if en_marcha == 0 else 1, t, 0, ['"status":"ok"'])
+        res = {}
+        cliente(0, res)
+        comprobar("carga: sigue respondiendo", 0 if res[0].get("fin") else 1, json.dumps(res), 0)
+        c, t = get("/metrics")
+        comprobar("carga: /metrics (Prometheus)", c, t, 200, ["# TYPE cece_peticiones_total counter", "cece_rechazadas_total",
+                                                               "cece_modelo_tokens_escritos_total{modelo=", "cece_lote_huecos{"],
+                  ["cece_rechazadas_total 0\n"])
+        # 3) Parada ordenada: con una petición en marcha, Ctrl+C corta y sale bien.
+        res = {}
+        h = threading.Thread(target=cliente, args=(0, res, None, "hola"))
+        h.start()
+        time.sleep(0.3)
+        proc.send_signal(sig.SIGINT)
+        try:
+            rc = proc.wait(60)
+        except subprocess.TimeoutExpired:
+            rc = -999
+        h.join(30)
+        time.sleep(0.2)
+        comprobar("carga: parada ordenada con Ctrl+C", rc, "".join(registro[-12:]), 0, ["Parando", "Parado"])
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+            proc.wait()
+
+
 def probar_servidor(modelo, env, ia_clave):
     """🌐 «servir»: API de OpenAI, Anthropic y Responses (con herramientas, por el servidor falso), panel, seguridad,
     agentes con permiso, documentos, memoria, ajustes y peticiones a la vez (lote continuo)."""
@@ -538,8 +664,11 @@ def main():
               "--sin-revisar"], ["Contexto recuperado de la RAM", "Chat guardado"], entrada="uno\n/nuevo\ndos\n/abrir 2\ntres\n")
             p("motor propio: bench", ["bench", "prueba-moe-F16", "--motor", "cece", "--prompt", "32", "--gen", "8", "--rep", "1", "--sin-revisar"],
               ["Motor propio", "media"], timeout=900)
+            p("motor propio: escalado con varias conversaciones a la vez", ["bench", "prueba-moe-F16", "--motor", "cece", "--prompt", "16",
+              "--gen", "8", "--a-la-vez", "1,3", "--sin-revisar"], ["Escalado", "total tok/s", "Apuntado"], timeout=900)
             # 🌐 servir: el entorno de IA local entero (API, panel, agentes, documentos, lote continuo)
             probar_servidor("prueba-moe-F16", env_api, CLAVE)
+            probar_carga("prueba-moe-F16", env_api)
             p("integrar: Codex", ["integrar", "codex"], ["[model_providers.cece]", 'wire_api = "responses"', "/v1"])
             p("integrar: OpenCode", ["integrar", "opencode"], ["@ai-sdk/openai-compatible", "baseURL"])
             p("integrar: Claude Code", ["integrar", "claude-code"], ["ANTHROPIC_BASE_URL", "ANTHROPIC_AUTH_TOKEN"])
@@ -656,6 +785,14 @@ def main():
             if charla and (m / "hibrido-prueba-F16.gguf").is_file():
                 rc, s = correr([str(charla), str(m / "hibrido-prueba-F16.gguf"), "--especulativa-igual"], timeout=600)
                 comprobar("especulativa con capas recurrentes: mismo texto con y sin", rc, s, 0, ["IGUAL"], no_espera=["DISTINTO"])
+            # 🚦 Lote de conversaciones: el mismo texto que Charla de una en una, y un prompt que empieza como el de otra
+            # conversación copia su caché K/V en vez de volver a leerlo (con capas recurrentes no se copia: no se puede).
+            if charla and (m / "prueba-moe-F16.gguf").is_file():
+                rc, s = correr([str(charla), str(m / "prueba-moe-F16.gguf"), "--lote-igual"], timeout=600)
+                comprobar("lote de conversaciones = Charla, con prefijo compartido", rc, s, 0, ["IGUAL", "tokens copiados"], no_espera=["DISTINTO", ": 0 tokens copiados"])
+            if charla and (m / "hibrido-prueba-F16.gguf").is_file():
+                rc, s = correr([str(charla), str(m / "hibrido-prueba-F16.gguf"), "--lote-igual"], timeout=600)
+                comprobar("lote de conversaciones = Charla (capas recurrentes)", rc, s, 0, ["IGUAL"], no_espera=["DISTINTO"])
             # ⚡ Núcleo de filas (AVX-512) = núcleos de ggml, con los pesos comprimidos de antes (Q8_0 y Q4_K_M: Q4_K y Q6_K).
             # Sin AVX-512 no hay nada que comparar y lo dice.
             for cuant in ("Q8_0", "Q4_K_M"):

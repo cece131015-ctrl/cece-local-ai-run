@@ -40,8 +40,56 @@ static int especulativa_igual(const char * modelo) {
     return todo ? 0 : 2;
 }
 
+// 🚦 Lote: lo que escribe una conversación es lo mismo sola (Charla::responder) que en el lote; y con el prefijo
+// copiado de otra conversación (mismas instrucciones de sistema) que leyéndolo entero.  Voraz.
+static int lote_igual(const char * modelo) {
+    OpcionesCharla o;
+    o.contexto = 2048;
+    o.especulativa = false;
+    const std::string sistema = [] {
+        std::string s = "Eres un asistente. ";
+        for (int i = 0; i < 40; ++i) s += "Regla " + std::to_string(i) + ": responde con cuidado y sin prisas. ";
+        return s;
+    }();
+    auto trabajo = [&](const std::string & pregunta) {
+        TrabajoLote t;
+        t.historial = {{"user", pregunta, ""}};
+        t.sistema = sistema;
+        t.max_tokens = 40;
+        t.muestreo.temp = 0;
+        t.muestreo.ignorar_fin = true;
+        t.salida = [](const std::string &, bool) { return true; };
+        return t;
+    };
+    uint64_t solo[2];
+    {
+        Charla ch(modelo, o);
+        ch.muestreo.temp = 0;
+        ch.muestreo.ignorar_fin = true;
+        const char * qs[2] = {"primera pregunta", "segunda pregunta distinta"};
+        for (int i = 0; i < 2; ++i) {
+            Charla una(modelo, o);
+            una.muestreo.temp = 0;
+            una.muestreo.ignorar_fin = true;
+            int olv = 0;
+            solo[i] = una.responder({{"user", qs[i], ""}}, sistema, PensarCharla{}, 40, olv, [](const std::string &, bool) { return true; }).huella;
+        }
+    }
+    Charla ch(modelo, o);
+    LoteCharla lote(ch, 2, 2048);
+    TrabajoLote a = trabajo("primera pregunta"), b = trabajo("segunda pregunta distinta");
+    const auto ra = lote.atender(a);
+    const auto rb = lote.atender(b);  // (llega después: copia el prefijo de la primera)
+    const auto e = lote.estadisticas();
+    const bool igual = ra.huella == solo[0] && rb.huella == solo[1] && ra.error.empty() && rb.error.empty();
+    std::printf("lote = sola: %s · prefijo compartido: %llu tokens copiados (la segunda leyó %d de %d)\n", igual ? "IGUAL" : "DISTINTO",
+                (unsigned long long) e.compartidos, rb.leidos, rb.leidos + rb.reutilizados);
+    return igual ? 0 : 2;
+}
+
 int main(int argc, char ** argv) {
     if (argc > 2 && !std::strcmp(argv[2], "--especulativa-igual")) return especulativa_igual(argv[1]);
+    if (argc > 2 && !std::strcmp(argv[2], "--lote-igual")) return lote_igual(argv[1]);
     OpcionesCharla o;
     o.contexto = 512;
     Charla ch(argv[1], o);

@@ -77,6 +77,8 @@ flowchart LR
 | 🧭 **Router** | El modelo `auto` elige según la tarea (tus reglas, o código / razonar / rápido) |
 | 📚 **RAG** | Consulta tus documentos (texto, código, PDF) sin internet |
 | 🚦 **Lote continuo** | `--paralelo N`: varias conversaciones escriben juntas; los pesos se leen una vez para todas |
+| 🧠 **Memoria K/V que crece** | cada conversación ocupa lo que usa (32k de contexto: −1 GB al abrir) y copia el prefijo que ya leyó otra |
+| 🚥 **Fiable** | `503` + `Retry-After` si hay demasiadas, corta lo de quien se va, parada ordenada con Ctrl+C, `/metrics` |
 | 🧠 **Caché de contexto** | Cada conversación guarda su memoria K/V: al volver, solo se lee lo nuevo |
 
 Todo el detalle (rutas de la API, seguridad, agentes, herramientas): [docs/SERVIDOR.md](docs/SERVIDOR.md).
@@ -170,6 +172,7 @@ Máquina de pruebas: **2 núcleos, sin gráfica, RAM de 26 GB/s**. En tu equipo:
 | Modelo | tok/s |
 |---|--:|
 | MoE de 1 GB, **3 conversaciones a la vez** (lote continuo; de una en una: ~61) | ~111 en total |
+| MoE de 1 GB, **8 a la vez** con su prompt cada una (`bench --a-la-vez`) | ~102 en total |
 | MoE de 1 GB, todo en la RAM | 64–92 |
 | Híbrido Qwen3.5 MoE con especulativa, texto que se repite (sin ella: ~155) | ~285 |
 | mini-Kimi de 8,8 GB, **más grande que la RAM** (llama.cpp: 7,0) | ~8,6 |
@@ -183,12 +186,12 @@ Máquina de pruebas: **2 núcleos, sin gráfica, RAM de 26 GB/s**. En tu equipo:
 
 | Orden | Qué hace |
 |---|---|
-| `servir [modelo] [--paralelo N] [--abrir]` | 🌐 panel web y API local |
+| `servir [modelo] [--paralelo N] [--cola N] [--abrir]` | 🌐 panel web y API local (`/metrics` para Prometheus) |
 | `integrar claude-code\|codex\|opencode\|vscode` | conectar esas herramientas (`--escribir` lo guarda) |
 | `chat [modelo]` · `chat --continuar 1` | conversar · seguir el último chat |
 | `instalar <modelo>` | del catálogo, `hf:usuario/repo:CUANT` o un `.gguf` tuyo |
 | `modelos` · `chats` | lo instalado · lo guardado |
-| `bench [modelo]` | medir los tok/s |
+| `bench [modelo]` · `bench --a-la-vez 1,2,4,8` | medir los tok/s · con varias conversaciones a la vez |
 | `comprimir <modelo> Q4_K_M` | pasarlo a menos bits (el original se queda) |
 | `equipo` · `graficas` | qué ve y qué usa · controladores |
 | `config [clave valor]` | ajustes por defecto |
@@ -253,7 +256,7 @@ pruebas/      ✅ las pruebas de los tres sistemas
 
 ## ✅ Pruebas
 
-Cada cambio se prueba solo en Windows, macOS y Linux (215 pruebas en Linux): instalar, chatear con los dos motores,
+Cada cambio se prueba solo en Windows, macOS y Linux (224 pruebas en Linux): instalar, chatear con los dos motores,
 el motor propio contra llama.cpp, el mismo texto con y sin especulativa, plugins, compactación, modos y más.
 
 ```bash

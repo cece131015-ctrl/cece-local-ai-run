@@ -118,7 +118,7 @@ inline int cpu_take(const CpuBusRates& r, double blob, int n, const std::vector<
 }  // namespace cece::prefill
 // ==================================================================================================================================================
 
-static const char * kVersion = "4.0.0";
+static const char * kVersion = "4.1.0";
 static bool g_verbose = false;
 
 // ------------------------------------------------------------------ argumentos
@@ -189,6 +189,7 @@ static void ayuda() {
         "  %sequipo%s                        GPU, RAM y CPU que ve el motor\n"
         "  graficas                      revisa las gráficas y ofrece el controlador recomendado para IA\n"
         "  %sbench%s [modelo] [--prompt 512] [--gen 128] [--rep 3] [--repetitivo]   mide tok/s de verdad\n"
+        "  bench [modelo] --a-la-vez 1,2,4,8   🚦 escalado: tok/s con varias conversaciones a la vez (motor propio)\n"
         "  %sactualizar%s [--todos]          pone al día el catálogo; --todos añade todos los DeepSeek, Qwen y Kimi con GGUF\n"
         "  actualizar programa           pone al día cece-local-ai-run y sus herramientas (Git, CMake, Vulkan...) y recompila\n"
         "  config [clave valor]          ajustes por defecto (contexto, motor, leer, adivino-extra, pensar...) · alias: cece\n"
@@ -298,6 +299,7 @@ static const Ajuste kAjustes[] = {
     {"servir-clave", "--clave", "texto", "🌐 servir: clave que deben mandar los clientes"},
     {"servir-paralelo", "--paralelo", "num", "🌐 servir: conversaciones a la vez con el motor propio (lote continuo)"},
     {"servir-modelos", "--modelos-a-la-vez", "num", "🌐 servir: modelos locales cargados a la vez"},
+    {"servir-cola", "--cola", "num", "🌐 servir: peticiones esperando por modelo antes de contestar «ocupado» (32)"},
 };
 static const Ajuste * buscar_ajuste(const std::string & c) {
     for (const Ajuste & x : kAjustes) if (c == x.clave) return &x;
@@ -450,7 +452,7 @@ static int cmd_completar(const Args & a) {
                                          "actualizar", "usar", "desinstalar", "comprimir", "perfil", "plugins", "config", "completar", "ayuda"};
     static const char * kOtras[] = {"--continuar", "--verbose", "--si", "--prompt", "--gen", "--rep", "--cuant", "--elegir", "--medir",
                                     "--todos", "--proveedor", "--url", "--externo-dir", "--externo-config", "--margen-vram", "--repetitivo", "--sin-mtp",
-                                    "--kv-f16", "--sin-especulativa", "--version", "--borrar-original"};
+                                    "--a-la-vez", "--cola", "--paralelo", "--kv-f16", "--sin-especulativa", "--version", "--borrar-original"};
     std::vector<std::string> ordenes(std::begin(kOrdenesTab), std::end(kOrdenesTab)), opciones(std::begin(kOtras), std::end(kOtras)),
         claves;
     std::vector<std::pair<std::string, std::string>> valores;  // clave/opción → valores separados por espacios
@@ -1831,6 +1833,8 @@ static int cmd_analizar(const Args & a, const Equipo & e) {
 template <class M> static int medir_con(M & motor, const Args & a, int n_prompt, int n_gen, int reps);
 
 // ⏱️ Mide de verdad: lectura del prompt y generación, con el mismo plan que el chat.
+static int medir_a_la_vez(MotorCece & motor, const Args & a, const Equipo & e, const std::string & id, int n_prompt, int n_gen);
+
 static int cmd_bench(const Args & a, const Equipo & e) {
     fs::path archivo;
     std::string id;
@@ -1863,6 +1867,7 @@ static int cmd_bench(const Args & a, const Equipo & e) {
             std::printf("\n%s🧠 Motor propio:%s %s\n", NEGRITA, RESET, motor.descripcion().c_str());
             if (!motor.aviso_memoria().empty()) std::printf("   %s⚠ %s%s\n", AMARILLO, motor.aviso_memoria().c_str(), RESET);
             contar_lector(motor);
+            if (a.tiene("--a-la-vez")) return medir_a_la_vez(motor, a, e, id.empty() ? archivo.stem().string() : id, n_prompt, n_gen);
             const int r = medir_con(motor, a, n_prompt, n_gen, reps);
             if (!motor.estadisticas().empty()) std::printf("   %s%s%s\n", TENUE, motor.estadisticas().c_str(), RESET);
             return r;
@@ -1876,6 +1881,94 @@ static int cmd_bench(const Args & a, const Equipo & e) {
     if (!motor.cargar(m, plan, err)) { std::printf("%s✗ %s%s\n", ROJO, err.c_str(), RESET); return 1; }
     if (!motor.aviso_especulativa().empty()) std::printf("   %s⚠ %s%s\n", AMARILLO, motor.aviso_especulativa().c_str(), RESET);
     return medir_con(motor, a, n_prompt, n_gen, reps);
+}
+
+// 🚦 Escalado: N conversaciones a la vez con el lote continuo (bench --a-la-vez 1,2,4,8).  Lo apunta en el perfil de
+// rendimiento del equipo (rendimiento.json), que usan «servir» y el panel.
+static int medir_a_la_vez(MotorCece & motor, const Args & a, const Equipo & e, const std::string & id, int n_prompt, int n_gen) {
+    std::vector<int> ns;
+    for (const auto & t : partir(a.str("--a-la-vez", "1,2,4"), ',')) {
+        const int n = std::atoi(t.c_str());
+        if (n >= 1 && n <= 64) ns.push_back(n);
+    }
+    if (ns.empty()) ns = {1, 2, 4};
+    std::sort(ns.begin(), ns.end());
+    ns.erase(std::unique(ns.begin(), ns.end()), ns.end());
+    motor.muestreo.temp = 0;
+    motor.muestreo.semilla = 42;
+    motor.muestreo.ignorar_fin = true;
+    motor.rehacer_muestreo();
+    std::string aviso;
+    if (ns.back() >= 2 && !motor.activar_lote(ns.back(), aviso)) { std::printf("%s✗ este modelo no admite el lote continuo%s\n", ROJO, RESET); return 1; }
+    if (!aviso.empty()) std::printf("   %s⚠ %s%s\n", AMARILLO, aviso.c_str(), RESET);
+    // Un texto de unos n_prompt tokens, distinto desde el principio en cada conversación (así no se comparte nada).
+    auto prompt = [&](int i) {
+        std::string t = fmt("Conversación %d. ", i);
+        static const char * kPal[] = {"rio", "montaña", "lluvia", "faro", "tren", "jardín", "reloj", "puente", "nube", "barco"};
+        for (int k = 0; motor.tokens_de(t) < n_prompt; ++k) t += std::string(kPal[(k * 7 + i * 3) % 10]) + " ";
+        return t;
+    };
+    std::printf("\n%s🚦 Escalado%s · prompt ≈%d tokens · genera %d por conversación\n", NEGRITA, RESET, n_prompt, n_gen);
+    std::printf("   %-10s %14s %18s %14s %12s\n", "a la vez", "total tok/s", "por conversación", "1.er token", "x de 1");
+    nlohmann::json filas = nlohmann::json::object();
+    double base = 0;
+    g_callado = true;
+    for (int n : ns) {
+        if (g_parar.load()) break;
+        std::vector<Respuesta> rs((size_t) n);
+        std::vector<double> primero((size_t) n, 0);
+        std::vector<std::thread> hs;
+        const auto t0 = std::chrono::steady_clock::now();
+        for (int i = 0; i < n; ++i)
+            hs.emplace_back([&, i] {
+                bool visto = false;
+                DestinoTrozo d = [&](const std::string & s, bool) {
+                    if (!visto && !s.empty()) {
+                        visto = true;
+                        primero[(size_t) i] = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+                    }
+                    return true;
+                };
+                g_destino = &d;
+                g_conversacion = 0x5eed0000ULL + (uint64_t) (n * 100 + i);
+                int olv = 0;
+                rs[(size_t) i] = n >= 2 || motor.en_lote() ? motor.responder_lote({{"user", prompt(i), ""}}, "", NivelPensar{}, n_gen, olv)
+                                                           : motor.responder({{"user", prompt(i), ""}}, "", NivelPensar{}, n_gen, olv);
+                g_destino = nullptr;
+            });
+        for (auto & h : hs) h.join();
+        const double seg = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+        int tokens = 0;
+        double por = 0, pri = 0;
+        for (int i = 0; i < n; ++i) {
+            if (!rs[(size_t) i].error.empty()) { g_callado = false; std::printf("%s✗ %s%s\n", ROJO, rs[(size_t) i].error.c_str(), RESET); return 1; }
+            tokens += rs[(size_t) i].tokens;
+            por += rs[(size_t) i].tok_s / n;
+            pri = std::max(pri, primero[(size_t) i]);
+        }
+        const double total = tokens / std::max(seg, 1e-9);
+        if (base <= 0) base = total / n;  // (lo que da una sola)
+        std::printf("   %-10d %14.1f %18.1f %12.2f s %11.2fx\n", n, total, por, pri, total / std::max(base, 1e-9));
+        std::fflush(stdout);
+        filas[std::to_string(n)] = {{"total_tok_s", std::round(total * 10) / 10}, {"por_conversacion_tok_s", std::round(por * 10) / 10},
+                                    {"primer_token_s", std::round(pri * 1000) / 1000}};
+    }
+    g_callado = false;
+    const auto lo = motor.estadisticas_lote();
+    if (lo.pasos) std::printf("   %slote: %.2f conversaciones por paso de media · %d como mucho%s\n", TENUE, lo.juntos_medio(), lo.max_juntos, RESET);
+    // Al perfil del equipo.
+    const fs::path f = carpeta_usuario() / "rendimiento.json";
+    std::string t;
+    nlohmann::json j = leer_archivo(f, t) ? nlohmann::json::parse(t, nullptr, false) : nlohmann::json::object();
+    if (!j.is_object()) j = nlohmann::json::object();
+    j["equipo"] = firma_equipo(e);
+    if (!j["modelos"].is_object()) j["modelos"] = nlohmann::json::object();
+    if (!j["modelos"][id].is_object()) j["modelos"][id] = nlohmann::json::object();
+    j["modelos"][id]["a_la_vez"] = filas;
+    j["modelos"][id]["a_la_vez_medido"] = ahora();
+    escribir_archivo(f, j.dump(2));
+    std::printf("   %s✓ Apuntado en %s%s\n", TENUE, f.string().c_str(), RESET);
+    return 0;
 }
 
 template <class M> static int medir_con(M & motor, const Args & a, int n_prompt, int n_gen, int reps) {
@@ -2584,11 +2677,13 @@ static OpcionesServidor opciones_servidor(const Args & a) {
     o.max_locales = std::max(1, (int) a.num("--modelos-a-la-vez", std::atof(op.value("servir-modelos", std::string("1")).c_str())));
     o.ram_ranuras = (size_t) (a.num("--ram-contextos", 0) * 1073741824.0);
     o.paralelo = std::clamp((int) a.num("--paralelo", std::atof(op.value("servir-paralelo", std::string("1")).c_str())), 1, 64);
+    o.max_cola = std::max(1, (int) a.num("--cola", std::atof(op.value("servir-cola", std::string("32")).c_str())));
     o.abrir_panel = a.tiene("--abrir");
     return o;
 }
 
 static int cmd_servir(const Args & a, const Equipo & e) {
+    g_modo_servidor = true;
     instalar_ctrl_c();
     Servidor s(a, e, opciones_servidor(a));
     return s.correr();

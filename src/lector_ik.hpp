@@ -251,6 +251,7 @@ class LectorIk : public Lector {
     bool leer(const std::vector<int32_t> & prompt, int desde, int hasta, nucleo::Estado & st) override {
         BibliotecaIk & b = BibliotecaIk::una();
         if (!ik_ || desde < 0 || hasta <= desde || hasta > (int) prompt.size() || hasta >= st.n_ctx) return fallo("rango");
+        st.reservar(hasta);  // (la memoria K/V crece al usarse)
         const auto t0 = std::chrono::steady_clock::now();
         size_t comun = 0;
         while (comun < en_cache_.size() && comun < (size_t) hasta && en_cache_[comun] == prompt[comun]) ++comun;
@@ -304,8 +305,8 @@ class LectorIk : public Lector {
             for (size_t il = 0; il < st.k.size(); ++il) {
                 k.push_back(st.k[il].data());
                 v.push_back(st.v[il].data());
-                dk.push_back((int64_t) (st.k[il].size() / (size_t) st.n_ctx));
-                dv.push_back((int64_t) (st.v[il].size() / (size_t) st.n_ctx));
+                dk.push_back(il < st.dk.size() ? st.dk[il] : 0);
+                dv.push_back(il < st.dv.size() ? st.dv[il] : 0);
                 const bool r = il < st.conv.size() && !st.conv[il].empty();
                 conv.push_back(r ? st.conv[il].data() : nullptr);
                 ssm.push_back(r ? st.ssm[il].data() : nullptr);

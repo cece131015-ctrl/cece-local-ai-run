@@ -356,8 +356,15 @@ inline bool al_destino(const std::string & s, bool razon) {
     return true;
 }
 
+// 🌐 En «servir», Ctrl+C (o SIGTERM) pide una parada ordenada: deja de aceptar peticiones, corta las que van y sale.
+inline std::atomic<bool> g_modo_servidor{false}, g_salir_servidor{false};
+
 #if defined(_WIN32)
 inline BOOL WINAPI manejador_ctrl(DWORD tipo) {
+    if (g_modo_servidor.load() && (tipo == CTRL_C_EVENT || tipo == CTRL_BREAK_EVENT || tipo == CTRL_CLOSE_EVENT)) {
+        if (g_salir_servidor.exchange(true)) return FALSE;  // (la segunda vez: salida inmediata)
+        return TRUE;
+    }
     if (tipo == CTRL_C_EVENT && g_generando.load()) {
         g_parar = true;
         return TRUE;
@@ -367,7 +374,13 @@ inline BOOL WINAPI manejador_ctrl(DWORD tipo) {
 }
 inline void instalar_ctrl_c() { SetConsoleCtrlHandler(manejador_ctrl, TRUE); }
 #else
-inline void manejador_sigint(int) {
+inline void manejador_sigint(int sig) {
+    if (g_modo_servidor.load() && !g_salir_servidor.exchange(true)) return;  // la segunda vez: salida inmediata
+    if (g_modo_servidor.load()) {
+        std::signal(sig, SIG_DFL);
+        std::raise(sig);
+        return;
+    }
     if (g_generando.load()) {
         g_parar = true;
         return;
@@ -381,6 +394,7 @@ inline void instalar_ctrl_c() {
     sa.sa_handler = manejador_sigint;
     sigemptyset(&sa.sa_mask);
     sigaction(SIGINT, &sa, nullptr);
+    if (g_modo_servidor.load()) sigaction(SIGTERM, &sa, nullptr);
 }
 #endif
 

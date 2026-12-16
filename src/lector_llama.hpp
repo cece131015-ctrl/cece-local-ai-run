@@ -91,6 +91,7 @@ class LectorLlama : public Lector {
     // Lee prompt[0, hasta) (lo que ya tenía no se relee) y deja en `st` la caché de las posiciones [desde, hasta).
     bool leer(const std::vector<int32_t> & prompt, int desde, int hasta, nucleo::Estado & st) override {
         if (!ctx_ || desde < 0 || hasta <= desde || hasta > (int) prompt.size() || hasta >= st.n_ctx) return fallo("rango");
+        st.reservar(hasta);  // (la memoria K/V crece al usarse)
         const auto t0 = std::chrono::steady_clock::now();
         llama_memory_t mem = llama_get_memory(ctx_);
         size_t comun = 0;
@@ -189,7 +190,7 @@ class LectorLlama : public Lector {
         for (uint32_t il = 0; il < n_capas; ++il) {
             uint64_t fila = 0;
             if (!c.leer(tk[il]) || !c.leer(fila)) return fallo("copia 6");
-            const int64_t dk = (int64_t) (st.k[il].size() / (size_t) st.n_ctx);
+            const int64_t dk = st.dk[il];
             if (dk <= 0 || fila != ggml_row_size((ggml_type) tk[il], dk)) return fallo("copia 7");
             const uint8_t * d = c.tomar((size_t) celdas * fila);
             if (!d) return fallo("copia 8");
@@ -198,7 +199,7 @@ class LectorLlama : public Lector {
                     return fallo("copia 9");
         }
         for (uint32_t il = 0; il < n_capas; ++il) {
-            const int64_t dv = (int64_t) (st.v[il].size() / (size_t) st.n_ctx);
+            const int64_t dv = st.dv[il];
             if (!v_trans) {
                 uint64_t fila = 0;
                 if (!c.leer(tv[il]) || !c.leer(fila) || dv <= 0 || fila != ggml_row_size((ggml_type) tv[il], dv)) return fallo("copia 10");
@@ -254,7 +255,7 @@ class LectorLlama : public Lector {
             for (uint32_t il = 0; il < n_capas; ++il) {
                 const std::vector<float> & src = lado == 0 ? st.k[il] : st.v[il];
                 const int32_t tipo = lado == 0 ? tipo_k_[il] : tipo_v_[il];
-                const int64_t d = (int64_t) (src.size() / (size_t) st.n_ctx);
+                const int64_t d = lado == 0 ? st.dk[il] : st.dv[il];
                 const uint64_t fila = ggml_row_size((ggml_type) tipo, d);
                 poner(&tipo, 4);
                 poner(&fila, 8);

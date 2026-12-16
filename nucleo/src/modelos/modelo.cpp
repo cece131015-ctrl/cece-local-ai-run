@@ -506,6 +506,8 @@ Estado Modelo::nuevo_estado(int n_ctx) const {
     st.n_ctx = n_ctx;
     st.k.resize((size_t) h.n_capas);
     st.v.resize((size_t) h.n_capas);
+    st.dk.assign((size_t) h.n_capas, 0);
+    st.dv.assign((size_t) h.n_capas, 0);
     st.conv.resize((size_t) h.n_capas);
     st.ssm.resize((size_t) h.n_capas);
     for (int il = 0; il < h.n_capas; ++il) {
@@ -516,15 +518,16 @@ Estado Modelo::nuevo_estado(int n_ctx) const {
             st.conv[il].assign((size_t) (h.ssm_conv - 1) * canales, 0.0f);
             st.ssm[il].assign((size_t) h.ssm_dt_rango * hv * hv, 0.0f);
         } else if (c.mla && !c.wk_b.vacio()) {
-            st.k[il].assign((size_t) n_ctx * (h.kv_lora + h.n_rot), 0.0f);  // V = los primeros kv_lora valores de K
+            st.dk[il] = h.kv_lora + h.n_rot;  // V = los primeros kv_lora valores de K
         } else if (c.mla) {
-            st.k[il].assign((size_t) n_ctx * h.n_cabezas[il] * h.hd_k_mla, 0.0f);
-            st.v[il].assign((size_t) n_ctx * h.n_cabezas[il] * h.hd_v_mla, 0.0f);
+            st.dk[il] = (int64_t) h.n_cabezas[il] * h.hd_k_mla;
+            st.dv[il] = (int64_t) h.n_cabezas[il] * h.hd_v_mla;
         } else {
-            st.k[il].assign((size_t) n_ctx * h.n_cabezas_kv[il] * h.hd_k, 0.0f);
-            st.v[il].assign((size_t) n_ctx * h.n_cabezas_kv[il] * h.hd_v, 0.0f);
+            st.dk[il] = (int64_t) h.n_cabezas_kv[il] * h.hd_k;
+            st.dv[il] = (int64_t) h.n_cabezas_kv[il] * h.hd_v;
         }
     }
+    // (k y v empiezan vacíos: crecen con reservar() al escribir)
     return st;
 }
 
@@ -559,6 +562,7 @@ Rope Modelo::rope_capa(int) const {
 void Modelo::evaluar(Estado & st, const int32_t * tokens, int n, std::vector<float> & logits, bool todos) {
     const Hparams & h = hp_;
     if (st.n_pos + n > st.n_ctx) throw std::runtime_error("no cabe en el contexto");
+    st.reservar(st.n_pos + n);
     const int64_t E = h.n_embd;
     fuente_->nuevo_paso();
     const bool adivino = adivino_ && !en_borrador_ && !en_lote_;  // un borrador no cuenta para el adivino (ni aprende ni avisa)
@@ -658,7 +662,7 @@ void Modelo::evaluar_lote(const std::vector<Estado *> & sts, const int32_t * tok
     const Hparams & h = hp_;
     const int n = (int) sts.size();
     if (n == 0) return;
-    for (const Estado * s : sts) if (s->n_pos + 1 > s->n_ctx) throw std::runtime_error("no cabe en el contexto");
+    for (Estado * s : sts) s->reservar(s->n_pos + 1);
     const int64_t E = h.n_embd;
     fuente_->nuevo_paso();
     struct Marca {

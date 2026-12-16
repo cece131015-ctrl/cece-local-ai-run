@@ -390,7 +390,7 @@ class MotorCece {
         };
         dif = 0;
         for (size_t il = 0; il < a.k.size(); ++il) {
-            const size_t fk = a.k[il].empty() ? 0 : a.k[il].size() / (size_t) a.n_ctx, fv = a.v[il].empty() ? 0 : a.v[il].size() / (size_t) a.n_ctx;
+            const size_t fk = (size_t) a.dk[il], fv = (size_t) a.dv[il];
             dif = std::max(dif, rel(a.k[il], b.k[il], fk * (size_t) n));
             dif = std::max(dif, rel(a.v[il], b.v[il], fv * (size_t) n));
             if (il < a.conv.size() && !a.conv[il].empty()) {
