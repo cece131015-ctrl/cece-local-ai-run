@@ -111,7 +111,7 @@ flowchart LR
 | Qué | En una línea |
 |---|---|
 | 🧠 **Motor propio** | Qwen 2/3/3.5/3.6, Qwen3 MoE, Qwen3-Next, DeepSeek/Kimi (MLA), Llama, Mistral, Mixtral. Lo demás, por llama.cpp |
-| ⚡ **Lectura con ik_llama.cpp** | Lee todos los tokens del prompt; el motor propio escribe todos los de la respuesta |
+| ⚡ **Lectura con ik_llama.cpp** | Lee todos los tokens del prompt; el motor propio escribe todos los de la respuesta (Windows, Linux y Mac con Apple Silicon) |
 | 🏎️ **Escritura especulativa** | Siempre activa: lo **más usado en la tarea actual** y **borrador propio** (el mismo modelo con menos expertos). El texto sale igual |
 | 🔮 **Adivino** | Trae los expertos antes de tiempo; lo mal adivinado que aún no se leyó, ya no se lee |
 | 🤖 **Modo agente** | La IA controla tu equipo (pantalla, ratón, teclado, apps, terminal) para programar y probar (abajo) |
@@ -154,9 +154,14 @@ cece config modo agente          # siempre
 
 **👁 Para que vea la pantalla:** un modelo con visión. Local: deja su `mmproj-….gguf` en la misma carpeta que el modelo
 (Qwen3-VL, Gemma 3, …) y calcula llama.cpp. Por API: OpenAI, Anthropic o Google. Sin visión, recibe la lista de ventanas
-con sus posiciones y trabaja con la terminal y el teclado. En macOS, dale a tu Terminal permiso de **Accesibilidad** y
-**Grabación de pantalla** (Ajustes del Sistema → Privacidad y seguridad). En Linux: X11 (o Wayland con `grim` y
-`ydotool`).
+con sus posiciones y trabaja con la terminal y el teclado.
+
+| Sistema | Para el modo agente |
+|---|---|
+| 🪟 Windows | Nada: va de serie |
+| 🍎 macOS | Dale a tu Terminal permiso de **Accesibilidad** y **Grabación de pantalla** (Ajustes del Sistema → Privacidad y seguridad) |
+| 🐧 Linux X11 | `libXtst` (el instalador la pone si falta) |
+| 🐧 Linux Wayland | `ydotool` (con `ydotoold` en marcha) y `grim`, `spectacle` o `gnome-screenshot`; sin ellos solo maneja las apps de X11, y el freno es `Ctrl+C` |
 
 **🎯 Adivino de tokens:** la escritura especulativa propone lo que **más se ha usado en la tarea actual** (instrucciones,
 archivos leídos, salidas de la terminal, respuestas…), no solo lo último: al reescribir un archivo que leyó al principio,
@@ -282,8 +287,9 @@ pruebas/      ✅ las pruebas de los tres sistemas
 
 ## ✅ Pruebas
 
-Cada cambio se prueba solo en Windows, macOS y Linux (228 pruebas en Linux): instalar, chatear con los dos motores,
-el motor propio contra llama.cpp, el mismo texto con y sin especulativa, plugins, compactación, modos y más.
+Cada cambio se prueba solo en Windows (264 pruebas), Linux (248) y macOS (243): instalar, chatear con los dos motores,
+el motor propio contra llama.cpp, la lectura con ik_llama.cpp, el mismo texto con y sin especulativa, el agente (captura
+de pantalla y ratón de verdad en los tres), la visión, plugins, compactación y más.
 
 ```bash
 python pruebas/probar.py --modelos <carpeta con los GGUF de prueba>

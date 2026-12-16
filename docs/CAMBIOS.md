@@ -2,6 +2,26 @@
 
 Lo nuevo arriba. Volver al [README](../README.md).
 
+## 🔎 4.2.1: revisión para Windows, macOS y Linux
+
+- **🍎 macOS: el lector ik_llama.cpp ya funciona** (Apple Silicon). No compilaba porque el clang de Apple no anuncia
+  `dotprod` y ik_llama.cpp no activaba sus núcleos ARM; ahora se le dice. En la CI de Mac: compila y da el mismo texto.
+- **🪟 Windows:**
+  - rutas en UTF-8 (usuario o modelos con acentos o caracteres de otros idiomas);
+  - salida en UTF-8 de la terminal del agente, de PowerShell y de Python (antes, acentos rotos);
+  - al cortar una orden por tiempo o con Ctrl+C se corta también todo lo que lanzó (un «job», como el grupo de procesos en
+    Linux y macOS);
+  - los programas que lanza ya no se quedan con la entrada de tu terminal;
+  - también compila con MinGW.
+- **🐧 Linux Wayland:** el agente ve la pantalla con grim (Sway, Hyprland), spectacle (KDE) o gnome-screenshot (GNOME) y
+  usa el ratón y el teclado con ydotool. El instalador pone libXtst si falta (X11).
+- **🍎 macOS:** las capturas, en PNG y en la carpeta temporal del usuario.
+- **Pruebas nuevas en los tres sistemas:** captura de la pantalla y ratón de verdad (Linux con pantalla virtual, Windows y
+  macOS con su escritorio). Resultado: Windows 264, Linux 248 y macOS 243 pruebas, sin fallos ni avisos.
+- Comprobado también aquí: el programa entero compila para Windows (MinGW) y el motor propio y el lector ik_llama.cpp,
+  para ARM64 (Linux).
+- CI con Node 24 (setup-python@v6, setup-node@v5).
+
 ## 🤖 4.2: el agente controla el equipo · 🎯 el adivino aprende de la tarea
 
 - **🤖 Modo agente = la IA controla tu equipo** (`cece agente`, `cece chat --modo agente`, o el agente `operador` del
