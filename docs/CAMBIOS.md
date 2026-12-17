@@ -26,6 +26,8 @@ Lo nuevo arriba. Volver al [README](../README.md).
   - la gráfica solo si se compiló con CUDA (marca `cece-ik-servidor.gpu`); si no, lo dice y cómo arreglarlo.
 - **🟩 CUDA para NVIDIA:** ik_llama.cpp solo usa la gráfica con CUDA (no mantiene Vulkan). Con una NVIDIA y sin el CUDA
   Toolkit, el instalador de Windows pregunta si lo instala con winget (unos 3 GB). `-SinCuda` o `CECE_SIN_CUDA=1` para no.
+- Comprobado en la CI de los tres sistemas: Windows 280 pruebas (la app se compila, arranca su motor y al cerrarla lo para
+  de forma ordenada), Linux 261 y macOS 256, sin fallos ni avisos.
 
 ## ⚡ 4.3: ik_llama.cpp entero · 👁 ve imágenes, archivos y la pantalla en directo · 🩹 instalación de Qwen4
 
