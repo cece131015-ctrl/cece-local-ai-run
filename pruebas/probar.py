@@ -852,7 +852,7 @@ def main():
             if WIN and app.is_file():
                 import urllib.request
                 dapp = pathlib.Path(tempfile.mkdtemp(prefix="cece-app-"))
-                env_app = dict(env, CECE_HOME=str(dapp), CECE_APP_PRUEBA="1")
+                env_app = dict(ENV, CECE_HOME=str(dapp), CECE_APP_PRUEBA="1")
                 pa = subprocess.Popen([str(app), "--puerto", "18799"], env=env_app)
                 def salud():
                     try:
