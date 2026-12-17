@@ -1,5 +1,7 @@
 <div align="center">
 
+<img src="docs/cece-icono.png" width="96" alt="Cece">
+
 # 👨‍🍳 cece-local-ai-run
 
 **Entorno de ejecución de IA local: modelos gigantes en tu PC, rápidos y sin un equipo caro.**
@@ -7,7 +9,7 @@
 Motor propio en C++ · API compatible con OpenAI y Anthropic · panel web · agente que controla el equipo · Windows, macOS y Linux
 
 [![Pruebas](https://github.com/cece131015-ctrl/cece-local-ai-run/actions/workflows/pruebas.yml/badge.svg)](https://github.com/cece131015-ctrl/cece-local-ai-run/actions/workflows/pruebas.yml)
-![Versión](https://img.shields.io/badge/versi%C3%B3n-4.0.0-blue)
+![Versión](https://img.shields.io/badge/versi%C3%B3n-4.4.0-blue)
 ![Sistemas](https://img.shields.io/badge/Windows%20%7C%20macOS%20%7C%20Linux-informational)
 [![Licencia](https://img.shields.io/badge/licencia-MIT-green)](LICENSE)
 
@@ -29,8 +31,22 @@ irm https://raw.githubusercontent.com/cece131015-ctrl/cece-local-ai-run/main/ins
 curl -fsSL https://raw.githubusercontent.com/cece131015-ctrl/cece-local-ai-run/main/instalar-web.sh | bash
 ```
 
-Instala lo que falte (compilador, CMake, Git, Vulkan), compila y deja el alias **`cece`**. Volver a lanzarla lo
-actualiza todo.
+Instala lo que falte (compilador, CMake, Git, Vulkan; con una NVIDIA, también CUDA), compila y deja el alias **`cece`**.
+Volver a lanzarla lo actualiza todo.
+
+### 🪟 La app: Cece
+
+En Windows queda **Cece** en el menú Inicio (y en el escritorio): una ventana con el panel, sin navegador. Arranca el
+motor sola, lo para de forma ordenada al cerrarla (guarda el contexto) y tiene su icono en la bandeja (abrir en el
+navegador, carpeta de modelos, registro del motor, reiniciar). Desde la terminal: `cece app`. En Linux y macOS,
+`cece app` abre el panel en una ventana propia de Chrome, Chromium o Edge.
+
+| La app | Qué hace |
+|---|---|
+| Doble clic en **Cece** | arranca el motor y abre el panel en su ventana (si ya estaba abierta, la trae delante) |
+| Cerrar la ventana | para el motor de forma ordenada |
+| Icono en la bandeja | abrir · panel en el navegador · carpeta de modelos · registro del motor · reiniciar · salir |
+| Ya hay un `cece servir` en el 8080 | lo usa (no arranca otro) y no lo para al salir |
 
 > [!TIP]
 > En Windows, si la compilación falla con `MSB8066 … 4551`, es el **Control inteligente de aplicaciones**: el

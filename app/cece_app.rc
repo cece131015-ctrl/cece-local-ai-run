@@ -1,0 +1,36 @@
+// Recursos de la app: el icono y la información de la versión (la que enseña Windows en Propiedades).
+#include <winver.h>
+#include <winres.h>
+
+1 ICON "cece.ico"
+
+#include "cece_app_version.h"  // (lo escribe CMake con la versión del programa)
+
+VS_VERSION_INFO VERSIONINFO
+ FILEVERSION CECE_VERSION_RC
+ PRODUCTVERSION CECE_VERSION_RC
+ FILEFLAGSMASK 0x3fL
+ FILEFLAGS 0x0L
+ FILEOS VOS_NT_WINDOWS32
+ FILETYPE VFT_APP
+ FILESUBTYPE 0x0L
+BEGIN
+    BLOCK "StringFileInfo"
+    BEGIN
+        BLOCK "0c0a04b0"
+        BEGIN
+            VALUE "CompanyName", "cece-local-ai-run"
+            VALUE "FileDescription", "Cece - IA local"
+            VALUE "FileVersion", CECE_VERSION_TXT
+            VALUE "InternalName", "cece-app"
+            VALUE "OriginalFilename", "cece-app.exe"
+            VALUE "ProductName", "Cece"
+            VALUE "ProductVersion", CECE_VERSION_TXT
+            VALUE "LegalCopyright", "Licencia MIT"
+        END
+    END
+    BLOCK "VarFileInfo"
+    BEGIN
+        VALUE "Translation", 0xc0a, 1200
+    END
+END

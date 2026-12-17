@@ -5,6 +5,7 @@
 #   .\instalar.ps1 -Backends vulkan,hip      + ROCm para Radeon (necesita el AMD HIP SDK y Ninja)  [experimental]
 #   .\instalar.ps1 -Backends vulkan,sycl     + SYCL para Intel Arc (necesita Intel oneAPI y Ninja)  [experimental]
 #   .\instalar.ps1 -Nativo                   solo para este PC (compila más rápido, no sirve en otros equipos)
+#   .\instalar.ps1 -SinCuda                  con una NVIDIA, no instalar el CUDA Toolkit (sigue con Vulkan)
 #
 # Si Windows no te deja ejecutar scripts, lánzalo con instalar.bat (o con: powershell -ExecutionPolicy Bypass -File instalar.ps1).
 #
@@ -14,7 +15,7 @@
 # fijada (el motor mixto lee su memoria y depende de ella).
 # El resultado es universal: un programa y una biblioteca por backend y por tipo de CPU; al arrancar carga los que
 # este equipo puede usar.
-param([string]$Backends = "auto", [switch]$Nativo)
+param([string]$Backends = "auto", [switch]$Nativo, [switch]$SinCuda)
 $ErrorActionPreference = "Stop"
 Set-Location $PSScriptRoot
 try { [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12 } catch {}
@@ -289,7 +290,24 @@ function ConseguirVulkan {   # $true si hay Vulkan SDK (lo instala con winget si
     if ($v) { $env:VULKAN_SDK = $v }
     return [bool](VulkanSdk)
 }
-$cudaOk = $env:CUDA_PATH -and (Test-Path "$env:CUDA_PATH\bin\nvcc.exe")
+function CudaPath {
+    if ($env:CUDA_PATH -and (Test-Path "$env:CUDA_PATH\bin\nvcc.exe")) { return $env:CUDA_PATH }
+    $m = [Environment]::GetEnvironmentVariable("CUDA_PATH", "Machine")
+    if ($m -and (Test-Path "$m\bin\nvcc.exe")) { $env:CUDA_PATH = $m; return $m }
+    return $null
+}
+$cudaOk = [bool](CudaPath)
+# ⚡ Con una NVIDIA, CUDA: llama.cpp y ik_llama.cpp usan la gráfica (ik_llama.cpp no tiene Vulkan).  Se instala con winget
+# (unos 3 GB; acepta el aviso de administrador).  -SinCuda o CECE_SIN_CUDA=1 para no instalarlo.
+if ($hayNvidia -and -not $cudaOk -and $Backends -eq "auto" -and -not $SinCuda -and -not $env:CECE_SIN_CUDA -and -not $env:CI -and (Existe winget)) {
+    if (Pregunta "Tu NVIDIA irá mucho más rápida con CUDA (ik_llama.cpp la usa solo con CUDA). ¿Instalo el CUDA Toolkit con winget (unos 3 GB)?") {
+        Paso "Instalando el CUDA Toolkit con winget (tarda; acepta el aviso de administrador)…"
+        Ejecutar winget install --id Nvidia.CUDA -e --silent --accept-package-agreements --accept-source-agreements
+        $cudaOk = [bool](CudaPath)
+        if ($cudaOk) { Bien "CUDA Toolkit listo ($env:CUDA_PATH)" }
+        else { Write-Host "⚠ No se pudo instalar el CUDA Toolkit: sigo con Vulkan." -ForegroundColor Yellow }
+    }
+}
 
 $lista = @()
 if ($Backends -eq "auto") {
@@ -451,7 +469,9 @@ if ($lista -contains "sycl") {
 $destino = Join-Path $env:LOCALAPPDATA "cece-local-ai\bin"
 New-Item -ItemType Directory -Force -Path $destino | Out-Null
 # Si el programa aún se está cerrando (actualizar programa), se espera un poco antes de reemplazarlo.
-foreach ($i in 1..10) { if (-not (Get-Process cece-local-ai-run, cece -ErrorAction SilentlyContinue | Where-Object { $_.Path -like "$destino\*" })) { break }; Start-Sleep 1 }
+# La app (cece-app.exe) se cierra sola si se lo pide el instalador: al salir para su motor de forma ordenada.
+Get-Process cece-app -ErrorAction SilentlyContinue | Where-Object { $_.Path -like "$destino\*" } | ForEach-Object { $_.CloseMainWindow() | Out-Null }
+foreach ($i in 1..20) { if (-not (Get-Process cece-local-ai-run, cece, cece-app, cece-ik-servidor -ErrorAction SilentlyContinue | Where-Object { $_.Path -like "$destino\*" })) { break }; Start-Sleep 1 }
 try { Copy-Item "$bin\*" $destino -Force -Recurse }
 catch { Falta "acceso a $destino" "Cierra cece-local-ai-run si está abierto y vuelve a lanzar el instalador. ($($_.Exception.Message))" }
 # Alias corto: «cece» hace lo mismo que «cece-local-ai-run» (si ya hay otro programa llamado cece, no se pisa).
@@ -465,6 +485,26 @@ if ($lista -contains "cuda") {
     # Las bibliotecas de CUDA al lado: así la carpeta funciona también en otro PC con NVIDIA sin el Toolkit.
     Get-ChildItem "$env:CUDA_PATH\bin" -Include "cudart64_*.dll", "cublas64_*.dll", "cublasLt64_*.dll" -Recurse |
         ForEach-Object { Copy-Item $_.FullName $destino -Force }
+}
+# 🪟 La app: accesos directos «Cece» en el menú Inicio y en el escritorio.
+if (Test-Path "$destino\cece-app.exe") {
+    function AccesoDirecto($ruta) {
+        $w = New-Object -ComObject WScript.Shell
+        $a = $w.CreateShortcut($ruta)
+        $a.TargetPath = "$destino\cece-app.exe"
+        $a.WorkingDirectory = $destino
+        $a.IconLocation = "$destino\cece-app.exe,0"
+        $a.Description = "Cece: IA local (panel, chat, modelos y agentes)"
+        $a.Save()
+    }
+    try {
+        AccesoDirecto (Join-Path ([Environment]::GetFolderPath("Programs")) "Cece.lnk")
+        $escritorio = Join-Path ([Environment]::GetFolderPath("Desktop")) "Cece.lnk"
+        if ((Test-Path $escritorio) -or (Pregunta "¿Poner Cece (la app) en el escritorio?")) { AccesoDirecto $escritorio }
+        Bien "App: Cece en el menú Inicio (cece-app.exe: el panel en su ventana, con el motor arrancado solo)"
+    } catch { Write-Host "  (no pude crear los accesos directos de la app: $($_.Exception.Message))" -ForegroundColor DarkGray }
+} else {
+    Write-Host "  (sin la app cece-app.exe: hace falta bajar el SDK de WebView2 al compilar; el programa de terminal funciona igual)" -ForegroundColor DarkGray
 }
 # Plugins para las IAs, carpeta de modelos y carpeta del usuario (el programa mueve ahí lo de versiones anteriores)
 $datos = Join-Path $env:LOCALAPPDATA "cece-local-ai"
@@ -486,6 +526,6 @@ catch {
     if ("$($_.Exception.Message)" -match "4551|Application Control|control de aplicaciones") { ExplicarSmartAppControl }
     else { Write-Host "⚠ No pude abrir cece-local-ai-run.exe: $($_.Exception.Message)" -ForegroundColor Yellow }
 }
-Write-Host "`n  Siguiente:  cece-local-ai-run instalar qwen3.6-35b-a3b   y luego   cece-local-ai-run chat"
+Write-Host "`n  Siguiente:  abre «Cece» desde el menú Inicio (o: cece app)  ·  en la terminal: cece-local-ai-run instalar qwen3.6-35b-a3b   y luego   cece-local-ai-run chat"
 Write-Host "  Ajustes:    cece-local-ai-run config        ·  Autocompletar con Tab:  cece-local-ai-run completar powershell | Out-String | Invoke-Expression"
 Write-Host "  Poner todo al día más adelante:  cece-local-ai-run actualizar programa   (o vuelve a lanzar este instalador)"

@@ -69,3 +69,11 @@ add_custom_target(cece-ik-servidor ALL
   COMMAND ${CMAKE_COMMAND} -E copy $<TARGET_FILE:llama-server> ${CECE_IK_SALIDA}/cece-ik-servidor${CMAKE_EXECUTABLE_SUFFIX}
   COMMENT "cece-ik-servidor (ik_llama.cpp ${CECE_IK_COMMIT})")
 add_dependencies(cece-ik-servidor llama-server)
+# Marca junto al programa: con CUDA, el programa le pasa -ngl y --fit (sin ella, va solo con la CPU).
+if(CECE_IK_CUDA)
+  add_custom_command(TARGET cece-ik-servidor POST_BUILD
+    COMMAND ${CMAKE_COMMAND} -E echo "cuda" > ${CECE_IK_SALIDA}/cece-ik-servidor.gpu)
+else()
+  add_custom_command(TARGET cece-ik-servidor POST_BUILD
+    COMMAND ${CMAKE_COMMAND} -E rm -f ${CECE_IK_SALIDA}/cece-ik-servidor.gpu)
+endif()

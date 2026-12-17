@@ -424,6 +424,17 @@ def probar_servidor(modelo, env, ia_clave):
         lote = next((x.get("lote") for x in (j.get("cargados", []) if isinstance(j, dict) else []) if x.get("lote")), None)
         comprobar("servir: dos peticiones a la vez (lote continuo)", 0 if all(x[0] == 200 for x in res) and lote else 1,
                   json.dumps(res)[:600] + " · " + json.dumps(lote), 0)
+        # ⏹ Parar desde el panel (lo usa la app de Windows): sin el token, no; con él, para de forma ordenada.
+        c, _ = pedir("/api/apagar", {})
+        comprobar("servir: /api/apagar sin el token del panel, no", c, "", 403)
+        c, _ = pedir("/api/apagar", {}, cab=tok)
+        try:
+            rc_ap = proc.wait(timeout=60)
+        except subprocess.TimeoutExpired:
+            rc_ap = -1
+        time.sleep(0.5)
+        comprobar("servir: /api/apagar para de forma ordenada", 0 if c == 200 and rc_ap == 0 else 1, f"{c} rc={rc_ap} " + "".join(registro[-6:]),
+                  0, ["Parado"])
     finally:
         proc.terminate()
         try:
@@ -834,6 +845,43 @@ def main():
             comprobar("lector ik_llama.cpp compilado junto al programa", 0 if lib_ik else 1, str(lib_ik), 0, opcional=True)
             # ⚡ ik_llama.cpp entero (su servidor) para lo que el propio no sabe: aquí los modelos de prueba tienen un
             # tokenizador que ik_llama.cpp no conoce, así que se comprueba que lo intenta y que sigue llama.cpp sin más.
+            # 🪟 La app de Windows: arranca su motor, responde y, al cerrarla, el motor para de forma ordenada.
+            app = carpeta / "cece-app.exe"
+            if WIN:
+                comprobar("app de Windows compilada (cece-app.exe)", 0 if app.is_file() else 1, str(app), 0)
+            if WIN and app.is_file():
+                import urllib.request
+                dapp = pathlib.Path(tempfile.mkdtemp(prefix="cece-app-"))
+                env_app = dict(env, CECE_HOME=str(dapp), CECE_APP_PRUEBA="1")
+                pa = subprocess.Popen([str(app), "--puerto", "18799"], env=env_app)
+                def salud():
+                    try:
+                        with urllib.request.urlopen("http://127.0.0.1:18799/health", timeout=3) as r:
+                            return r.status == 200 and b'"version"' in r.read()
+                    except Exception:
+                        return False
+                ok = False
+                for _ in range(240):
+                    if salud():
+                        ok = True
+                        break
+                    time.sleep(0.5)
+                registro_app = dapp / "registros" / "app-motor.log"
+                comprobar("app: arranca su motor (servir) y responde", 0 if ok else 1,
+                          registro_app.read_text(encoding="utf-8", errors="replace")[-1500:] if registro_app.is_file() else "sin registro", 0)
+                subprocess.run(["taskkill", "/PID", str(pa.pid)], capture_output=True)  # (como cerrar la ventana)
+                try:
+                    pa.wait(timeout=60)
+                except subprocess.TimeoutExpired:
+                    subprocess.run(["taskkill", "/F", "/T", "/PID", str(pa.pid)], capture_output=True)
+                parado = False
+                for _ in range(60):
+                    if not salud():
+                        parado = True
+                        break
+                    time.sleep(0.5)
+                txt = registro_app.read_text(encoding="utf-8", errors="replace") if registro_app.is_file() else ""
+                comprobar("app: al cerrarla, el motor para de forma ordenada", 0 if parado and "Parado" in txt else 1, txt[-800:], 0)
             srv_ik = carpeta / ("cece-ik-servidor.exe" if WIN else "cece-ik-servidor")
             comprobar("ik_llama.cpp entero compilado junto al programa", 0 if srv_ik.is_file() else 1, str(srv_ik), 0, opcional=True)
             if srv_ik.is_file():

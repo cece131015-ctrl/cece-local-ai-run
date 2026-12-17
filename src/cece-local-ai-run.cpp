@@ -121,7 +121,7 @@ inline int cpu_take(const CpuBusRates& r, double blob, int n, const std::vector<
 }  // namespace cece::prefill
 // ==================================================================================================================================================
 
-static const char * kVersion = "4.3.0";
+static const char * kVersion = "4.4.0";
 static bool g_verbose = false;
 
 // ------------------------------------------------------------------ argumentos
@@ -174,9 +174,10 @@ static const PerfilEquipo * g_perfil = nullptr;  // --equipo ID
 
 static void ayuda() {
     std::printf(
-        "%s👨‍🍳 cece-local-ai-run %s%s · motor propio (nucleo) + llama.cpp %s de respaldo\n\n"
+        "%s👨‍🍳 cece-local-ai-run %s%s · motor propio (nucleo) + ik_llama.cpp · llama.cpp %s de respaldo\n\n"
         "  %sservir%s [modelo] [--puerto 8080] [--clave X] [--paralelo N] [--abrir]   🌐 entorno de IA local: panel web, API compatible con\n"
         "        OpenAI y Anthropic (VS Code, OpenCode, Codex, Claude Code…), agentes, documentos y monitor.  Panel: http://127.0.0.1:8080\n"
+        "  app                         🪟 Cece con ventana: el panel sin navegador y el motor arrancado solo (Windows: cece-app.exe)\n"
         "  %sintegrar%s [claude-code|codex|opencode|vscode] [--escribir]   conecta esas herramientas al servidor local\n"
         "  %schat%s [modelo] [--continuar N|ultimo] [--contexto 8192] [--sistema \"...\"] [--pensar NIVEL]\n"
         "        Conversa en la terminal. Los chats se guardan solos.\n"
@@ -454,7 +455,7 @@ static int cmd_config(const Args & a) {
 static int cmd_completar(const Args & a) {
     const std::string sh = a.sueltos.empty() ? "powershell" : minus(a.sueltos[0]);
     static const char * kOrdenesTab[] = {"chat", "chats", "bench", "analizar", "instalar", "buscar", "modelos", "equipo", "graficas", "claves",
-                                         "actualizar", "usar", "desinstalar", "comprimir", "perfil", "plugins", "config", "completar", "ayuda", "agente", "servir"};
+                                         "actualizar", "usar", "desinstalar", "comprimir", "perfil", "plugins", "config", "completar", "ayuda", "agente", "servir", "app"};
     static const char * kOtras[] = {"--continuar", "--verbose", "--si", "--prompt", "--gen", "--rep", "--cuant", "--elegir", "--medir",
                                     "--todos", "--proveedor", "--url", "--externo-dir", "--externo-config", "--margen-vram", "--repetitivo", "--sin-mtp",
                                     "--a-la-vez", "--cola", "--paralelo", "--carpeta", "--accion", "--kv-f16", "--sin-especulativa", "--version", "--borrar-original", "--sin-vision", "--vision"};
@@ -964,7 +965,10 @@ static Instalado instalar(const std::string & spec_in, const Args & a, const Equ
     explicar_modelo(m, e);
     std::string e_arch;
     const bool soportada = arquitectura_soportada(m, e_arch);
-    if (!soportada) std::printf("   %s⚠ %s%s\n", AMARILLO, e_arch.c_str(), RESET);
+    if (!soportada && !arch_de_borrador(m.arch) && ik_servidor_disponible())
+        std::printf("   %s🔀 %s → lo ejecutará ik_llama.cpp.%s\n", TENUE, e_arch.c_str(), RESET);
+    else if (!soportada)
+        std::printf("   %s⚠ %s%s\n", AMARILLO, e_arch.c_str(), RESET);
 
     cat = cargar_catalogo();
     if (json * x = buscar_entrada(cat, id)) {
@@ -1364,12 +1368,26 @@ static bool usar_motor_cece(const Args & a, const InfoModelo & m) {
     return sabe;
 }
 
+// llama.cpp no puede abrir el modelo (arquitectura o tokenizador más nuevos que su versión: Qwen4, por ejemplo): si está
+// ik_llama.cpp, lo ejecuta él.  false: ninguno puede (y `err` dice por qué).
+static bool abrible(Args & a, const InfoModelo & m, std::string & err) {
+    if (arquitectura_soportada(m, err)) return true;
+    if (arch_de_borrador(m.arch) || !ik_servidor_disponible() || precision_estricta(a)) return false;
+    const std::string q = minus(a.str("--motor", "auto"));
+    if (q == "llama" || q == "llama.cpp") return false;
+    std::printf("%s🔀 %s → lo ejecuta ik_llama.cpp.%s\n", TENUE, err.c_str(), RESET);
+    a.v["--motor"] = "ik";
+    err.clear();
+    return true;
+}
+
 // ⚡ Carga con ik_llama.cpp.  false: no pudo (y dice por qué); sigue llama.cpp.
 static bool cargar_ik(MotorIk & motor, const Args & a, const InfoModelo & m, const Equipo & e, const Plan & plan) {
     std::string err;
     std::printf("\n%s⚡ ik_llama.cpp:%s arrancando su servidor en este equipo (lee y escribe todo el modelo)…\n", NEGRITA, RESET);
     if (motor.cargar(m, plan, e, err, opciones_ik(a))) {
         std::printf("   %s%s%s\n", TENUE, motor.descripcion().c_str(), RESET);
+        if (!motor.aviso_gpu().empty()) std::printf("   %s💡 %s%s\n", AMARILLO, motor.aviso_gpu().c_str(), RESET);
         if (a.tiene("--temp")) { motor.muestreo.temp = (float) a.num("--temp", 0.7); motor.rehacer_muestreo(); }
         return true;
     }
@@ -1377,7 +1395,7 @@ static bool cargar_ik(MotorIk & motor, const Args & a, const InfoModelo & m, con
     return false;
 }
 
-static int cmd_chat(const Args & a, const Equipo & e) {
+static int cmd_chat(Args a, const Equipo & e) {
     fs::path archivo;
     std::string id;
     bool en_catalogo = false;
@@ -1407,7 +1425,7 @@ static int cmd_chat(const Args & a, const Equipo & e) {
     const InfoModelo m = leer_gguf(archivo);
     if (!m.ok) { std::printf("%s✗ %s%s\n", ROJO, m.error.c_str(), RESET); return 1; }
     std::string e_arch;
-    if (!arquitectura_soportada(m, e_arch)) { std::printf("%s✗ %s%s\n", ROJO, e_arch.c_str(), RESET); return 1; }
+    if (!abrible(a, m, e_arch)) { std::printf("%s✗ %s%s\n", ROJO, e_arch.c_str(), RESET); return 1; }
 
     // Un modelo abierto por su ruta (no del catálogo) se recuerda por la ruta: así --continuar lo vuelve a encontrar.
     if (!en_catalogo) {
@@ -2185,7 +2203,14 @@ static int cmd_analizar(const Args & a, const Equipo & e) {
     if (!m.ok) { std::printf("%s✗ %s%s\n", ROJO, m.error.c_str(), RESET); return 1; }
     explicar_modelo(m, e);
     std::string err;
-    if (!arquitectura_soportada(m, err)) { std::printf("   %s⚠ %s%s\n", AMARILLO, err.c_str(), RESET); return 1; }
+    if (!arquitectura_soportada(m, err)) {
+        if (!arch_de_borrador(m.arch) && ik_servidor_disponible()) {
+            std::printf("   %s🔀 %s → lo ejecuta ik_llama.cpp, que reparte él solo la gráfica y la RAM (--fit).%s\n", TENUE, err.c_str(), RESET);
+            return 0;
+        }
+        std::printf("   %s⚠ %s%s\n", AMARILLO, err.c_str(), RESET);
+        return 1;
+    }
     Plan p = planificar(m, e, opciones_motor(a));
     imprimir_plan(m, e, p);
     return 0;
@@ -2282,7 +2307,7 @@ static int probar_equipo_aqui(const Args & a) {
     return fallos ? 1 : 0;
 }
 
-static int cmd_bench(const Args & a, const Equipo & e) {
+static int cmd_bench(Args a, const Equipo & e) {
     fs::path archivo;
     std::string id;
     bool en_cat = false;
@@ -2299,7 +2324,7 @@ static int cmd_bench(const Args & a, const Equipo & e) {
     const InfoModelo m = leer_gguf(archivo);
     if (!m.ok) { std::printf("%s✗ %s%s\n", ROJO, m.error.c_str(), RESET); return 1; }
     std::string err;
-    if (!arquitectura_soportada(m, err)) { std::printf("%s✗ %s%s\n", ROJO, err.c_str(), RESET); return 1; }
+    if (!abrible(a, m, err)) { std::printf("%s✗ %s%s\n", ROJO, err.c_str(), RESET); return 1; }
     Opciones o = opciones_motor(a);
     const int n_prompt = std::max(1, (int) a.num("--prompt", 512)), n_gen = std::max(1, (int) a.num("--gen", 128));
     const int reps = std::clamp((int) a.num("--rep", 3), 1, 50);
@@ -3133,7 +3158,8 @@ static OpcionesServidor opciones_servidor(const Args & a) {
     o.ram_ranuras = (size_t) (a.num("--ram-contextos", 0) * 1073741824.0);
     o.paralelo = std::clamp((int) a.num("--paralelo", std::atof(op.value("servir-paralelo", std::string("1")).c_str())), 1, 64);
     o.max_cola = std::max(1, (int) a.num("--cola", std::atof(op.value("servir-cola", std::string("32")).c_str())));
-    o.abrir_panel = a.tiene("--abrir");
+    o.abrir_panel = a.tiene("--abrir") || a.orden == "app";
+    o.como_app = a.orden == "app";
     return o;
 }
 
@@ -3191,6 +3217,7 @@ int main(int argc, char ** argv) {
         preparar_consola(a.tiene("--sin-color"));
     }
     llama_log_set([](ggml_log_level nivel, const char * texto, void *) {
+        if (nivel == GGML_LOG_LEVEL_ERROR && g_silenciar_llama.load()) anotar_error_llama(texto);
         if (g_verbose || (nivel == GGML_LOG_LEVEL_ERROR && !g_silenciar_llama.load())) std::fputs(texto, stderr);
     }, nullptr);
     mtmd_helper_log_set([](ggml_log_level nivel, const char * texto, void *) {  // (la visión: lo mismo)
@@ -3206,7 +3233,7 @@ int main(int argc, char ** argv) {
                                           "graficas", "gráficas", "controladores", "actualizar", "update", "usar", "desinstalar",
                                           "perfil", "perfiles", "plugins", "plugin", "config", "configurar", "ajustes",
                                           "completar", "comprimir", "cuantizar", "claves", "api", "apikeys", "__probar-ik", "servir", "serve",
-                                          "servidor", "integrar", "integraciones", "agente", "agent", "__probar-vision", "__probar-equipo", "__probar-cuant"};
+                                          "servidor", "integrar", "integraciones", "agente", "agent", "__probar-vision", "__probar-equipo", "__probar-cuant", "app"};
         bool conocida = false;
         for (const char * o : kOrdenes) conocida |= a.orden == o;
         if (!conocida) {
@@ -3272,6 +3299,22 @@ int main(int argc, char ** argv) {
         llama_backend_free();
         return rc;
     }
+    // 🪟 cece app: en Windows abre la app (cece-app.exe, una ventana con el panel); en Linux y macOS, el panel en una
+    // ventana propia del navegador (Chrome, Chromium o Edge en modo app) con el servidor detrás.
+    if (a.orden == "app") {
+#if defined(_WIN32)
+        const fs::path app = carpeta_del_programa() / "cece-app.exe";
+        std::error_code ec;
+        if (fs::exists(app, ec)) {
+            std::wstring args;
+            if (a.tiene("--puerto")) args = L"--puerto " + ruta(a.str("--puerto")).wstring();
+            const auto r = (intptr_t) ShellExecuteW(nullptr, L"open", app.wstring().c_str(), args.empty() ? nullptr : args.c_str(), nullptr, SW_SHOWNORMAL);
+            if (r > 32) { std::printf("%s🪟 Abriendo Cece (la app)…%s\n", VERDE, RESET); return 0; }
+        }
+        std::printf("%s⚠ No está la app (cece-app.exe): vuelve a ejecutar el instalador. Mientras, el panel en una ventana de Edge.%s\n",
+                    AMARILLO, RESET);
+#endif
+    }
     PreferenciasGpu pref;
     std::string bks = a.str("--backend", std::getenv("CECE_BACKEND") ? std::getenv("CECE_BACKEND") : "");
     for (auto & b : partir(bks, ',')) if (!recortar(b).empty()) pref.backends.push_back(recortar(b));
@@ -3283,7 +3326,7 @@ int main(int argc, char ** argv) {
         if (a.orden == "chat" || a.orden == "bench" || a.orden == "analizar") anunciar_perfil();
     }
     // Medir la RAM y la conexión con la gráfica (una vez; se guarda en equipo.json).
-    const bool servir = a.orden == "servir" || a.orden == "serve" || a.orden == "servidor";
+    const bool servir = a.orden == "servir" || a.orden == "serve" || a.orden == "servidor" || a.orden == "app";
     if (a.orden == "chat" || a.orden == "analizar" || a.orden == "instalar" || a.orden == "install" || a.orden == "equipo" ||
         a.orden == "bench" || servir)
         medir_equipo(e, a.tiene("--medir"), true);

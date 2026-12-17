@@ -299,7 +299,9 @@ inline json cuerpo_openai(const Proveedor & p, const Peticion & q) {
     } else if (id == "ik") {
         // ⚡ El servidor local de ik_llama.cpp: el razonamiento se enciende y se apaga con la plantilla del modelo, el
         // muestreo va siempre (es el del modelo, no el de un proveedor) y se reutiliza lo ya leído del prompt.
+        // (Qwen4 y otras plantillas nuevas también entienden «reasoning_effort»: low, medium o high)
         j["chat_template_kwargs"] = {{"enable_thinking", piensa}};
+        if (piensa) j["chat_template_kwargs"]["reasoning_effort"] = q.escala <= 0 ? "low" : q.escala == 1 ? "medium" : "high";
         j["temperature"] = q.temp;
         j["top_p"] = q.top_p;
         j["top_k"] = q.top_k;

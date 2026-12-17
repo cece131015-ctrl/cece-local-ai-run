@@ -208,12 +208,15 @@ struct OpcionesServidor {
     int paralelo = 1;           // 🚦 conversaciones a la vez con el motor propio (lote continuo); 1: de una en una
     int max_cola = 32;          // peticiones en marcha o esperando por modelo; más: 503 «ocupado» (con Retry-After)
     bool abrir_panel = false;
+    bool como_app = false;      // 🪟 el panel en una ventana propia (Chrome/Chromium/Edge en modo app), sin barras
 };
 
 class Servidor {
   public:
     Servidor(const Args & a, const Equipo & e, OpcionesServidor o) : a_(a), e_(e), o_(std::move(o)), monitor_(e) {
         token_panel_ = id_aleatorio("", 32);
+        // 🪟 La app de Windows (cece-app.exe) arranca el servidor con su token: con él le pide que pare de forma ordenada.
+        if (const std::string t = entorno("CECE_PANEL_TOKEN"); t.size() >= 16) token_panel_ = t;
         agentes_.cargar();
     }
 
@@ -241,7 +244,7 @@ class Servidor {
         std::printf("   %sCtrl+C para parar.%s\n\n", TENUE, RESET);
         std::fflush(stdout);
         g_servidor_activo = this;
-        if (o_.abrir_panel) abrir_navegador(base + "/");
+        if (o_.abrir_panel) { if (o_.como_app) abrir_como_app(base + "/"); else abrir_navegador(base + "/"); }
         // Vigía de la parada ordenada (el manejador de la señal solo marca; aquí se para de verdad).
         std::atomic<bool> fin{false};
         std::thread vigia([&] {
@@ -356,6 +359,30 @@ class Servidor {
 #endif
     }
 
+    // 🪟 El panel en una ventana propia, sin barras ni pestañas: Chrome, Chromium o Edge con --app (si no hay, el navegador).
+    static void abrir_como_app(const std::string & url) {
+#if defined(_WIN32)
+        ::cece::ejecutar({"cmd", "/c", "start", "", "msedge", "--app=" + url});
+#elif defined(__APPLE__)
+        for (const char * n : {"Google Chrome", "Microsoft Edge", "Chromium", "Brave Browser"}) {
+            std::error_code ec;
+            if (fs::exists(fs::path("/Applications") / (std::string(n) + ".app"), ec)) {
+                ::cece::ejecutar({"open", "-na", n, "--args", "--app=" + url});
+                return;
+            }
+        }
+        abrir_navegador(url);
+#else
+        for (const char * n : {"google-chrome", "google-chrome-stable", "chromium", "chromium-browser", "microsoft-edge", "brave-browser"})
+            if (equipo::hay_programa(n)) {
+                // (en segundo plano: el navegador no vuelve hasta que se cierra su ventana)
+                ::cece::ejecutar({"sh", "-c", std::string(n) + " --app=\"$1\" >/dev/null 2>&1 &", "sh", url});
+                return;
+            }
+        abrir_navegador(url);
+#endif
+    }
+
     std::string modelo_defecto() const {
         if (!o_.modelo.empty()) return o_.modelo;
         fs::path f;
@@ -463,7 +490,7 @@ class Servidor {
         if (!m.ok) { err = m.error; return nullptr; }
         // 👁 Un modelo con su proyector de imágenes va con llama.cpp (ve imágenes y la pantalla); ver agente_con_vision.
         std::string e_arch;
-        if (!arquitectura_soportada(m, e_arch)) { err = e_arch; return nullptr; }
+        if (!abrible(a, m, e_arch)) { err = e_arch; return nullptr; }
         Opciones opc = opciones_motor(a);
         bool sin_medir = false;
         Plan plan = planificar_para(a, m, e_, opc, sin_medir);
@@ -1590,6 +1617,11 @@ class Servidor {
                 !leer_archivo(adjuntos::carpeta() / q.matches[1].str(), datos)) { r.status = 404; return; }
             const std::string tipo = adjuntos::mime(datos);
             r.set_content(datos, tipo.empty() ? "application/octet-stream" : tipo.c_str());
+        });
+        // ⏹ Parar de forma ordenada (como Ctrl+C: guarda el contexto en el disco).  Solo desde el panel (con su token).
+        srv_.Post("/api/apagar", [](const httplib::Request &, httplib::Response & r) {
+            responder_json(r, {{"ok", true}});
+            g_salir_servidor = true;
         });
         srv_.Post("/api/permiso", [this](const httplib::Request & q, httplib::Response & r) {
             jsonv j;

@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <mutex>
 #include <functional>
 #include <cerrno>
 #include <chrono>
@@ -71,6 +72,20 @@ inline std::string gb(uint64_t bytes) {
 
 // Mientras el plan mide combinaciones, los errores esperados de llama.cpp no se enseñan.
 inline std::atomic<bool> g_silenciar_llama{false};
+// El error de llama.cpp mientras estaba callado (para decir por qué no pudo abrir un modelo).
+inline std::mutex g_mu_error_llama;
+inline std::string g_error_llama;
+inline void anotar_error_llama(const char * t) {
+    if (t == nullptr) return;
+    std::string s = t;
+    while (!s.empty() && (s.back() == '\n' || s.back() == '\r' || s.back() == ' ')) s.pop_back();
+    if (s.empty()) return;
+    std::lock_guard<std::mutex> l(g_mu_error_llama);
+    // El más útil es el que dice qué falló («error loading model…: unknown pre-tokenizer type…»), no el «failed to load» del final.
+    const size_t i = s.find("error loading model");
+    if (i != std::string::npos) g_error_llama = s.substr(i);
+    else if (g_error_llama.empty()) g_error_llama = s;
+}
 
 inline std::string minus(std::string s) {
     for (char & c : s) c = (char) std::tolower((unsigned char) c);

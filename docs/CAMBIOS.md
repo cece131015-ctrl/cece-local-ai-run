@@ -2,6 +2,31 @@
 
 Lo nuevo arriba. Volver al [README](../README.md).
 
+## 🪟 4.4: Cece, la app de Windows · Qwen4 de verdad con ik_llama.cpp · CUDA para NVIDIA
+
+- **🪟 Cece (`cece-app.exe`):** una app con ventana para Windows. Doble clic y abre el panel (chat, modelos, agentes,
+  descargas, monitor) en su propia ventana con WebView2, sin navegador. Arranca el motor (`servir`) en segundo plano con
+  una pantalla de espera; si no arranca, enseña por qué (el final de su registro) con «Reintentar». Al cerrarla para el
+  motor **de forma ordenada** (nueva ruta `POST /api/apagar`, solo con el token del panel: guarda el contexto en el disco).
+  Una sola a la vez, recuerda el tamaño y la posición, barra de título oscura, icono propio en la bandeja (abrir en el
+  navegador, carpeta de modelos, registro del motor, reiniciar, salir), los enlaces de fuera van al navegador y vigila si
+  el motor se cierra. Si ya hay un `cece servir` en el 8080, lo usa. Sin el runtime de WebView2, abre el navegador.
+  El instalador la deja en el menú Inicio y en el escritorio («Cece»). `cece app` la abre desde la terminal (en Linux y
+  macOS, el panel en una ventana propia de Chrome, Chromium o Edge). El panel tiene ya su icono.
+- **🐞 Qwen4 no arrancaba con ik_llama.cpp:** antes de elegir el motor se comprobaba con llama.cpp si podía abrir el
+  modelo, y Qwen4 trae un tokenizador nuevo («qwen4») que llama.cpp b12931 no conoce, aunque ik_llama.cpp sí. Ahora, si
+  llama.cpp no puede, lo ejecuta ik_llama.cpp directamente, y el mensaje dice el motivo real (antes decía siempre «no
+  reconoce la arquitectura»). Probado con el Qwen4 35B-A3B (UD-IQ1_S) real en un PC con 16 GB de RAM: carga en ~25 s
+  con la CPU, especulativa MTP del propio modelo (acepta ~60 %), unos 9 tok/s escribiendo.
+- **⚡ ik_llama.cpp, mejor:**
+  - su caché de prompts en la RAM tenía 8 GB de serie: ahora un octavo de la RAM (como mucho 4 GB);
+  - si su servidor se cierra (falta de memoria…), se vuelve a arrancar solo antes de la siguiente respuesta;
+  - el nivel de razonamiento llega también como `reasoning_effort` (low, medium, high) a las plantillas que lo usan (Qwen4);
+  - corre en su carpeta de registros (antes intentaba escribir `llama.log` donde no podía);
+  - la gráfica solo si se compiló con CUDA (marca `cece-ik-servidor.gpu`); si no, lo dice y cómo arreglarlo.
+- **🟩 CUDA para NVIDIA:** ik_llama.cpp solo usa la gráfica con CUDA (no mantiene Vulkan). Con una NVIDIA y sin el CUDA
+  Toolkit, el instalador de Windows pregunta si lo instala con winget (unos 3 GB). `-SinCuda` o `CECE_SIN_CUDA=1` para no.
+
 ## ⚡ 4.3: ik_llama.cpp entero · 👁 ve imágenes, archivos y la pantalla en directo · 🩹 instalación de Qwen4
 
 - **🩹 Arreglado: Qwen4 35B-A3B no cargaba** («dflash requires ctx_other to be set»). Su repo publica, junto al modelo,

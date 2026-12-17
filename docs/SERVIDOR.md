@@ -42,6 +42,10 @@ respuesta se traduce a `tool_calls` (OpenAI), `tool_use` (Anthropic) o `function
 (`tool`, `tool_result`, `function_call_output`) llega al modelo como `<tool_response>`. Cuánto acierta llamando herramientas
 depende del modelo: los entrenados para ello (Qwen3, Qwen3-Coder, gpt-oss, DeepSeek, Kimi…) lo hacen bien.
 
+**⏹ Parar.** `POST /api/apagar` (solo con el token del panel, cabecera `X-Cece-Token`) para el servidor de forma
+ordenada, como Ctrl+C: guarda el contexto en el disco. Lo usa la app de Windows al cerrarla; ella arranca el servidor con
+su propio token (`CECE_PANEL_TOKEN`).
+
 **👁 Imágenes.** En `/v1/chat/completions` (`{"type":"image_url","image_url":{"url":"data:image/png;base64,…"}}`),
 `/v1/messages` (`{"type":"image","source":{"type":"base64",…}}`, también dentro de `tool_result`, y documentos de texto) y
 `/v1/responses` (`input_image`). Se guardan en `UserAndChats/adjuntos` y le llegan al modelo como imagen si la ve (local con su

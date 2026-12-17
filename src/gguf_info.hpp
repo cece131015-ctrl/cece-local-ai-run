@@ -256,12 +256,22 @@ inline bool arquitectura_soportada(const InfoModelo & m, std::string & error) {
     }
     llama_model_params p = llama_model_default_params();
     p.vocab_only = true;
+    {
+        std::lock_guard<std::mutex> l(g_mu_error_llama);
+        g_error_llama.clear();
+    }
     g_silenciar_llama = true;
     llama_model * mod = llama_model_load_from_file(ruta_txt(m.archivos.at(0)).c_str(), p);
     g_silenciar_llama = false;
     if (mod == nullptr) {
-        error = "esta versión del motor (llama.cpp " + std::string(CECE_LLAMA_TAG) + ") no reconoce la arquitectura '" +
-                m.arch + "'. Actualiza el motor (instalar.sh / instalar.ps1) o elige otro GGUF.";
+        std::string por_que;
+        {
+            std::lock_guard<std::mutex> l(g_mu_error_llama);
+            por_que = g_error_llama;
+        }
+        // (antes decía siempre «no reconoce la arquitectura», aunque fuera el tokenizador: Qwen4 trae uno nuevo, «qwen4»)
+        error = "llama.cpp " + std::string(CECE_LLAMA_TAG) + " no puede abrir este modelo (" + m.arch +
+                (por_que.empty() ? std::string(")") : "): " + por_que);
         return false;
     }
     llama_model_free(mod);

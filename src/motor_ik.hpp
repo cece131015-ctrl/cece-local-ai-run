@@ -47,6 +47,14 @@ inline fs::path ruta_servidor_ik() {
 #endif
 }
 
+// ¿Se compiló con la gráfica (CUDA)?  El instalador deja una marca junto al programa.
+inline bool ik_servidor_con_gpu() {
+    std::error_code ec;
+    fs::path p = ruta_servidor_ik();
+    p.replace_extension(".gpu");
+    return fs::exists(p, ec);
+}
+
 inline bool ik_servidor_disponible(std::string * por_que = nullptr) {
     std::error_code ec;
     if (fs::exists(ruta_servidor_ik(), ec)) return true;
@@ -141,9 +149,11 @@ class ProcesoHijo {
             li.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
             SetInformationJobObject(job_, JobObjectExtendedLimitInformation, &li, sizeof li);
         }
+        // (en su carpeta: ik_llama.cpp escribe ahí su llama.log; en la del usuario a veces no puede)
+        const std::wstring dir = registro.parent_path().wstring();
         const BOOL ok = CreateProcessW(nullptr, linea.data(), nullptr, nullptr, TRUE,
-                                       CREATE_NO_WINDOW | CREATE_SUSPENDED | (con_lista ? EXTENDED_STARTUPINFO_PRESENT : 0), nullptr, nullptr,
-                                       &sx.StartupInfo, &pi);
+                                       CREATE_NO_WINDOW | CREATE_SUSPENDED | (con_lista ? EXTENDED_STARTUPINFO_PRESENT : 0), nullptr,
+                                       dir.empty() ? nullptr : dir.c_str(), &sx.StartupInfo, &pi);
         if (con_lista) DeleteProcThreadAttributeList(sx.lpAttributeList);
         if (log != INVALID_HANDLE_VALUE) CloseHandle(log);
         if (nul != INVALID_HANDLE_VALUE) CloseHandle(nul);
@@ -167,6 +177,7 @@ class ProcesoHijo {
         for (auto & a : todo) v.push_back(a.data());
         v.push_back(nullptr);
         const int nul = ::open("/dev/null", O_RDONLY | O_CLOEXEC);
+        const std::string dir = ruta_txt(registro.parent_path());  // (ahí escribe su llama.log)
         pid_ = fork();
         if (pid_ < 0) {
             err = "no se pudo arrancar " + ruta_txt(programa.filename());
@@ -184,6 +195,7 @@ class ProcesoHijo {
             setpgid(0, 0);  // (Ctrl+C en la terminal no le llega: lo para este programa)
             if (nul >= 0) dup2(nul, 0);
             if (log >= 0) { dup2(log, 1); dup2(log, 2); }
+            if (!dir.empty() && chdir(dir.c_str()) != 0) { /* sigue en la carpeta de antes */ }
             execv(v[0], v.data());
             _exit(127);
         }
@@ -242,7 +254,7 @@ struct OpcionesIk {
 };
 
 // Las últimas líneas del registro del servidor (para decir por qué no arrancó).
-inline std::string cola_registro(const fs::path & f, size_t lineas = 6) {
+inline std::string cola_registro(const fs::path & f, size_t lineas = 6, bool solo_errores = false) {
     std::string t;
     if (!leer_archivo(f, t)) return "";
     std::vector<std::string> v;
@@ -259,7 +271,7 @@ inline std::string cola_registro(const fs::path & f, size_t lineas = 6) {
     for (const auto & l : v)
         if (contiene(minus(l), "error") || contiene(minus(l), "failed") || contiene(minus(l), "unknown model architecture"))
             r += (r.empty() ? "" : " · ") + l;
-    if (!r.empty()) return cortar(r, 600);
+    if (!r.empty() || solo_errores) return cortar(r, 600);
     for (size_t k = v.size() > lineas ? v.size() - lineas : 0; k < v.size(); ++k) r += (r.empty() ? "" : " · ") + v[k];
     return cortar(r, 600);
 }
@@ -279,7 +291,16 @@ class MotorIk : public MotorRemoto {
         ctx_ = std::max<uint32_t>(2048, p.cp.n_ctx > 0 ? p.cp.n_ctx : 8192);
         const int hilos = std::max(1, (int) (p.cp.n_threads > 0 ? p.cp.n_threads : e.nucleos));
         registro_ = carpeta_datos() / "registros" / "ik-servidor.log";
-        const bool hay_gpu = o.gpu && !e.gpus.empty() && !e.memoria_unificada;
+        // La gráfica, solo si ik_llama.cpp se compiló con CUDA y hay una NVIDIA (ik_llama.cpp no mantiene Vulkan).
+        bool nvidia = false;
+        for (const auto & g : e.gpus)
+            if (!g.integrada && (g.fabricante == Fabricante::NVIDIA || contiene(minus(g.descripcion), "nvidia"))) nvidia = true;
+        const bool hay_gpu = o.gpu && nvidia && ik_servidor_con_gpu();
+        if (o.gpu && nvidia && !ik_servidor_con_gpu())
+            aviso_gpu_ = "ik_llama.cpp va solo con la CPU: para que use tu NVIDIA, instala el CUDA Toolkit (winget install Nvidia.CUDA) y "
+                     "vuelve a ejecutar el instalador";
+        // Su caché de prompts en la RAM: 8 GB de serie, demasiado con 16 GB.  Un octavo de la RAM, como mucho 4 GB.
+        const uint64_t cache_mb = std::max<uint64_t>(256, std::min<uint64_t>(4096, e.ram_total / 8 / (1024 * 1024)));
         // Borrador DFlash en la carpeta del modelo (los repos lo publican como dflash-<modelo>-<cuant>.gguf).
         fs::path dflash;
         std::error_code ec;
@@ -295,6 +316,7 @@ class MotorIk : public MotorRemoto {
                                              "-t", std::to_string(hilos), "-np", "1", "-fa", "on", "--jinja", "--alias", "local",
                                              "--reasoning-format", "deepseek"};
             if (p.cp.n_threads_batch > 0) { args.push_back("-tb"); args.push_back(std::to_string(p.cp.n_threads_batch)); }
+            if (e.ram_total > 0) { args.push_back("--cache-ram"); args.push_back(std::to_string(cache_mb)); }
             if (con_gpu) { args.push_back("-ngl"); args.push_back("999"); args.push_back("--fit"); }
             vision_ = o.vision && !m.mmproj.empty() && intento < 2;
             if (vision_) { args.push_back("--mmproj"); args.push_back(ruta_txt(m.mmproj)); }
@@ -305,6 +327,7 @@ class MotorIk : public MotorRemoto {
             if (puerto_ <= 0) { err = "no encuentro un puerto libre en 127.0.0.1"; return false; }
             args[5] = std::to_string(puerto_);
             if (!proc_.arrancar(ruta_servidor_ik(), args, registro_, err)) return false;
+            args_ = args;
             std::printf("%s   ⚡ ik_llama.cpp cargando el modelo%s%s%s…%s\n", TENUE, con_gpu ? " (gráfica + RAM)" : " (CPU)",
                         espec_.empty() ? "" : (" · especulativa " + espec_).c_str(), vision_ ? " · 👁 visión" : "", RESET);
             std::fflush(stdout);
@@ -336,10 +359,18 @@ class MotorIk : public MotorRemoto {
         return true;
     }
 
+    // Si el servidor de ik_llama.cpp se cerró (falta de memoria, por ejemplo), se vuelve a arrancar antes de responder.
+    template <class... A>
+    auto responder(A &&... a) {
+        revivir();
+        return MotorRemoto::responder(std::forward<A>(a)...);
+    }
+
     std::string descripcion() const { return desc_; }
     uint32_t contexto() const { return ctx_; }
     bool especulativa() const { return !espec_.empty(); }
     const std::string & aviso_especulativa() const { return aviso_; }
+    const std::string & aviso_gpu() const { return aviso_gpu_; }
     bool tiene_expertos() const { return false; }
     bool usa_cocina() const { return false; }
     std::string estadisticas() const { return ""; }
@@ -356,10 +387,31 @@ class MotorIk : public MotorRemoto {
         NivelPensar nv;
         nv.nombre = "no";
         int olv = 0;
-        return responder({u}, "", nv, std::max(8, n_gen), olv);
+        const std::vector<Mensaje> v{u};
+        return responder(v, std::string(), nv, std::max(8, n_gen), olv);
     }
 
   private:
+    void revivir() {
+        if (args_.empty() || proc_.vivo()) return;
+        const std::string por_que = cola_registro(registro_, 6, true);
+        std::printf("\n%s⚡ ik_llama.cpp se había cerrado%s%s: lo vuelvo a arrancar…%s\n", AMARILLO, por_que.empty() ? "" : " (",
+                    por_que.empty() ? "" : (cortar(por_que, 160) + ")").c_str(), RESET);
+        std::fflush(stdout);
+        const int p = puerto_libre();
+        if (p > 0) {
+            puerto_ = p;
+            args_[5] = std::to_string(p);
+        }
+        std::string err;
+        if (proc_.arrancar(ruta_servidor_ik(), args_, registro_, err) && esperar_listo(600) == 1) {
+            Destino d;
+            d.prov = &proveedor_ik();
+            d.modelo = "local";
+            configurar(d, "", "http://127.0.0.1:" + std::to_string(puerto_) + "/v1", (uint32_t) (ctx_ * 0.9));
+        }
+    }
+
     // 1 listo · -1 el servidor se cerró · -2 Ctrl+C · -3 no respondió a tiempo
     int esperar_listo(int espera_s) {
         const auto t0 = std::chrono::steady_clock::now();
@@ -385,11 +437,12 @@ class MotorIk : public MotorRemoto {
     static const char * cece_ik_commit_corto() { return "b08153a"; }
 
     ProcesoHijo proc_;
+    std::vector<std::string> args_;  // los del arranque que funcionó (para volver a arrancarlo)
     fs::path registro_;
     int puerto_ = 0;
     uint32_t ctx_ = 0;
     bool vision_ = false;
-    std::string espec_, aviso_, desc_;
+    std::string espec_, aviso_, aviso_gpu_, desc_;
 };
 
 }  // namespace cece
