@@ -47,6 +47,8 @@ Lo nuevo arriba. Volver al [README](../README.md).
   - `cece engram` (estado), `cece engram aprender CARPETA` (tu código o documentos; salta binarios, `.git`,
     `node_modules`…), `cece engram buscar "texto"` (qué propondría), `cece engram borrar`, `cece config engram no`.
     `--sin-especulativa` también lo apaga.
+- Comprobado en la CI de los tres sistemas, con Magnitude compilado en los tres y la app abriéndose, respondiendo y
+  parando el motor de forma ordenada en los tres: Windows 300 pruebas, Linux 290 y macOS 285, sin fallos ni avisos.
 
 ## 🪟 4.4: Cece, la app de Windows · Qwen4 de verdad con ik_llama.cpp · CUDA para NVIDIA
 
