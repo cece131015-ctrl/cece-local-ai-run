@@ -88,10 +88,15 @@ jobs:
         shell: bash
         run: shellcheck -s bash repo/instalar.sh repo/instalar-web.sh && shellcheck -s sh repo/plugins/*/*.sh && shellcheck -s bash repo/plantillas/*.sh
 
-      - name: OCR para el agente (tesseract en Linux)
+      - name: OCR, voz y vídeo para el agente (tesseract, espeak-ng y ffmpeg en Linux)
         if: runner.os == 'Linux'
         shell: bash
-        run: sudo apt-get install -y tesseract-ocr tesseract-ocr-spa tesseract-ocr-eng || true
+        run: sudo apt-get install -y tesseract-ocr tesseract-ocr-spa tesseract-ocr-eng espeak-ng ffmpeg || true
+
+      - name: Vídeo para el agente (ffmpeg en Windows)
+        if: runner.os == 'Windows'
+        shell: powershell
+        run: choco install ffmpeg -y --no-progress; exit 0
 
       - name: Pruebas
         shell: bash
