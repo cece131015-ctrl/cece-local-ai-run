@@ -715,6 +715,20 @@ def main():
         rc, s = correr(cmd, entrada=entrada, env=env_s, timeout=180)
         comprobar("script de serie: " + nombre, rc, s, 0, espera)
 
+    # ------------------------------------------------------------------ 📖 diccionario Engram (para todos los modelos)
+    p("engram: estado", ["engram"], ["Diccionario Engram", "textos aprendidos"])
+    fuente = repo / "src" / "engram.hpp"
+    p("engram: aprender un archivo", ["engram", "aprender", str(fuente)], ["1 archivo nuevo"])
+    p("engram: lo ya aprendido se salta", ["engram", "aprender", str(fuente)], ["0 archivos nuevos"])
+    p("engram: aprender una carpeta (sin binarios)", ["engram", "aprender", str(repo / "docs")], ["en el diccionario"])
+    p("engram: buscar lo que viene después", ["engram", "buscar", "static Engram & global() {"], ["static Engram e;"])
+    p("engram: lo que no sabe", ["engram", "buscar", "qwxz plmk zzzq vvbn trrw"], ["(nada"], rc=1)
+    p("config engram no", ["config", "engram", "no"], ["engram"])
+    p("engram: apagado", ["engram"], ["apagado"])
+    p("config engram si", ["config", "engram", "si"], ["engram"])
+    p("engram: borrar", ["engram", "borrar"], ["vacío"])
+    p("engram: tras borrar, nada", ["engram", "buscar", "static Engram & global() {"], ["(nada"], rc=1)
+
     # ------------------------------------------------------------------ crear plugins (todos los lenguajes que haya)
     p("plugins nuevo (lenguaje por defecto)", ["plugins", "nuevo", "saludo"], ["Plugin creado", "plugin.json"])
     p("plugin creado: probar", ["plugins", "probar", "saludo", "texto=hola ñandú"], ["recibió: hola ñandú"])
@@ -827,14 +841,12 @@ def main():
             comprobar("mixto: lo leyó llama.cpp", 0, str(hm), 0, ["llama.cpp"], no_espera=["'cece'"])
             comprobar("motor propio: misma salida en cada repetición", 0, str(hc), 0,
                       [] if len(hc) >= 2 and hc[0][0] == hc[1][0] else ["(las huellas cambian)"])
-            # 🎯 Precisión estricta: el mismo texto que llama.cpp (calcula llama.cpp, K/V en 16 bits, nunca en 8).
+            # 🎯 Precisión estricta: K/V en 16 bits (nunca en 8), pero siguen leyendo ik_llama.cpp y escribiendo el propio.
             b_est = ["bench", "prueba-moe-F16", "--prompt", "32", "--gen", "24", "--rep", "1", "--sin-revisar"]
-            s_est = p("precisión estricta: calcula llama.cpp", b_est + ["--precision", "estricta", "--motor", "cece", "--kv", "q8"],
-                      ["Precisión estricta", "K/V va en 16 bits", "--kv q8 no se usa", "media"], no_espera=["Motor propio:"], timeout=900)
-            s_lla = p("precisión estricta: referencia llama.cpp", b_est + ["--motor", "llama", "--kv", "f16"], ["media"], timeout=900)
-            he, hl = huellas(s_est), huellas(s_lla)
-            comprobar("precisión estricta: mismo texto que llama.cpp", 0, f"estricta {he} · llama.cpp {hl}", 0,
-                      [hl[0][0]] if hl else ["(sin huellas de llama.cpp)"])
+            p("precisión estricta: sigue el motor propio", b_est + ["--precision", "estricta", "--motor", "cece", "--kv", "q8"],
+              ["Precisión estricta", "K/V en 16 bits", "--kv q8 no se usa", "Motor propio:", "media"], timeout=900)
+            p("precisión estricta con --motor llama", b_est + ["--precision", "estricta", "--motor", "llama"], ["Precisión estricta", "media"],
+              no_espera=["Motor propio:"], timeout=900)
             p("precisión que no existe", b_est + ["--precision", "rara", "--motor", "cece", "--leer", "cece"], ["no existe", "media"], timeout=900)
             p("mixto: --motor mixto en el chat", ["chat", "prueba-moe-F16", "--motor", "mixto", "--max", "6", "--sin-revisar", "--verbose",
               "--sin-plugins", "--sin-memoria"], ["Motor mixto", "lee todos los tokens", "(por ", "tok/s"], entrada="hola, cuéntame algo sobre los gatos y los perros\n")
@@ -845,15 +857,21 @@ def main():
             comprobar("lector ik_llama.cpp compilado junto al programa", 0 if lib_ik else 1, str(lib_ik), 0, opcional=True)
             # ⚡ ik_llama.cpp entero (su servidor) para lo que el propio no sabe: aquí los modelos de prueba tienen un
             # tokenizador que ik_llama.cpp no conoce, así que se comprueba que lo intenta y que sigue llama.cpp sin más.
-            # 🪟 La app de Windows: arranca su motor, responde y, al cerrarla, el motor para de forma ordenada.
-            app = carpeta / "cece-app.exe"
-            if WIN:
-                comprobar("app de Windows compilada (cece-app.exe)", 0 if app.is_file() else 1, str(app), 0)
-            if WIN and app.is_file():
+            # 🪟 La app (Windows: WebView2 · Linux: GTK + WebKitGTK · macOS: Cocoa + WKWebView): arranca su motor, responde,
+            # solo puede haber una y, al cerrarla, el motor para de forma ordenada (guarda el contexto).
+            app = carpeta / ("cece-app.exe" if WIN else "cece-app")
+            MAC = platform.system() == "Darwin"
+            comprobar("app compilada (cece-app)", 0 if app.is_file() else 1, str(app), 0, opcional=not WIN)
+            if app.is_file():
                 import urllib.request
                 dapp = pathlib.Path(tempfile.mkdtemp(prefix="cece-app-"))
                 env_app = dict(ENV, CECE_HOME=str(dapp), CECE_APP_PRUEBA="1")
-                pa = subprocess.Popen([str(app), "--puerto", "18799"], env=env_app)
+                orden_app = [str(app), "--puerto", "18799"]
+                if not WIN and not MAC and not os.environ.get("DISPLAY") and shutil.which("xvfb-run"):
+                    orden_app = ["xvfb-run", "-a", "-s", "-screen 0 1400x900x24"] + orden_app  # (sin pantalla: una virtual)
+                pa = subprocess.Popen(orden_app, env=env_app, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+                salida_app = []
+                threading.Thread(target=lambda: salida_app.extend(l.decode("utf-8", "replace") for l in pa.stdout), daemon=True).start()
                 def salud():
                     try:
                         with urllib.request.urlopen("http://127.0.0.1:18799/health", timeout=3) as r:
@@ -865,15 +883,29 @@ def main():
                     if salud():
                         ok = True
                         break
+                    if pa.poll() is not None:
+                        break
                     time.sleep(0.5)
                 registro_app = dapp / "registros" / "app-motor.log"
                 comprobar("app: arranca su motor (servir) y responde", 0 if ok else 1,
-                          registro_app.read_text(encoding="utf-8", errors="replace")[-1500:] if registro_app.is_file() else "sin registro", 0)
-                subprocess.run(["taskkill", "/PID", str(pa.pid)], capture_output=True)  # (como cerrar la ventana)
+                          (registro_app.read_text(encoding="utf-8", errors="replace")[-1500:] if registro_app.is_file() else "sin registro")
+                          + "\n" + "".join(salida_app)[-1500:], 0)
+                if not WIN and ok:
+                    time.sleep(3)
+                    rc2, s2 = correr([str(app), "--puerto", "18799"], env=env_app, timeout=60)
+                    comprobar("app: solo una abierta (la segunda avisa a la primera y se cierra)", rc2, s2, 0, ["ya está abierta"])
+                if WIN:
+                    subprocess.run(["taskkill", "/PID", str(pa.pid)], capture_output=True)  # (como cerrar la ventana)
+                else:
+                    # (como cerrar la ventana; con xvfb-run, a la app que va dentro)
+                    subprocess.run(["pkill", "-TERM", "-f", "^" + re.escape(str(app)) + " --puerto 18799"], capture_output=True)
                 try:
                     pa.wait(timeout=60)
                 except subprocess.TimeoutExpired:
-                    subprocess.run(["taskkill", "/F", "/T", "/PID", str(pa.pid)], capture_output=True)
+                    if WIN:
+                        subprocess.run(["taskkill", "/F", "/T", "/PID", str(pa.pid)], capture_output=True)
+                    else:
+                        pa.kill()
                 parado = False
                 for _ in range(60):
                     if not salud():
@@ -881,13 +913,102 @@ def main():
                         break
                     time.sleep(0.5)
                 txt = registro_app.read_text(encoding="utf-8", errors="replace") if registro_app.is_file() else ""
-                comprobar("app: al cerrarla, el motor para de forma ordenada", 0 if parado and "Parado" in txt else 1, txt[-800:], 0)
+                comprobar("app: al cerrarla, el motor para de forma ordenada", 0 if parado and "Parado" in txt and "/api/apagar" in txt else 1,
+                          txt[-800:] + "\n" + "".join(salida_app)[-800:], 0)
             srv_ik = carpeta / ("cece-ik-servidor.exe" if WIN else "cece-ik-servidor")
             comprobar("ik_llama.cpp entero compilado junto al programa", 0 if srv_ik.is_file() else 1, str(srv_ik), 0, opcional=True)
             if srv_ik.is_file():
                 p("ik entero: lo que el propio no sabe lo intenta ik_llama.cpp y, si no puede, llama.cpp", ["chat", "phi3-dense", "--max", "4",
                   "--sin-revisar", "--sin-plugins", "--sin-memoria"], ["lo ejecuta ik_llama.cpp", "sigo con llama.cpp", "tok/s"],
                   entrada="hola\n", timeout=600)
+            import socket, urllib.request
+            # 🌋 Magnitude.  Si no está compilado, --motor magnitude sigue con otro motor.  Su conexión se prueba con uno falso
+            # (pruebas/magnitude_falso.py) que se arranca y contesta como su motor; solo en Linux y macOS (en Windows un
+            # script no se puede arrancar como un programa).
+            srv_mag = carpeta / ("cece-magnitude.exe" if WIN else "cece-magnitude")
+            comprobar("Magnitude compilado junto al programa", 0 if srv_mag.is_file() else 1, str(srv_mag), 0, opcional=True)
+            if not srv_mag.is_file():
+                p("magnitude: si no está, sigue otro motor", ["chat", "llama-moe", "--motor", "magnitude", "--max", "4", "--sin-revisar",
+                  "--sin-plugins", "--sin-memoria"], ["no está cece-magnitude", "tok/s"], entrada="hola\n")
+            p("magnitude: una arquitectura que no sabe, otro motor", ["chat", "phi3-dense", "--motor", "magnitude", "--max", "4",
+              "--sin-revisar", "--sin-plugins", "--sin-memoria"], ["tok/s"], entrada="hola\n", no_espera=["Magnitude (lee y escribe)"])
+            if not WIN:
+                falso = datos / "magnitude-falso.sh"
+                falso.write_text(f'#!/bin/sh\nexec "{sys.executable}" "{repo / "pruebas" / "magnitude_falso.py"}" "$@"\n', encoding="utf-8")
+                falso.chmod(0o755)
+                reg = datos / "magnitude-falso.log"
+                env_m = dict(ENV, CECE_MAGNITUDE=str(falso), MAGNITUDE_FALSO_REGISTRO=str(reg))
+                orden_m = [PROGRAMA, "chat", "llama-moe", "--motor", "magnitude", "--max", "20", "--sin-revisar", "--sin-plugins",
+                           "--sin-memoria", "--sin-color", "--pensar", "medio"]
+                rc, s = correr(orden_m, entrada="hola magnitude\n/pensar no\notra vez\n", env=env_m, timeout=300)
+                comprobar("magnitude: chat (arranca su servidor y le habla)", rc, s, 0,
+                          ["Magnitude (lee y escribe)", "magnitude: hola magnitude · esfuerzo=medium", "magnitude: otra vez · esfuerzo=none",
+                           "77.0 tok/s"])
+                lineas = [json.loads(l) for l in reg.read_text(encoding="utf-8").splitlines()] if reg.is_file() else []
+                arr = next((l["arranque"] for l in lineas if "arranque" in l), {})
+                pet = next((l["peticion"] for l in lineas if "peticion" in l), {})
+                comprobar("magnitude: opciones de arranque", 0, json.dumps(arr, ensure_ascii=False), 0,
+                          ['"--served-model": "local"', '"--host": "127.0.0.1"', '"--context-tokens"', '"--cache-dir"', "llama-moe",
+                           '"--no-projector": true', '"--telemetry": "off (sin trazas)"'])
+                comprobar("magnitude: la petición (sin interruptores de la plantilla)", 0, json.dumps(pet, ensure_ascii=False), 0,
+                          ['"model": "local"', '"reasoning_effort": "medium"', '"stream": true'], no_espera=["chat_template_kwargs"])
+                rc, s = correr(orden_m, entrada="hola\n", env=dict(env_m, MAGNITUDE_FALSO_FALLA="1"), timeout=600)
+                comprobar("magnitude: si no puede cargarlo, sigue otro motor", rc, s, 0, ["Magnitude no pudo cargar el modelo", "tok/s"])
+                # Con «servir»: la API local le pasa las peticiones.
+                with socket.socket() as so:
+                    so.bind(("127.0.0.1", 0))
+                    pm = so.getsockname()[1]
+                pr = subprocess.Popen([PROGRAMA, "servir", "llama-moe", "--motor", "magnitude", "--puerto", str(pm), "--sin-revisar",
+                                       "--sin-color"], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env=env_m)
+                salida_m = []
+                threading.Thread(target=lambda: salida_m.extend(l.decode("utf-8", "replace") for l in pr.stdout), daemon=True).start()
+                r_m = ""
+                try:
+                    for _ in range(120):
+                        try:
+                            with urllib.request.urlopen(f"http://127.0.0.1:{pm}/health", timeout=2) as r:
+                                if r.status == 200:
+                                    break
+                        except Exception:  # noqa: BLE001
+                            time.sleep(0.5)
+                    q = urllib.request.Request(f"http://127.0.0.1:{pm}/v1/chat/completions", method="POST",
+                                               data=json.dumps({"model": "llama-moe", "messages": [{"role": "user", "content": "desde la API"}],
+                                                                "max_tokens": 16}).encode(), headers={"Content-Type": "application/json"})
+                    with urllib.request.urlopen(q, timeout=300) as r:
+                        r_m = r.read().decode("utf-8", "replace")
+                except Exception as e:  # noqa: BLE001
+                    r_m = f"[{e}]"
+                finally:
+                    pr.terminate()
+                    try:
+                        pr.wait(timeout=30)
+                    except subprocess.TimeoutExpired:
+                        pr.kill()
+                comprobar("magnitude: servir (API local → Magnitude)", 0, r_m + "\n" + "".join(salida_m)[-1500:], 0,
+                          ["magnitude: desde la API", "Magnitude (lee y escribe)"])
+            # 📖 Diccionario Engram con un modelo: lo que escribió se aprende y, la segunda vez, se le propone (solo borradores
+            # del diccionario: --especulativa mtp y el modelo no tiene MTP).  El texto tiene que salir igual.
+            def respuesta(t):
+                m_ = re.search(r"IA › (.*?)\n\s+[0-9.]+ tok/s", t, re.S)
+                return m_.group(1) if m_ else "(sin respuesta)"
+            orden_e = ["chat", "prueba-moe-F16", "--motor", "llama", "--max", "60", "--temp", "0", "--especulativa", "mtp",
+                       "--contexto", "1024", "--sin-pensar", "--sin-revisar", "--sin-plugins", "--sin-memoria"]
+            pregunta = "Cuéntame una historia del faro de Finisterre y sus barcos\n"
+            s1 = p("engram: primera respuesta (la aprende)", orden_e, ["tok/s"], entrada=pregunta)
+            s2 = p("engram: segunda (se la propone el diccionario)", orden_e, ["tok/s", "adivinados"], entrada=pregunta)
+            comprobar("engram: el mismo texto con y sin diccionario", 0, respuesta(s1) + "\n---\n" + respuesta(s2), 0,
+                      [respuesta(s1)] if respuesta(s1) != "(sin respuesta)" else ["(no salió la primera)"])
+            if respuesta(s1) != respuesta(s2):
+                comprobar("engram: el mismo texto (iguales)", 1, respuesta(s1) + "\n---\n" + respuesta(s2), 0)
+            s3 = p("engram: --sin-engram no propone", orden_e + ["--sin-engram"], ["tok/s"], entrada=pregunta, no_espera=["adivinados"])
+            if respuesta(s3) != respuesta(s1):
+                comprobar("engram: el mismo texto sin diccionario", 1, respuesta(s1) + "\n---\n" + respuesta(s3), 0)
+            orden_c = ["chat", "prueba-moe-F16", "--motor", "cece", "--leer", "cece", "--max", "40", "--temp", "0", "--sin-pensar",
+                       "--sin-revisar", "--sin-plugins", "--sin-memoria"]
+            c1 = p("engram: motor propio con diccionario", orden_c, ["tok/s"], entrada=pregunta)
+            c2 = p("engram: motor propio sin diccionario", orden_c + ["--sin-engram"], ["tok/s"], entrada=pregunta)
+            if respuesta(c1) != respuesta(c2):
+                comprobar("engram: motor propio, el mismo texto", 1, respuesta(c1) + "\n---\n" + respuesta(c2), 0)
             if lib_ik:
                 s_ik = p("ik: lee ik_llama.cpp", bench + ["--leer", "ik"], ["Motor mixto: ik_llama.cpp", "media"], timeout=900)
                 hi = huellas(s_ik)
@@ -900,7 +1021,8 @@ def main():
                   "--sin-memoria"], ["ik_llama.cpp", "tok/s"], entrada="hola\n")
                 rc, s = correr([PROGRAMA, "chat", "prueba-moe-F16", "--motor", "cece", "--leer", "ik", "--max", "6", "--sin-revisar",
                                 "--sin-color", "--sin-plugins", "--sin-memoria"], entrada="hola\n", env=dict(ENV, CECE_SIN_IK="1"))
-                comprobar("ik: sin la biblioteca, lee llama.cpp", rc, s, 0, ["--leer ik", "lee llama.cpp", "tok/s"])
+                comprobar("ik: sin la biblioteca, lee el propio (nunca llama.cpp)", rc, s, 0, ["--leer ik", "lee el motor propio", "tok/s"],
+                          no_espera=["lee llama.cpp"])
                 # Lo normal (sin --leer): ik_llama.cpp lee TODOS los tokens del prompt, también un «hola», y el propio escribe.
                 p("ik por defecto: lee también los mensajes cortos", ["chat", "prueba-moe-F16", "--motor", "cece", "--max", "6", "--sin-revisar",
                   "--verbose", "--sin-plugins", "--sin-memoria"], ["ik_llama.cpp lee todos los tokens", "(por ik_llama.cpp)", "tok/s"],
@@ -983,6 +1105,14 @@ def main():
                 png_prueba(dv / "captura.png")
                 p("visión: llama.cpp lee capturas con el mmproj del modelo", ["__probar-vision", str(dv / "prueba-moe-F16.gguf"),
                   str(dv / "captura.png")], ["mmproj: mmproj-prueba-F32.gguf", "ve imágenes: sí", "VISIÓN BIEN"], timeout=600)
+                # Un modelo con visión que el motor propio sabe ejecutar: escribe el propio (lee ik_llama.cpp), sin ver;
+                # con «vision si», lo calcula un motor que ve.
+                p("visión auto: escribe el motor propio", ["chat", str(dv / "prueba-moe-F16.gguf"), "--max", "4", "--sin-revisar",
+                  "--sin-plugins", "--sin-memoria"], ["Trae visión", "Motor propio", "tok/s"], entrada="hola\n", no_espera=["Con visión"],
+                  timeout=600)
+                p("visión si: lo calcula un motor que ve", ["chat", str(dv / "prueba-moe-F16.gguf"), "--max", "4", "--sin-revisar",
+                  "--sin-plugins", "--sin-memoria", "--vision", "si"], ["Con visión", "tok/s"], entrada="hola\n",
+                  no_espera=["Motor propio de cece"], timeout=600)
             # 🚦 Lote de conversaciones: el mismo texto que Charla de una en una, y un prompt que empieza como el de otra
             # conversación copia su caché K/V en vez de volver a leerlo (con capas recurrentes no se copia: no se puede).
             if charla and (m / "prueba-moe-F16.gguf").is_file():

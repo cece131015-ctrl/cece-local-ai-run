@@ -322,6 +322,7 @@ class AgenteEquipo {
                 r.texto = x.ok ? x.texto : "ERROR: " + x.error;
                 return r;
             }
+            Engram::global().aprender(t, 64);  // 📖 el archivo entero, al diccionario (lo que lea luego, lo propone)
             const int desde = entero("desde", 0), lineas = entero("lineas", 0);
             if (desde > 0 || lineas > 0) {
                 std::string o;
@@ -344,6 +345,7 @@ class AgenteEquipo {
             std::error_code ec;
             if (p.has_parent_path()) fs::create_directories(p.parent_path(), ec);
             const std::string c = texto("contenido");
+            Engram::global().aprender(c, 64);
             r.texto = escribir_archivo(p, c) ? "Escrito " + ruta_txt(p) + " (" + std::to_string(c.size()) + " bytes)." : "ERROR: no se pudo escribir " + ruta_txt(p);
             return r;
         }

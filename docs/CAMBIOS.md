@@ -2,6 +2,52 @@
 
 Lo nuevo arriba. Volver al [README](../README.md).
 
+## 🌋 4.5: Magnitude · 📖 diccionario Engram · 🐧🍎 la app en Linux y macOS · lee ik_llama.cpp, escribe el propio
+
+- **🔀 Lee ik_llama.cpp, escribe el motor propio, siempre.** Antes, dos ajustes mandaban los modelos a llama.cpp sin
+  decirlo en `servir` ni en la app: `precision estricta` (calculaba todo llama.cpp) y los modelos con visión (`mmproj`,
+  como Qwen3.5 4B). Ahora:
+  - `precision estricta` solo deja la memoria K/V en 16 bits; sigue leyendo ik_llama.cpp y escribiendo el propio (el
+    mismo texto exacto que llama.cpp, con `--motor llama`);
+  - un modelo con visión que el motor propio sabe ejecutar lo escribe el propio (aún no ve imágenes); para que vea,
+    `cece config vision si` (lo calcula entero Magnitude o ik_llama.cpp);
+  - si ik_llama.cpp no puede leer un modelo, lee el propio: llama.cpp ya no lee nunca el prompt (solo con `--leer llama`);
+  - `servir` y la app dicen al cargar quién lee y quién escribe («🔀 lee ik_llama.cpp, escribe el motor propio»).
+- **🐧🍎 Cece, la app, en Linux y macOS** (como la de Windows): una ventana con el panel, sin navegador, que arranca el
+  motor sola, lo para de forma ordenada al cerrarla, solo deja una abierta (la segunda trae la primera delante), dice por
+  qué si el motor no arranca (con «Reintentar») y abre los enlaces de fuera en el navegador.
+  - Linux: GTK + WebKitGTK; el instalador pone `libwebkit2gtk-4.1-dev` si falta y la deja en el menú de aplicaciones.
+  - macOS: Cocoa + WKWebView; el instalador crea `~/Applications/Cece.app` con su icono; menú con Cmd+C, Cmd+V y Cmd+Q.
+  - `cece app` la abre en los tres sistemas (antes, en Linux y macOS, una ventana de Chrome).
+
+- **🌋 Magnitude** ([magnitudedev/magnitude](https://github.com/magnitudedev/magnitude), Apache 2.0) como motor. Reparte el
+  modelo entre la gráfica, la RAM y el SSD (los expertos más usados en la gráfica, los siguientes en la RAM y el resto en
+  el SSD, y trae antes de tiempo los que van a hacer falta), afina sus núcleos para tu chip la primera vez y usa la
+  NVIDIA **sin el CUDA Toolkit** (también Vulkan y Metal). El instalador lo compila de su código (el commit fijado,
+  `20d0514`) con Rust como `cece-magnitude`, con su licencia al lado; si no hay Rust o no compila, sigue ik_llama.cpp.
+  - Orden en `auto`: el motor propio; **Magnitude** para los modelos con tabla Engram y para lo que el propio no sabe y
+    Magnitude sí (Qwen 3.5/3.6/4, Gemma 4, Llama, GLM 5, DeepSeek V4.1, LFM2, Nemotron…); ik_llama.cpp para lo demás;
+    llama.cpp de respaldo. Si Magnitude no puede con un modelo, sigue ik_llama.cpp.
+  - `--motor magnitude` lo pide; `cece config magnitude no` lo deja de lado. Chat, `bench` y `servir` (panel y API).
+  - Se arranca en `127.0.0.1` con un puerto libre, se para al salir, se vuelve a arrancar si se cierra y prueba solo con
+    la CPU si con la gráfica no puede. Su visión (`mmproj`), su MTP y los borradores DFlash de la carpeta del modelo.
+- **📖 Engram de verdad en el SSD:** la tabla Engram de Qwen4 y DeepSeek V4.1 (n-gramas → filas) es un diccionario
+  enorme: Magnitude la deja en el SSD y lee solo las filas de cada token. Con ik_llama.cpp y gráfica, esa tabla se queda
+  también en el SSD (mmap) en vez de ocupar la VRAM.
+- **📖 Diccionario Engram para todos los modelos:** lo que escribes en los chats, lo que responde, los archivos que el
+  agente lee o escribe, sus resultados y tus documentos (RAG) se guardan como texto en `engram/` (como mucho 16 MB, lo
+  más nuevo se queda) con un índice de n-gramas de bytes (64, 32 y 12 bytes). Mientras **cualquier modelo** escribe, se
+  busca el final de lo escrito y lo que vino detrás la última vez se le propone como borrador; el modelo lo comprueba de
+  una vez. Si coincide (un nombre de función, una ruta, el código que acaba de leer, una frase que repites) va más rápido;
+  si no, se descarta: **el texto es siempre el mismo**. Al ser texto, vale para todos los modelos (cada uno lo trocea con
+  su tokenizador):
+  - llama.cpp: propone cuando su especulativa no tiene nada (si apenas acierta, solo lo prueba de vez en cuando);
+  - motor propio: cuando los n-gramas de la tarea proponen menos;
+  - ik_llama.cpp: lo más reciente le llega como corpus de su borrador por sufijos (antes de su MTP o DFlash).
+  - `cece engram` (estado), `cece engram aprender CARPETA` (tu código o documentos; salta binarios, `.git`,
+    `node_modules`…), `cece engram buscar "texto"` (qué propondría), `cece engram borrar`, `cece config engram no`.
+    `--sin-especulativa` también lo apaga.
+
 ## 🪟 4.4: Cece, la app de Windows · Qwen4 de verdad con ik_llama.cpp · CUDA para NVIDIA
 
 - **🪟 Cece (`cece-app.exe`):** una app con ventana para Windows. Doble clic y abre el panel (chat, modelos, agentes,

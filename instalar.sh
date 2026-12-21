@@ -51,6 +51,11 @@ paquetes_de() {
       dnf:xtst)                        echo libXtst ;;
       zypper:xtst)                     echo libXtst6 ;;
       pacman:xtst|apk:xtst)            echo libxtst ;;
+      apt-get:webkit)                  echo pkg-config libwebkit2gtk-4.1-dev ;;
+      dnf:webkit)                      echo pkgconf-pkg-config webkit2gtk4.1-devel ;;
+      zypper:webkit)                   echo pkg-config webkit2gtk3-devel ;;
+      pacman:webkit)                   echo pkgconf webkit2gtk-4.1 ;;
+      apk:webkit)                      echo pkgconf webkit2gtk-4.1-dev ;;
       *)                               echo "$w" ;;
     esac
   done
@@ -151,6 +156,16 @@ agente_linux() {
   fi
 }
 
+# 🐧 La app con ventana (Cece) usa GTK y WebKitGTK: si hay escritorio y faltan sus paquetes de desarrollo, se instalan.
+# Sin ellos todo funciona igual y «cece app» abre el panel en el navegador.
+app_linux() {
+  [[ "$(uname)" == Linux && -n "${DISPLAY:-}${WAYLAND_DISPLAY:-}${CI:-}" && -z "${CECE_SIN_APP:-}" ]] || return 0
+  if ! { tengo pkg-config && { pkg-config --exists webkit2gtk-4.1 || pkg-config --exists webkit2gtk-4.0; }; }; then
+    echo "🪟 Para la app con ventana (Cece) instalo GTK y WebKitGTK (sus paquetes de desarrollo)…"
+    sistema_instalar webkit || true
+  fi
+}
+
 # Lo básico: compilador, make, git y curl.  Si falta algo se instala solo.
 if [[ "$(uname)" == "Darwin" ]]; then
   if ! xcode-select -p >/dev/null 2>&1; then
@@ -218,6 +233,7 @@ conseguir_cmake() {
 }
 conseguir_cmake || falta "CMake 3.18 o más nuevo" "Instálalo (brew install cmake / sudo apt install cmake / https://cmake.org/download)."
 agente_linux
+app_linux
 
 pedido="auto"; nativo=0
 for arg in "$@"; do
@@ -303,6 +319,35 @@ else
   grep -E "error[: ]" build/ik-servidor.log | head -n 25 || true
 fi
 
+# 🌋 Magnitude (github.com/magnitudedev/magnitude, Apache 2.0): su motor en Rust.  Reparte el modelo entre la gráfica,
+# la RAM y el SSD, deja la tabla Engram de Qwen4 y DeepSeek V4.1 en el SSD y usa la gráfica (CUDA, Vulkan o Metal).
+if [[ -n "${CECE_SIN_MAGNITUDE:-}" ]]; then
+  echo "  (CECE_SIN_MAGNITUDE: sin Magnitude)"
+elif command -v cargo >/dev/null 2>&1; then
+  echo "🌋 Compilando Magnitude (reparte el modelo entre gráfica, RAM y SSD; la primera vez tarda)…"
+  if cmake --build build --config Release --target cece-magnitude > build/magnitude.log 2>&1; then
+    echo "✓ Magnitude listo (cece-magnitude)"
+  else
+    echo "⚠ No se pudo compilar Magnitude: esos modelos los ejecutará ik_llama.cpp (detalles en build/magnitude.log)"
+    grep -E "error[: ]|Magnitude:" build/magnitude.log | head -n 25 || true
+  fi
+else
+  echo "  (sin Rust no hay Magnitude: los modelos que él ejecutaría los ejecuta ik_llama.cpp; instala rustup desde https://rustup.rs)"
+fi
+
+# 🪟 Cece, la app con ventana: GTK + WebKitGTK en Linux, Cocoa + WKWebView en macOS.
+if [[ -z "${CECE_SIN_APP:-}" ]]; then
+  echo "🪟 Compilando la app (Cece)…"
+  if cmake --build build --config Release --target cece-app > build/app.log 2>&1; then
+    echo "✓ App lista (cece-app)"
+  elif grep -qE "No rule to make target|unknown target|No such target" build/app.log; then
+    echo "  (sin GTK/WebKitGTK no hay app con ventana: «cece app» abre el panel en el navegador)"
+  else
+    echo "⚠ No se pudo compilar la app: «cece app» abrirá el panel en el navegador (detalles en build/app.log)"
+    grep -E "error[: ]" build/app.log | head -n 25 || true
+  fi
+fi
+
 # SYCL (Intel Arc) necesita el compilador de oneAPI: se compila solo su biblioteca y se pone al lado.  [experimental]
 if [[ $sycl_aparte == 1 && $nativo == 0 ]]; then
   # shellcheck disable=SC1091
@@ -333,6 +378,60 @@ if [[ -z "$otro" || "$otro" == "${HOME}/.local/bin/cece" ]]; then
   ln -sf "$destino/cece-local-ai-run" "${HOME}/.local/bin/cece" && echo "✓ Alias corto: cece (igual que cece-local-ai-run)"
 else
   echo "  (ya hay otro «cece» en $otro: el alias corto no se crea)"
+fi
+# 🪟 La app: «Cece» en el menú de aplicaciones (Linux) o en ~/Applications (macOS).
+if [[ -x "$destino/cece-app" ]]; then
+  if [[ "$(uname)" == Darwin ]]; then
+    app="$HOME/Applications/Cece.app"
+    rm -rf "$app"
+    mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
+    cp "$destino/cece-app" "$app/Contents/MacOS/Cece"
+    version="$("$destino/cece-local-ai-run" --version 2>/dev/null | awk '{print $2}')"
+    cat > "$app/Contents/Info.plist" <<PLIST
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+  <key>CFBundleName</key><string>Cece</string>
+  <key>CFBundleDisplayName</key><string>Cece</string>
+  <key>CFBundleIdentifier</key><string>io.github.cece131015.cece</string>
+  <key>CFBundleExecutable</key><string>Cece</string>
+  <key>CFBundleIconFile</key><string>cece</string>
+  <key>CFBundlePackageType</key><string>APPL</string>
+  <key>CFBundleShortVersionString</key><string>${version:-1.0}</string>
+  <key>CFBundleVersion</key><string>${version:-1.0}</string>
+  <key>LSMinimumSystemVersion</key><string>11.0</string>
+  <key>NSHighResolutionCapable</key><true/>
+  <key>NSAppTransportSecurity</key><dict><key>NSAllowsLocalNetworking</key><true/></dict>
+</dict></plist>
+PLIST
+    if [[ -f "$destino/cece-icono.png" ]] && tengo sips && tengo iconutil; then
+      set_iconos="$(mktemp -d)/cece.iconset"
+      mkdir -p "$set_iconos"
+      for t in 16 32 128 256 512; do
+        sips -z "$t" "$t" "$destino/cece-icono.png" --out "$set_iconos/icon_${t}x${t}.png" >/dev/null 2>&1 || true
+        sips -z $((t * 2)) $((t * 2)) "$destino/cece-icono.png" --out "$set_iconos/icon_${t}x${t}@2x.png" >/dev/null 2>&1 || true
+      done
+      iconutil -c icns "$set_iconos" -o "$app/Contents/Resources/cece.icns" >/dev/null 2>&1 || true
+    fi
+    codesign --force --sign - "$app" >/dev/null 2>&1 || true
+    echo "✓ App: Cece en ~/Applications (ábrela desde Launchpad o Spotlight)"
+  else
+    apps="${XDG_DATA_HOME:-$HOME/.local/share}/applications"
+    mkdir -p "$apps"
+    cat > "$apps/cece.desktop" <<DESKTOP
+[Desktop Entry]
+Type=Application
+Name=Cece
+Comment=IA local: panel, chat, modelos y agentes
+Exec="$destino/cece-app"
+Icon=$destino/cece-icono.png
+Terminal=false
+Categories=Development;Utility;
+StartupWMClass=cece-app
+DESKTOP
+    tengo update-desktop-database && update-desktop-database "$apps" >/dev/null 2>&1 || true
+    echo "✓ App: «Cece» en el menú de aplicaciones"
+  fi
 fi
 # Plugins para las IAs y carpeta de modelos (todos los modelos se guardan ahí)
 datos="${CECE_HOME:-$([ "$(uname)" = Darwin ] && echo "$HOME/Library/Application Support/cece-local-ai" || echo "${XDG_DATA_HOME:-$HOME/.local/share}/cece-local-ai")}"

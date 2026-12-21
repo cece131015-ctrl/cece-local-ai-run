@@ -747,6 +747,13 @@ void Charla::avanzar(int32_t t, std::vector<float> & lg, ResultadoCharla & r) {
         // no se propone nada; aun así, cada 16 tokens se prueba con uno para seguir aprendiendo.
         tarea_.seguir(en_memoria_);  // (lo normal: solo los tokens nuevos)
         d = proponer(t, std::min(k_borr_, n_ctx_ - 2 - st_.n_pos), &conf);
+        if (proponedor_ && d.size() < 3) {  // 📖 lo que dice el diccionario de fuera, si propone más
+            std::vector<int32_t> e = proponedor_(en_memoria_, t, std::min(k_borr_, n_ctx_ - 2 - st_.n_pos));
+            if (e.size() > d.size()) {
+                d = std::move(e);
+                conf.assign(d.size(), 0.6f);
+            }
+        }
         const double c0 = m_->hp().n_expertos > 1 ? 0.25 : 0.1;  // hasta medirlo: coste de cada token de más
         int largo = 0;
         double mejor = 1.0, suma = 1.0, pot = 1.0;

@@ -10,6 +10,7 @@
 #pragma once
 
 #include "chats.hpp"
+#include "engram.hpp"
 #include "gguf_info.hpp"
 #include "plan.hpp"
 #include "util.hpp"
@@ -394,6 +395,8 @@ class Motor {
             for (unsigned char c : h) x = (x ^ c) * 1099511628211ull;
             huella_ = fmt("%016llx", (unsigned long long) x);
         }
+        engram_.permitido = p.engram;
+        if (p.engram) Engram::global().precargar();  // 📖 (el diccionario, listo para la primera respuesta)
         return true;
     }
 
@@ -706,6 +709,22 @@ class Motor {
     bool adaptar_ = false;  // "auto": la especulativa solo se usa mientras mida más rápida
     common_params_speculative sp_;  // para rehacerla sin la cabeza MTP
     int mtp_propuestos_ = 0, mtp_aceptados_ = 0;  // aciertos de la cabeza MTP (sus borradores son de ≤ 8 tokens)
+    // 📖 ¿Proponer del diccionario Engram?  Si acierta menos de 1 de cada 4 tokens, solo se prueba 1 vez de cada 48.
+    struct UsoEngram {
+        int propuestos = 0, aceptados = 0, pausa = 0;
+        bool permitido = true;
+        bool usar() {
+            if (!permitido || !Engram::global().activo()) return false;
+            if (propuestos >= 32 && aceptados * 4 < propuestos && ++pausa % 48 != 0) return false;
+            return true;
+        }
+        void anotar(int p, int a) {
+            propuestos += p;
+            aceptados += a;
+            Engram::global().anotar(p, a);
+            if (propuestos > 256) { propuestos /= 2; aceptados /= 2; }
+        }
+    } engram_;
 
     std::vector<llama_token> en_cache_;  // tokens cuyo KV está en el contexto (posiciones 0..n-1)
     llama_token siguiente_ = LLAMA_TOKEN_NULL;  // el próximo token que entra (aún no está en el KV)
@@ -1162,7 +1181,7 @@ class Motor {
         llama_tokens borrador;
         std::vector<llama_token> forzados;  // tokens que entran sin muestrear (el texto del repaso)
         common_prompt_checkpoint ck;
-        bool ck_tgt = false, repeticion = false;
+        bool ck_tgt = false, repeticion = false, de_engram = false;
         std::string crudo;
         bool fin = false;
         const auto t1 = std::chrono::steady_clock::now();
@@ -1175,18 +1194,33 @@ class Motor {
             if (spec_ && adaptar_ && control_.apagar_del_todo && borrador.empty()) quitar_mtp();
             const bool forzando = !forzados.empty();
             const bool adivinar = spec_ && (!adaptar_ || control_.on) && !forzando;
-            if (borrador.empty() && adivinar) {
+            // 📖 El diccionario Engram propone cuando la especulativa no tiene nada (no con la cabeza MTP: su estado va
+            // con sus propios borradores).  Si apenas acierta, se deja y se vuelve a probar de vez en cuando.
+            const bool con_engram = !forzando && !repeticion && ctx_dft_ == nullptr && engram_.usar() && (!spec_ || !adaptar_ || control_.on);
+            if (borrador.empty() && (adivinar || con_engram)) {
                 ck.update_pos((int64_t) n_past, llama_memory_seq_pos_min(mem, 0), llama_memory_seq_pos_max(mem, 0));
                 int n_max = std::min<int>((int) n_ctx - (int) n_past - 2, limite - r.tokens - 1);
-                common_speculative_get_draft_params(spec_, 0) = {
-                    /* .drafting = */ true,
-                    /* .n_max    = */ std::max(0, n_max),
-                    /* .pos0     = */ (llama_pos) n_past,
-                    /* .id_last  = */ siguiente_,
-                    /* .prompt   = */ &en_cache_,
-                    /* .result   = */ &borrador,
-                };
-                common_speculative_draft(spec_);
+                if (adivinar) {
+                    common_speculative_get_draft_params(spec_, 0) = {
+                        /* .drafting = */ true,
+                        /* .n_max    = */ std::max(0, n_max),
+                        /* .pos0     = */ (llama_pos) n_past,
+                        /* .id_last  = */ siguiente_,
+                        /* .prompt   = */ &en_cache_,
+                        /* .result   = */ &borrador,
+                    };
+                    common_speculative_draft(spec_);
+                }
+                de_engram = false;
+                if (borrador.empty() && con_engram && n_max > 0) {
+                    borrador = engram_borrador(en_cache_, siguiente_, std::min(n_max, kBorradorEngram),
+                                               [&](int32_t t) {  // (las posiciones de una imagen no son tokens)
+                                                   return t >= 0 && t < llama_vocab_n_tokens(vocab_) ? common_token_to_piece(ctx_, t, false)
+                                                                                                      : std::string();
+                                               },
+                                               [&](const std::string & x) { return common_tokenize(vocab_, x, false, false); });
+                    de_engram = !borrador.empty();
+                }
                 ck_tgt = !borrador.empty() && necesita_ckpt(rm_tgt_, borrador.size(), ctx_);
                 if (ck_tgt) ck.update_tgt(ctx_, 0, LLAMA_STATE_SEQ_FLAGS_PARTIAL_ONLY);
                 if (ctx_dft_) llama_memory_seq_rm(llama_get_memory(ctx_dft_), 0, (llama_pos) n_past, -1);
@@ -1232,7 +1266,9 @@ class Motor {
             }
             repeticion = false;
             if (guardado) common_sampler_free(guardado);
-            if (spec_) common_speculative_accept(spec_, 0, (uint16_t) (ids.size() - 1));
+            // (un borrador del diccionario no es de ninguna de las de llama.cpp: para ellas, nada aceptado)
+            if (spec_) common_speculative_accept(spec_, 0, de_engram ? 0 : (uint16_t) (ids.size() - 1));
+            if (de_engram && !era_repeticion) engram_.anotar((int) n_borr, (int) (ids.size() - 1));
             if (spec_ && adaptar_)
                 control_.anotar((int) ids.size(), std::chrono::duration<double>(std::chrono::steady_clock::now() - t_paso).count());
             // Una cabeza MTP buena acierta el 60-80% de sus tokens; si esta no llega ni al 25% (cabeza de otro modelo,

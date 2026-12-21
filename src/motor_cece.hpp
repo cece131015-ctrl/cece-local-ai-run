@@ -76,6 +76,15 @@ class MotorCece {
             if (!ch_->aviso_gpu().empty()) aviso_ = "gráfica: " + ch_->aviso_gpu() + " (sigo en la CPU)";
             preparar_lector(m, p, oc);
             rehacer_muestreo();
+            // 📖 El diccionario Engram (lo tuyo: chats, código, documentos) también propone borradores al motor propio.
+            if (oc.especulativa && Engram::global().activo()) {
+                Engram::global().precargar();
+                nucleo::Charla * ch = ch_.get();
+                ch_->usar_proponedor([ch](const std::vector<int32_t> & mem, int32_t t, int max) {
+                    return engram_borrador(mem, t, max, [ch](int32_t x) { return ch->tokenizador().pieza(x, false); },
+                                           [ch](const std::string & x) { return ch->tokenizador().tokenizar(x, false, false); });
+                });
+            }
             return true;
         } catch (const std::exception & e) {
             err = std::string("motor propio: ") + e.what();
@@ -272,6 +281,13 @@ class MotorCece {
     const std::string & nota_lectura() const { return nota_leer_; }
     const char * nombre_lector() const { return lector_ ? lector_->nombre() : (lector_pedido_.empty() ? "llama.cpp" : lector_pedido_.c_str()); }
     double velocidad_lectura_cece() const { return vel_cece_; }
+    // En una línea: quién lee y quién escribe (para el registro de «servir» y la app).
+    std::string resumen_lectura() const {
+        if (lector_ && (modo_leer_ == "ik" || modo_leer_ == "llama" || modo_leer_ == "auto"))
+            return std::string(" · 🔀 lee ") + lector_->nombre() + (modo_leer_ == "auto" ? " (o el propio, el más rápido)" : "") +
+                   ", escribe el motor propio";
+        return " · lee y escribe el motor propio" + (nota_leer_.empty() ? std::string() : " (" + nota_leer_ + ")");
+    }
 
   private:
     std::unique_ptr<nucleo::Charla> ch_;
@@ -424,7 +440,7 @@ class MotorCece {
         const bool forzado = oc.leer != "auto";
         const bool probar_ik = oc.leer != "llama";
         BibliotecaIk & bik = BibliotecaIk::una();
-        lector_pedido_ = probar_ik && bik.ok && lector_ik_sabe(m.arch) ? "ik_llama.cpp" : "llama.cpp";
+        lector_pedido_ = probar_ik ? "ik_llama.cpp" : "llama.cpp";
         archivo_lectura_ = carpeta_datos() / "perfiles" / ruta(ruta_txt(m.archivos.at(0).stem()) + ".lectura");
         firma_lectura_ = std::string("3.9 · ") + lector_pedido_ + " · " + ch_->descripcion() + " · ctx " + std::to_string(ch_->contexto());
         cargar_velocidades();
@@ -455,7 +471,13 @@ class MotorCece {
                 if (validar_ik(*l, m, no_ik, dif)) lector_ = std::move(l);
             }
         }
-        // 2) llama.cpp (no sabe con capas recurrentes)
+        // 2) llama.cpp, solo si se pide (--leer llama): si ik_llama.cpp no puede, lee el propio, nunca llama.cpp.
+        if (!lector_ && oc.leer != "llama") {
+            const std::string por_que = no_ik.empty() ? std::string() : "ik_llama.cpp: " + no_ik;
+            if (oc.leer_pedido && !por_que.empty()) aviso_leer_ = "--leer " + oc.leer + ": " + por_que + "; lee el motor propio";
+            else nota_leer_ = por_que;
+            return;
+        }
         if (!lector_) {
             std::string no_llama;
             if (ch_->recurrente()) no_llama = "llama.cpp no pasa el estado de las capas recurrentes";

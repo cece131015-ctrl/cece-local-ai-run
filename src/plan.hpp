@@ -49,6 +49,7 @@ struct Plan {
     fs::path mtp_archivo;          // cabeza MTP aparte (vacío si va dentro del modelo o no hay)
     bool mtp = false;              // se usará una cabeza MTP (dentro del modelo o aparte)
     bool adaptar = true;           // "auto": se mide si compensa y se apaga sola si no
+    bool engram = true;            // 📖 borradores del diccionario Engram (no con --sin-especulativa)
     int borrador = 3, ngram_min = 48, ngram_max = 64;
     float p_min = 0.6f;            // la cabeza MTP deja de adivinar cuando duda (probabilidad menor que esta)
     uint64_t gpu_pesos = 0, gpu_kv = 0, gpu_calculo = 0, gpu_cache = 0, gpu_libre = 0;
@@ -56,6 +57,8 @@ struct Plan {
     double tok_s = 0;
     std::vector<std::string> avisos;
 };
+
+constexpr int kBorradorEngram = 12;  // 📖 tokens como mucho de un borrador del diccionario Engram (motor llama.cpp)
 
 // Los punteros de mp apuntan a los vectores del plan: hay que volver a fijarlos si el plan se copia.
 inline void fijar(Plan & p) {
@@ -175,6 +178,7 @@ inline Plan planificar(const InfoModelo & m, const Equipo & e, const Opciones & 
         // memoria recurrente cada token de borrador cuesta un estado guardado en la GPU, así que allí se queda en 3.
         p.borrador = o.borrador > 0 ? std::clamp(o.borrador, 1, 8) : (m.recurrente ? 3 : 6);
         p.adaptar = esp == "auto";
+        p.engram = esp != "no";
         if (p.mtp) {
             p.tipos_esp.push_back(COMMON_SPECULATIVE_TYPE_DRAFT_MTP);
             // Memoria recurrente: guarda borrador+1 estados en la propia GPU para deshacer los tokens rechazados
@@ -190,6 +194,7 @@ inline Plan planificar(const InfoModelo & m, const Equipo & e, const Opciones & 
         int n = 1;
         for (auto t : p.tipos_esp)
             n = std::max(n, 1 + (t == COMMON_SPECULATIVE_TYPE_NGRAM_MOD ? p.ngram_max : p.borrador));
+        if (p.engram) n = std::max(n, 1 + kBorradorEngram);  // 📖 los borradores del diccionario Engram
         p.cp.n_outputs_max = p.cp.n_outputs_max_per_seq = (uint32_t) n;
     };
     fijar_salidas();

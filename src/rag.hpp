@@ -6,6 +6,7 @@
 // <datos>/UserAndChats/documentos/indice.json.
 #pragma once
 
+#include "engram.hpp"
 #include "util.hpp"
 
 #include <nlohmann/json.hpp>
@@ -218,6 +219,7 @@ class Rag {
 
     // Trozos de ~900 letras que se solapan un poco, cortando por párrafos o líneas cuando se puede.
     void anadir(const std::string & doc, const std::string & ruta_doc, const std::string & texto) {
+        Engram::global().aprender(texto, 64);  // 📖 tus documentos, también al diccionario Engram
         std::lock_guard<std::mutex> l(mu_);
         trozos_.erase(std::remove_if(trozos_.begin(), trozos_.end(), [&](const TrozoDoc & t) { return t.doc == doc; }), trozos_.end());
         if (!ruta_doc.empty()) rutas_[doc] = ruta_doc;

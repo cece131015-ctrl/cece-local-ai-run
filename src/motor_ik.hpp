@@ -10,6 +10,7 @@
 #pragma once
 
 #include "lector_ik.hpp"
+#include "engram.hpp"
 #include "motor_remoto.hpp"
 #include "plan.hpp"
 
@@ -281,85 +282,14 @@ inline const Proveedor & proveedor_ik() {
     return p;
 }
 
-// ⚡ El motor: MotorRemoto hablando con el servidor de ik_llama.cpp en este equipo.
-class MotorIk : public MotorRemoto {
+// 🖥 Un motor que es un servidor en este equipo (ik_llama.cpp, Magnitude…): un programa aparte que se arranca en 127.0.0.1
+// con un puerto libre y se le habla con la API de OpenAI (como a un proveedor por API, pero sin clave).  Se para al salir
+// y se vuelve a arrancar solo si se cierra.
+class MotorLocal : public MotorRemoto {
   public:
-    ~MotorIk() { proc_.parar(); }
+    ~MotorLocal() { proc_.parar(); }
 
-    bool cargar(const InfoModelo & m, const Plan & p, const Equipo & e, std::string & err, const OpcionesIk & o = {}) {
-        if (!ik_servidor_disponible(&err)) return false;
-        ctx_ = std::max<uint32_t>(2048, p.cp.n_ctx > 0 ? p.cp.n_ctx : 8192);
-        const int hilos = std::max(1, (int) (p.cp.n_threads > 0 ? p.cp.n_threads : e.nucleos));
-        registro_ = carpeta_datos() / "registros" / "ik-servidor.log";
-        // La gráfica, solo si ik_llama.cpp se compiló con CUDA y hay una NVIDIA (ik_llama.cpp no mantiene Vulkan).
-        bool nvidia = false;
-        for (const auto & g : e.gpus)
-            if (!g.integrada && (g.fabricante == Fabricante::NVIDIA || contiene(minus(g.descripcion), "nvidia"))) nvidia = true;
-        const bool hay_gpu = o.gpu && nvidia && ik_servidor_con_gpu();
-        if (o.gpu && nvidia && !ik_servidor_con_gpu())
-            aviso_gpu_ = "ik_llama.cpp va solo con la CPU: para que use tu NVIDIA, instala el CUDA Toolkit (winget install Nvidia.CUDA) y "
-                     "vuelve a ejecutar el instalador";
-        // Su caché de prompts en la RAM: 8 GB de serie, demasiado con 16 GB.  Un octavo de la RAM, como mucho 4 GB.
-        const uint64_t cache_mb = std::max<uint64_t>(256, std::min<uint64_t>(4096, e.ram_total / 8 / (1024 * 1024)));
-        // Borrador DFlash en la carpeta del modelo (los repos lo publican como dflash-<modelo>-<cuant>.gguf).
-        fs::path dflash;
-        std::error_code ec;
-        if (o.especulativa)
-            for (const auto & f : fs::directory_iterator(m.archivos.at(0).parent_path().empty() ? fs::path(".") : m.archivos[0].parent_path(), ec)) {
-                const std::string n = minus(ruta_txt(f.path().filename()));
-                if (termina(n, ".gguf") && contiene(n, "dflash")) { dflash = f.path(); break; }
-            }
-        // Tres intentos, de más a menos: con todo; sin especulativa; solo la CPU y lo básico.
-        for (int intento = 0; intento < 3; ++intento) {
-            const bool con_gpu = hay_gpu && intento < 2, con_esp = o.especulativa && intento == 0;
-            std::vector<std::string> args = {"-m", ruta_txt(m.archivos.at(0)), "--host", "127.0.0.1", "--port", "0", "-c", std::to_string(ctx_),
-                                             "-t", std::to_string(hilos), "-np", "1", "-fa", "on", "--jinja", "--alias", "local",
-                                             "--reasoning-format", "deepseek"};
-            if (p.cp.n_threads_batch > 0) { args.push_back("-tb"); args.push_back(std::to_string(p.cp.n_threads_batch)); }
-            if (e.ram_total > 0) { args.push_back("--cache-ram"); args.push_back(std::to_string(cache_mb)); }
-            if (con_gpu) { args.push_back("-ngl"); args.push_back("999"); args.push_back("--fit"); }
-            vision_ = o.vision && !m.mmproj.empty() && intento < 2;
-            if (vision_) { args.push_back("--mmproj"); args.push_back(ruta_txt(m.mmproj)); }
-            espec_.clear();
-            if (con_esp && !dflash.empty()) { args.insert(args.end(), {"-md", ruta_txt(dflash), "--spec-type", "dflash"}); espec_ = "DFlash (" + ruta_txt(dflash.filename()) + ")"; }
-            else if (con_esp && m.capas_mtp > 0) { args.insert(args.end(), {"--spec-type", "mtp"}); espec_ = "MTP del modelo"; }
-            puerto_ = puerto_libre();
-            if (puerto_ <= 0) { err = "no encuentro un puerto libre en 127.0.0.1"; return false; }
-            args[5] = std::to_string(puerto_);
-            if (!proc_.arrancar(ruta_servidor_ik(), args, registro_, err)) return false;
-            args_ = args;
-            std::printf("%s   ⚡ ik_llama.cpp cargando el modelo%s%s%s…%s\n", TENUE, con_gpu ? " (gráfica + RAM)" : " (CPU)",
-                        espec_.empty() ? "" : (" · especulativa " + espec_).c_str(), vision_ ? " · 👁 visión" : "", RESET);
-            std::fflush(stdout);
-            const int r = esperar_listo(o.espera_s);
-            if (r == 1) break;
-            if (r == -2) { proc_.parar(); err = "carga interrumpida"; return false; }
-            const std::string por_que = cola_registro(registro_);
-            proc_.parar();
-            // Si no sabe leer el modelo (arquitectura o tokenizador que no conoce), no sirve probar de otra manera.
-            const std::string pq = minus(por_que);
-            const bool no_lo_lee = contiene(pq, "unknown model architecture") || contiene(pq, "unknown tokenizer") ||
-                                   contiene(pq, "error loading model vocabulary") || contiene(pq, "error loading model architecture") ||
-                                   contiene(pq, "invalid magic") || contiene(pq, "failed to read magic");
-            if (intento == 2 || r == -3 || no_lo_lee) {
-                err = "ik_llama.cpp no pudo cargar el modelo" + (por_que.empty() ? std::string() : ": " + por_que) + " (registro: " + ruta_txt(registro_) + ")";
-                return false;
-            }
-            std::printf("%s   ⚠ ik_llama.cpp no arrancó así (%s): pruebo %s%s\n", AMARILLO, cortar(por_que, 200).c_str(),
-                        intento == 0 ? "sin especulativa" : "solo con la CPU", RESET);
-        }
-        Destino d;
-        d.prov = &proveedor_ik();
-        d.modelo = "local";
-        configurar(d, "", "http://127.0.0.1:" + std::to_string(puerto_) + "/v1", (uint32_t) (ctx_ * 0.9));
-        ve_local_ = vision_;
-        desc_ = "ik_llama.cpp " + std::string(cece_ik_commit_corto()) + " (lee y escribe) · " + m.arch + " · " + m.tipo_principal +
-                " · contexto " + std::to_string(ctx_) + (hay_gpu ? " · gráfica + RAM" : " · CPU") +
-                (espec_.empty() ? "" : " · especulativa " + espec_) + (vision_ ? " · 👁 ve imágenes" : "");
-        return true;
-    }
-
-    // Si el servidor de ik_llama.cpp se cerró (falta de memoria, por ejemplo), se vuelve a arrancar antes de responder.
+    // Si el servidor se cerró (falta de memoria, por ejemplo), se vuelve a arrancar antes de responder.
     template <class... A>
     auto responder(A &&... a) {
         revivir();
@@ -374,7 +304,7 @@ class MotorIk : public MotorRemoto {
     bool tiene_expertos() const { return false; }
     bool usa_cocina() const { return false; }
     std::string estadisticas() const { return ""; }
-    std::string huella_estado() const { return "ik"; }
+    std::string huella_estado() const { return prov_ ? prov_->id : "local"; }
     const fs::path & registro() const { return registro_; }
 
     // Bench: una respuesta de verdad, medida.
@@ -391,25 +321,37 @@ class MotorIk : public MotorRemoto {
         return responder(v, std::string(), nv, std::max(8, n_gen), olv);
     }
 
-  private:
+  protected:
+    // Arranca `programa` con `args` (el valor del puerto va en args[i_puerto]) y espera a que responda.
+    // 1 listo · -1 se cerró · -2 Ctrl+C · -3 no respondió a tiempo · -4 no se pudo arrancar (err)
+    int arrancar(const fs::path & programa, std::vector<std::string> args, size_t i_puerto, int espera_s, std::string & err) {
+        puerto_ = puerto_libre();
+        if (puerto_ <= 0) { err = "no encuentro un puerto libre en 127.0.0.1"; return -4; }
+        args.at(i_puerto) = std::to_string(puerto_);
+        if (!proc_.arrancar(programa, args, registro_, err)) return -4;
+        programa_ = programa;
+        args_ = args;
+        i_puerto_ = i_puerto;
+        return esperar_listo(espera_s);
+    }
+    void conectar(const Proveedor & prov) {
+        prov_ = &prov;
+        Destino d;
+        d.prov = prov_;
+        d.modelo = "local";
+        configurar(d, "", "http://127.0.0.1:" + std::to_string(puerto_) + "/v1", (uint32_t) (ctx_ * 0.9));
+        ve_local_ = vision_;
+    }
+    void parar() { proc_.parar(); }
+
     void revivir() {
-        if (args_.empty() || proc_.vivo()) return;
+        if (args_.empty() || proc_.vivo() || prov_ == nullptr) return;
         const std::string por_que = cola_registro(registro_, 6, true);
-        std::printf("\n%s⚡ ik_llama.cpp se había cerrado%s%s: lo vuelvo a arrancar…%s\n", AMARILLO, por_que.empty() ? "" : " (",
+        std::printf("\n%s⚡ %s se había cerrado%s%s: lo vuelvo a arrancar…%s\n", AMARILLO, prov_->nombre, por_que.empty() ? "" : " (",
                     por_que.empty() ? "" : (cortar(por_que, 160) + ")").c_str(), RESET);
         std::fflush(stdout);
-        const int p = puerto_libre();
-        if (p > 0) {
-            puerto_ = p;
-            args_[5] = std::to_string(p);
-        }
         std::string err;
-        if (proc_.arrancar(ruta_servidor_ik(), args_, registro_, err) && esperar_listo(600) == 1) {
-            Destino d;
-            d.prov = &proveedor_ik();
-            d.modelo = "local";
-            configurar(d, "", "http://127.0.0.1:" + std::to_string(puerto_) + "/v1", (uint32_t) (ctx_ * 0.9));
-        }
+        if (arrancar(programa_, args_, i_puerto_, 1800, err) == 1) conectar(*prov_);
     }
 
     // 1 listo · -1 el servidor se cerró · -2 Ctrl+C · -3 no respondió a tiempo
@@ -434,15 +376,143 @@ class MotorIk : public MotorRemoto {
         return -3;
     }
 
-    static const char * cece_ik_commit_corto() { return "b08153a"; }
+    // Borrador DFlash en la carpeta del modelo (los repos lo publican como dflash-<modelo>-<cuant>.gguf).
+    static fs::path buscar_dflash(const InfoModelo & m) {
+        std::error_code ec;
+        const fs::path dir = m.archivos.at(0).parent_path().empty() ? fs::path(".") : m.archivos[0].parent_path();
+        for (const auto & f : fs::directory_iterator(dir, ec)) {
+            const std::string n = minus(ruta_txt(f.path().filename()));
+            if (termina(n, ".gguf") && contiene(n, "dflash")) return f.path();
+        }
+        return {};
+    }
+    static bool hay_nvidia(const Equipo & e) {
+        for (const auto & g : e.gpus)
+            if (!g.integrada && (g.fabricante == Fabricante::NVIDIA || contiene(minus(g.descripcion), "nvidia"))) return true;
+        return false;
+    }
 
     ProcesoHijo proc_;
+    const Proveedor * prov_ = nullptr;
+    fs::path programa_, registro_;
     std::vector<std::string> args_;  // los del arranque que funcionó (para volver a arrancarlo)
-    fs::path registro_;
+    size_t i_puerto_ = 0;
     int puerto_ = 0;
     uint32_t ctx_ = 0;
     bool vision_ = false;
     std::string espec_, aviso_, aviso_gpu_, desc_;
+};
+
+// ⚡ ik_llama.cpp entero, en este equipo.
+class MotorIk : public MotorLocal {
+  public:
+    bool cargar(const InfoModelo & m, const Plan & p, const Equipo & e, std::string & err, const OpcionesIk & o = {}) {
+        if (!ik_servidor_disponible(&err)) return false;
+        ctx_ = std::max<uint32_t>(2048, p.cp.n_ctx > 0 ? p.cp.n_ctx : 8192);
+        const int hilos = std::max(1, (int) (p.cp.n_threads > 0 ? p.cp.n_threads : e.nucleos));
+        registro_ = carpeta_datos() / "registros" / "ik-servidor.log";
+        // La gráfica, solo si ik_llama.cpp se compiló con CUDA y hay una NVIDIA (ik_llama.cpp no mantiene Vulkan).
+        const bool nvidia = hay_nvidia(e);
+        const bool hay_gpu = o.gpu && nvidia && ik_servidor_con_gpu();
+        if (o.gpu && nvidia && !ik_servidor_con_gpu())
+            aviso_gpu_ = "ik_llama.cpp va solo con la CPU: para que use tu NVIDIA, instala el CUDA Toolkit (winget install Nvidia.CUDA) y "
+                         "vuelve a ejecutar el instalador (o usa Magnitude, que la usa sin CUDA: --motor magnitude)";
+        // Su caché de prompts en la RAM: 8 GB de serie, demasiado con 16 GB.  Un octavo de la RAM, como mucho 4 GB.
+        const uint64_t cache_mb = std::max<uint64_t>(256, std::min<uint64_t>(4096, e.ram_total / 8 / (1024 * 1024)));
+        const fs::path dflash = o.especulativa ? buscar_dflash(m) : fs::path();
+        // Tres intentos, de más a menos: con todo; sin especulativa; solo la CPU y lo básico.
+        // 📖 Tu diccionario Engram, también para ik_llama.cpp: lo más reciente (chats, código, documentos) como corpus de
+        // su borrador por sufijos (lo trocea con el tokenizador del modelo).  Pequeño: el árbol vive en la RAM.
+        const fs::path corpus = o.especulativa ? preparar_corpus_ik() : fs::path();
+        // Intentos, de más a menos: con todo; sin el diccionario; sin especulativa; solo la CPU y lo básico.
+        struct Intento { bool gpu, esp, dicc; };
+        std::vector<Intento> intentos;
+        auto anadir = [&](Intento x) {
+            for (const auto & y : intentos) if (y.gpu == x.gpu && y.esp == x.esp && y.dicc == x.dicc) return;
+            intentos.push_back(x);
+        };
+        anadir({hay_gpu, o.especulativa, !corpus.empty()});
+        anadir({hay_gpu, o.especulativa, false});
+        anadir({hay_gpu, false, false});
+        anadir({false, false, false});
+        for (size_t intento = 0; intento < intentos.size(); ++intento) {
+            const bool con_gpu = intentos[intento].gpu, con_esp = intentos[intento].esp, con_dicc = intentos[intento].dicc;
+            std::vector<std::string> args = {"-m", ruta_txt(m.archivos.at(0)), "--host", "127.0.0.1", "--port", "0", "-c", std::to_string(ctx_),
+                                             "-t", std::to_string(hilos), "-np", "1", "-fa", "on", "--jinja", "--alias", "local",
+                                             "--reasoning-format", "deepseek"};
+            if (p.cp.n_threads_batch > 0) { args.push_back("-tb"); args.push_back(std::to_string(p.cp.n_threads_batch)); }
+            if (e.ram_total > 0) { args.push_back("--cache-ram"); args.push_back(std::to_string(cache_mb)); }
+            if (con_gpu) {
+                args.push_back("-ngl"); args.push_back("999"); args.push_back("--fit");
+                // 📖 La tabla Engram (Qwen4, DeepSeek V4.1…) es un diccionario enorme: se queda en el SSD (mmap) y se lee
+                // solo la fila de cada n-grama; nunca en la VRAM.
+                if (m.engram) { args.push_back("-ot"); args.push_back("per_layer_token_embd=CPU"); }
+            }
+            vision_ = o.vision && !m.mmproj.empty() && intento + 1 < intentos.size();
+            if (vision_) { args.push_back("--mmproj"); args.push_back(ruta_txt(m.mmproj)); }
+            espec_.clear();
+            // (el diccionario primero: propone solo cuando lo escrito coincide; si no, la cabeza MTP o DFlash)
+            if (con_dicc) { args.insert(args.end(), {"--spec-type", etapa_sufijo(corpus)}); espec_ = "📖 diccionario"; }
+            if (con_esp && !dflash.empty()) {
+                args.insert(args.end(), {"-md", ruta_txt(dflash), "--spec-type", "dflash"});
+                espec_ += (espec_.empty() ? "" : " + ") + std::string("DFlash (") + ruta_txt(dflash.filename()) + ")";
+            } else if (con_esp && m.capas_mtp > 0) {
+                args.insert(args.end(), {"--spec-type", "mtp"});
+                espec_ += (espec_.empty() ? "" : " + ") + std::string("MTP del modelo");
+            }
+            std::printf("%s   ⚡ ik_llama.cpp cargando el modelo%s%s%s…%s\n", TENUE, con_gpu ? " (gráfica + RAM)" : " (CPU)",
+                        espec_.empty() ? "" : (" · especulativa " + espec_).c_str(), vision_ ? " · 👁 visión" : "", RESET);
+            std::fflush(stdout);
+            const int r = arrancar(ruta_servidor_ik(), args, 5, o.espera_s, err);
+            if (r == 1) { gpu_ = con_gpu; break; }
+            if (r == -4) return false;
+            if (r == -2) { parar(); err = "carga interrumpida"; return false; }
+            const std::string por_que = cola_registro(registro_);
+            parar();
+            // Si no sabe leer el modelo (arquitectura o tokenizador que no conoce), no sirve probar de otra manera.
+            const std::string pq = minus(por_que);
+            const bool no_lo_lee = contiene(pq, "unknown model architecture") || contiene(pq, "unknown tokenizer") ||
+                                   contiene(pq, "error loading model vocabulary") || contiene(pq, "error loading model architecture") ||
+                                   contiene(pq, "invalid magic") || contiene(pq, "failed to read magic");
+            if (intento + 1 >= intentos.size() || r == -3 || no_lo_lee) {
+                err = "ik_llama.cpp no pudo cargar el modelo" + (por_que.empty() ? std::string() : ": " + por_que) + " (registro: " + ruta_txt(registro_) + ")";
+                return false;
+            }
+            const Intento & sig = intentos[intento + 1];
+            std::printf("%s   ⚠ ik_llama.cpp no arrancó así (%s): pruebo %s%s\n", AMARILLO, cortar(por_que, 200).c_str(),
+                        sig.dicc != con_dicc ? "sin el diccionario" : sig.esp != con_esp ? "sin especulativa" : "solo con la CPU", RESET);
+        }
+        conectar(proveedor_ik());
+        desc_ = "ik_llama.cpp b08153a (lee y escribe) · " + m.arch + " · " + m.tipo_principal + " · contexto " + std::to_string(ctx_) +
+                (gpu_ ? " · gráfica + RAM" : " · CPU") + (espec_.empty() ? "" : " · especulativa " + espec_) +
+                (vision_ ? " · 👁 ve imágenes" : "") + (m.engram ? " · 📖 Engram en el SSD" : "");
+        return true;
+    }
+
+  private:
+    bool gpu_ = false;
+
+    // El corpus para su borrador por sufijos: lo más reciente del diccionario (64 KB), en JSON (una lista de textos).
+    static fs::path preparar_corpus_ik() {
+        Engram & en = Engram::global();
+        if (!en.activo()) return {};
+        const std::vector<std::string> t = en.recientes(64 * 1024);
+        if (t.empty()) return {};
+        const fs::path f = en.carpeta() / "ik-corpus.json";
+        nlohmann::json j = nlohmann::json::array();
+        for (const auto & x : t) j.push_back(x);
+        if (!escribir_archivo(f, j.dump(-1, ' ', false, nlohmann::json::error_handler_t::replace))) return {};
+        return f;
+    }
+    // --spec-type suffix:… con la ruta entre comillas (las barras, comas y comillas, escapadas).
+    static std::string etapa_sufijo(const fs::path & corpus) {
+        std::string r;
+        for (char c : ruta_txt(corpus)) {
+            if (c == '\\' || c == '\'' || c == ',' || c == '"') r += '\\';
+            r += c;
+        }
+        return "suffix:n_max=16,suffix_min_match_len=4,suffix_max_depth=16,suffix_corpus='" + r + "'";
+    }
 };
 
 }  // namespace cece

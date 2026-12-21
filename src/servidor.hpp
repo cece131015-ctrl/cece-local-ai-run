@@ -488,7 +488,7 @@ class Servidor {
         if (!resolver_modelo(nombre, archivo, id, en_cat)) { err = "«" + nombre + "» no está instalado"; return nullptr; }
         const InfoModelo m = leer_gguf(archivo);
         if (!m.ok) { err = m.error; return nullptr; }
-        // 👁 Un modelo con su proyector de imágenes va con llama.cpp (ve imágenes y la pantalla); ver agente_con_vision.
+        // 👁 Con «vision si», un modelo con su proyector de imágenes lo calcula un motor que ve; ver agente_con_vision.
         std::string e_arch;
         if (!abrible(a, m, e_arch)) { err = e_arch; return nullptr; }
         Opciones opc = opciones_motor(a);
@@ -505,22 +505,35 @@ class Servidor {
         if (usar_motor_cece(a, m)) {
             auto x = std::make_unique<Adaptador<MotorCece>>("cece");
             if (x->m.cargar(m, plan, err, opciones_cece(a, &m, &e_))) {
-                x->desc = x->m.descripcion();
+                x->desc = x->m.descripcion() + x->m.resumen_lectura();
+                if (!x->m.aviso_lectura().empty()) std::printf("%s⚠ %s%s\n", AMARILLO, x->m.aviso_lectura().c_str(), RESET);
                 std::string aviso;
                 if (o_.paralelo > 1 && x->m.activar_lote(o_.paralelo, aviso))
                     x->desc += fmt(" · 🚦 lote continuo: %d conversaciones a la vez", o_.paralelo) + (aviso.empty() ? "" : " (" + aviso + ")");
                 x->fijar_base();
                 return x;
             }
-            std::printf("%s⚠ %s → sigo con %s%s\n", AMARILLO, err.c_str(), ik_servidor_disponible() ? "ik_llama.cpp" : "llama.cpp", RESET);
+            std::printf("%s⚠ %s → sigo con %s%s\n", AMARILLO, err.c_str(), nombre_motor_local(a, m), RESET);
             err.clear();
+            if (magnitude_disponible() && magnitude_sabe(m.arch)) {
+                auto y = std::make_unique<Adaptador<MotorMagnitude>>("magnitude");
+                if (cargar_magnitude(y->m, a, m, e_, plan)) { y->desc = y->m.descripcion(); y->fijar_base(); return y; }
+            }
             if (ik_servidor_disponible()) {
                 auto y = std::make_unique<Adaptador<MotorIk>>("ik");
                 if (cargar_ik(y->m, a, m, e_, plan)) { y->desc = y->m.descripcion(); y->fijar_base(); return y; }
             }
-        } else if (usar_motor_ik(a, m)) {
-            auto y = std::make_unique<Adaptador<MotorIk>>("ik");
-            if (cargar_ik(y->m, a, m, e_, plan)) { y->desc = y->m.descripcion(); y->fijar_base(); return y; }
+        } else {
+            bool probar_ik = usar_motor_ik(a, m);
+            if (usar_motor_magnitude(a, m)) {
+                auto y = std::make_unique<Adaptador<MotorMagnitude>>("magnitude");
+                if (cargar_magnitude(y->m, a, m, e_, plan)) { y->desc = y->m.descripcion(); y->fijar_base(); return y; }
+                probar_ik = ik_tras_magnitude(a, m);
+            }
+            if (probar_ik) {
+                auto y = std::make_unique<Adaptador<MotorIk>>("ik");
+                if (cargar_ik(y->m, a, m, e_, plan)) { y->desc = y->m.descripcion(); y->fijar_base(); return y; }
+            }
         }
         if (sin_medir) plan = planificar(m, e_, opc);
         auto x = std::make_unique<Adaptador<Motor>>("llama");
@@ -658,6 +671,10 @@ class Servidor {
             g_parar_hilo = false;
             int olvidados = 0;
             x.r = mc.motor->responder(p.mensajes, sistema, nivel, p.max_tokens, olvidados);
+            // 📖 Lo último que escribiste y lo que respondió, al diccionario Engram (para todos los modelos).
+            for (size_t i = p.mensajes.size(); i-- > 0;)
+                if (p.mensajes[i].rol == "user") { Engram::global().aprender(p.mensajes[i].texto); break; }
+            if (x.r.error.empty()) Engram::global().aprender(x.r.texto);
             g_destino = nullptr;
             g_parar_hilo = false;
             g_conversacion = 0;
@@ -1330,6 +1347,7 @@ class Servidor {
                 resultados += (resultados.empty() ? "" : "\n") + texto_resultado(r);
                 if (parar) break;
             }
+            Engram::global().aprender(resultados, 64);  // 📖 lo que el agente lee (archivos, salidas)
             // Solo la última captura va al modelo (las imágenes que adjuntaste se quedan).
             if (!imagen.empty()) {
                 quitar_capturas(mensajes);

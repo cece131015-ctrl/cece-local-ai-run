@@ -9,7 +9,7 @@
 Motor propio en C++ · API compatible con OpenAI y Anthropic · panel web · agente que controla el equipo · Windows, macOS y Linux
 
 [![Pruebas](https://github.com/cece131015-ctrl/cece-local-ai-run/actions/workflows/pruebas.yml/badge.svg)](https://github.com/cece131015-ctrl/cece-local-ai-run/actions/workflows/pruebas.yml)
-![Versión](https://img.shields.io/badge/versi%C3%B3n-4.4.0-blue)
+![Versión](https://img.shields.io/badge/versi%C3%B3n-4.5.0-blue)
 ![Sistemas](https://img.shields.io/badge/Windows%20%7C%20macOS%20%7C%20Linux-informational)
 [![Licencia](https://img.shields.io/badge/licencia-MIT-green)](LICENSE)
 
@@ -34,19 +34,24 @@ curl -fsSL https://raw.githubusercontent.com/cece131015-ctrl/cece-local-ai-run/m
 Instala lo que falte (compilador, CMake, Git, Vulkan; con una NVIDIA, también CUDA), compila y deja el alias **`cece`**.
 Volver a lanzarla lo actualiza todo.
 
-### 🪟 La app: Cece
+### 🪟🐧🍎 La app: Cece
 
-En Windows queda **Cece** en el menú Inicio (y en el escritorio): una ventana con el panel, sin navegador. Arranca el
-motor sola, lo para de forma ordenada al cerrarla (guarda el contexto) y tiene su icono en la bandeja (abrir en el
-navegador, carpeta de modelos, registro del motor, reiniciar). Desde la terminal: `cece app`. En Linux y macOS,
-`cece app` abre el panel en una ventana propia de Chrome, Chromium o Edge.
+**Cece** es una ventana con el panel, sin navegador, en los tres sistemas. Arranca el motor sola, lo para de forma
+ordenada al cerrarla (guarda el contexto) y solo hay una abierta (abrirla otra vez la trae delante).
+
+| Sistema | Dónde queda | Hecha con |
+|---|---|---|
+| 🪟 Windows | menú Inicio y escritorio | WebView2 (el motor de Edge que trae Windows) · icono en la bandeja |
+| 🐧 Linux | menú de aplicaciones | GTK + WebKitGTK (el instalador pone `libwebkit2gtk-4.1-dev` si falta) |
+| 🍎 macOS | `~/Applications/Cece.app` (Launchpad, Spotlight) | Cocoa + WKWebView (el WebKit de Safari) · menú con Cmd+C/V/Q |
 
 | La app | Qué hace |
 |---|---|
-| Doble clic en **Cece** | arranca el motor y abre el panel en su ventana (si ya estaba abierta, la trae delante) |
+| Abrir **Cece** | arranca el motor y abre el panel en su ventana (si ya estaba abierta, la trae delante) |
 | Cerrar la ventana | para el motor de forma ordenada |
-| Icono en la bandeja | abrir · panel en el navegador · carpeta de modelos · registro del motor · reiniciar · salir |
+| Si el motor no arranca | dice por qué (el final de su registro) con «Reintentar» |
 | Ya hay un `cece servir` en el 8080 | lo usa (no arranca otro) y no lo para al salir |
+| Desde la terminal | `cece app` (`--puerto 8081` para otro puerto) |
 
 > [!TIP]
 > En Windows, si la compilación falla con `MSB8066 … 4551`, es el **Control inteligente de aplicaciones**: el
@@ -103,11 +108,20 @@ Todo el detalle (rutas de la API, seguridad, agentes, herramientas): [docs/SERVI
 
 | Modelo | Quién lo calcula |
 |---|---|
-| Lo que sabe el motor propio | ⚡ ik_llama.cpp **lee** el prompt → 🧠 el motor propio **escribe** |
-| Lo demás (Qwen4, Gemma 4, Phi…) o con visión | ⚡ **ik_llama.cpp entero** (`cece-ik-servidor`, en tu equipo y solo para el programa) |
-| Si ik_llama.cpp no puede, o `--precision estricta` | llama.cpp (respaldo) |
+| Lo que sabe el motor propio (también con visión o `precision estricta`) | ⚡ ik_llama.cpp **lee** el prompt → 🧠 el motor propio **escribe** |
+| Con tabla **Engram** (Qwen4, DeepSeek V4.1), o lo que el propio no sabe y Magnitude sí | 🌋 **Magnitude** (`cece-magnitude`): gráfica + RAM + SSD, la tabla Engram en el SSD |
+| Lo demás (Gemma 4 sin Magnitude, Phi…) o con visión | ⚡ **ik_llama.cpp entero** (`cece-ik-servidor`, en tu equipo y solo para el programa) |
+| Si ninguno puede, o `--precision estricta` | llama.cpp (respaldo) |
 
-Elegirlo a mano: `--motor ik`, `--motor cece`, `--motor llama` (o `cece config motor ik`).
+Elegirlo a mano: `--motor magnitude`, `--motor ik`, `--motor cece`, `--motor llama` (o `cece config motor ik`).
+Sin Magnitude: `cece config magnitude no`.
+
+> [!NOTE]
+> **Lee ik_llama.cpp, escribe el motor propio.** llama.cpp no lee nunca el prompt (solo con `--leer llama`): si
+> ik_llama.cpp no puede con un modelo, lee el propio. El motor propio aún no ve imágenes: un modelo con visión que sabe
+> ejecutar lo escribe él, sin ver; `cece config vision si` lo cambia (lo calcula entero un motor que ve, más lento al
+> escribir). `--precision estricta` deja la memoria K/V en 16 bits sin cambiar de motor; el mismo texto exacto que
+> llama.cpp, con `--motor llama`. Al cargar, `servir` y la app dicen quién lee y quién escribe.
 
 ```mermaid
 flowchart LR
@@ -137,8 +151,10 @@ flowchart LR
 | 🧠 **Motor propio** | Qwen 2/3/3.5/3.6, Qwen3 MoE, Qwen3-Next, DeepSeek/Kimi (MLA), Llama, Mistral, Mixtral |
 | ⚡ **Lectura con ik_llama.cpp** | Lee todos los tokens del prompt; el motor propio escribe todos los de la respuesta (Windows, Linux y Mac con Apple Silicon) |
 | ⚡ **ik_llama.cpp entero** | Lo que el motor propio aún no sabe (Qwen4, Gemma 4…) lo **lee y escribe ik_llama.cpp**, con la gráfica, su visión y su especulativa (MTP o DFlash). llama.cpp queda de respaldo |
-| 👁 **Visión** | Imágenes, archivos, PDF y la **pantalla en directo**: `/imagen`, `/archivo`, `/pantalla`, `/directo` o arrastrar el archivo a la terminal; 📎 y 🖥 en el panel; imágenes por la API. Al instalar un modelo con visión se baja también su `mmproj` |
-| 🏎️ **Escritura especulativa** | Siempre activa: lo **más usado en la tarea actual** y **borrador propio** (el mismo modelo con menos expertos). El texto sale igual |
+| 👁 **Visión** | Imágenes, archivos, PDF y la **pantalla en directo**: `/imagen`, `/archivo`, `/pantalla`, `/directo` o arrastrar el archivo a la terminal; 📎 y 🖥 en el panel; imágenes por la API. Al instalar un modelo con visión se baja también su `mmproj`. Con los modelos del motor propio, `cece config vision si` |
+| 🌋 **Magnitude** | Reparte el modelo entre la gráfica, la RAM y el SSD; usa tu NVIDIA **sin el CUDA Toolkit** (también Vulkan y Metal) y deja la tabla Engram en el SSD. Se compila de su código ([magnitudedev/magnitude](https://github.com/magnitudedev/magnitude)) |
+| 📖 **Diccionario Engram** | Aprende de tus chats, del código y los documentos que lee o escribe el agente y de los tuyos (`cece engram aprender CARPETA`), y se lo propone a **cualquier modelo** mientras escribe. El modelo lo comprueba: el texto no cambia, solo va más rápido cuando repites cosas |
+| 🏎️ **Escritura especulativa** | Siempre activa: lo **más usado en la tarea actual**, el **diccionario Engram** y **borrador propio** (el mismo modelo con menos expertos). El texto sale igual |
 | 🔮 **Adivino** | Trae los expertos antes de tiempo; lo mal adivinado que aún no se leyó, ya no se lee |
 | 🤖 **Modo agente** | La IA controla tu equipo (pantalla, ratón, teclado, apps, terminal) para programar y probar (abajo) |
 | 💭 **Niveles de razonamiento** | De `bajo` a `xmax`, y `personalizado` con tus tokens de entrada y salida |
@@ -179,8 +195,8 @@ cece config modo agente          # siempre
 > `UserAndChats/agente/registro-FECHA.txt`.
 
 **👁 Para que vea la pantalla:** un modelo con visión. Local: `cece instalar qwen3.5-9b` (o `gemma-4-12b`, `qwen3-vl-8b`,
-`qwen4-35b-a3b`…) se baja **con su `mmproj`** y lo calcula ik_llama.cpp (o llama.cpp). Por API: OpenAI, Anthropic o
-Google. Con visión, **tras cada clic, tecla o app que abre le llega una captura nueva** (en directo). Sin visión, recibe la
+`qwen4-35b-a3b`…) se baja **con su `mmproj`**. Los que sabe el motor propio (que aún no ve) necesitan
+`cece config vision si` para ver: entonces los calcula Magnitude o ik_llama.cpp. Por API: OpenAI, Anthropic o Google. Con visión, **tras cada clic, tecla o app que abre le llega una captura nueva** (en directo). Sin visión, recibe la
 lista de ventanas con sus posiciones y trabaja con la terminal y el teclado.
 
 ### 👁 Que vea imágenes, archivos y tu pantalla
@@ -267,6 +283,7 @@ Máquina de pruebas: **2 núcleos, sin gráfica, RAM de 26 GB/s**. En tu equipo:
 | `equipo` · `graficas` | qué ve y qué usa · controladores |
 | `config [clave valor]` | ajustes por defecto |
 | `plugins` · `claves` | herramientas de la IA · API keys |
+| `engram` · `engram aprender CARPETA` · `engram buscar "texto"` · `engram borrar` | 📖 el diccionario: estado · enseñarle tu código o documentos · qué propondría · vaciarlo |
 | `actualizar programa` | ponerlo todo al día |
 
 **Dentro del chat:**
@@ -309,8 +326,8 @@ Varias gráficas, incluso de marcas distintas, se reparten el modelo. `cece equi
 | macOS | `~/Library/Application Support/cece-local-ai` |
 | Linux | `~/.local/share/cece-local-ai` |
 
-Dentro: `Modelos/` (los GGUF; los que dejes ahí también valen) y `UserAndChats/` (chats, memoria, contexto, claves y
-ajustes). Se cambia con `CECE_HOME`, `CECE_MODELOS` y `CECE_USUARIO`.
+Dentro: `Modelos/` (los GGUF; los que dejes ahí también valen), `UserAndChats/` (chats, memoria, contexto, claves y
+ajustes) y `engram/` (el diccionario: texto en tu equipo, como mucho 16 MB; `cece engram borrar` lo vacía). Se cambia con `CECE_HOME`, `CECE_MODELOS` y `CECE_USUARIO`.
 
 ## 🗂️ El código
 
@@ -322,6 +339,7 @@ panel/        🖥️ el panel web (va dentro del programa)
 nucleo/       🧠 el motor propio: modelos, CPU, gráfica, cocina, adivino
 nucleo/rust/  🔁 turnos de la gráfica y la RAM
 lector-ik/    ⚡ lectura con ik_llama.cpp
+src/engram.hpp  📖 diccionario Engram · src/motor_magnitude.hpp 🌋 Magnitude (cmake/magnitude.cmake lo compila)
 plugins/      🔌 plugins de serie
 web/          🧮 calculadora y creador de plugins
 pruebas/      ✅ las pruebas de los tres sistemas
@@ -329,7 +347,7 @@ pruebas/      ✅ las pruebas de los tres sistemas
 
 ## ✅ Pruebas
 
-Cada cambio se prueba solo en Windows (280 pruebas), Linux (261) y macOS (256): instalar, chatear con los dos motores,
+Cada cambio se prueba solo en Windows, Linux (272 pruebas) y macOS: instalar, chatear con los motores, la app,
 el motor propio contra llama.cpp, la lectura con ik_llama.cpp, el mismo texto con y sin especulativa, el agente (captura
 de pantalla y ratón de verdad en los tres), la visión, plugins, compactación y más.
 
@@ -342,6 +360,8 @@ python pruebas/probar.py --modelos <carpeta con los GGUF de prueba>
 [llama.cpp](https://github.com/ggml-org/llama.cpp) (respaldo, b12931) ·
 [ik_llama.cpp](https://github.com/ikawrakow/ik_llama.cpp) (lectura) ·
 [Hermes Agent](https://github.com/NousResearch/hermes-agent) (compactación) · [cpp-httplib](https://github.com/yhirose/cpp-httplib) (servidor) · ggml y llamafile (núcleos) · todos MIT.
+[Magnitude](https://github.com/magnitudedev/magnitude) (motor gráfica + RAM + SSD): Apache 2.0, se compila aparte de su
+código y su licencia va al lado (`LICENSE-magnitude.txt`).
 Lo copiado y sus licencias: [nucleo/AVISOS.md](nucleo/AVISOS.md).
 
 ---

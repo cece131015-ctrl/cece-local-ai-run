@@ -74,9 +74,14 @@ cece integrar codex --escribir   # lo añade a ~/.codex/config.toml (guarda una 
 
 ## Motor
 
-- **⚡ Qué motor.** El propio (con ik_llama.cpp leyendo el prompt) si sabe ejecutar el modelo; si no, o si el modelo tiene
-  visión, **ik_llama.cpp entero** (`cece-ik-servidor`, un proceso aparte en `127.0.0.1`, solo para el programa; registro en
-  `registros/ik-servidor.log`); llama.cpp de respaldo. `--motor ik|cece|llama` para elegirlo.
+- **⚡ Qué motor.** El propio (con ik_llama.cpp leyendo el prompt) si sabe ejecutar el modelo. Los modelos con tabla Engram
+  (Qwen4, DeepSeek V4.1) y lo que el propio no sabe, **Magnitude** si sabe esa arquitectura (`cece-magnitude`, un proceso
+  aparte en `127.0.0.1`; registro en `registros/magnitude.log`; sus núcleos afinados, en `magnitude/`). Lo demás, o si
+  Magnitude no puede, **ik_llama.cpp entero** (`cece-ik-servidor`, igual; registro en `registros/ik-servidor.log`);
+  llama.cpp de respaldo. `--motor magnitude|ik|cece|llama` para elegirlo.
+- **📖 Diccionario Engram.** Lo último que escribe cada cliente y lo que responde el modelo, los resultados de las
+  herramientas de los agentes y los documentos se aprenden en `engram/`, y cualquier modelo lo usa de borrador (ver el
+  README). `cece config engram no` lo apaga.
 
 - **🧠 Caché de contexto por conversación.** Cada conversación (sus instrucciones y su primer mensaje la identifican) deja su
   memoria K/V en la RAM cuando se atiende a otra; al volver, se recupera y solo se lee lo nuevo. Las más antiguas salen
@@ -163,6 +168,10 @@ código, CSV/JSON/YAML, HTML y PDF (con `pdftotext`). Se usan en el chat con «�
 Con Claude Code, Codex, OpenCode o VS Code de verdad (aquí no están): se probaron sus formatos de API de punta a punta con
 peticiones como las suyas y un modelo falso que llama herramientas. Tampoco con una gráfica real ni en Windows/macOS más allá
 de las pruebas automáticas.
+
+Magnitude con un modelo de verdad: aquí se compiló y se comprobó su arranque, pero la conexión se prueba en las pruebas
+automáticas con uno falso (`pruebas/magnitude_falso.py`) que contesta como él, porque desde aquí no se pueden bajar
+modelos reales.
 
 ik_llama.cpp entero con un modelo de verdad y con CUDA: aquí solo con la CPU y un modelo de prueba con pesos al azar
 (arranca, lee, escribe y respeta `max_tokens`); la visión con ik_llama.cpp no se pudo probar (los modelos de prueba usan un

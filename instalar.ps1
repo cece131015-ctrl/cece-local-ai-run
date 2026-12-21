@@ -237,7 +237,8 @@ function ConseguirCMake {
     Bien "CMake listo en $bin"
 }
 
-# 🦀 Rust (opcional): los turnos de la gráfica y la RAM van en Rust si hay cargo; si no, en C++ (hacen lo mismo).
+# 🦀 Rust (opcional): Magnitude (el motor que reparte el modelo entre la gráfica, la RAM y el SSD) va en Rust, y los
+# turnos de la gráfica y la RAM también si hay cargo (si no, en C++: hacen lo mismo).
 function ConseguirRust {
     RecargarPath
     $cargo = Join-Path $env:USERPROFILE ".cargo\bin"
@@ -247,8 +248,8 @@ function ConseguirRust {
         Bien "Rust: $((& cargo --version) 2>$null)"
         return
     }
-    if (-not (Existe winget)) { Write-Host "  (sin Rust: los turnos de la gráfica y la RAM van en C++; para Rust instala rustup desde https://rustup.rs)" -ForegroundColor DarkGray; return }
-    if (-not (Pregunta "¿Instalo Rust (rustup, de rust-lang.org) para compilar los turnos de la gráfica y la RAM en Rust?")) { return }
+    if (-not (Existe winget)) { Write-Host "  (sin Rust no hay Magnitude y los turnos de la gráfica y la RAM van en C++; para Rust instala rustup desde https://rustup.rs)" -ForegroundColor DarkGray; return }
+    if (-not (Pregunta "¿Instalo Rust (rustup, de rust-lang.org) para compilar Magnitude (motor que usa tu gráfica sin el CUDA Toolkit) y los turnos de la gráfica y la RAM?")) { return }
     Paso "Instalando Rust con winget…"
     Ejecutar winget install --id Rustlang.Rustup -e --silent --accept-package-agreements --accept-source-agreements
     RecargarPath
@@ -439,6 +440,26 @@ $ErrorActionPreference = $antes
 if ($codigoIkS -eq 0 -and (Test-Path "$bin\cece-ik-servidor.exe")) { Bien "ik_llama.cpp entero listo (cece-ik-servidor.exe)" }
 else { Write-Host "⚠ No se pudo compilar ik_llama.cpp entero: esos modelos los ejecutará llama.cpp (registro: $registro)" -ForegroundColor Yellow }
 
+# 🌋 Magnitude (github.com/magnitudedev/magnitude, Apache 2.0): su motor en Rust.  Reparte el modelo entre la gráfica,
+# la RAM y el SSD, deja la tabla Engram de Qwen4 y DeepSeek V4.1 en el SSD y usa la NVIDIA sin el CUDA Toolkit.
+RecargarPath
+$cargoDir = Join-Path $env:USERPROFILE ".cargo\bin"
+if ((Test-Path "$cargoDir\cargo.exe") -and -not (Existe cargo)) { $env:Path = "$cargoDir;$env:Path" }
+if ($env:CECE_SIN_MAGNITUDE) {
+    Write-Host "  (CECE_SIN_MAGNITUDE: sin Magnitude)" -ForegroundColor DarkGray
+} elseif (Existe cargo) {
+    Write-Host "Compilando Magnitude (reparte el modelo entre gráfica, RAM y SSD; la primera vez tarda)…" -ForegroundColor Cyan
+    $antes = $ErrorActionPreference
+    $ErrorActionPreference = "Continue"
+    cmake --build build --config Release --target cece-magnitude 2>&1 | ForEach-Object { $l = "$_"; if ($l -eq 'System.Management.Automation.RemoteException') { '' } else { $l } } | Tee-Object -FilePath $registro -Append | Out-Host
+    $codigoMag = $LASTEXITCODE
+    $ErrorActionPreference = $antes
+    if ($codigoMag -eq 0 -and (Test-Path "$bin\cece-magnitude.exe")) { Bien "Magnitude listo (cece-magnitude.exe)" }
+    else { Write-Host "⚠ No se pudo compilar Magnitude: esos modelos los ejecutará ik_llama.cpp (registro: $registro)" -ForegroundColor Yellow }
+} else {
+    Write-Host "  (sin Rust no hay Magnitude: los modelos que él ejecutaría los ejecuta ik_llama.cpp)" -ForegroundColor DarkGray
+}
+
 # Backends extra que necesitan otro compilador: se compila solo su biblioteca y se pone junto al programa.
 function BackendAparte($nombre, $cmakeFlags, $preparar) {
     if ($Nativo) { Write-Host "⚠ -$nombre solo en modo universal (sin -Nativo)" -ForegroundColor Yellow; return }
@@ -471,7 +492,7 @@ New-Item -ItemType Directory -Force -Path $destino | Out-Null
 # Si el programa aún se está cerrando (actualizar programa), se espera un poco antes de reemplazarlo.
 # La app (cece-app.exe) se cierra sola si se lo pide el instalador: al salir para su motor de forma ordenada.
 Get-Process cece-app -ErrorAction SilentlyContinue | Where-Object { $_.Path -like "$destino\*" } | ForEach-Object { $_.CloseMainWindow() | Out-Null }
-foreach ($i in 1..20) { if (-not (Get-Process cece-local-ai-run, cece, cece-app, cece-ik-servidor -ErrorAction SilentlyContinue | Where-Object { $_.Path -like "$destino\*" })) { break }; Start-Sleep 1 }
+foreach ($i in 1..20) { if (-not (Get-Process cece-local-ai-run, cece, cece-app, cece-ik-servidor, cece-magnitude -ErrorAction SilentlyContinue | Where-Object { $_.Path -like "$destino\*" })) { break }; Start-Sleep 1 }
 try { Copy-Item "$bin\*" $destino -Force -Recurse }
 catch { Falta "acceso a $destino" "Cierra cece-local-ai-run si está abierto y vuelve a lanzar el instalador. ($($_.Exception.Message))" }
 # Alias corto: «cece» hace lo mismo que «cece-local-ai-run» (si ya hay otro programa llamado cece, no se pisa).

@@ -28,6 +28,7 @@ struct InfoModelo {
     bool solo_mtp = false;      // archivo que solo trae la cabeza MTP (se usa junto al modelo, no solo)
     fs::path mtp_aparte;        // cabeza MTP en un archivo aparte (mtp-….gguf en la misma carpeta)
     fs::path mmproj;            // 👁 visión: el proyector de imágenes (mmproj-….gguf en la misma carpeta), si lo hay
+    bool engram = false;        // 📖 trae tabla Engram (n-gramas → filas): Qwen4, DeepSeek V4.1…  Diccionario en el SSD
 
     bool es_moe() const { return expertos > 1 && bytes_expertos > 0; }
     uint64_t bytes_densos() const { return bytes_total - bytes_expertos - bytes_tablas; }
@@ -155,7 +156,7 @@ inline InfoModelo leer_gguf(const fs::path & primero) {
             const int capa = capa_de(n);
             if (capa >= primera_mtp) m.bytes_mtp += b;
             else if (capa >= 0) tronco = true;
-            if (es_tensor_tabla(n)) m.bytes_tablas += b;
+            if (es_tensor_tabla(n)) { m.bytes_tablas += b; m.engram = true; }
             else if (es_tensor_experto(n)) {
                 m.bytes_expertos += b;
                 m.params_expertos += elems;

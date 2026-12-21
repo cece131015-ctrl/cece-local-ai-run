@@ -149,6 +149,21 @@ if(CECE_IK)
     EXCLUDE_FROM_ALL TRUE)
 endif()
 
+# 🌋 Magnitude (github.com/magnitudedev/magnitude, Apache 2.0): reparte el modelo entre la gráfica, la RAM y el SSD y deja
+# la tabla Engram de Qwen4 y DeepSeek V4.1 en el SSD.  Programa aparte (cece-magnitude) compilado con Rust (cargo) del
+# commit fijado; los instaladores lo compilan con «--target cece-magnitude» y, si falla, esos modelos los ejecuta
+# ik_llama.cpp.
+set(CECE_MAGNITUDE_COMMIT 20d05144044702b535f4528afbf113a5d35c6740)
+if(CMAKE_CONFIGURATION_TYPES)
+  set(_mag_salida ${CMAKE_BINARY_DIR}/bin/Release)
+else()
+  set(_mag_salida ${CMAKE_BINARY_DIR}/bin)
+endif()
+add_custom_target(cece-magnitude
+  COMMAND ${CMAKE_COMMAND} -DCOMMIT=${CECE_MAGNITUDE_COMMIT} -DTRABAJO=${CMAKE_BINARY_DIR}/magnitude -DSALIDA=${_mag_salida}
+          -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/magnitude.cmake
+  USES_TERMINAL VERBATIM)
+
 # 🪟 Cece: la app de Windows (cece-app.exe).  Una ventana con el panel, sin navegador: arranca el motor en segundo plano
 # y lo enseña con WebView2 (el motor de Edge que trae Windows 10 y 11).  El SDK de WebView2 se baja de NuGet al configurar
 # (solo cabeceras y el cargador estático: nada que instalar).  Si no se puede bajar, se sigue sin la app.
@@ -193,6 +208,51 @@ if(CECE_APP)
     message(STATUS "App de Windows: cece-app.exe (WebView2 ${_wv2_ver})")
   else()
     message(WARNING "No pude bajar el SDK de WebView2: se sigue sin la app (cece-app.exe). El programa de terminal no cambia.")
+  endif()
+endif()
+
+# 🐧🍎 Cece en Linux (GTK 3 + WebKitGTK) y en macOS (Cocoa + WKWebView): la misma app que la de Windows.  Aparte
+# (objetivo cece-app): los instaladores la compilan después y, si no se puede, «cece app» abre el panel en el navegador.
+if(NOT WIN32)
+  file(STRINGS ${CMAKE_CURRENT_SOURCE_DIR}/src/cece-local-ai-run.cpp _v REGEX "kVersion = \"[0-9.]+\"")
+  string(REGEX MATCH "[0-9]+\\.[0-9]+\\.[0-9]+" _v "${_v}")
+  if(NOT _v)
+    set(_v "0.0.0")
+  endif()
+  if(APPLE)
+    include(CheckLanguage)
+    check_language(OBJCXX)
+    if(CMAKE_OBJCXX_COMPILER)
+      enable_language(OBJCXX)
+      add_executable(cece-app EXCLUDE_FROM_ALL app/cece_app_mac.mm)
+      target_compile_options(cece-app PRIVATE -fobjc-arc)
+      target_compile_definitions(cece-app PRIVATE CECE_VERSION="${_v}")
+      target_link_libraries(cece-app PRIVATE "-framework Cocoa" "-framework WebKit")
+      message(STATUS "App de macOS: cece-app (objetivo aparte)")
+    endif()
+  else()
+    find_package(PkgConfig QUIET)
+    if(PKG_CONFIG_FOUND)
+      pkg_check_modules(CECE_WEBKIT QUIET IMPORTED_TARGET gtk+-3.0 webkit2gtk-4.1)
+      if(NOT CECE_WEBKIT_FOUND)
+        pkg_check_modules(CECE_WEBKIT QUIET IMPORTED_TARGET gtk+-3.0 webkit2gtk-4.0)
+      endif()
+    endif()
+    if(CECE_WEBKIT_FOUND)
+      add_executable(cece-app EXCLUDE_FROM_ALL app/cece_app_gtk.cpp)
+      target_compile_definitions(cece-app PRIVATE CECE_VERSION="${_v}")
+      target_link_libraries(cece-app PRIVATE PkgConfig::CECE_WEBKIT)
+      message(STATUS "App de Linux: cece-app (GTK + WebKitGTK, objetivo aparte)")
+    else()
+      message(STATUS "Sin WebKitGTK (libwebkit2gtk-4.1-dev): sin la app de Linux; «cece app» abre el panel en el navegador")
+    endif()
+  endif()
+  if(TARGET cece-app)
+    set_target_properties(cece-app PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/bin)
+    # (su icono, junto a ella)
+    add_custom_command(TARGET cece-app POST_BUILD
+                       COMMAND ${CMAKE_COMMAND} -E copy_if_different ${CMAKE_CURRENT_SOURCE_DIR}/docs/cece-icono.png
+                               $<TARGET_FILE_DIR:cece-app>/cece-icono.png)
   endif()
 endif()
 

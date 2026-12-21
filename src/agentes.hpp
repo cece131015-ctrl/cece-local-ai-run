@@ -253,6 +253,7 @@ inline std::string herramienta_local(const std::string & nombre, const jsonv & a
             if (!ruta_en_espacio(a.value("ruta", ""), p)) return "ERROR: esa ruta está fuera de la carpeta de trabajo.";
             std::string t;
             if (!leer_archivo(p, t)) return "ERROR: no existe o no se puede leer.";
+            Engram::global().aprender(t, 64);  // 📖
             if (t.size() > 60000) t = t.substr(0, 60000) + "\n[… recortado]";
             return t;
         }
@@ -262,6 +263,7 @@ inline std::string herramienta_local(const std::string & nombre, const jsonv & a
             std::error_code ec;
             fs::create_directories(p.parent_path(), ec);
             const std::string c = a.value("contenido", "");
+            Engram::global().aprender(c, 64);
             return escribir_archivo(p, c) ? "Escrito: " + a.value("ruta", "") + " (" + std::to_string(c.size()) + " bytes)" : "ERROR: no se pudo escribir.";
         }
         if (nombre == "listar_archivos") {

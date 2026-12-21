@@ -254,6 +254,9 @@ inline std::string esfuerzo_para(const Proveedor & p, const Peticion & q, const 
 
 using json = nlohmann::ordered_json;
 
+// Los proveedores que son un servidor en este equipo (ik_llama.cpp, Magnitude): sin clave, con muestreo del modelo.
+inline bool es_motor_local(const char * id) { return id && (std::string(id) == "ik" || std::string(id) == "magnitude"); }
+
 // El cuerpo de la petición (JSON) de cada API.
 inline json cuerpo_openai(const Proveedor & p, const Peticion & q) {
     const std::string id = p.id, m = minus(q.modelo);
@@ -309,6 +312,17 @@ inline json cuerpo_openai(const Proveedor & p, const Peticion & q) {
         j["cache_prompt"] = true;
         if (piensa && !q.tope_del_usuario) tope = std::max(tope, 16000);
         j["max_tokens"] = q.tope_del_usuario ? std::max(1, q.tope) : tope;  // (--max: justo eso)
+    } else if (id == "magnitude") {
+        // 🌋 El servidor local de Magnitude: el razonamiento con su «reasoning_effort» normalizado (none, low, medium, high,
+        // xhigh, max) y sin interruptores de la plantilla (los rechaza si van los dos).  Muestreo del modelo.
+        j["reasoning_effort"] = !piensa ? "none" : q.escala <= 0 ? "low" : q.escala == 1 ? "medium" : q.escala == 2 ? "high" : "xhigh";
+        j["temperature"] = q.temp;
+        j["top_p"] = q.top_p;
+        j["top_k"] = q.top_k;
+        j["min_p"] = q.min_p;
+        j["cache_prompt"] = true;
+        if (piensa && !q.tope_del_usuario) tope = std::max(tope, 16000);
+        j["max_tokens"] = q.tope_del_usuario ? std::max(1, q.tope) : tope;
     } else {  // kimi
         if (contiene(m, "kimi-k3")) {
             const std::string e = esfuerzo_para(p, q, q.modelo);  // k3 razona siempre: «no» y el cierre piden lo mínimo
@@ -556,7 +570,7 @@ class MotorRemoto {
     // 🖼 ¿Ve imágenes?  OpenAI, Anthropic y Google sí; Kimi con sus modelos de visión; DeepSeek no.
     bool ve_imagenes() const {
         const std::string id = d_.prov ? d_.prov->id : "", m = minus(d_.modelo);
-        if (id == "ik") return ve_local_;
+        if (es_motor_local(id.c_str())) return ve_local_;
         if (id == "openai" || id == "anthropic" || id == "google") return true;
         if (id == "kimi") return contiene(m, "vision") || contiene(m, "-vl") || contiene(m, "k2.5") || contiene(m, "k3");
         return false;
@@ -679,7 +693,7 @@ class MotorRemoto {
             if (s.tok_out >= 0 && s2.tok_out >= 0) tok_out += s2.tok_out;
             s.parada = s2.parada;
             r.razon_recortada = s.cortada_por_presupuesto;
-        } else if (s.error.empty() && !s.parada && truncada && !(q.tope_del_usuario && std::string(d_.prov->id) == "ik")) {
+        } else if (s.error.empty() && !s.parada && truncada && !(q.tope_del_usuario && es_motor_local(d_.prov->id))) {
             s.error = fmt("la respuesta llegó al tope de %d tokens (sube --max o el nivel)", q.tope);
         }
         if (en_razon) std::printf("%s", RESET);
@@ -696,7 +710,7 @@ class MotorRemoto {
         r.tok_s = r.segundos > 0 ? r.tokens / r.segundos : 0;
         if (s.escribe_tok_s > 0) r.tok_s = s.escribe_tok_s;  // ⚡ el servidor local mide la escritura sola
         if (s.lee_tok_s > 0) r.lectura_tok_s = s.lee_tok_s;
-        if (d_.prov && std::string(d_.prov->id) == "ik") {
+        if (d_.prov && es_motor_local(d_.prov->id)) {
             // (en tu equipo: el chat ya dice la velocidad)
         } else if (s.error.empty() && !s.parada && (tok_in >= 0 || tok_out >= 0) && !g_callado)
             std::printf("\n%s   ☁ %s · %s%s%s%s%s\n", TENUE, d_.modelo.c_str(), tok_in >= 0 ? (std::to_string(tok_in) + " tokens de entrada").c_str() : "",

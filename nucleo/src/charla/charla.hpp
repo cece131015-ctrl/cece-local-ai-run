@@ -103,6 +103,10 @@ class Charla {
     // logits y todo lo que se escribe son suyos).  Solo modelos sin capas recurrentes; `minimo`: tokens nuevos mínimos.
     using LectorPrompt = std::function<bool(const std::vector<int32_t> & prompt, int desde, int hasta, Estado & st)>;
     void usar_lector(LectorPrompt f, int minimo = 16) { lector_ = std::move(f); lector_minimo_ = std::max(1, minimo); }
+    // 📖 Borrador de fuera (el diccionario Engram de cece): con lo que hay en la memoria y `t` (el siguiente token), hasta
+    // `max` tokens.  Se usa cuando los n-gramas de la tarea proponen menos.  Solo cambia la velocidad.
+    using Proponedor = std::function<std::vector<int32_t>(const std::vector<int32_t> & memoria, int32_t t, int max)>;
+    void usar_proponedor(Proponedor f) { proponedor_ = std::move(f); }
     bool recurrente() const { return recurrente_; }
     std::string resumen_adivino() const { return m_ ? m_->resumen_adivino() : ""; }
     const Estado & estado() const { return st_; }
@@ -153,6 +157,7 @@ class Charla {
     int trozo_ = 0;  // --lote: tokens por trozo del prompt (0 = automático)
     std::vector<int32_t> en_memoria_, generados_;  // tokens que ya están en la caché, en orden
     LectorPrompt lector_;
+    Proponedor proponedor_;
     int lector_minimo_ = 16;
     bool leer_con_lector(const std::vector<int32_t> & prompt, size_t & i);  // true si lo leyó el otro motor
     // Modelos con capas recurrentes: no se puede "volver atrás" (salvo lo justo tras comprobar un borrador), así que
