@@ -12,6 +12,7 @@
 #include "util.hpp"
 
 #include <algorithm>
+#include <cmath>
 #include <string>
 #include <vector>
 
@@ -244,6 +245,69 @@ inline std::vector<Elemento> elementos(std::string & err, size_t = 150) {
 
 // --------------------------------------------------------------------------------------------- texto (OCR)
 // Lee el texto de una imagen PNG (`ancho` x `alto` píxeles).  Las coordenadas, en píxeles de esa imagen.
+// 📏 Para tesseract: quita los bordes de los botones y campos y los subrayados (líneas rectas finas).  Con ellos, a
+// veces toma el botón entero por un dibujo y no lee su texto.  Una línea horizontal: 40 píxeles o más del mismo tono,
+// de 1 a 3 de grueso (por encima y por debajo, otro tono en casi toda su longitud); se pinta con el fondo de encima.
+// Una vertical solo si toca una horizontal quitada (la esquina de una caja): así no se borran las letras altas.
+inline void quitar_lineas(std::vector<float> & g, int w, int h) {
+    if (w < 64 || h < 16) return;
+    auto G = [&](int x, int y) -> float & { return g[(size_t) y * w + x]; };
+    std::vector<uint8_t> quitada((size_t) w * h, 0);
+    std::vector<float> nuevo(g.size());
+    const float kIgual = 10, kDistinto = 35;
+    // ¿La fila/columna a distancia k es de otro tono en casi todo el tramo?
+    auto distinta = [&](bool horiz, int fijo, int i0, int i1, int k) {
+        const int f = fijo + k;
+        if (f < 0 || f >= (horiz ? h : w)) return false;
+        int dif = 0, n = 0;
+        for (int i = i0; i < i1; ++i, ++n)
+            if (std::fabs((horiz ? G(i, f) : G(f, i)) - (horiz ? G(i, fijo) : G(fijo, i))) > kDistinto) ++dif;
+        return n > 0 && dif * 10 >= n * 9;
+    };
+    auto grosor = [&](bool horiz, int fijo, int i0, int i1, int & arriba) {
+        int ku = 0, kd = 0;
+        for (int k = 1; k <= 3 && !ku; ++k) if (distinta(horiz, fijo, i0, i1, -k)) ku = k;
+        for (int k = 1; k <= 3 && !kd; ++k) if (distinta(horiz, fijo, i0, i1, k)) kd = k;
+        arriba = ku;
+        return ku && kd && ku + kd - 1 <= 3;
+    };
+    for (int pasada = 0; pasada < 2; ++pasada) {
+        const bool horiz = pasada == 0;
+        const int largo = horiz ? w : h, filas = horiz ? h : w;
+        for (int f = 0; f < filas; ++f) {
+            int i0 = 0;
+            while (i0 < largo) {
+                const float v0 = horiz ? G(i0, f) : G(f, i0);
+                int i1 = i0 + 1;
+                while (i1 < largo && std::fabs((horiz ? G(i1, f) : G(f, i1)) - v0) <= kIgual) ++i1;
+                const int min_largo = horiz ? 40 : 10;
+                int ku = 0;
+                if (i1 - i0 >= min_largo && grosor(horiz, f, i0, i1, ku)) {
+                    bool vale = horiz;
+                    if (!horiz) {  // (vertical: solo si en un extremo hay una horizontal quitada, a 3 píxeles como mucho)
+                        for (int d = -3; d <= 3 && !vale; ++d)
+                            for (int e : {i0 - 1, i0, i0 + 1, i1 - 2, i1 - 1, i1}) {
+                                const int x = f + d, y = e;
+                                if (x >= 0 && x < w && y >= 0 && y < h && quitada[(size_t) y * w + x] == 1) { vale = true; break; }
+                            }
+                    }
+                    if (vale)
+                        for (int i = i0; i < i1; ++i) {
+                            const int x = horiz ? i : f, y = horiz ? f : i;
+                            const size_t q = (size_t) y * w + x;
+                            if (quitada[q]) continue;
+                            quitada[q] = (uint8_t) (horiz ? 1 : 2);
+                            nuevo[q] = horiz ? G(x, f - ku) : G(f - ku, y);
+                        }
+                }
+                i0 = i1;
+            }
+        }
+    }
+    for (size_t q = 0; q < g.size(); ++q)
+        if (quitada[q]) g[q] = nuevo[q];
+}
+
 inline std::vector<Linea> ocr_png(const fs::path & png, std::string & err) {
     std::vector<Linea> v;
     std::string out;
@@ -328,6 +392,7 @@ function run(argv) {
             std::vector<float> gris((size_t) a.ancho * a.alto);
             for (size_t i = 0; i < gris.size(); ++i)
                 gris[i] = 0.299f * a.rgb[i * 3] + 0.587f * a.rgb[i * 3 + 1] + 0.114f * a.rgb[i * 3 + 2];
+            quitar_lineas(gris, a.ancho, a.alto);
             equipo::Imagen b;
             b.ancho = a.ancho * 2;
             b.alto = a.alto * 2;
