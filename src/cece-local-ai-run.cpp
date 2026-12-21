@@ -122,7 +122,7 @@ inline int cpu_take(const CpuBusRates& r, double blob, int n, const std::vector<
 }  // namespace cece::prefill
 // ==================================================================================================================================================
 
-static const char * kVersion = "4.6.0";
+static const char * kVersion = "4.7.0";
 static bool g_verbose = false;
 
 // ------------------------------------------------------------------ argumentos
@@ -2538,6 +2538,96 @@ static int probar_bucles_aqui() {
     return fallos ? 1 : 0;
 }
 
+// 🎨📁 Prueba de «archivos» y «generar»: carpetas, copiar, mover, borrar (a la papelera de Cece), binarios; imágenes
+// dibujadas, PDF, vídeos, voz; y por API (si hay una API de prueba).  Lo que no se puede en este equipo (sin navegador,
+// ffmpeg o voz) se salta.  Todo dentro de una carpeta temporal suya.
+static int probar_generar_aqui(bool conservar) {
+    AgenteEquipo ag;
+    ag.ve_imagenes = false;
+    std::error_code ec;
+    const fs::path dir = fs::temp_directory_path() / ("cece-generar-prueba-" + id_aleatorio("", 6));
+    fs::create_directories(dir, ec);
+    ag.carpeta = dir;
+    int fallos = 0;
+    auto usar = [&](const char * h, const jsonv & a) { return ag.ejecutar(h, a).texto; };
+    auto ver = [&](const std::string & que, bool bien, const std::string & r) {
+        std::printf("%s %s%s\n", bien ? "✓" : "✗", que.c_str(), bien ? "" : (" · " + cortar(r, 300)).c_str());
+        if (!bien) ++fallos;
+    };
+    auto saltar = [&](const std::string & que, const std::string & por_que) { std::printf("– %s (se salta: %s)\n", que.c_str(), por_que.c_str()); };
+    auto empieza_con = [](const fs::path & f, const std::string & cab) {
+        std::string t;
+        return leer_archivo(f, t) && t.compare(0, cab.size(), cab) == 0;
+    };
+    // 📁 archivos
+    std::string r = usar("archivos", {{"accion", "crear_carpeta"}, {"ruta", "a/b"}});
+    ver("archivos: crear carpeta", fs::is_directory(dir / "a" / "b", ec), r);
+    r = usar("escribir_archivo", {{"ruta", "a/b/x.bin"}, {"contenido", "AAEC/2hvbGE="}, {"base64", true}});
+    std::string bin;
+    ver("escribir_archivo: binario en base64", leer_archivo(dir / "a" / "b" / "x.bin", bin) && bin == std::string("\x00\x01\x02\xffhola", 8), r);
+    r = usar("archivos", {{"accion", "copiar"}, {"ruta", "a"}, {"destino", "copia"}});
+    ver("archivos: copiar una carpeta entera", fs::exists(dir / "copia" / "b" / "x.bin", ec), r);
+    r = usar("archivos", {{"accion", "mover"}, {"ruta", "copia/b/x.bin"}, {"destino", "otra/y.bin"}});
+    ver("archivos: mover y renombrar", fs::exists(dir / "otra" / "y.bin", ec) && !fs::exists(dir / "copia" / "b" / "x.bin", ec), r);
+    r = usar("archivos", {{"accion", "info"}, {"ruta", "a"}});
+    ver("archivos: info", contiene(r, "carpeta") && contiene(r, "KB"), r);
+    r = usar("archivos", {{"accion", "borrar"}, {"ruta", "a"}});
+    ver("archivos: borrar (va a la papelera de Cece)", !fs::exists(dir / "a", ec) && contiene(r, "papelera"), r);
+    // (la regla de lo que no se borra, sin borrar nada)
+    ver("archivos: no toca la raíz del disco, la carpeta personal ni la papelera",
+        AgenteEquipo::intocable(dir.root_path()) && AgenteEquipo::intocable(AgenteEquipo::casa()) &&
+            AgenteEquipo::intocable(AgenteEquipo::papelera()) && !AgenteEquipo::intocable(dir / "otra"),
+        "");
+    // 🎨 generar (con el navegador oculto)
+    const bool hay_nav = !nav::buscar_navegador().empty();
+    const bool hay_ff = generar::hay("ffmpeg");
+    if (!hay_nav) saltar("generar: imágenes dibujadas, PDF y vídeos", "no hay Chrome, Edge, Chromium ni Brave");
+    else {
+        const std::string svg = "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 200 100'><rect width='200' height='100' fill='#2a6'/>"
+                                "<circle cx='100' cy='50' r='40' fill='#fc0'/><text x='100' y='58' font-size='22' text-anchor='middle'>Cece</text></svg>";
+        r = usar("generar", {{"tipo", "imagen"}, {"svg", svg}, {"ancho", 200}, {"alto", 100}, {"archivo", "dibujo.png"}});
+        std::string png;
+        const bool ok = leer_archivo(dir / "dibujo.png", png) && png.size() > 24 && png.compare(0, 8, "\x89PNG\r\n\x1a\n") == 0 &&
+                        ((uint8_t) png[18] << 8 | (uint8_t) png[19]) == 200 && ((uint8_t) png[22] << 8 | (uint8_t) png[23]) == 100;
+        ver("generar: imagen dibujada en SVG (PNG de 200x100)", ok, r);
+        r = usar("generar", {{"tipo", "imagen"}, {"html", "<h1 style='color:#c00'>Hola</h1>"}, {"ancho", 320}, {"alto", 200}, {"archivo", "cartel.jpg"}});
+        ver("generar: imagen dibujada en HTML (JPG)", empieza_con(dir / "cartel.jpg", "\xff\xd8"), r);
+        r = usar("generar", {{"tipo", "pdf"}, {"html", "<h1>Informe</h1><p>Texto del informe.</p>"}, {"archivo", "informe"}});
+        ver("generar: PDF de un HTML", empieza_con(dir / "informe.pdf", "%PDF"), r);
+        if (!hay_ff) saltar("generar: vídeos", "no hay ffmpeg");
+        else {
+            const std::string anim = "<style>body{margin:0;background:#123}#b{width:60px;height:60px;background:#fc0;position:absolute;top:70px;"
+                                     "animation:m 1s linear forwards}@keyframes m{from{left:0}to{left:260px}}</style><div id=b></div>"
+                                     "<canvas id=c width=320 height=40></canvas><script>const x=document.getElementById('c').getContext('2d');"
+                                     "function f(t){x.fillStyle='#fff';x.fillRect(0,0,t/1000*320,40);requestAnimationFrame(f)}requestAnimationFrame(f)</script>";
+            r = usar("generar", {{"tipo", "video"}, {"html", anim}, {"segundos", 1}, {"fps", 10}, {"ancho", 320}, {"alto", 200}, {"archivo", "anim.mp4"}});
+            ver("generar: vídeo de una animación HTML (MP4, 10 fotogramas)", fs::file_size(dir / "anim.mp4", ec) > 1000 && contiene(r, "10 fotogramas"), r);
+            r = usar("generar", {{"tipo", "video"}, {"imagenes", {"dibujo.png", "cartel.jpg"}}, {"segundos", 0.5}, {"ancho", 320}, {"alto", 200},
+                                 {"archivo", "pase.gif"}});
+            ver("generar: pase de imágenes (GIF)", empieza_con(dir / "pase.gif", "GIF8"), r);
+        }
+    }
+    // 🔊 voz del sistema
+    r = usar("generar", {{"tipo", "audio"}, {"texto", "Hola, soy Cece."}, {"motor", "local"}, {"archivo", "voz.wav"}});
+    if (empieza(r, "ERROR") && (contiene(r, "no hay voz") || contiene(r, "ninguna voz"))) saltar("generar: voz del sistema", recortar(r));
+    else ver("generar: voz del sistema (WAV)", empieza_con(dir / "voz.wav", "RIFF"), r);
+    // ☁ por API (solo con una API de prueba: OPENAI_BASE_URL)
+    if (entorno("OPENAI_BASE_URL").empty()) saltar("generar: por API", "sin API de prueba");
+    else {
+        r = usar("generar", {{"tipo", "imagen"}, {"descripcion", "un gato"}, {"motor", "api"}, {"proveedor", "openai"}, {"archivo", "gato"}});
+        ver("generar: imagen por la API de OpenAI", empieza_con(dir / "gato.png", "\x89PNG") && contiene(r, "OpenAI"), r);
+        r = usar("generar", {{"tipo", "imagen"}, {"descripcion", "un perro"}, {"motor", "api"}, {"proveedor", "google"}, {"ancho", 1280}, {"alto", 720},
+                             {"archivo", "perro.png"}});
+        ver("generar: imagen por la API de Google (16:9)", empieza_con(dir / "perro.png", "\x89PNG") && contiene(r, "Google"), r);
+        r = usar("generar", {{"tipo", "audio"}, {"texto", "hola"}, {"motor", "api"}, {"archivo", "voz-api.mp3"}});
+        ver("generar: voz por la API de OpenAI", fs::file_size(dir / "voz-api.mp3", ec) > 10 && contiene(r, "OpenAI"), r);
+    }
+    if (conservar) std::printf("(se queda en %s)\n", ruta_txt(dir).c_str());
+    else fs::remove_all(dir, ec);  // (su carpeta temporal)
+    std::printf("%s\n", fallos ? "GENERAR MAL" : "GENERAR BIEN");
+    return fallos ? 1 : 0;
+}
+
 // 👓 Prueba del OCR con una imagen: lo que lee, y si sale --espera TEXTO.
 static int probar_ocr_aqui(const Args & a) {
     if (a.sueltos.empty()) { std::printf("Uso: __probar-ocr <imagen.png> [--espera TEXTO]\n"); return 1; }
@@ -3560,7 +3650,7 @@ int main(int argc, char ** argv) {
                                           "graficas", "gráficas", "controladores", "actualizar", "update", "usar", "desinstalar",
                                           "perfil", "perfiles", "plugins", "plugin", "config", "configurar", "ajustes",
                                           "completar", "comprimir", "cuantizar", "claves", "api", "apikeys", "__probar-ik", "servir", "serve",
-                                          "servidor", "integrar", "integraciones", "agente", "agent", "__probar-vision", "__probar-equipo", "__probar-cuant", "__probar-navegador", "__probar-ocr", "__probar-bucles", "app", "engram", "diccionario"};
+                                          "servidor", "integrar", "integraciones", "agente", "agent", "__probar-vision", "__probar-equipo", "__probar-cuant", "__probar-navegador", "__probar-ocr", "__probar-bucles", "__probar-generar", "app", "engram", "diccionario"};
         bool conocida = false;
         for (const char * o : kOrdenes) conocida |= a.orden == o;
         if (!conocida) {
@@ -3589,6 +3679,7 @@ int main(int argc, char ** argv) {
     if (a.orden == "__probar-navegador") return probar_navegador_aqui(a);
     if (a.orden == "__probar-ocr") return probar_ocr_aqui(a);
     if (a.orden == "__probar-bucles") return probar_bucles_aqui();
+    if (a.orden == "__probar-generar") return probar_generar_aqui(a.tiene("--conservar"));
     if (a.orden == "__probar-cuant") {
         // (para las pruebas) Cómo se agrupan los archivos de un repo en cuantizaciones: «ruta:bytes» … → una línea por
         // cuantización, y qué proyector de imágenes se bajaría con la primera.

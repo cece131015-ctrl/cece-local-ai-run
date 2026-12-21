@@ -634,6 +634,9 @@ def main():
     probar_equipo(ENV)
     probar_agente(env_api)
     probar_navegador(ENV)
+    # 🎨📁 El agente crea y maneja archivos en cualquier sitio y genera imágenes, PDF, vídeos y voz (y por API, con la de prueba).
+    c, s = correr([PROGRAMA, "__probar-generar", "--sin-color"], timeout=600, env=env_api)
+    comprobar("agente: archivos y generar (imágenes, PDF, vídeo, voz; por API)", c, s, 0, ["GENERAR BIEN", "✓ archivos: borrar"], ["GENERAR MAL"])
     # Los niveles de esfuerzo llegan traducidos a cada API (el servidor falso repite lo que recibe).
     niveles = [
         ("openai:gpt-5.5", "bajo", "esfuerzo=low"), ("openai:gpt-5.5", "medio", "esfuerzo=medium"), ("openai:gpt-5.5", "alto", "esfuerzo=high"),

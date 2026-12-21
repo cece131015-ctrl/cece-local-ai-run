@@ -135,7 +135,7 @@ cece integrar codex --escribir   # lo añade a ~/.codex/config.toml (guarda una 
 | `delegar` | pasa una parte a otro agente (multiagente) | |
 | `plugins` | todos tus plugins | 🔐 |
 
-| `equipo` | 🤖 controla el equipo entero: pantalla (también en texto), ratón, teclado, acciones encadenadas, ventanas, apps, navegador por dentro, cámara, terminal y archivos en cualquier carpeta | — |
+| `equipo` | 🤖 controla el equipo entero: pantalla (también en texto), ratón, teclado, acciones encadenadas, ventanas, apps, navegador por dentro, cámara, terminal, archivos y carpetas en cualquier sitio, y crear imágenes, audio, vídeos y PDF | — |
 
 **🤖 El agente `operador`** (de serie, con `equipo`) es el modo agente en el panel: no pide permiso para nada y solo puede
 preguntarte algo (sale en el chat con una caja para contestar). Sus capturas se ven en el chat. Para pararlo: el ratón a la

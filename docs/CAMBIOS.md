@@ -2,6 +2,26 @@
 
 Lo nuevo arriba. Volver al [README](../README.md).
 
+## 🎨 4.7: el agente crea imágenes, audio, vídeos y PDF · 📁 maneja archivos en cualquier carpeta
+
+- **🎨 `generar`:** el agente crea archivos multimedia y los guarda donde quiera (o en `UserAndChats/agente/generado`):
+  - *imagen con IA* de una descripción: Stable Diffusion en tu equipo (stable-diffusion.cpp, si está: `CECE_SD` y un
+    modelo en `modelos/imagen`, o `CECE_SD_MODELO`), o la API de OpenAI (`gpt-image-2`) o de Google
+    (`gemini-3.1-flash-image`) con tu clave;
+  - *imagen dibujada* por el propio modelo en SVG o HTML (iconos, logos, diagramas, gráficas, carteles…), pintada con un
+    navegador oculto aparte del suyo; PNG (también transparente) o JPG;
+  - *audio*: la voz de un texto con la del sistema (Windows, `say` en macOS, `espeak-ng` en Linux) o la de OpenAI;
+  - *vídeo*: una animación HTML/CSS/JS grabada fotograma a fotograma con un reloj virtual (cada fotograma sale exacto
+    aunque capturarlo tarde) o un pase de imágenes, con audio; MP4, WebM o GIF con `ffmpeg`;
+  - *PDF* de un documento en HTML.
+  Si el modelo ve imágenes, ve lo que creó (y un fotograma de los vídeos) para comprobarlo.
+- **📁 `archivos`:** crear carpetas, copiar (carpetas enteras), mover y renombrar, borrar e info, en cualquier sitio del
+  equipo. Borrar no borra del todo: lo lleva a la papelera de Cece (`UserAndChats/agente/papelera`), de donde se puede
+  recuperar; la raíz de un disco y tu carpeta personal entera no los toca.
+- **`escribir_archivo`** también escribe archivos binarios (en base64).
+- Pruebas nuevas en los tres sistemas: carpetas y archivos, imágenes dibujadas, PDF, vídeo de una animación (con el
+  reloj virtual), pase de imágenes, voz del sistema y por la API (imagen de OpenAI y de Google, voz de OpenAI).
+
 ## 🤖 4.6: el agente en directo y sin límites, como Skydive · 🌐 webs por dentro · 👓 la pantalla en texto · 🔁 sin bucles
 
 - **👓 `leer_pantalla`: la pantalla en texto.** Los botones, campos, enlaces, menús y pestañas de la ventana de delante

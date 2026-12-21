@@ -160,6 +160,11 @@ agente_linux() {
     echo "👓 Para que el agente lea la pantalla en texto (OCR) instalo tesseract…"
     sistema_instalar ocr || true
   fi
+  # 🔊 Voz para el audio que crea el agente: espeak-ng.
+  if ! tengo espeak-ng && ! tengo espeak; then
+    echo "🔊 Para que el agente cree audio con voz instalo espeak-ng…"
+    sistema_instalar espeak-ng || true
+  fi
   if [[ -n "${WAYLAND_DISPLAY:-}" ]] && ! { tengo ydotool && { tengo grim || tengo spectacle || tengo gnome-screenshot; }; }; then
     echo "  (Wayland: para que el modo agente controle todas las apps, instala ydotool —y arranca ydotoold— y grim, spectacle o"
     echo "   gnome-screenshot; sin ellos solo maneja las apps de X11)"

@@ -399,15 +399,23 @@ inline bool lanzar_suelto(const std::vector<std::string> & args) {
 
 class Navegador {
   public:
+    // El del agente (con ventana, salvo CECE_NAVEGADOR_OCULTO=1).
     static Navegador & uno() {
-        static Navegador n;
+        static Navegador n(false);
         return n;
     }
+    // 🎨 Otro aparte y siempre sin ventana (para dibujar imágenes, vídeos y PDF sin tocar el del agente).
+    static Navegador & oculto() {
+        static Navegador n(true);
+        return n;
+    }
+    explicit Navegador(bool para_dibujar) : dibujar_(para_dibujar) {}
+    fs::path perfil() const { return dibujar_ ? carpeta_perfil().parent_path() / "navegador-oculto" : carpeta_perfil(); }
 
     // Que esté abierto y saber su puerto.
     bool asegurar(std::string & err) {
         if (puerto_ > 0 && vivo(puerto_)) return true;
-        const fs::path dir = carpeta_perfil();
+        const fs::path dir = perfil();
         std::error_code ec;
         fs::create_directories(dir, ec);
         int p = puerto_de(dir);
@@ -420,7 +428,8 @@ class Navegador {
         fs::remove(dir / "DevToolsActivePort", ec);
         std::vector<std::string> args = {ruta_txt(exe), "--remote-debugging-port=0", "--user-data-dir=" + ruta_txt(dir), "--no-first-run",
                                          "--no-default-browser-check", "--disable-features=Translate", "--window-size=1280,900"};
-        if (!entorno("CECE_NAVEGADOR_OCULTO").empty()) args.push_back("--headless=new");
+        if (dibujar_ || !entorno("CECE_NAVEGADOR_OCULTO").empty()) args.push_back("--headless=new");
+        if (dibujar_) args.insert(args.end(), {"--hide-scrollbars", "--mute-audio", "--force-color-profile=srgb"});
 #if !defined(_WIN32)
         if (geteuid() == 0) args.push_back("--no-sandbox");  // (como root, Chrome no arranca con su caja de arena)
 #endif
@@ -484,7 +493,7 @@ class Navegador {
     }
     // Cerrar el navegador del agente (el de su perfil; para las pruebas y «cerrar todo»).
     bool apagar() {
-        int p = puerto_ > 0 ? puerto_ : puerto_de(carpeta_perfil());
+        int p = puerto_ > 0 ? puerto_ : puerto_de(perfil());
         if (p <= 0) return false;
         int c = 0;
         const json v = json::parse(http(p, "GET", "/json/version", &c, 1500), nullptr, false);
@@ -493,6 +502,10 @@ class Navegador {
         std::string err;
         if (!b.conectar(p, v.value("webSocketDebuggerUrl", ""), err)) return false;
         b.llamar("Browser.close", json::object(), err, 3000);
+        // (que se cierre del todo: si no, el siguiente «asegurar» vería su puerto aún vivo y usaría uno que se va)
+        for (int i = 0; i < 100 && vivo(p); ++i) std::this_thread::sleep_for(std::chrono::milliseconds(50));
+        std::error_code ec;
+        fs::remove(perfil() / "DevToolsActivePort", ec);
         puerto_ = 0;
         actual_.clear();
         return true;
@@ -511,6 +524,7 @@ class Navegador {
         http(p, "GET", "/json/version", &c, 1500);
         return c == 200;
     }
+    bool dibujar_ = false;
     int puerto_ = 0;
     std::string actual_, nombre_ = "el navegador";
 };

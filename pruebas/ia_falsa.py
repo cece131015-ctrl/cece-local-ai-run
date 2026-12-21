@@ -7,7 +7,7 @@ tope mandó el programa.  Modelos especiales:
 Uso desde probar.py:  ia = IaFalsa(); ia.url → http://127.0.0.1:PUERTO
 """
 import tempfile
-import http.server, json, os, re, threading, time
+import base64, http.server, json, os, re, struct, threading, time, zlib
 
 CLAVE = "clave-prueba"
 
@@ -86,6 +86,19 @@ class _Manejador(http.server.BaseHTTPRequestHandler):
                 self._anthropic(cuerpo)
             elif ":streamGenerateContent" in self.path:
                 self._google(cuerpo, self.path.split("/models/")[1].split(":")[0])
+            elif self.path.endswith("/images/generations"):  # 🎨 imagen (OpenAI)
+                self._json(200, {"created": 0, "data": [{"b64_json": base64.b64encode(_png_falso()).decode()}]})
+            elif ":generateContent" in self.path:  # 🎨 imagen (Gemini)
+                ok = (cuerpo.get("generationConfig") or {}).get("imageConfig", {}).get("aspectRatio") == "16:9"
+                self._json(200, {"candidates": [{"content": {"parts": [{"inlineData": {"mimeType": "image/png",
+                                                                                      "data": base64.b64encode(_png_falso() if ok else b"mal").decode()}}]}}]})
+            elif self.path.endswith("/audio/speech"):  # 🔊 voz (OpenAI)
+                b = b"ID3" + bytes(64) if cuerpo.get("response_format") == "mp3" and cuerpo.get("input") else b""
+                self.send_response(200 if b else 400)
+                self.send_header("Content-Type", "audio/mpeg")
+                self.send_header("Content-Length", str(len(b)))
+                self.end_headers()
+                self.wfile.write(b)
             else:
                 self._json(404, {"error": {"message": "ruta desconocida"}})
         except (BrokenPipeError, ConnectionResetError):
@@ -208,6 +221,14 @@ def _con_herramienta(sistema, mensajes):
     elif nombre == "escribir_archivo":
         args = {"ruta": "hola.txt", "contenido": "hola desde el agente"}
     return "Voy a usarla.\n<tool_call>\n" + json.dumps({"name": nombre, "arguments": args}) + "\n</tool_call>"
+
+
+def _png_falso():
+    """Un PNG de 4x4 (para las imágenes por API)."""
+    fila = b"\x00" + b"\x20\xa0\x60" * 4
+    trozo = lambda t, d: struct.pack(">I", len(d)) + t + d + struct.pack(">I", zlib.crc32(t + d) & 0xFFFFFFFF)
+    return (b"\x89PNG\r\n\x1a\n" + trozo(b"IHDR", struct.pack(">IIBBBBB", 4, 4, 8, 2, 0, 0, 0)) + trozo(b"IDAT", zlib.compress(fila * 4)) +
+            trozo(b"IEND", b""))
 
 
 CARPETA_AGENTE = tempfile.mkdtemp(prefix="cece-agente-")  # donde escribe el «modelo-agente»

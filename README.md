@@ -9,7 +9,7 @@
 Motor propio en C++ · API compatible con OpenAI y Anthropic · panel web · agente que controla el equipo · Windows, macOS y Linux
 
 [![Pruebas](https://github.com/cece131015-ctrl/cece-local-ai-run/actions/workflows/pruebas.yml/badge.svg)](https://github.com/cece131015-ctrl/cece-local-ai-run/actions/workflows/pruebas.yml)
-![Versión](https://img.shields.io/badge/versi%C3%B3n-4.6.0-blue)
+![Versión](https://img.shields.io/badge/versi%C3%B3n-4.7.0-blue)
 ![Sistemas](https://img.shields.io/badge/Windows%20%7C%20macOS%20%7C%20Linux-informational)
 [![Licencia](https://img.shields.io/badge/licencia-MIT-green)](LICENSE)
 
@@ -191,7 +191,9 @@ cece config modo agente          # siempre
 | 📷 `camara` | saca una foto con la webcam (con `ffmpeg`) |
 | 🪟 `ventanas` · 🚀 `abrir` | ver y traer ventanas al frente · abrir apps, archivos y webs |
 | 💻 `terminal` | cualquier orden, en cualquier carpeta (también en segundo plano) |
-| 📄 `leer/escribir/editar_archivo` · `listar_archivos` · `buscar_en_archivos` | en todo el equipo |
+| 📄 `leer/escribir/editar_archivo` · `listar_archivos` · `buscar_en_archivos` | en **cualquier carpeta** del equipo (también archivos binarios) |
+| 📁 `archivos` | crear carpetas, copiar, mover/renombrar, borrar (va a la papelera de Cece, se puede recuperar) e info, en cualquier sitio |
+| 🎨 `generar` | **crea imágenes, audio, vídeos y PDF** (abajo) y los guarda donde quieras |
 | ⏳ `esperar` · ❓ `preguntar` | esperar a una app · preguntarte algo que le falte |
 
 > [!WARNING]
@@ -207,6 +209,18 @@ texto que se ve): también hace clic donde toca.
 > 🆚 **Como Skydive de OpenAI**, pero en tu equipo y con cualquier modelo: mira tras cada acción sin otra vuelta,
 > encadena pasos con `acciones` y maneja las webs por dentro con `navegador` en vez de a ciegas con el ratón.
 > **Sin límite de pasos**: trabaja solo hasta acabar.
+
+**🎨 Lo que crea con `generar`** (va a `UserAndChats/agente/generado` o a la carpeta que diga):
+
+| Qué | Cómo |
+|---|---|
+| 🖼️ Imagen con IA | de una descripción: **Stable Diffusion en tu equipo** (stable-diffusion.cpp: `CECE_SD` y un modelo en `modelos/imagen`) o la API de OpenAI (`gpt-image-2`) o de Google (`gemini-3.1-flash-image`) si tienes su clave |
+| ✏️ Imagen dibujada | el modelo la dibuja exacta en SVG o HTML (iconos, logos, diagramas, gráficas, carteles…): PNG o JPG, también con fondo transparente |
+| 🔊 Audio | voz de un texto con la voz del sistema (Windows, `say` en macOS, `espeak-ng` en Linux) o la de OpenAI; WAV, MP3… |
+| 🎬 Vídeo | una animación HTML/CSS/JS grabada fotograma a fotograma (exacta, con reloj virtual) o un pase de imágenes, con audio si quieres; MP4, WebM o GIF (con `ffmpeg`) |
+| 📄 PDF | un documento en HTML |
+
+Para Word, Excel, código o datos usa `escribir_archivo` o la terminal (Python, etc.).
 
 **🔁 No se queda en bucle:** si el modelo escribe lo mismo una y otra vez, se corta y queda una copia (en todos los
 motores); si repite la misma acción sin avanzar, a la 3.ª se le avisa y a la 8.ª se para. Cada resultado le recuerda
@@ -229,10 +243,10 @@ modelo no ve, le llega una nota.
 
 | Sistema | Para el modo agente |
 |---|---|
-| 🌐 Navegador · 📷 cámara | Chrome, Edge, Chromium o Brave (usa un perfil suyo, aparte del tuyo) · `ffmpeg` para la cámara |
+| 🌐 Navegador · 📷 cámara · 🎬 vídeo | Chrome, Edge, Chromium o Brave (usa un perfil suyo, aparte del tuyo; también para dibujar imágenes, vídeos y PDF, oculto) · `ffmpeg` para la cámara y los vídeos |
 | 🪟 Windows | Nada: va de serie (elementos con UI Automation, OCR de Windows) |
 | 🍎 macOS | Dale a tu Terminal permiso de **Accesibilidad** y **Grabación de pantalla** (Ajustes del Sistema → Privacidad y seguridad); OCR con Vision |
-| 🐧 Linux X11 | `libXtst` y `tesseract` para el OCR (el instalador los pone si faltan) |
+| 🐧 Linux X11 | `libXtst`, `tesseract` para el OCR y `espeak-ng` para la voz (el instalador los pone si faltan) |
 | 🐧 Linux Wayland | `ydotool` (con `ydotoold` en marcha) y `grim`, `spectacle` o `gnome-screenshot`; sin ellos solo maneja las apps de X11, y el freno es `Ctrl+C` |
 
 **🎯 Adivino de tokens:** la escritura especulativa propone lo que **más se ha usado en la tarea actual** (instrucciones,

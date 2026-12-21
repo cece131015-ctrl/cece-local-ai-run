@@ -9,6 +9,7 @@
 #include "adjuntos.hpp"
 #include "agentes.hpp"
 #include "equipo.hpp"
+#include "generar.hpp"
 #include "navegador.hpp"
 #include "vista.hpp"
 
@@ -76,8 +77,22 @@ inline const std::vector<HerramientaAPI> & herramientas_equipo() {
               R"J({"type":"object","properties":{"orden":{"type":"string"},"carpeta":{"type":"string"},"segundos":{"type":"integer","description":"time limit, default 120"},"segundo_plano":{"type":"boolean"}},"required":["orden"]})J");
         poner("leer_archivo", "Reads a text file, a PDF or an image (you see it, if you can see images) anywhere (absolute path, or relative to the working folder). desde/lineas: a range of lines.",
               R"J({"type":"object","properties":{"ruta":{"type":"string"},"desde":{"type":"integer"},"lineas":{"type":"integer"}},"required":["ruta"]})J");
-        poner("escribir_archivo", "Creates or replaces a text file anywhere (creates the folders).",
-              R"J({"type":"object","properties":{"ruta":{"type":"string"},"contenido":{"type":"string"}},"required":["ruta","contenido"]})J");
+        poner("escribir_archivo", "Creates or replaces a file anywhere on the computer (creates the folders). For binary files, put the "
+                                  "bytes in base64 and base64=true.",
+              R"J({"type":"object","properties":{"ruta":{"type":"string"},"contenido":{"type":"string"},"base64":{"type":"boolean"}},"required":["ruta","contenido"]})J");
+        poner("archivos", "Manages files and folders anywhere on the computer: crear_carpeta (ruta), copiar (ruta → destino; folders "
+                          "with everything inside), mover (ruta → destino; also to rename), borrar (ruta: a file, or a folder with "
+                          "everything inside; it goes to Cece's recycle bin), info (type, size, dates).",
+              R"J({"type":"object","properties":{"accion":{"type":"string","enum":["crear_carpeta","copiar","mover","borrar","info"]},"ruta":{"type":"string"},"destino":{"type":"string"}},"required":["accion","ruta"]})J");
+        poner("generar", "Creates media files and saves them anywhere (archivo; default UserAndChats/agente/generado). tipo: "
+                         "«imagen»: with AI from a descripcion (local Stable Diffusion, or the OpenAI/Google API), or drawn exactly "
+                         "by you in svg or html (icons, logos, diagrams, charts, posters, UI…; use absolute file:/// paths for local "
+                         "pictures); «audio»: speech of a texto (voz, idioma like es or en; .wav, .mp3…); «video»: an html animation "
+                         "(CSS animations, requestAnimationFrame/canvas, timers) recorded for segundos at fps, or imagenes (list of "
+                         "files) as a slideshow (segundos each); optional audio file; .mp4, .webm or .gif; «pdf»: a document in "
+                         "html. ancho/alto in pixels. You see images and a frame of videos, if you can see images. Other files "
+                         "(Word, Excel, code, data…): escribir_archivo or the terminal.",
+              R"J({"type":"object","properties":{"tipo":{"type":"string","enum":["imagen","audio","video","pdf"]},"descripcion":{"type":"string"},"svg":{"type":"string"},"html":{"type":"string"},"texto":{"type":"string"},"voz":{"type":"string"},"idioma":{"type":"string"},"imagenes":{"type":"array","items":{"type":"string"}},"audio":{"type":"string"},"segundos":{"type":"number"},"fps":{"type":"integer"},"ancho":{"type":"integer"},"alto":{"type":"integer"},"transparente":{"type":"boolean"},"archivo":{"type":"string"},"motor":{"type":"string","enum":["auto","local","api","dibujo"]},"proveedor":{"type":"string","enum":["openai","google"]},"modelo":{"type":"string"},"pasos":{"type":"integer"}},"required":["tipo"]})J");
         poner("editar_archivo", "Replaces an exact piece of text in a file (buscar → reemplazar). It must appear once, unless todas=true.",
               R"J({"type":"object","properties":{"ruta":{"type":"string"},"buscar":{"type":"string"},"reemplazar":{"type":"string"},"todas":{"type":"boolean"}},"required":["ruta","buscar","reemplazar"]})J");
         poner("listar_archivos", "Lists a folder (files with their size, folders ending in /).",
@@ -144,6 +159,8 @@ class AgenteEquipo {
             "- For websites and web apps, use «navegador» (read the page, click and type by element number): faster and more exact "
             "than the mouse. For desktop apps, «leer_pantalla» tells you every button and text with the point to click.\n"
             "- Chain several quick steps with «acciones» (one call instead of many), then check the result.\n"
+            "- You can create and manage files and folders anywhere («escribir_archivo», «archivos») and create images, audio, "
+            "videos and PDFs («generar»).\n"
             "- Mouse coordinates are pixels of the latest screenshot" +
             (w > 0 ? " (" + std::to_string(w) + "x" + std::to_string(h) + ")" : std::string()) +
             ". Click the centre of buttons and fields.\n"
@@ -429,9 +446,17 @@ class AgenteEquipo {
             const fs::path p = ruta_de(texto("ruta"));
             std::error_code ec;
             if (p.has_parent_path()) fs::create_directories(p.parent_path(), ec);
-            const std::string c = texto("contenido");
-            Engram::global().aprender(c, 64);
+            const bool b64 = a.contains("base64") && a["base64"].is_boolean() && a["base64"].get<bool>();
+            const std::string c = b64 ? adjuntos::desde_base64(texto("contenido")) : texto("contenido");
+            if (!b64) Engram::global().aprender(c, 64);
             r.texto = escribir_archivo(p, c) ? "Escrito " + ruta_txt(p) + " (" + std::to_string(c.size()) + " bytes)." : "ERROR: no se pudo escribir " + ruta_txt(p);
+            return r;
+        }
+        if (n == "archivos") return archivos(texto("accion"), ruta_de(texto("ruta")), texto("destino").empty() ? fs::path() : ruta_de(texto("destino")));
+        if (n == "generar") {
+            const generar::Hecho h = generar::hacer(a, [this](const std::string & s) { return ruta_de(s); });
+            r.texto = h.texto;
+            if (ve_imagenes && !h.imagen.empty()) r.imagen = h.imagen;
             return r;
         }
         if (n == "editar_archivo") {
@@ -522,6 +547,98 @@ class AgenteEquipo {
     }
 
     // 📷 Una foto con la cámara, con ffmpeg (dshow en Windows, avfoundation en macOS, v4l2 en Linux).
+  public:
+    static fs::path papelera() { return carpeta_usuario() / "agente" / "papelera"; }
+    // Lo que «borrar» no toca: la raíz de un disco, tu carpeta personal entera y la propia papelera.
+    static bool intocable(const fs::path & p) {
+        std::error_code ec;
+        const fs::path a = fs::weakly_canonical(fs::absolute(p, ec), ec);
+        if (a.empty() || a == a.root_path() || !a.has_relative_path()) return true;
+        for (const fs::path & x : {casa(), papelera()}) {
+            const fs::path b = fs::weakly_canonical(fs::absolute(x, ec), ec);
+            if (!b.empty() && (a == b || (x == papelera() && ruta_txt(a).rfind(ruta_txt(b), 0) == 0))) return true;
+        }
+        return false;
+    }
+
+  private:
+    // 📁 Carpetas y archivos en cualquier sitio del equipo.
+    ResultadoEquipo archivos(const std::string & acc, const fs::path & p, const fs::path & destino) {
+        ResultadoEquipo r;
+        std::error_code ec;
+        auto existe = [&](const fs::path & x) { return fs::exists(fs::symlink_status(x, ec)); };
+        if (acc == "crear_carpeta") {
+            fs::create_directories(p, ec);
+            r.texto = fs::is_directory(p, ec) ? "Carpeta lista: " + ruta_txt(p) : "ERROR: no pude crear " + ruta_txt(p) + ": " + ec.message();
+            return r;
+        }
+        if (!existe(p)) { r.texto = "ERROR: no existe " + ruta_txt(p); return r; }
+        if (acc == "info") {
+            const auto st = fs::status(p, ec);
+            const bool dir = fs::is_directory(st);
+            uintmax_t bytes = 0;
+            size_t cuantos = 0;
+            if (dir) {
+                for (auto it = fs::recursive_directory_iterator(p, fs::directory_options::skip_permission_denied, ec);
+                     it != fs::recursive_directory_iterator() && cuantos < 200000; it.increment(ec)) {
+                    ++cuantos;
+                    if (it->is_regular_file(ec)) bytes += it->file_size(ec);
+                }
+            } else {
+                bytes = fs::file_size(p, ec);
+            }
+            const auto t = fs::last_write_time(p, ec);
+            const auto s = std::chrono::system_clock::now() + (t - fs::file_time_type::clock::now());
+            const std::time_t tt = std::chrono::system_clock::to_time_t(std::chrono::time_point_cast<std::chrono::system_clock::duration>(s));
+            char fecha[32] = "?";
+            if (const std::tm * lt = std::localtime(&tt)) std::strftime(fecha, sizeof fecha, "%Y-%m-%d %H:%M", lt);
+            r.texto = ruta_txt(p) + ": " + (dir ? "carpeta (" + std::to_string(cuantos) + " cosas dentro)" : fs::is_symlink(fs::symlink_status(p, ec)) ? "enlace" : "archivo") +
+                      " · " + fmt("%.1f KB", bytes / 1024.0) + " · cambiado " + fecha;
+            return r;
+        }
+        if (acc == "borrar") {
+            // (no se borra del todo: va a la papelera de Cece, de donde se puede recuperar)
+            if (intocable(p)) {
+                r.texto = "ERROR: no borro " + ruta_txt(p) + " (es la raíz de un disco, tu carpeta personal o la papelera)";
+                return r;
+            }
+            const fs::path pap = papelera() / (ahora("%Y%m%d-%H%M%S") + "-" + id_aleatorio("", 4));
+            fs::create_directories(pap, ec);
+            const fs::path d = pap / p.filename();
+            fs::rename(p, d, ec);
+            if (ec) {  // (en otro disco: copiar a la papelera y quitarlo de su sitio)
+                ec.clear();
+                fs::copy(p, d, fs::copy_options::recursive | fs::copy_options::copy_symlinks, ec);
+                if (!ec) fs::remove_all(p, ec);
+            }
+            r.texto = ec ? "ERROR: no pude borrar " + ruta_txt(p) + ": " + ec.message()
+                         : "Borrado " + ruta_txt(p) + " (está en la papelera de Cece por si hace falta recuperarlo: " + ruta_txt(d) + ").";
+            return r;
+        }
+        if (acc == "copiar" || acc == "mover") {
+            if (destino.empty()) { r.texto = "ERROR: falta el destino"; return r; }
+            fs::path d = destino;
+            if (fs::is_directory(d, ec) && !fs::is_directory(p, ec)) d /= p.filename();  // (a una carpeta: dentro, con su nombre)
+            if (d.has_parent_path()) fs::create_directories(d.parent_path(), ec);
+            ec.clear();
+            if (acc == "mover") {
+                fs::rename(p, d, ec);
+                if (ec) {  // (entre discos no se puede renombrar: copiar y borrar)
+                    ec.clear();
+                    fs::copy(p, d, fs::copy_options::recursive | fs::copy_options::overwrite_existing, ec);
+                    if (!ec) fs::remove_all(p, ec);
+                }
+            } else {
+                fs::copy(p, d, fs::copy_options::recursive | fs::copy_options::overwrite_existing, ec);
+            }
+            r.texto = ec ? "ERROR: no pude " + acc + " " + ruta_txt(p) + ": " + ec.message()
+                         : std::string(acc == "mover" ? "Movido " : "Copiado ") + ruta_txt(p) + " → " + ruta_txt(d) + ".";
+            return r;
+        }
+        r.texto = "ERROR: acción desconocida «" + acc + "» (crear_carpeta, copiar, mover, borrar, info)";
+        return r;
+    }
+
     ResultadoEquipo camara(const std::string & cual) {
         ResultadoEquipo r;
         const fs::path dir = carpeta_usuario() / "agente" / "fotos";
