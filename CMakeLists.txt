@@ -93,7 +93,7 @@ target_include_directories(cece-local-ai-run PRIVATE "${CMAKE_CURRENT_BINARY_DIR
 # 🌐 cpp-httplib (el de llama.cpp, MIT) para «servir»: la API local y el panel web.
 target_link_libraries(cece-local-ai-run PRIVATE llama llama-common cece-nucleo cpp-httplib mtmd vendor::stb)  # (stb: leer PNG)
 if(WIN32)
-  target_link_libraries(cece-local-ai-run PRIVATE ws2_32 user32 gdi32 shell32)  # (user32, gdi32 y shell32: el modo agente)
+  target_link_libraries(cece-local-ai-run PRIVATE ws2_32 user32 gdi32 shell32 ole32 oleaut32)  # (el modo agente; ole32 y oleaut32: UI Automation)
 endif()
 target_compile_definitions(cece-local-ai-run PRIVATE CECE_LLAMA_TAG="${CECE_LLAMA_TAG}")
 if(CECE_UNIVERSAL)

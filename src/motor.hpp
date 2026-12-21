@@ -48,7 +48,18 @@ struct Respuesta {
     int repasos = 0;                   // xmax: veces que el motor hizo repasar el razonamiento
     uint64_t huella = 1469598103934665603ull;  // FNV-1a de los tokens generados (para comparar salidas)
     std::string lector;                // quién leyó el prompt en el motor mixto ("llama.cpp" o "")
+    bool bucle = false;                // 🔁 se cortó porque repetía lo mismo una y otra vez (queda una sola copia)
 };
+
+// 🔁 Tras generar con un vigía: si saltó, no fue una parada del usuario, y en el historial queda una sola copia de lo
+// que se repetía (si el modelo relee su bucle, lo sigue).
+inline void tras_vigia(const VigiaBucle & v, Respuesta & r) {
+    if (!v.disparado) return;
+    r.bucle = true;
+    r.parada = false;
+    if (VigiaBucle::quitar_repeticion(r.texto)) r.texto = recortar(r.texto);
+    if (VigiaBucle::quitar_repeticion(r.razonamiento)) r.razonamiento = recortar(r.razonamiento);
+}
 
 // Separa en streaming el razonamiento de la respuesta aunque las etiquetas lleguen partidas en varios tokens.
 class Separador {
@@ -491,8 +502,10 @@ class Motor {
         if (ini.empty()) { ini = "<think>"; fines = {"</think>"}; }  // la convención más común
         Separador sep(ini, fines, pensando);
         bool en_razon_mostrado = false;
+        GuardaVigia vigia;
         auto emitir = [&](const std::string & s, bool razon) {
             if (s.empty()) return;
+            vigiar(s, razon);
             const bool ver = !g_callado && !al_destino(s, razon);
             if (razon) {
                 if (ver && !en_razon_mostrado) { std::printf("%s💭 ", TENUE); en_razon_mostrado = true; }
@@ -531,6 +544,7 @@ class Motor {
         sep.terminar(emitir);
         if (en_razon_mostrado) std::printf("%s", RESET);
         g_generando = false;
+        tras_vigia(vigia.v, r);
         r.texto = recortar(r.texto);
         r.razonamiento = recortar(r.razonamiento);
         return r;

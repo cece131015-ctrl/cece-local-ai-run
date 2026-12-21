@@ -652,7 +652,9 @@ class MotorRemoto {
         g_generando = true;
         const auto t0 = std::chrono::steady_clock::now();
         bool en_razon = false;
+        GuardaVigia vigia;
         auto emitir = [&](const std::string & s, bool razon) {
+            vigiar(s, razon);
             if (g_callado || al_destino(s, razon)) return;
             if (razon) {
                 if (!en_razon) { std::printf("%s💭 ", TENUE); en_razon = true; }
@@ -716,6 +718,7 @@ class MotorRemoto {
             std::printf("\n%s   ☁ %s · %s%s%s%s%s\n", TENUE, d_.modelo.c_str(), tok_in >= 0 ? (std::to_string(tok_in) + " tokens de entrada").c_str() : "",
                         tok_in >= 0 && tok_out >= 0 ? " · " : "", tok_out >= 0 ? (std::to_string(tok_out) + " de salida").c_str() : "",
                         tok_razon > 0 ? (" (" + std::to_string(tok_razon) + " razonando)").c_str() : "", RESET);
+        tras_vigia(vigia.v, r);
         return r;
     }
 

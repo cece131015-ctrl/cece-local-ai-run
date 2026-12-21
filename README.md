@@ -9,7 +9,7 @@
 Motor propio en C++ · API compatible con OpenAI y Anthropic · panel web · agente que controla el equipo · Windows, macOS y Linux
 
 [![Pruebas](https://github.com/cece131015-ctrl/cece-local-ai-run/actions/workflows/pruebas.yml/badge.svg)](https://github.com/cece131015-ctrl/cece-local-ai-run/actions/workflows/pruebas.yml)
-![Versión](https://img.shields.io/badge/versi%C3%B3n-4.5.0-blue)
+![Versión](https://img.shields.io/badge/versi%C3%B3n-4.6.0-blue)
 ![Sistemas](https://img.shields.io/badge/Windows%20%7C%20macOS%20%7C%20Linux-informational)
 [![Licencia](https://img.shields.io/badge/licencia-MIT-green)](LICENSE)
 
@@ -172,7 +172,7 @@ flowchart LR
 | Modo | Qué hace | Para |
 |---|---|---|
 | 💬 **chat** (por defecto) | Conversa contigo | Preguntar, escribir, pensar |
-| 🤖 **agente** | **Controla tu equipo entero**: ve la pantalla, mueve el ratón, escribe, maneja ventanas, abre apps, usa la terminal y los archivos de cualquier carpeta. **No pide permiso para nada; solo te hace preguntas** | Programar y probar como lo haría una persona |
+| 🤖 **agente** | **Controla tu equipo entero, en directo**: ve (o lee) la pantalla, mueve el ratón, escribe, maneja ventanas, abre apps, archivos y webs, **maneja páginas web por dentro**, saca fotos con la cámara, usa la terminal y los archivos de cualquier carpeta. **No pide permiso para nada; solo te hace preguntas** | Programar y probar como lo haría una persona |
 
 ```bash
 cece agente                      # 🤖 (lo mismo: cece chat --modo agente)
@@ -183,8 +183,12 @@ cece config modo agente          # siempre
 | 🤖 Herramientas del agente | |
 |---|---|
 | 🖥️ `pantalla` | captura de la pantalla (el modelo la ve) + ventanas y ratón |
+| 👓 `leer_pantalla` | **la pantalla en texto**: botones, campos, enlaces y menús de la ventana de delante con el punto donde pulsar, y todo el texto que se ve (OCR). Así manejan el equipo **también los modelos sin visión** |
 | 🖱️ `raton` | mover, clic, doble clic, clic derecho, arrastrar, rueda |
 | ⌨️ `teclado` | escribir texto y atajos (`ctrl+s`, `alt+tab`, `cmd+space`…) |
+| ⚡ `acciones` | **varios pasos de ratón y teclado de una vez** (clic → escribir → Enter) y un solo vistazo al final: mucho más rápido |
+| 🌐 `navegador` | **maneja webs por dentro** (Chrome, Edge, Chromium o Brave): abrir, leer la página con sus elementos numerados, pulsar, rellenar, teclas, bajar, atrás, pestañas, JavaScript y capturas. No depende de dónde esté la ventana |
+| 📷 `camara` | saca una foto con la webcam (con `ffmpeg`) |
 | 🪟 `ventanas` · 🚀 `abrir` | ver y traer ventanas al frente · abrir apps, archivos y webs |
 | 💻 `terminal` | cualquier orden, en cualquier carpeta (también en segundo plano) |
 | 📄 `leer/escribir/editar_archivo` · `listar_archivos` · `buscar_en_archivos` | en todo el equipo |
@@ -196,8 +200,18 @@ cece config modo agente          # siempre
 
 **👁 Para que vea la pantalla:** un modelo con visión. Local: `cece instalar qwen3.5-9b` (o `gemma-4-12b`, `qwen3-vl-8b`,
 `qwen4-35b-a3b`…) se baja **con su `mmproj`**. Los que sabe el motor propio (que aún no ve) necesitan
-`cece config vision si` para ver: entonces los calcula Magnitude o ik_llama.cpp. Por API: OpenAI, Anthropic o Google. Con visión, **tras cada clic, tecla o app que abre le llega una captura nueva** (en directo). Sin visión, recibe la
-lista de ventanas con sus posiciones y trabaja con la terminal y el teclado.
+`cece config vision si` para ver: entonces los calcula Magnitude o ik_llama.cpp. Por API: OpenAI, Anthropic o Google. Con visión, **tras cada clic, tecla o app que abre le llega una captura nueva** (en directo).
+**Sin visión** (como el motor propio), tras cada acción le llega **la pantalla en texto** (elementos con su punto y el
+texto que se ve): también hace clic donde toca.
+
+> 🆚 **Como Skydive de OpenAI**, pero en tu equipo y con cualquier modelo: mira tras cada acción sin otra vuelta,
+> encadena pasos con `acciones` y maneja las webs por dentro con `navegador` en vez de a ciegas con el ratón.
+> **Sin límite de pasos**: trabaja solo hasta acabar.
+
+**🔁 No se queda en bucle:** si el modelo escribe lo mismo una y otra vez, se corta y queda una copia (en todos los
+motores); si repite la misma acción sin avanzar, a la 3.ª se le avisa y a la 8.ª se para. Cada resultado le recuerda
+tu tarea y solo le queda la última vista de la pantalla y de la página: no olvida qué hacía y el contexto no se llena
+(escribe más rápido en tareas largas).
 
 ### 👁 Que vea imágenes, archivos y tu pantalla
 
@@ -215,9 +229,10 @@ modelo no ve, le llega una nota.
 
 | Sistema | Para el modo agente |
 |---|---|
-| 🪟 Windows | Nada: va de serie |
-| 🍎 macOS | Dale a tu Terminal permiso de **Accesibilidad** y **Grabación de pantalla** (Ajustes del Sistema → Privacidad y seguridad) |
-| 🐧 Linux X11 | `libXtst` (el instalador la pone si falta) |
+| 🌐 Navegador · 📷 cámara | Chrome, Edge, Chromium o Brave (usa un perfil suyo, aparte del tuyo) · `ffmpeg` para la cámara |
+| 🪟 Windows | Nada: va de serie (elementos con UI Automation, OCR de Windows) |
+| 🍎 macOS | Dale a tu Terminal permiso de **Accesibilidad** y **Grabación de pantalla** (Ajustes del Sistema → Privacidad y seguridad); OCR con Vision |
+| 🐧 Linux X11 | `libXtst` y `tesseract` para el OCR (el instalador los pone si faltan) |
 | 🐧 Linux Wayland | `ydotool` (con `ydotoold` en marcha) y `grim`, `spectacle` o `gnome-screenshot`; sin ellos solo maneja las apps de X11, y el freno es `Ctrl+C` |
 
 **🎯 Adivino de tokens:** la escritura especulativa propone lo que **más se ha usado en la tarea actual** (instrucciones,

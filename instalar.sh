@@ -56,6 +56,11 @@ paquetes_de() {
       zypper:webkit)                   echo pkg-config webkit2gtk3-devel ;;
       pacman:webkit)                   echo pkgconf webkit2gtk-4.1 ;;
       apk:webkit)                      echo pkgconf webkit2gtk-4.1-dev ;;
+      apt-get:ocr)                     echo tesseract-ocr tesseract-ocr-spa tesseract-ocr-eng ;;
+      dnf:ocr)                         echo tesseract tesseract-langpack-spa ;;
+      zypper:ocr)                      echo tesseract-ocr tesseract-ocr-traineddata-spanish ;;
+      pacman:ocr)                      echo tesseract tesseract-data-spa tesseract-data-eng ;;
+      apk:ocr)                         echo tesseract-ocr tesseract-ocr-data-spa ;;
       *)                               echo "$w" ;;
     esac
   done
@@ -142,13 +147,18 @@ actualizar_codigo() {
   echo "✓ Código al día."
 }
 
-# 🤖 Modo agente en Linux: el ratón y el teclado van por X11 con libXtst (casi todos los escritorios ya la traen).  En
-# Wayland, además: grim, spectacle o gnome-screenshot para ver la pantalla e ydotool (con ydotoold) para el ratón.
+# 🤖 Modo agente en Linux: el ratón y el teclado van por X11 con libXtst (casi todos los escritorios ya la traen) y el
+# OCR (leer la pantalla en texto) con tesseract.  En Wayland, además: grim, spectacle o gnome-screenshot para ver la pantalla e ydotool (con ydotoold) para el ratón.
 agente_linux() {
   [[ "$(uname)" == Linux && -n "${DISPLAY:-}${WAYLAND_DISPLAY:-}" ]] || return 0
   if ! { ldconfig -p 2>/dev/null || /sbin/ldconfig -p 2>/dev/null || true; } | grep -q 'libXtst\.so\.6'; then
     echo "🤖 Para el modo agente (ratón y teclado) instalo libXtst…"
     sistema_instalar xtst || true
+  fi
+  # 👓 Leer la pantalla en texto (OCR) para los modelos que no ven imágenes: tesseract.
+  if ! tengo tesseract; then
+    echo "👓 Para que el agente lea la pantalla en texto (OCR) instalo tesseract…"
+    sistema_instalar ocr || true
   fi
   if [[ -n "${WAYLAND_DISPLAY:-}" ]] && ! { tengo ydotool && { tengo grim || tengo spectacle || tengo gnome-screenshot; }; }; then
     echo "  (Wayland: para que el modo agente controle todas las apps, instala ydotool —y arranca ydotoold— y grim, spectacle o"

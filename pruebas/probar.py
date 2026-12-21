@@ -104,6 +104,9 @@ def probar_equipo(env):
         sin_xtst = sistema == "Linux" and not ctypes.util.find_library("Xtst")  # (sin libXtst no hay ratón por X11)
         comprobar(f"equipo: captura de la pantalla y ratón ({sistema})", c, s, 0, ["EQUIPO: captura bien", "EQUIPO: ratón bien"],
                   ["MAL"], opcional=sistema != "Linux" or sin_xtst)
+        # 👓 La pantalla en texto (UI Automation en Windows, Accesibilidad en macOS, OCR): que no falle ni se cuelgue.
+        c, s = correr([PROGRAMA, "__probar-equipo", "--leer", "--sin-color"], timeout=180, env=env)
+        comprobar(f"equipo: la pantalla en texto ({sistema})", c, s, 0, ["VISTA:"], opcional=sistema == "Darwin")
     finally:
         if xvfb:
             xvfb.terminate()
@@ -130,13 +133,44 @@ def probar_agente(env):
         s += "\nregistro: " + (registro[0].read_text(encoding="utf-8") if registro else "(no está)")
         comprobar("agente: controla el equipo sin pedir permiso (terminal, archivos, ratón, teclado, preguntar)", c, s, 0,
                   ["Modo agente", "Ctrl+C", "esquina", "terminado", "Respuesta del usuario: azul", "archivo: adiós mundo",
-                   "hola-agente-42", "teclado"], ["¿Ejecutarla?"])
+                   "hola-agente-42", "teclado", "Paso 1 (raton)", "leer_pantalla"], ["¿Ejecutarla?"])
         if xvfb:
             comprobar("agente: ve la pantalla (captura PNG enviada al modelo con visión)", c, s, 0, ["imagenes=1", "Captura de 1280x720"])
     finally:
         if xvfb:
             xvfb.terminate()
             xvfb.wait()
+
+
+PAGINA_PRUEBA = """<!doctype html><html><head><meta charset="utf-8"><title>Página de prueba</title></head>
+<body style="font-family:sans-serif;margin:30px;font-size:18px">
+<h2>Página de prueba</h2>
+<label for="nombre">Tu nombre</label> <input id="nombre">
+<button id="b" onclick="document.getElementById('saludo').textContent='Hola, '+document.getElementById('nombre').value">Saludar</button>
+<p id="saludo">(nadie)</p>
+<p><a href="#otra">Otra sección</a></p>
+<script>document.getElementById('nombre').addEventListener('keydown',e=>{if(e.key==='Enter')document.getElementById('b').click()})</script>
+</body></html>"""
+
+
+def probar_navegador(env):
+    """🌐 El navegador del agente (Chrome/Edge/Chromium por CDP, oculto): abrir, leer, escribir, pulsar, Enter, js,
+    pestañas; y 👓 el OCR con su captura (Windows.Media.Ocr, Vision en macOS, tesseract en Linux)."""
+    env = dict(env)
+    env["CECE_NAVEGADOR_OCULTO"] = "1"
+    tmp = tempfile.mkdtemp(prefix="cece-nav-")
+    pagina = pathlib.Path(tmp) / "prueba.html"
+    pagina.write_text(PAGINA_PRUEBA, encoding="utf-8")
+    png = pathlib.Path(tmp) / "pagina.png"
+    c, s = correr([PROGRAMA, "__probar-navegador", str(pagina), "--png", str(png), "--sin-color"], timeout=300, env=env)
+    sin = "no encuentro Chrome" in s
+    comprobar("navegador del agente: abrir, escribir, pulsar, Enter, js y pestañas (Chrome por CDP)", c, s, 0,
+              ["NAVEGADOR BIEN", "Hola, Cece", "Hola, Mundo", "captura PNG: bien"], ["NAVEGADOR MAL"], opcional=sin)
+    if not png.is_file():
+        return
+    c, s = correr([PROGRAMA, "__probar-ocr", str(png), "--espera", "saludar", "--sin-color"], timeout=180, env=env)
+    sin_ocr = any(x in s for x in ("falta tesseract", "SIN-IDIOMA", "no hay ningún idioma", "OCR: "))
+    comprobar("OCR: lee el texto de una captura («Saludar»)", c, s, 0, ["OCR BIEN"], opcional=sin_ocr or MAC)
 
 
 def probar_carga(modelo, env):
@@ -596,6 +630,7 @@ def main():
     api("claves: modelos de Google", ["claves", "modelos", "google"], ["google:gemini-3.1-pro-preview", "google:gemini-2.5-flash"])
     probar_equipo(ENV)
     probar_agente(env_api)
+    probar_navegador(ENV)
     # Los niveles de esfuerzo llegan traducidos a cada API (el servidor falso repite lo que recibe).
     niveles = [
         ("openai:gpt-5.5", "bajo", "esfuerzo=low"), ("openai:gpt-5.5", "medio", "esfuerzo=medium"), ("openai:gpt-5.5", "alto", "esfuerzo=high"),
@@ -622,6 +657,10 @@ def main():
     api("API: /compactar resume lo antiguo", ["chat", "openai:gpt-5.5", "--pensar", "no"],
         ["Conversación compactada", "4 mensajes", "turnos=2"], entrada="uno\ndos\ntres\n/compactar\ncuatro\n",
         no_espera=["respaldo"])
+    # 🔁 Un modelo que se queda repitiendo lo mismo: el vigía lo corta y en el historial queda una sola copia.
+    api("vigía de bucles: corta al modelo que repite lo mismo y deja una copia", ["chat", "openai:modelo-bucle", "--pensar", "no"],
+        ["cortado: repetía", "copias=1"], entrada="hola\nsigue\n", no_espera=["cortada ·"])
+    p("vigía de bucles y del agente (repeticiones, vistas viejas, acciones repetidas)", ["__probar-bucles"], ["BUCLES BIEN"])
     api("API: clave que no vale", ["chat", "openai:gpt-5.5"], ["401", "revisa la clave"], env=dict(env_api, OPENAI_API_KEY="mala"))
     # 👁 Imágenes, archivos y la pantalla en el chat (el servidor falso cuenta las imágenes que le llegan de verdad).
     dadj = pathlib.Path(tempfile.mkdtemp(prefix="cece-adj-"))

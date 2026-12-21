@@ -139,7 +139,9 @@ class MotorCece {
         bool en_razon = false;
         g_parar = false;
         g_generando = true;
+        GuardaVigia vigia;
         const nucleo::ResultadoCharla x = ch_->responder(h, sistema, pz, max_tokens, olvidados, [&](const std::string & s, bool razon) {
+            vigiar(s, razon);
             if (g_callado) return !hay_que_parar();
             if (al_destino(s, razon)) return !hay_que_parar();
             if (razon) {
@@ -173,6 +175,7 @@ class MotorCece {
         r.aceptados = x.aceptados;
         apuntar_lectura(x);
         r.lector = x.lector_externo && lector_ ? lector_->nombre() : "cece";
+        tras_vigia(vigia.v, r);
         return r;
     }
 
@@ -191,7 +194,12 @@ class MotorCece {
         if (g_top_p_hilo >= 0) t.muestreo.top_p = (float) g_top_p_hilo;
         t.conversacion = g_conversacion;
         DestinoTrozo * d = g_destino;  // (la salida llega desde el hilo del lote)
-        t.salida = [d](const std::string & s, bool razon) { return !g_parar.load() && (d ? (*d)(s, razon) : true); };
+        GuardaVigia vigia;
+        VigiaBucle * v = &vigia.v;
+        t.salida = [d, v](const std::string & s, bool razon) {
+            if (v->meter(s, razon)) return false;  // 🔁 repetía lo mismo: se corta
+            return !g_parar.load() && (d ? (*d)(s, razon) : true);
+        };
         const nucleo::ResultadoCharla x = lote_->atender(t);
         Respuesta r;
         r.texto = recortar(x.texto);
@@ -210,6 +218,7 @@ class MotorCece {
         r.tokens_razon = x.tokens_razon;
         r.huella = x.huella;
         r.lector = "cece";
+        tras_vigia(vigia.v, r);
         return r;
     }
 

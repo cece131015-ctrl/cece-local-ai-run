@@ -122,7 +122,7 @@ inline int cpu_take(const CpuBusRates& r, double blob, int n, const std::vector<
 }  // namespace cece::prefill
 // ==================================================================================================================================================
 
-static const char * kVersion = "4.5.0";
+static const char * kVersion = "4.6.0";
 static bool g_verbose = false;
 
 // ------------------------------------------------------------------ argumentos
@@ -2128,8 +2128,13 @@ static int conversar(M & motor, const Args & a, const InfoModelo & m, const Equi
         std::printf("%s   %.1f tok/s · %d tokens%s%s%s%s%s%s\n", TENUE, r.tok_s, r.tokens, extra.c_str(), r.parada ? " · cortada" : "",
                     r.olvidados > olvidados_antes ? fmt(" · se olvidaron %d mensajes antiguos (no caben en el contexto)", r.olvidados).c_str() : "",
                     !r.error.empty() ? (" · " + r.error).c_str() : "", guardado ? " · guardado" : " · ⚠ no se pudo guardar", RESET);
-        // 🤖 Modo agente: mientras pida herramientas, se ejecutan (sin preguntar) y sigue con lo que salió.
-        for (int ronda = 0; agente && !r.parada && ronda < 400; ++ronda) {
+        if (r.bucle) std::printf("%s   🔁 cortado: repetía lo mismo una y otra vez (queda una sola copia)%s\n", AMARILLO, RESET);
+        // 🤖 Modo agente: mientras pida herramientas, se ejecutan (sin preguntar) y sigue con lo que salió.  Sin límite
+        // de pasos (lo paran Ctrl+C, el ratón en la esquina o el vigía si repite lo mismo sin avanzar).
+        VigiaAcciones vigia_acc;
+        const std::string tarea = u.texto;
+        bool bucle_antes = r.bucle;
+        for (long ronda = 0; agente && !r.parada; ++ronda) {
             std::string resto;
             const auto llamadas = extraer_llamadas(chat.mensajes.back().texto, resto, herramientas_equipo());
             if (llamadas.empty()) break;
@@ -2148,6 +2153,16 @@ static int conversar(M & motor, const Args & a, const InfoModelo & m, const Equi
                 if (x.parar || g_parar.load()) { parar = true; break; }
             }
             g_generando = false;
+            Engram::global().aprender(resultados, 64);  // 📖 lo que el agente lee (archivos, salidas)
+            // 🔁 ¿Repite lo mismo sin avanzar?  Se le avisa; si sigue, se para.
+            std::vector<std::pair<std::string, jsonv>> hechas;
+            for (const auto & c : llamadas) hechas.push_back({c.nombre, c.args});
+            bool vigia_para = false;
+            const std::string aviso = vigia_acc.revisar(hechas, vigia_para);
+            resultados += aviso;
+            if (bucle_antes) resultados += "\n[Aviso] Tu último mensaje se cortó porque repetías lo mismo una y otra vez. Sigue con el siguiente paso.";
+            if (!aviso.empty()) std::printf("%s   🔁 %s%s\n", AMARILLO, cortar(recortar(aviso), 160).c_str(), RESET);
+            if (ronda >= 3) resultados += recordar_tarea(tarea);  // 📌 que no se le olvide la tarea
             // Solo la última captura va al modelo (las anteriores se quedan en el disco; las imágenes adjuntas siguen).
             if (!imagen.empty()) quitar_capturas(chat.mensajes);
             Mensaje rm;
@@ -2156,7 +2171,8 @@ static int conversar(M & motor, const Args & a, const InfoModelo & m, const Equi
             rm.hora = ahora();
             if (!imagen.empty()) rm.imagenes = {imagen};
             chat.mensajes.push_back(rm);
-            Engram::global().aprender(resultados, 64);  // 📖 lo que el agente lee (archivos, salidas)
+            podar_vistas(chat.mensajes);  // 🧹 solo la última vista de la pantalla y de la página
+            if (vigia_para) parar = true;
             if (parar) {
                 equipo::frenado() = false;
                 g_parar = false;
@@ -2179,7 +2195,9 @@ static int conversar(M & motor, const Args & a, const InfoModelo & m, const Equi
             chat.mensajes.push_back(ia2);
             Engram::global().aprender(r2.texto);
             guardar_chat(chat);
-            std::printf("%s   %.1f tok/s · %d tokens%s%s\n", TENUE, r2.tok_s, r2.tokens, r2.parada ? " · cortada" : "", RESET);
+            std::printf("%s   %.1f tok/s · %d tokens%s%s%s\n", TENUE, r2.tok_s, r2.tokens, r2.parada ? " · cortada" : "",
+                        r2.bucle ? " · 🔁 cortado: repetía lo mismo" : "", RESET);
+            bucle_antes = r2.bucle;
             if (r2.parada) { std::printf("%s🛑 Agente parado.%s\n", AMARILLO, RESET); break; }
         }
         // 🔌 La IA pide una herramienta: se te pregunta, se ejecuta y ella sigue con el resultado (hasta 5 veces seguidas).
@@ -2378,6 +2396,12 @@ static int probar_equipo_aqui(const Args & a) {
     const auto vs = equipo::ventanas();
     std::printf("ventanas: %zu\n", vs.size());
     for (size_t i = 0; i < vs.size() && i < 8; ++i) std::printf("  · %s (%s)\n", vs[i].titulo.c_str(), vs[i].app.c_str());
+    if (a.tiene("--leer")) {  // (la pantalla en texto: elementos y OCR; solo informa)
+        std::string eu;
+        const auto els = vista::elementos(eu);
+        std::printf("VISTA: %zu elementos%s\n", els.size(), eu.empty() ? "" : (" · " + eu).c_str());
+        std::printf("%s", cortar(vista::en_texto(1280, true, 30), 3000).c_str());
+    }
     if (a.tiene("--accion")) {
         auto & es = equipo::estado();
         const int cx = es.cap_w / 2 + 7, cy = es.cap_h / 2 + 5;
@@ -2392,6 +2416,143 @@ static int probar_equipo_aqui(const Args & a) {
         if (!bien) ++fallos;
     }
     return fallos ? 1 : 0;
+}
+
+// 🌐 Prueba del navegador del agente con una página (archivo o URL): abrir, leer, escribir, pulsar, teclas, js, pestañas.
+// La página de las pruebas tiene un campo «nombre», un botón «Saludar» que escribe «Hola, <nombre>» y un enlace.
+static int probar_navegador_aqui(const Args & a) {
+    if (a.sueltos.empty()) { std::printf("Uso: __probar-navegador <página>\n"); return 1; }
+    AgenteEquipo ag;
+    ag.ve_imagenes = false;
+    int fallos = 0;
+    auto paso = [&](const char * que, const jsonv & args, const std::vector<std::string> & espera) {
+        const ResultadoEquipo r = ag.ejecutar("navegador", args);
+        bool bien = !empieza(r.texto, "ERROR");
+        for (const auto & e : espera) bien = bien && contiene(r.texto, e);
+        std::printf("── %s: %s\n%s\n", que, bien ? "bien" : "MAL", cortar(r.texto, 1500).c_str());
+        if (!bien) ++fallos;
+        return r.texto;
+    };
+    paso("abrir", {{"accion", "abrir"}, {"url", a.sueltos[0]}}, {"Página de prueba", "Saludar", "campo"});
+    paso("escribir", {{"accion", "escribir"}, {"elemento", "Tu nombre"}, {"texto", "Cece"}}, {"Escrito «Cece»", "= «Cece»"});
+    paso("pulsar", {{"accion", "pulsar"}, {"elemento", "Saludar"}}, {"Pulsado", "Hola, Cece"});
+    paso("escribir y enter", {{"accion", "escribir"}, {"elemento", "Tu nombre"}, {"texto", "Mundo"}, {"enter", true}}, {"Hola, Mundo"});
+    paso("js", {{"accion", "js"}, {"codigo", "document.getElementById('saludo').textContent"}}, {"Hola, Mundo"});
+    paso("teclas", {{"accion", "teclas"}, {"teclas", "tab"}}, {"Pulsado tab"});
+    paso("pestañas", {{"accion", "pestanas"}}, {"Página de prueba"});
+    paso("captura (sin ver: texto)", {{"accion", "captura"}}, {"no ve imágenes", "Página de prueba"});
+    paso("pulsar un número que no está", {{"accion", "pulsar"}, {"n", 999}}, {});
+    // --png ARCHIVO: una captura de la página (para probar el OCR con texto de verdad)
+    const std::string png = a.str("--png", "");
+    if (!png.empty()) {
+        nav::Herramienta h;
+        h.ve_imagenes = true;
+        h.guardar_png = [&](const std::string & datos) { return escribir_archivo(ruta(png), datos) ? png : std::string(); };
+        const nav::Resultado x = h.usar({{"accion", "captura"}});
+        const bool bien = !x.imagen.empty() && fs::exists(ruta(png));
+        std::printf("── captura PNG: %s %s\n", bien ? "bien" : "MAL", bien ? png.c_str() : cortar(x.texto, 300).c_str());
+        if (!bien) ++fallos;
+    }
+    nav::Navegador::uno().apagar();
+    std::printf("%s\n", fallos <= 1 ? "NAVEGADOR BIEN" : "NAVEGADOR MAL");  // (el último paso tiene que fallar)
+    return fallos <= 1 ? 0 : 1;
+}
+
+// 🔁 Prueba de los vigías: el de bucles (corta repeticiones exactas, no el texto normal ni el código), la poda de las
+// vistas viejas y el de acciones repetidas del agente.
+static int probar_bucles_aqui() {
+    int fallos = 0;
+    auto ver = [&](const char * que, bool bien) {
+        std::printf("%s %s\n", bien ? "✓" : "✗", que);
+        if (!bien) ++fallos;
+    };
+    auto meter = [](VigiaBucle & v, const std::string & t, size_t trozo) {
+        for (size_t i = 0; i < t.size(); i += trozo)
+            if (v.meter(t.substr(i, trozo), false)) return (long) (i + trozo);
+        return -1L;
+    };
+    {   // texto normal largo: nada
+        std::string t;
+        for (int i = 0; i < 200; ++i) t += "Paso " + std::to_string(i) + ": compruebo el archivo número " + std::to_string(i * 7 % 13) + " y sigo. ";
+        VigiaBucle v;
+        ver("texto variado: no salta", meter(v, t, 7) < 0);
+    }
+    {   // código con estructura parecida (números distintos): nada
+        std::string t = "int tabla[] = {\n";
+        for (int i = 0; i < 300; ++i) t += "    " + std::to_string(i * 31 % 97) + ", // fila " + std::to_string(i) + "\n";
+        t += "};\n";
+        VigiaBucle v;
+        ver("código repetitivo pero distinto: no salta", meter(v, t, 5) < 0);
+    }
+    {   // la misma frase una y otra vez: salta pronto y deja una copia
+        const std::string f = "Voy a pulsar el botón Guardar para comprobar que funciona bien. ";
+        std::string t = "Vale. ";
+        for (int i = 0; i < 30; ++i) t += f;
+        VigiaBucle v;
+        const long donde = meter(v, t, 9);
+        ver("frase repetida: salta antes de la 5.ª copia", donde > 0 && donde < (long) (6 + 5 * f.size()));
+        std::string r = t.substr(0, (size_t) std::max(0L, donde));
+        VigiaBucle::quitar_repeticion(r);
+        size_t n = 0;
+        for (size_t q = r.find("Voy a pulsar"); q != std::string::npos; q = r.find("Voy a pulsar", q + 1)) ++n;
+        ver("queda una sola copia", n == 1 && empieza(r, "Vale. "));
+    }
+    {   // patrón corto ("jajaja…"): salta a los 600 caracteres
+        VigiaBucle w;
+        std::string t;
+        for (int i = 0; i < 600; ++i) t += "ja";
+        const long d2 = meter(w, t, 4);
+        ver("patrón corto: salta tras ~600 caracteres", d2 >= 600 && d2 < 700);
+    }
+    {   // vistas viejas fuera; la última y el último [Tarea] se quedan
+        std::vector<Mensaje> m(4);
+        m[0].rol = "user", m[0].texto = "haz algo";
+        m[1].rol = "user", m[1].texto = "a\n" + vista::marcada("vieja-1") + "\n[Tarea] t1 [/Tarea]";
+        m[2].rol = "assistant", m[2].texto = "ok";
+        m[3].rol = "user", m[3].texto = vista::marcada("vieja-2") + "[Página]\npag-1\n[/Página]\n" + vista::marcada("nueva") + "\n[Tarea] t2 [/Tarea]";
+        podar_vistas(m);
+        const std::string todo = m[1].texto + "|" + m[3].texto;
+        ver("poda: solo la última vista y el último recordatorio",
+            !contiene(todo, "vieja-1") && !contiene(todo, "vieja-2") && contiene(todo, "nueva") && contiene(todo, "pag-1") &&
+                !contiene(todo, "t1") && contiene(todo, "t2") && contiene(todo, "Pantalla vieja quitada"));
+    }
+    {   // acciones repetidas: aviso a la 3.ª, parada a la 8.ª; mirar no cuenta
+        VigiaAcciones va;
+        bool parar = false;
+        std::string nota;
+        const jsonv clic = {{"accion", "clic"}, {"x", 100}, {"y", 200}}, clic2 = {{"accion", "clic"}, {"x", 102}, {"y", 199}};
+        nota = va.revisar({{"raton", clic}}, parar);
+        nota = va.revisar({{"pantalla", jsonv::object()}}, parar);  // (mirar no cuenta)
+        nota = va.revisar({{"raton", clic2}}, parar);                // (2 píxeles al lado: el mismo clic)
+        const bool aviso_pronto = nota.empty();
+        nota = va.revisar({{"raton", clic}}, parar);
+        ver("acciones: aviso a la 3.ª vez seguida", aviso_pronto && contiene(nota, "[Aviso]") && !parar);
+        for (int i = 0; i < 5 && !parar; ++i) nota = va.revisar({{"raton", clic}}, parar);
+        ver("acciones: se para a la 8.ª", parar && va.repetidas() == 8);
+        VigiaAcciones vb;
+        const jsonv a1 = {{"texto", "hola"}}, a2 = {{"teclas", "ctrl+z"}};
+        for (int i = 0; i < 6; ++i) nota = vb.revisar({{"teclado", i % 2 ? a2 : a1}}, parar);
+        ver("acciones: ir y volver entre dos se avisa", contiene(nota, "Vas y vuelves"));
+    }
+    std::printf("%s\n", fallos ? "BUCLES MAL" : "BUCLES BIEN");
+    return fallos ? 1 : 0;
+}
+
+// 👓 Prueba del OCR con una imagen: lo que lee, y si sale --espera TEXTO.
+static int probar_ocr_aqui(const Args & a) {
+    if (a.sueltos.empty()) { std::printf("Uso: __probar-ocr <imagen.png> [--espera TEXTO]\n"); return 1; }
+    std::string err;
+    const auto ls = vista::ocr_png(ruta(a.sueltos[0]), err);
+    std::string todo;
+    for (const auto & l : ls) {
+        std::printf("«%s» (%d, %d, %dx%d)\n", l.texto.c_str(), l.x, l.y, l.ancho, l.alto);
+        todo += minus(l.texto) + "\n";
+    }
+    if (!err.empty()) std::printf("OCR: %s\n", err.c_str());
+    const std::string q = minus(a.str("--espera", ""));
+    const bool bien = !ls.empty() && (q.empty() || contiene(todo, q));
+    std::printf("%s\n", bien ? "OCR BIEN" : "OCR MAL");
+    return bien ? 0 : 1;
 }
 
 static int cmd_bench(Args a, const Equipo & e) {
@@ -3399,7 +3560,7 @@ int main(int argc, char ** argv) {
                                           "graficas", "gráficas", "controladores", "actualizar", "update", "usar", "desinstalar",
                                           "perfil", "perfiles", "plugins", "plugin", "config", "configurar", "ajustes",
                                           "completar", "comprimir", "cuantizar", "claves", "api", "apikeys", "__probar-ik", "servir", "serve",
-                                          "servidor", "integrar", "integraciones", "agente", "agent", "__probar-vision", "__probar-equipo", "__probar-cuant", "app", "engram", "diccionario"};
+                                          "servidor", "integrar", "integraciones", "agente", "agent", "__probar-vision", "__probar-equipo", "__probar-cuant", "__probar-navegador", "__probar-ocr", "__probar-bucles", "app", "engram", "diccionario"};
         bool conocida = false;
         for (const char * o : kOrdenes) conocida |= a.orden == o;
         if (!conocida) {
@@ -3425,6 +3586,9 @@ int main(int argc, char ** argv) {
     if (a.orden == "claves" || a.orden == "api" || a.orden == "apikeys") return cmd_claves(a);
     if (a.orden == "__probar-ik") return probar_ik_aqui(a.sueltos.empty() ? std::string() : a.sueltos[0], a.tiene("--reordenar"));
     if (a.orden == "__probar-equipo") return probar_equipo_aqui(a);
+    if (a.orden == "__probar-navegador") return probar_navegador_aqui(a);
+    if (a.orden == "__probar-ocr") return probar_ocr_aqui(a);
+    if (a.orden == "__probar-bucles") return probar_bucles_aqui();
     if (a.orden == "__probar-cuant") {
         // (para las pruebas) Cómo se agrupan los archivos de un repo en cuantizaciones: «ruta:bytes» … → una línea por
         // cuantización, y qué proyector de imágenes se bajaría con la primera.

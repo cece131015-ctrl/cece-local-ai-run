@@ -7,7 +7,7 @@ tope mandó el programa.  Modelos especiales:
 Uso desde probar.py:  ia = IaFalsa(); ia.url → http://127.0.0.1:PUERTO
 """
 import tempfile
-import http.server, json, os, re, threading
+import http.server, json, os, re, threading, time
 
 CLAVE = "clave-prueba"
 
@@ -116,6 +116,24 @@ class _Manejador(http.server.BaseHTTPRequestHandler):
             eco = _con_herramienta(sistema, c.get("messages", []))
         if "modelo-agente" in m:
             eco = _agente(sistema, c.get("messages", []))
+        if "modelo-bucle" in m:
+            # 🔁 Se queda repitiendo la misma frase (el vigía tiene que cortarlo); en el turno siguiente dice cuántas
+            # copias le quedaron en el historial.
+            frase = "Pulso Guardar otra vez para ver si funciona. "
+            copias = sum(_texto(x.get("content")).count(frase.strip()) for x in c.get("messages", []) if x.get("role") == "assistant")
+            if turnos >= 2:
+                eco = f"copias={copias}"
+            else:
+                try:
+                    self._dato({"choices": [{"index": 0, "delta": {"content": "Empiezo. "}}]})
+                    for _ in range(400):
+                        self._dato({"choices": [{"index": 0, "delta": {"content": frase}}]})
+                        time.sleep(0.005)
+                    self._dato({"choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}]})
+                    self.wfile.write(b"data: [DONE]\n\n")
+                except (BrokenPipeError, ConnectionResetError, OSError):
+                    pass
+                return
         for trozo in (eco[: len(eco) // 2], eco[len(eco) // 2:]):
             self._dato({"choices": [{"index": 0, "delta": {"content": trozo}}]})
         self._dato({"choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}]})
@@ -208,6 +226,10 @@ def _agente(sistema, mensajes):
              ("raton", {"accion": "clic", "x": 10, "y": 10}),
              ("teclado", {"texto": "abc", "teclas": "enter"}),
              ("ventanas", {}),
+             ("acciones", {"pasos": [{"herramienta": "raton", "accion": "mover", "x": 30, "y": 30},
+                                     {"herramienta": "esperar", "segundos": 1},
+                                     {"herramienta": "teclado", "teclas": "escape"}]}),
+             ("leer_pantalla", {"ocr": False}),
              ("preguntar", {"pregunta": "¿De qué color lo quieres?"})]
     if "PARADO" in "".join(_texto(x.get("content")) for x in mensajes):
         hechos = len(pasos)

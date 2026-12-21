@@ -1310,13 +1310,20 @@ class Servidor {
             p.sistema = eq->instrucciones() + "\n\n" + p.sistema;
             conv.aprobar_auto = true;
         }
-        for (int ronda = 0; ronda < (eq ? 400 : 8); ++ronda) {
+        // (con «equipo», sin límite de pasos: lo paran el panel, el ratón en la esquina o el vigía si repite sin avanzar)
+        VigiaAcciones vigia_acc;
+        std::string tarea;
+        for (auto it = mensajes.rbegin(); it != mensajes.rend(); ++it)
+            if (it->rol == "user" && it->texto.find("<tool_response>") == std::string::npos) { tarea = it->texto; break; }
+        bool bucle_antes = false;
+        for (long ronda = 0; eq || ronda < 8; ++ronda) {
             if (!mc && !(mc = obtener(modelo, err))) { em.dato({{"tipo", "error"}, {"texto", err}}); break; }
             ResultadoIA x = ejecutar(*mc, p, em);
             mc.reset();  // (mientras van las herramientas, otro agente puede necesitar la memoria)
             if (!x.r.error.empty() && x.r.texto.empty() && x.llamadas.empty()) { em.dato({{"tipo", "error"}, {"texto", x.r.error}}); break; }
             conv.tok_s = x.r.tok_s;
             conv.tokens += x.r.tokens;
+            if (x.r.bucle) em.dato({{"tipo", "aviso"}, {"texto", "🔁 Cortado: repetía lo mismo una y otra vez (queda una sola copia)."}});
             Mensaje ia;
             ia.rol = "assistant";
             ia.texto = x.texto;
@@ -1348,6 +1355,18 @@ class Servidor {
                 if (parar) break;
             }
             Engram::global().aprender(resultados, 64);  // 📖 lo que el agente lee (archivos, salidas)
+            bool vigia_para = false;
+            if (eq) {
+                // 🔁 ¿Repite lo mismo sin avanzar?  Se le avisa; si sigue, se para.  📌 Y que no olvide la tarea.
+                std::vector<std::pair<std::string, jsonv>> hechas;
+                for (const auto & ll : x.llamadas) hechas.push_back({ll.nombre, ll.args});
+                const std::string aviso = vigia_acc.revisar(hechas, vigia_para);
+                resultados += aviso;
+                if (!aviso.empty()) em.dato({{"tipo", "aviso"}, {"texto", "🔁 " + recortar(aviso)}});
+                if (bucle_antes) resultados += "\n[Aviso] Tu último mensaje se cortó porque repetías lo mismo una y otra vez. Sigue con el siguiente paso.";
+                if (ronda >= 3) resultados += recordar_tarea(tarea);
+            }
+            bucle_antes = x.r.bucle;
             // Solo la última captura va al modelo (las imágenes que adjuntaste se quedan).
             if (!imagen.empty()) {
                 quitar_capturas(mensajes);
@@ -1360,9 +1379,17 @@ class Servidor {
             if (!imagen.empty()) rm.imagenes = {imagen};
             mensajes.push_back(rm);
             p.mensajes.push_back(rm);
+            if (eq) {  // 🧹 solo la última vista de la pantalla y de la página
+                podar_vistas(mensajes);
+                podar_vistas(p.mensajes);
+            }
             if (parar) {
                 equipo::frenado() = false;
                 em.dato({{"tipo", "aviso"}, {"texto", "🛑 Agente parado (ratón en la esquina de arriba a la izquierda)."}});
+                break;
+            }
+            if (vigia_para) {
+                em.dato({{"tipo", "aviso"}, {"texto", "🔁 Agente parado: repetía lo mismo sin avanzar. Escribe para que siga."}});
                 break;
             }
         }

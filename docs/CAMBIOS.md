@@ -2,6 +2,42 @@
 
 Lo nuevo arriba. Volver al [README](../README.md).
 
+## 🤖 4.6: el agente en directo y sin límites, como Skydive · 🌐 webs por dentro · 👓 la pantalla en texto · 🔁 sin bucles
+
+- **👓 `leer_pantalla`: la pantalla en texto.** Los botones, campos, enlaces, menús y pestañas de la ventana de delante
+  con su nombre, su valor y **el punto donde pulsar** (Windows: UI Automation; macOS: Accesibilidad), más todo el texto
+  que se ve con su posición (OCR: el de Windows, Vision en macOS y tesseract en Linux, que el instalador pone). Las
+  posiciones son las de la captura: sirven tal cual para `raton`.
+- **👁 En directo también sin visión:** a los modelos que no ven imágenes (el motor propio, por ejemplo), tras cada
+  clic, tecla, app abierta o ventana enfocada les llega «la pantalla ahora» en texto, sin otra vuelta. `pantalla`
+  también la añade. Antes, sin visión, solo veían la lista de ventanas.
+- **⚡ `acciones`:** varios pasos de ratón, teclado, ventanas, abrir y esperar en una sola llamada (clic → escribir →
+  Enter) y un vistazo al final. Se para en el primer error o con el freno.
+- **🌐 `navegador`:** maneja Chrome, Edge, Chromium o Brave por dentro (protocolo DevTools, sin nada que instalar):
+  abrir webs o archivos (o buscar si no es una dirección), leer la página con sus elementos numerados y el texto,
+  pulsar y escribir por número o por nombre (con Enter), teclas y atajos, bajar/subir, atrás/adelante/recargar,
+  esperar a un texto, JavaScript, pestañas y capturas (si el modelo ve). Usa su propio perfil
+  (`UserAndChats/agente/navegador`), aparte del tuyo; `CECE_NAVEGADOR` elige el programa y `CECE_NAVEGADOR_OCULTO=1`
+  lo abre sin ventana.
+- **📷 `camara`:** una foto con la webcam (`ffmpeg`: DirectShow, AVFoundation o V4L2) en `UserAndChats/agente/fotos`;
+  el modelo la ve si tiene visión.
+- **🔓 Libertad total:** el agente ya no tiene límite de pasos (antes, 400): trabaja solo hasta acabar y comprobar la
+  tarea. Lo paran `Ctrl+C`, el ratón en la esquina de arriba a la izquierda o el vigía de abajo.
+- **🔁 Ya no se queda repitiendo lo mismo:**
+  - *Vigía de bucles* en todos los motores (el propio, ik_llama.cpp, Magnitude, llama.cpp y las API): si el modelo
+    escribe el mismo trozo una y otra vez, se corta al momento y en el historial queda una sola copia (si relee su
+    bucle, lo sigue). Solo salta con repeticiones exactas y largas; el texto y el código normales no lo tocan.
+  - *Vigía de acciones* en el agente: si repite la misma acción (un clic 3 píxeles al lado cuenta igual) o va y vuelve
+    entre dos sin avanzar, a la 3.ª vez se le avisa que cambie de forma; a la 8.ª se para y te lo dice.
+  - *No olvida la tarea:* desde el 4.º paso, cada resultado lleva un recordatorio de tu tarea (solo el último).
+  - *Solo la última vista:* de la pantalla en texto y de las páginas web solo queda la última; las viejas se quitan.
+- **⚡ Más rápido en tareas largas:** sin vistas viejas el contexto se llena mucho menos (cada vista son cientos o miles
+  de tokens): escribe más deprisa (menos contexto que atender en cada token) y casi no hace falta compactar. La vista en
+  texto tampoco repite el texto que ya dicen los botones.
+- Pruebas nuevas en los tres sistemas: el navegador con una página de verdad (escribir, pulsar, Enter, js, pestañas y
+  la captura), el OCR de esa captura, `acciones` y `leer_pantalla` en el guion del agente, la pantalla en texto
+  (UI Automation en Windows), los vigías y un modelo que se queda repitiendo (se corta y queda una copia).
+
 ## 🌋 4.5: Magnitude · 📖 diccionario Engram · 🐧🍎 la app en Linux y macOS · lee ik_llama.cpp, escribe el propio
 
 - **🔀 Lee ik_llama.cpp, escribe el motor propio, siempre.** Antes, dos ajustes mandaban los modelos a llama.cpp sin

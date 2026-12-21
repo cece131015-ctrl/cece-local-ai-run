@@ -361,7 +361,82 @@ inline std::atomic<bool> g_esperando{false};
 using DestinoTrozo = std::function<bool(const std::string & trozo, bool razonamiento)>;
 inline thread_local DestinoTrozo * g_destino = nullptr;
 inline thread_local bool g_parar_hilo = false;
-inline bool hay_que_parar() { return g_parar.load() || g_parar_hilo; }
+inline thread_local bool g_cortar_hilo = false;  // 🔁 el vigía de bucles corta esta generación (no es una parada del usuario)
+inline bool hay_que_parar() { return g_parar.load() || g_parar_hilo || g_cortar_hilo; }
+
+// 🔁 Vigía de bucles: corta la generación cuando el modelo se queda escribiendo lo mismo una y otra vez (el mismo trozo
+// seguido, sin cambiar nada), y deja una sola copia.  Así no llena el contexto de repeticiones (que luego relee y le
+// hacen repetir más) ni se pasa minutos escribiendo basura.  Solo salta con repeticiones exactas y largas: tres veces
+// seguidas el mismo trozo de 64 caracteres o más, o 400 caracteres (600 si el trozo es muy corto) de un patrón corto.
+struct VigiaBucle {
+    std::string texto[2];  // 0: la respuesta · 1: el razonamiento
+    size_t revisado[2] = {0, 0};
+    bool disparado = false;
+
+    // Mete un trozo; true si ya es un bucle (hay que cortar).
+    bool meter(const std::string & s, bool razon) {
+        if (disparado) return true;
+        std::string & t = texto[razon ? 1 : 0];
+        t += s;
+        size_t & r = revisado[razon ? 1 : 0];
+        if (t.size() < r + 16) return false;
+        r = t.size();
+        size_t p = 0, tramo = 0;
+        if (periodo_final(t, p, tramo) && bucle(p, tramo)) disparado = true;
+        return disparado;
+    }
+    static bool bucle(size_t p, size_t tramo) {
+        if (p == 0) return false;
+        if (p >= 64) return tramo >= 3 * p;   // la misma frase o párrafo largo, 3 veces seguidas
+        if (p >= 32) return tramo >= std::min<size_t>(5 * p, 400);
+        return tramo >= (p < 16 ? 600u : 400u);
+    }
+    // El final de t se repite con periodo p a lo largo de `tramo` caracteres (tramo ≥ p).
+    static bool periodo_final(const std::string & t, size_t & p, size_t & tramo) {
+        const size_t n = t.size(), aguja = 48;
+        if (n < 2 * aguja + 8) return false;
+        const size_t desde = n > 12000 ? n - 12000 : 0;
+        const size_t q = t.rfind(t.c_str() + (n - aguja), n - aguja - 1, aguja);
+        if (q == std::string::npos || q < desde) return false;
+        p = n - aguja - q;
+        size_t i = 0;
+        while (i + p < n - desde && t[n - 1 - i] == t[n - 1 - i - p]) ++i;
+        tramo = i + p;
+        return true;
+    }
+    // Deja una sola copia de lo repetido al final (para el historial: que el modelo no relea su bucle).
+    static bool quitar_repeticion(std::string & t) {
+        size_t p = 0, tramo = 0;
+        if (!periodo_final(t, p, tramo) || !bucle(p, tramo)) return false;
+        // Se corta tras la primera copia, donde acabe una línea (o una frase) si se puede.
+        const size_t ini = t.size() - tramo, tope = std::min(t.size(), ini + 2 * p);
+        size_t corte = 0;
+        for (size_t c = ini + p; c <= tope && !corte; ++c)
+            if (t[c - 1] == '\n') corte = c;
+        for (size_t c = ini + p; c <= tope && !corte; ++c)
+            if (t[c - 1] == '.' || t[c - 1] == '!' || t[c - 1] == '?') corte = c;
+        t.resize(corte ? corte : ini + p);
+        return true;
+    }
+};
+inline thread_local VigiaBucle * g_vigia = nullptr;
+// Pone un vigía para la generación de este hilo mientras dure (y lo quita al acabar).
+struct GuardaVigia {
+    VigiaBucle v;
+    VigiaBucle * antes;
+    GuardaVigia() : antes(g_vigia) {
+        g_vigia = &v;
+        g_cortar_hilo = false;
+    }
+    ~GuardaVigia() {
+        g_vigia = antes;
+        g_cortar_hilo = false;
+    }
+};
+// Cada trozo que escribe el modelo pasa por aquí (lo llaman los motores).
+inline void vigiar(const std::string & s, bool razon) {
+    if (g_vigia && !s.empty() && g_vigia->meter(s, razon)) g_cortar_hilo = true;
+}
 // 🚦 Lote continuo (servir --paralelo N): la conversación y el muestreo de la petición de este hilo.
 inline thread_local uint64_t g_conversacion = 0;
 inline thread_local double g_temp_hilo = -1, g_top_p_hilo = -1;

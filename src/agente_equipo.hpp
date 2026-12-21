@@ -9,7 +9,10 @@
 #include "adjuntos.hpp"
 #include "agentes.hpp"
 #include "equipo.hpp"
+#include "navegador.hpp"
+#include "vista.hpp"
 
+#include <cstring>
 #include <functional>
 #include <mutex>
 
@@ -44,6 +47,24 @@ inline const std::vector<HerramientaAPI> & herramientas_equipo() {
         poner("teclado", "Types text into the focused window (texto) and/or presses a key combination (teclas), e.g. \"ctrl+s\", "
                          "\"enter\", \"alt+tab\", \"cmd+space\", \"f5\". If both are given, the text is typed first.",
               R"J({"type":"object","properties":{"texto":{"type":"string"},"teclas":{"type":"string"}}})J");
+        poner("leer_pantalla", "Reads the screen as text: the buttons, fields, links and menus of the window in front (with their names and "
+                               "the point to click) and all the text on the screen (OCR) with its position. Works even if you can't see "
+                               "images. Coordinates are pixels of the screenshot, ready for «raton».",
+              R"J({"type":"object","properties":{"ocr":{"type":"boolean","description":"also read all the text (default true)"}}})J");
+        poner("acciones", "Does several mouse/keyboard/window steps in a row, fast, and then shows the result once. Each step is an object "
+                          "with \"herramienta\" (raton, teclado, esperar, abrir or ventanas) and that tool's arguments, e.g. "
+                          "[{\"herramienta\":\"raton\",\"accion\":\"clic\",\"x\":300,\"y\":200},{\"herramienta\":\"teclado\",\"texto\":\"hola\",\"teclas\":\"enter\"}]. "
+                          "Stops at the first error.",
+              R"J({"type":"object","properties":{"pasos":{"type":"array","items":{"type":"object"}}},"required":["pasos"]})J");
+        poner("navegador", "Uses a real web browser (Chrome/Edge, visible to the user) like a person, but precisely: abrir (url, or words "
+                           "to search; nueva=true for a new tab), leer (the page: its numbered elements and its text), pulsar (n or "
+                           "elemento = its text), escribir (n or elemento, texto, enter=true to send), teclas (\"enter\", \"ctrl+a\"…), "
+                           "bajar/subir, atras, recargar, esperar (texto to appear), captura, js (codigo: run JavaScript in the page), "
+                           "pestanas, pestana (n), cerrar_pestana (n). After each action you get the page again. Best way to use web "
+                           "apps and websites.",
+              R"J({"type":"object","properties":{"accion":{"type":"string","enum":["abrir","leer","pulsar","escribir","teclas","bajar","subir","atras","adelante","recargar","esperar","captura","js","pestanas","pestana","cerrar_pestana"]},"url":{"type":"string"},"nueva":{"type":"boolean"},"n":{"type":"integer"},"elemento":{"type":"string"},"texto":{"type":"string"},"enter":{"type":"boolean"},"borrar":{"type":"boolean"},"teclas":{"type":"string"},"cantidad":{"type":"integer"},"segundos":{"type":"integer"},"codigo":{"type":"string"}},"required":["accion"]})J");
+        poner("camara", "Takes a photo with the computer's camera (webcam) and saves it; you see it if you can see images.",
+              R"J({"type":"object","properties":{"camara":{"type":"string","description":"which camera (number or name); default the first"}}})J");
         poner("ventanas", "Lists the open windows (title, app, position and size in screenshot pixels). With \"enfocar\" (part of a title, "
                           "an app name or an id) brings that window to the front.",
               R"J({"type":"object","properties":{"enfocar":{"type":"string"}}})J");
@@ -85,6 +106,8 @@ class AgenteEquipo {
     bool en_directo = true;  // 👁 tras cada acción en la pantalla, una captura nueva (si el modelo ve imágenes)
     int lado = 1280;  // lado mayor de las capturas que ve el modelo
     bool directo() const { return ve_imagenes && en_directo; }
+    // 👓 Sin ver imágenes: tras cada acción en la pantalla, la pantalla en texto (elementos y OCR).
+    bool directo_texto() const { return !ve_imagenes && en_directo; }
     fs::path carpeta;
 
     static fs::path casa() {  // (en Windows, en UTF-8: vale con acentos en el nombre de usuario)
@@ -118,9 +141,17 @@ class AgenteEquipo {
             "- Go step by step: do something, then check the result (take a screenshot after acting on an app).\n"
             "- For programming, prefer the terminal and the file tools (exact and fast): build, run the tests, read the errors, fix and "
             "repeat until it works. Use the mouse and keyboard to try apps like a person would.\n"
+            "- For websites and web apps, use «navegador» (read the page, click and type by element number): faster and more exact "
+            "than the mouse. For desktop apps, «leer_pantalla» tells you every button and text with the point to click.\n"
+            "- Chain several quick steps with «acciones» (one call instead of many), then check the result.\n"
             "- Mouse coordinates are pixels of the latest screenshot" +
             (w > 0 ? " (" + std::to_string(w) + "x" + std::to_string(h) + ")" : std::string()) +
             ". Click the centre of buttons and fields.\n"
+            "- You have no step limit and full freedom: keep working on your own until the task is completely done and checked.\n"
+            "- Never repeat an action that did not change anything. If something fails twice, change approach (another point, a "
+            "keyboard shortcut, «leer_pantalla», «navegador», the terminal) instead of trying the same thing again.\n"
+            "- Only the latest screen and page views are kept ([Pantalla] / [Página]); older ones were removed on purpose. A "
+            "[Tarea] note repeats the user's task so you don't lose it.\n"
             "- When the task is finished, answer with a short summary of what you did and what you checked, without calling tools.\n"
             "- Answer the user in their language.\n"
             "Working folder: " + ruta_txt(carpeta) + " · today: " + ahora("%Y-%m-%d") + ".";
@@ -128,8 +159,10 @@ class AgenteEquipo {
             s += "\nAfter every mouse, keyboard, open or window action you automatically get a fresh screenshot of the result "
                  "(you don't need to call «pantalla» again). «leer_archivo» on an image shows you the image.";
         if (!ve_imagenes)
-            s += "\nThis model cannot see images: «pantalla» gives you the windows and their positions instead. Rely on the terminal, "
-                 "the files, keyboard shortcuts and window positions.";
+            s += "\nThis model cannot see images, but you can read the screen as text: «pantalla» and «leer_pantalla» give you the "
+                 "windows, the buttons and fields of the window in front and the text on the screen, each with the point to click; "
+                 "after every mouse, keyboard, open or window action you automatically get that view again. «navegador» gives you "
+                 "web pages as text.";
         return s;
     }
 
@@ -138,7 +171,12 @@ class AgenteEquipo {
         try {
             r = hacer(nombre, a);
             // 👁 En directo: lo que pasó en la pantalla tras la acción, sin otra vuelta del modelo.
-            const bool en_pantalla = nombre == "raton" || nombre == "teclado" || nombre == "abrir" || (nombre == "ventanas" && a.contains("enfocar"));
+            const bool en_pantalla = nombre == "raton" || nombre == "teclado" || nombre == "abrir" || nombre == "acciones" ||
+                                     (nombre == "ventanas" && a.contains("enfocar"));
+            if (directo_texto() && en_pantalla && !empieza(r.texto, "ERROR") && r.texto != "PARADO" && !equipo::frenado().load() && !g_parar.load()) {
+                equipo::dormir_ms(nombre == "abrir" ? 1500 : 200);
+                r.texto += "\n(la pantalla ahora)\n" + vista::marcada(vista::en_texto(lado, true, 45, 80));
+            }
             if (directo() && en_pantalla && r.imagen.empty() && !empieza(r.texto, "ERROR") && r.texto != "PARADO" &&
                 !equipo::frenado().load() && !g_parar.load()) {
                 equipo::dormir_ms(nombre == "abrir" ? 1500 : 150);
@@ -247,8 +285,55 @@ class AgenteEquipo {
             r.texto += (ve_imagenes ? "Captura de " + std::to_string(im.ancho) + "x" + std::to_string(im.alto)
                                     : "Pantalla de " + std::to_string(e.cap_w) + "x" + std::to_string(e.cap_h) + " (no puedes ver la imagen)") +
                        ". Ratón en (" + std::to_string(mx) + ", " + std::to_string(my) + ").\nVentanas:\n" + lista_ventanas();
+            if (!ve_imagenes) r.texto += vista::marcada(vista::en_texto(lado));
             return r;
         }
+        if (n == "leer_pantalla") {
+            std::string por_que;
+            if (!equipo::disponible(por_que)) { r.texto = "ERROR: no puedo usar la pantalla: " + por_que; return r; }
+            equipo::escala_por_defecto(lado);
+            const bool ocr = !(a.contains("ocr") && a["ocr"].is_boolean() && !a["ocr"].get<bool>());
+            auto & e = equipo::estado();
+            r.texto = "Pantalla de " + std::to_string(e.cap_w) + "x" + std::to_string(e.cap_h) + ".\nVentanas:\n" + lista_ventanas() + vista::marcada(vista::en_texto(lado, ocr, 150));
+            return r;
+        }
+        if (n == "acciones") {
+            if (!a.contains("pasos") || !a["pasos"].is_array() || a["pasos"].empty()) { r.texto = "ERROR: faltan los pasos"; return r; }
+            int i = 0;
+            for (const auto & paso : a["pasos"]) {
+                ++i;
+                if (!paso.is_object() || !paso.contains("herramienta") || !paso["herramienta"].is_string()) {
+                    r.texto += "Paso " + std::to_string(i) + ": ERROR: cada paso necesita «herramienta»\n";
+                    break;
+                }
+                const std::string h = paso["herramienta"].get<std::string>();
+                if (h != "raton" && h != "teclado" && h != "esperar" && h != "abrir" && h != "ventanas") {
+                    r.texto += "Paso " + std::to_string(i) + ": ERROR: en «acciones» solo raton, teclado, esperar, abrir y ventanas\n";
+                    break;
+                }
+                ResultadoEquipo x = hacer(h, paso);
+                r.texto += "Paso " + std::to_string(i) + " (" + h + "): " + cortar(x.texto, 300) + "\n";
+                if (empieza(x.texto, "ERROR") || x.texto == "PARADO" || equipo::frenado().load() || g_parar.load()) break;
+            }
+            return r;
+        }
+        if (n == "navegador") {
+            nav::Herramienta h;
+            h.ve_imagenes = ve_imagenes;
+            h.directo = en_directo;
+            h.guardar_png = [this](const std::string & png) {
+                const fs::path dir = carpeta_usuario() / "agente" / "capturas";
+                std::error_code ec;
+                fs::create_directories(dir, ec);
+                const fs::path f = dir / ("web-" + ahora("%Y%m%d-%H%M%S") + "-" + id_aleatorio("", 4) + ".png");
+                return escribir_archivo(f, png) ? ruta_txt(f) : std::string();
+            };
+            const nav::Resultado x = h.usar(a);
+            r.texto = x.texto;
+            r.imagen = x.imagen;
+            return r;
+        }
+        if (n == "camara") return camara(texto("camara"));
         if (n == "raton") {
             const std::string acc = texto("accion");
             const int x = entero("x", -1), y = entero("y", -1);
@@ -436,6 +521,61 @@ class AgenteEquipo {
         return r;
     }
 
+    // 📷 Una foto con la cámara, con ffmpeg (dshow en Windows, avfoundation en macOS, v4l2 en Linux).
+    ResultadoEquipo camara(const std::string & cual) {
+        ResultadoEquipo r;
+        const fs::path dir = carpeta_usuario() / "agente" / "fotos";
+        std::error_code ec;
+        fs::create_directories(dir, ec);
+        const fs::path f = dir / ("foto-" + ahora("%Y%m%d-%H%M%S") + "-" + id_aleatorio("", 4) + ".jpg");
+        std::string out;
+        std::vector<std::string> args = {"ffmpeg", "-hide_banner", "-loglevel", "error", "-y"};
+#if defined(_WIN32)
+        std::string nombre = cual;
+        if (nombre.empty() || std::all_of(nombre.begin(), nombre.end(), ::isdigit)) {
+            const int k = nombre.empty() ? 0 : std::atoi(nombre.c_str());
+            std::string lista;
+            correr_con_tiempo({"ffmpeg", "-hide_banner", "-list_devices", "true", "-f", "dshow", "-i", "dummy"}, carpeta, 20, lista, 200000);
+            std::vector<std::string> camaras;
+            std::istringstream in(lista);
+            std::string l;
+            while (std::getline(in, l)) {
+                const size_t a1 = l.find('"'), a2 = a1 == std::string::npos ? a1 : l.find('"', a1 + 1);
+                if (a2 != std::string::npos && contiene(l, "(video)")) camaras.push_back(l.substr(a1 + 1, a2 - a1 - 1));
+            }
+            if (camaras.empty()) {
+                r.texto = contiene(lista, "dshow") || contiene(lista, "DirectShow") ? "ERROR: no veo ninguna cámara"
+                                                                                    : "ERROR: hace falta ffmpeg para la cámara (winget install Gyan.FFmpeg)";
+                return r;
+            }
+            nombre = camaras[(size_t) std::clamp(k, 0, (int) camaras.size() - 1)];
+        }
+        args.insert(args.end(), {"-f", "dshow", "-i", "video=" + nombre});
+#elif defined(__APPLE__)
+        args.insert(args.end(), {"-f", "avfoundation", "-framerate", "30", "-i", cual.empty() ? "0" : cual});
+#else
+        args.insert(args.end(), {"-f", "v4l2", "-i", cual.empty() ? "/dev/video0" : (cual[0] == '/' ? cual : "/dev/video" + cual)});
+#endif
+        args.insert(args.end(), {"-frames:v", "1", "-q:v", "3", ruta_txt(f)});
+        const int rc = correr_con_tiempo(args, carpeta, 30, out, 200000);
+        if (rc != 0 || !fs::exists(f, ec)) {
+            r.texto = rc == -1 || contiene(minus(out), "not found") || contiene(minus(out), "no se reconoce")
+                          ? "ERROR: hace falta ffmpeg para la cámara"
+#if defined(_WIN32)
+                            " (winget install Gyan.FFmpeg)"
+#elif defined(__APPLE__)
+                            " (brew install ffmpeg) y el permiso de Cámara"
+#else
+                            " (apt install ffmpeg)"
+#endif
+                          : "ERROR: no pude sacar la foto: " + cortar(recortar(out), 300);
+            return r;
+        }
+        r.texto = "Foto guardada en " + ruta_txt(f) + (ve_imagenes ? " (la tienes delante)." : " (este modelo no ve imágenes).");
+        if (ve_imagenes) r.imagen = ruta_txt(f);
+        return r;
+    }
+
     ResultadoEquipo terminal(const jsonv & a) {
         ResultadoEquipo r;
         const std::string orden = a.value("orden", std::string());
@@ -486,6 +626,100 @@ class AgenteEquipo {
         r.texto = "código de salida " + std::to_string(rc) + "\n" + (out.empty() ? "(sin salida)" : out);
         return r;
     }
+};
+
+// 🧹 Lo que el modelo ya no necesita releer: de las vistas de la pantalla ([Pantalla]) y de las páginas web ([Página]),
+// solo la última; de los recordatorios de la tarea ([Tarea]), solo el último.  Menos tokens que leer en cada paso (más
+// rápido) y menos ruido: con el contexto lleno de vistas viejas, el modelo olvidaba la tarea y repetía lo mismo.
+inline void podar_vistas(std::vector<Mensaje> & v) {
+    struct Marca {
+        const char *ini, *fin, *queda;
+    };
+    static const Marca marcas[] = {{"[Pantalla]\n", "[/Pantalla]\n", "[Pantalla vieja quitada: vale la última]\n"},
+                                   {"[Página]\n", "[/Página]\n", "[Página vieja quitada: vale la última]\n"},
+                                   {"\n[Tarea] ", " [/Tarea]", ""}};
+    for (const auto & mk : marcas) {
+        const size_t li = std::strlen(mk.ini), lf = std::strlen(mk.fin);
+        bool ultima = true;
+        for (size_t i = v.size(); i-- > 0;) {
+            if (v[i].rol == "assistant") continue;
+            std::string & t = v[i].texto;
+            size_t antes = t.size();  // (se busca antes de aquí)
+            while (antes > 0) {
+                const size_t a = t.rfind(mk.ini, antes - 1);
+                if (a == std::string::npos) break;
+                const size_t b = t.find(mk.fin, a + li);
+                antes = a;
+                if (b == std::string::npos) continue;
+                if (ultima) { ultima = false; continue; }
+                t.replace(a, b + lf - a, mk.queda);
+            }
+        }
+    }
+}
+
+// 📌 Recordatorio de la tarea (va al final de los resultados; solo queda el último).
+inline std::string recordar_tarea(const std::string & tarea) {
+    const std::string t = recortar(tarea);
+    return t.empty() ? std::string() : "\n[Tarea] La tarea del usuario (sigue con ella; no repitas lo ya hecho): " + cortar(t, 800) + " [/Tarea]";
+}
+
+// 🔁 Vigía de acciones: si el modelo repite la misma acción, o va y vuelve entre dos, sin que cambie nada, se le avisa
+// en el resultado; si sigue igual, se para (para que no se pase horas haciendo lo mismo).  Mirar (pantalla, leer,
+// esperar…) no cuenta.
+class VigiaAcciones {
+  public:
+    int repetidas() const { return rep_; }
+    // La nota para los resultados de esta ronda ("" si nada).  `parar`: ya van demasiadas.
+    std::string revisar(const std::vector<std::pair<std::string, jsonv>> & llamadas, bool & parar) {
+        parar = false;
+        std::string f;
+        for (const auto & [n, a] : llamadas)
+            if (!pasiva(n, a)) f += firma(n, a) + ";";
+        if (f.empty()) return "";
+        rep_ = f == ultima_ ? rep_ + 1 : 1;
+        vaiven_ = !ultima_.empty() && f == penultima_ && f != ultima_ ? vaiven_ + 1 : 0;
+        penultima_ = ultima_;
+        ultima_ = f;
+        if (rep_ >= 8 || vaiven_ >= 8) {
+            parar = true;
+            return "\n[Aviso] Has repetido lo mismo " + std::to_string(std::max(rep_, vaiven_)) + " veces sin avanzar: el agente se para.";
+        }
+        if (rep_ >= 3)
+            return "\n[Aviso] Es la vez " + std::to_string(rep_) + " seguida que haces exactamente esto y no avanza. NO lo repitas: "
+                   "mira cómo está la pantalla (leer_pantalla o pantalla) y prueba otra forma (otro punto, un atajo de teclado, "
+                   "«navegador», la terminal) o pregunta al usuario.";
+        if (vaiven_ >= 3)
+            return "\n[Aviso] Vas y vuelves entre las mismas dos acciones sin avanzar. Para, mira la pantalla y cambia de enfoque.";
+        return "";
+    }
+
+  private:
+    static bool pasiva(const std::string & n, const jsonv & a) {
+        if (n == "esperar" || n == "pantalla" || n == "leer_pantalla" || n == "preguntar" || n == "leer_archivo" ||
+            n == "listar_archivos" || n == "buscar_en_archivos")
+            return true;
+        if (n == "ventanas") return !a.contains("enfocar");
+        if (n == "navegador") {
+            const std::string acc = a.is_object() ? a.value("accion", std::string()) : std::string();
+            return acc == "leer" || acc == "esperar" || acc == "captura" || acc == "pestanas";
+        }
+        return false;
+    }
+    // La acción, con las posiciones del ratón redondeadas (un clic 3 píxeles al lado es el mismo clic).
+    static std::string firma(const std::string & n, const jsonv & a) {
+        jsonv c = a;
+        auto redondear = [](jsonv & o) {
+            for (const char * k : {"x", "y", "x2", "y2", "hasta_x", "hasta_y"})
+                if (o.is_object() && o.contains(k) && o[k].is_number()) o[k] = (int) std::lround(o[k].get<double>() / 8.0);
+        };
+        redondear(c);
+        if (c.is_object() && c.contains("pasos") && c["pasos"].is_array())
+            for (auto & p : c["pasos"]) redondear(p);
+        return n + c.dump();
+    }
+    std::string ultima_, penultima_;
+    int rep_ = 0, vaiven_ = 0;
 };
 
 }  // namespace cece
