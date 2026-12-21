@@ -166,7 +166,7 @@ static NSString * NS(const std::string & s) { return [NSString stringWithUTF8Str
     self.ventana.backgroundColor = [NSColor colorWithRed:15 / 255.0 green:17 / 255.0 blue:23 / 255.0 alpha:1];
     // Dónde estaba: la guarda macOS (y, para la primera vez, centrada).
     if (![self.ventana setFrameUsingName:@"CeceVentana"]) [self.ventana center];
-    self.ventana.frameAutosaveName = @"CeceVentana";
+    [self.ventana setFrameAutosaveName:@"CeceVentana"];
     WKWebViewConfiguration * conf = [WKWebViewConfiguration new];
     self.web = [[WKWebView alloc] initWithFrame:marco configuration:conf];
     self.web.navigationDelegate = self;
@@ -255,7 +255,7 @@ static NSString * NS(const std::string & s) { return [NSString stringWithUTF8Str
 - (void)webView:(WKWebView *)w
     runOpenPanelWithParameters:(WKOpenPanelParameters *)p
               initiatedByFrame:(WKFrameInfo *)fr
-             completionHandler:(void (^)(NSArray<NSURL *> *))fin API_AVAILABLE(macos(10.12)) {
+             completionHandler:(void (^)(NSArray<NSURL *> *))fin {
     NSOpenPanel * op = [NSOpenPanel openPanel];
     op.allowsMultipleSelection = p.allowsMultipleSelection;
     op.canChooseDirectories = NO;
