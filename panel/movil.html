@@ -1,0 +1,372 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0f1115">
+<link rel="manifest" href="/movil/manifest.json">
+<link rel="icon" href="/movil/icono.svg">
+<title>Cece</title>
+<style>
+:root{--fondo:#0f1115;--caja:#181b22;--borde:#2a2f3a;--texto:#e8eaf0;--tenue:#8a91a1;--acento:#5b8cff;--bien:#3ecf8e;--mal:#ff6b6b}
+*{box-sizing:border-box}html,body{margin:0;height:100%;background:var(--fondo);color:var(--texto);font:15px/1.45 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
+header{position:sticky;top:0;z-index:5;background:var(--fondo);border-bottom:1px solid var(--borde);padding:10px 14px;display:flex;align-items:center;gap:10px}
+header b{font-size:17px}header .tenue{margin-left:auto;font-size:12px}
+nav{position:fixed;bottom:0;left:0;right:0;z-index:5;display:flex;background:var(--caja);border-top:1px solid var(--borde);padding-bottom:env(safe-area-inset-bottom)}
+nav button{flex:1;background:none;border:0;color:var(--tenue);padding:8px 2px 7px;font-size:11px;display:flex;flex-direction:column;align-items:center;gap:2px}
+nav button span{font-size:20px}nav button.activo{color:var(--acento)}
+main{padding:12px 12px 84px}.vista{display:none}.vista.activa{display:block}
+.tenue{color:var(--tenue)}button,.boton{background:var(--acento);color:#fff;border:0;border-radius:10px;padding:10px 14px;font-size:15px}
+button.sec{background:var(--caja);color:var(--texto);border:1px solid var(--borde)}button:disabled{opacity:.5}
+input,textarea,select{width:100%;background:var(--caja);color:var(--texto);border:1px solid var(--borde);border-radius:10px;padding:10px;font:inherit}
+textarea{resize:vertical;min-height:44px}.fila{display:flex;gap:8px;align-items:flex-end}.fila>*{min-width:0}
+.caja{background:var(--caja);border:1px solid var(--borde);border-radius:12px;padding:12px;margin:8px 0}
+.msg{white-space:pre-wrap;word-wrap:break-word;margin:8px 0;padding:10px 12px;border-radius:12px;max-width:92%}
+.msg.yo{background:var(--acento);color:#fff;margin-left:auto}.msg.ia{background:var(--caja);border:1px solid var(--borde)}
+.msg .quien{display:block;font-size:11px;color:var(--tenue);margin-top:4px}.ev{font-size:12px;color:var(--tenue);border-left:3px solid var(--borde);padding:2px 8px;margin:4px 0;white-space:pre-wrap}
+.razon{font-size:12px;color:var(--tenue);white-space:pre-wrap;max-height:120px;overflow:auto}
+.lista>div{display:flex;align-items:center;gap:10px;padding:11px 6px;border-bottom:1px solid var(--borde)}.lista>div .n{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis}
+.chips{display:flex;gap:6px;overflow-x:auto;padding:4px 0}.chips button{white-space:nowrap;padding:7px 12px;border-radius:20px;font-size:13px}
+pre.salida{background:#000;color:#cfe3cf;border-radius:10px;padding:10px;white-space:pre-wrap;word-wrap:break-word;font:12px/1.4 ui-monospace,Consolas,monospace;max-height:60vh;overflow:auto}
+.rejilla{display:grid;grid-template-columns:repeat(3,1fr);gap:4px}.rejilla img{width:100%;aspect-ratio:1;object-fit:cover;border-radius:6px;background:var(--caja)}
+.reproductor{position:fixed;inset:0;z-index:20;background:#000;display:none;flex-direction:column}.reproductor.ver{display:flex}
+.reproductor .barra{display:flex;align-items:center;gap:8px;padding:10px;color:#fff}.reproductor .barra .n{flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.reproductor .dentro{flex:1;display:flex;align-items:center;justify-content:center;overflow:hidden}.reproductor video,.reproductor img{max-width:100%;max-height:100%}
+.toast{position:fixed;left:12px;right:12px;bottom:78px;z-index:30;background:#222a;border:1px solid var(--borde);backdrop-filter:blur(6px);border-radius:12px;padding:10px 12px;display:none}
+.barra-prog{height:6px;background:var(--borde);border-radius:4px;overflow:hidden}.barra-prog>div{height:100%;background:var(--acento);width:0}
+#vincular{max-width:420px;margin:12vh auto 0;padding:0 18px;text-align:center}#vincular input{text-align:center;font-size:28px;letter-spacing:8px}
+</style>
+</head>
+<body>
+<div id="vincular" style="display:none">
+  <div style="font-size:52px">📱</div>
+  <h2>Conectar con Cece</h2>
+  <p class="tenue">Abre en el PC el panel de Cece → <b>📱 Móvil</b> y escribe el código de 6 cifras (o escanea su QR).</p>
+  <input id="codigo" inputmode="numeric" maxlength="6" placeholder="000000" autocomplete="one-time-code">
+  <input id="nombre-movil" placeholder="Nombre de este móvil" style="margin-top:8px;text-align:left;font-size:15px;letter-spacing:0">
+  <p><button id="b-vincular" style="width:100%">Vincular</button></p>
+  <p class="tenue" id="vincular-err"></p>
+</div>
+
+<div id="app" style="display:none">
+<header><b>Cece</b><span class="tenue" id="cab">…</span></header>
+<main>
+<section class="vista activa" id="v-chat">
+  <div class="fila" style="margin-bottom:6px"><select id="chat-modelo"></select><button class="sec" id="b-nuevo" style="flex:0 0 auto">Nuevo</button></div>
+  <div id="mensajes"></div>
+  <div class="fila" style="position:sticky;bottom:72px;background:var(--fondo);padding-top:6px"><textarea id="t-chat" rows="1" placeholder="Escribe…"></textarea><button id="b-enviar">➤</button></div>
+</section>
+
+<section class="vista" id="v-tareas">
+  <p class="tenue" style="margin-top:0">La IA hace la tarea en el PC: usa sus apps, archivos, terminal, el navegador… y te pregunta si le falta algo.</p>
+  <div id="tareas-msgs"></div>
+  <div class="fila" style="position:sticky;bottom:72px;background:var(--fondo);padding-top:6px"><textarea id="t-tarea" rows="2" placeholder="Ej.: ordena mi carpeta Descargas por tipo"></textarea><button id="b-tarea">➤</button></div>
+</section>
+
+<section class="vista" id="v-apps">
+  <input id="buscar-app" placeholder="🔍 Buscar una app del PC">
+  <div class="caja fila"><input id="web" placeholder="o una web: https://…"><button id="b-web" style="flex:0 0 auto">Abrir</button></div>
+  <div class="lista" id="apps"></div>
+</section>
+
+<section class="vista" id="v-modelos">
+  <div id="descargas"></div>
+  <h3>Instalados</h3><div class="lista" id="instalados"></div>
+  <h3>Para instalar</h3><div class="lista" id="catalogo"></div>
+</section>
+
+<section class="vista" id="v-consola">
+  <div class="fila"><select id="shell" style="flex:0 0 auto;width:auto"></select><span class="tenue" id="carpeta" style="font-size:12px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap"></span></div>
+  <pre class="salida" id="salida"></pre>
+  <div class="fila"><input id="orden" placeholder="Orden (cd para cambiar de carpeta)" autocapitalize="off" autocorrect="off" spellcheck="false"><button id="b-orden" style="flex:0 0 auto">▶</button></div>
+</section>
+
+<section class="vista" id="v-biblio">
+  <div class="chips" id="secciones"></div>
+  <div class="fila" style="margin:6px 0"><span class="tenue" id="ruta-biblio" style="flex:1;font-size:12px"></span>
+    <button class="sec" id="b-carpeta" style="flex:0 0 auto">+ Carpeta</button><label class="boton" style="flex:0 0 auto">⬆ Subir<input type="file" id="subir" multiple style="display:none"></label></div>
+  <div class="barra-prog" id="prog-subir" style="display:none"><div></div></div>
+  <div class="rejilla" id="fotos"></div>
+  <div class="lista" id="biblio"></div>
+</section>
+</main>
+<nav>
+  <button data-v="chat" class="activo"><span>💬</span>Chat</button>
+  <button data-v="tareas"><span>🤖</span>Tareas</button>
+  <button data-v="apps"><span>🖥️</span>Apps</button>
+  <button data-v="modelos"><span>🧠</span>Modelos</button>
+  <button data-v="consola"><span>⌨️</span>Consola</button>
+  <button data-v="biblio"><span>🎞️</span>Biblioteca</button>
+</nav>
+</div>
+
+<div class="reproductor" id="repro"><div class="barra"><button class="sec" id="b-cerrar">✕</button><span class="n" id="repro-n"></span><a class="boton" id="repro-bajar" href="#">⬇</a></div><div class="dentro" id="repro-dentro"></div></div>
+<div class="toast" id="toast"></div>
+
+<script>
+"use strict";
+var $ = function (s) { return document.querySelector(s); };
+function esc(s) { return String(s == null ? "" : s).replace(/[&<>"']/g, function (c) { return {"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"}[c]; }); }
+function tam(b) { return b >= 1073741824 ? (b / 1073741824).toFixed(1) + " GB" : b >= 1048576 ? (b / 1048576).toFixed(0) + " MB" : Math.max(1, Math.round(b / 1024)) + " KB"; }
+function toast(t, mal) { var e = $("#toast"); e.textContent = t; e.style.borderColor = mal ? "var(--mal)" : "var(--borde)"; e.style.display = "block"; clearTimeout(toast.t); toast.t = setTimeout(function () { e.style.display = "none"; }, 3500); }
+async function api(ruta, cuerpo, metodo) {
+  var r = await fetch(ruta, {method: metodo || (cuerpo ? "POST" : "GET"), credentials: "same-origin", headers: {"Content-Type": "application/json"}, body: cuerpo ? JSON.stringify(cuerpo) : undefined});
+  var t = await r.text(), j;
+  try { j = JSON.parse(t); } catch (e) { j = {error: {message: t}}; }
+  if (r.status === 401) { pedirVinculo(); throw new Error("Vincula el móvil"); }
+  if (!r.ok) throw new Error((j.error && j.error.message) || ("HTTP " + r.status));
+  return j;
+}
+
+// ---------------------------------------------------------------- vincular
+function pedirVinculo() { $("#app").style.display = "none"; $("#vincular").style.display = "block"; }
+async function vincular(codigo) {
+  $("#vincular-err").textContent = "";
+  try {
+    var r = await fetch("/movil/vincular", {method: "POST", credentials: "same-origin", headers: {"Content-Type": "application/json"},
+      body: JSON.stringify({codigo: codigo, nombre: $("#nombre-movil").value || (navigator.userAgent.match(/Android[^;)]*;\s*([^;)]+)/) || [0, "Móvil"])[1]})});
+    var j = await r.json();
+    if (!r.ok) throw new Error(j.error && j.error.message);
+    history.replaceState(null, "", "/movil");
+    empezar();
+  } catch (e) { $("#vincular-err").textContent = "✗ " + (e.message || "no se pudo"); }
+}
+$("#b-vincular").onclick = function () { vincular($("#codigo").value.trim()); };
+
+// ---------------------------------------------------------------- vistas
+var cargadas = {};
+document.querySelectorAll("nav button").forEach(function (b) { b.onclick = function () { ver(b.dataset.v); }; });
+function ver(v) {
+  document.querySelectorAll("nav button").forEach(function (b) { b.classList.toggle("activo", b.dataset.v === v); });
+  document.querySelectorAll(".vista").forEach(function (s) { s.classList.toggle("activa", s.id === "v-" + v); });
+  var f = {apps: cargarApps, modelos: cargarModelos, consola: prepararConsola, biblio: function () { abrirBiblio(rutaBiblio); }}[v];
+  if (f) f();
+}
+
+// ---------------------------------------------------------------- chat y tareas (la misma conversación por SSE)
+var chatId = "", tareaId = "";
+async function conversar(caja, texto, opciones, alAcabar) {
+  var yo = document.createElement("div"); yo.className = "msg yo"; yo.textContent = texto; caja.appendChild(yo);
+  var d = document.createElement("div"); d.className = "msg ia"; d.innerHTML = '<div class="razon"></div><div class="t">…</div><span class="quien"></span>'; caja.appendChild(d);
+  d.scrollIntoView({block: "end"});
+  var cuerpo = {mensaje: texto};
+  for (var k in opciones) cuerpo[k] = opciones[k];
+  var acumulado = "";
+  try {
+    var r = await fetch("/api/chat", {method: "POST", credentials: "same-origin", headers: {"Content-Type": "application/json"}, body: JSON.stringify(cuerpo)});
+    if (r.status === 401) { pedirVinculo(); return; }
+    if (!r.ok) throw new Error("HTTP " + r.status);
+    var lector = r.body.getReader(), dec = new TextDecoder(), buf = "";
+    for (;;) {
+      var x = await lector.read();
+      if (x.done) break;
+      buf += dec.decode(x.value, {stream: true});
+      var i;
+      while ((i = buf.indexOf("\n\n")) >= 0) {
+        var bloque = buf.slice(0, i); buf = buf.slice(i + 2);
+        bloque.split("\n").forEach(function (l) {
+          if (l.indexOf("data:") !== 0) return;
+          var ev; try { ev = JSON.parse(l.slice(5)); } catch (e) { return; }
+          if (ev.tipo === "texto") { acumulado += ev.texto; d.querySelector(".t").textContent = acumulado; }
+          else if (ev.tipo === "razon") d.querySelector(".razon").textContent += ev.texto;
+          else if (ev.tipo === "herramienta") { evento(d, "🔧 " + ev.nombre + " " + JSON.stringify(ev.args).slice(0, 200)); acumulado = ""; }
+          else if (ev.tipo === "resultado") evento(d, "↩ " + String(ev.texto || "").slice(0, 400));
+          else if (ev.tipo === "aviso") evento(d, ev.texto);
+          else if (ev.tipo === "pregunta") pregunta(d, ev);
+          else if (ev.tipo === "permiso") permiso(d, ev);
+          else if (ev.tipo === "error") evento(d, "✗ " + ev.texto).style.borderColor = "var(--mal)";
+          else if (ev.tipo === "fin") { if (alAcabar) alAcabar(ev.chat); d.querySelector(".quien").textContent = (ev.modelo || "") + (ev.tok_s ? " · " + ev.tok_s.toFixed(1) + " tok/s" : ""); }
+        });
+      }
+      d.scrollIntoView({block: "end"});
+    }
+  } catch (e) { evento(d, "✗ " + e.message).style.borderColor = "var(--mal)"; }
+  if (!d.querySelector(".t").textContent || d.querySelector(".t").textContent === "…") d.querySelector(".t").textContent = acumulado || "";
+}
+function evento(d, t) { var e = document.createElement("div"); e.className = "ev"; e.textContent = t; d.insertBefore(e, d.querySelector(".t")); return e; }
+function pregunta(d, ev) {
+  var p = evento(d, "❓ " + ev.pregunta); var i = document.createElement("input"); var b = document.createElement("button"); b.textContent = "Responder";
+  p.appendChild(i); p.appendChild(b);
+  b.onclick = async function () { b.disabled = i.disabled = true; try { await api("/api/respuesta", {id: ev.id, texto: i.value}); } catch (e) { toast(e.message, true); } };
+}
+function permiso(d, ev) {
+  var p = evento(d, "🔐 ¿Dejo usar " + ev.nombre + "? ");
+  [["Sí", true], ["No", false]].forEach(function (x) {
+    var b = document.createElement("button"); b.textContent = x[0]; b.className = x[1] ? "" : "sec"; b.style.margin = "4px";
+    b.onclick = async function () { p.querySelectorAll("button").forEach(function (y) { y.disabled = true; }); try { await api("/api/permiso", {id: ev.id, si: x[1], siempre: false}); } catch (e) { toast(e.message, true); } };
+    p.appendChild(b);
+  });
+}
+$("#b-enviar").onclick = function () {
+  var t = $("#t-chat").value.trim(); if (!t) return; $("#t-chat").value = "";
+  var o = {chat: chatId}; if ($("#chat-modelo").value) o.modelo = $("#chat-modelo").value;
+  conversar($("#mensajes"), t, o, function (id) { chatId = id; });
+};
+$("#b-nuevo").onclick = function () { chatId = ""; $("#mensajes").innerHTML = ""; };
+$("#b-tarea").onclick = function () {
+  var t = $("#t-tarea").value.trim(); if (!t) return; $("#t-tarea").value = "";
+  conversar($("#tareas-msgs"), t, {chat: tareaId, agente: "operador"}, function (id) { tareaId = id; });
+};
+async function cargarModelosChat() {
+  try {
+    var m = await api("/api/modelos"), s = $("#chat-modelo");
+    var ops = ['<option value="">' + esc("Modelo: " + (m.defecto || "el de siempre")) + "</option>"];
+    (m.catalogo || []).forEach(function (x) { if (x.instalado) ops.push('<option value="' + esc(x.id) + '">' + esc(x.nombre || x.id) + "</option>"); });
+    (m.sueltos || []).forEach(function (x) { ops.push('<option value="' + esc(x.id) + '">' + esc(x.id) + "</option>"); });
+    (m.api || []).forEach(function (x) { if (x.clave) ops.push('<option value="' + esc(x.id) + '">☁ ' + esc(x.id) + "</option>"); });
+    s.innerHTML = ops.join("");
+  } catch (e) {}
+}
+
+// ---------------------------------------------------------------- apps del PC
+var listaApps = [];
+async function cargarApps() {
+  if (!listaApps.length) { $("#apps").innerHTML = '<p class="tenue">Cargando…</p>'; try { listaApps = await api("/api/movil/apps"); } catch (e) { toast(e.message, true); } }
+  pintarApps();
+}
+function pintarApps() {
+  var q = $("#buscar-app").value.toLowerCase();
+  var v = listaApps.filter(function (a) { return !q || a.nombre.toLowerCase().indexOf(q) >= 0; }).slice(0, 300);
+  $("#apps").innerHTML = v.length ? "" : '<p class="tenue">Ninguna app.</p>';
+  v.forEach(function (a) {
+    var f = document.createElement("div"); f.innerHTML = '<span>🖥️</span><span class="n">' + esc(a.nombre) + '</span><button class="sec">Abrir</button>';
+    f.querySelector("button").onclick = async function () { try { await api("/api/movil/abrir", {abrir: a.abrir}); toast("✓ Abriendo " + a.nombre + " en el PC"); } catch (e) { toast(e.message, true); } };
+    $("#apps").appendChild(f);
+  });
+}
+$("#buscar-app").oninput = pintarApps;
+$("#b-web").onclick = async function () {
+  var u = $("#web").value.trim(); if (!u) return; if (u.indexOf("://") < 0) u = "https://" + u;
+  try { await api("/api/movil/abrir", {abrir: u}); toast("✓ Abriendo en el PC"); } catch (e) { toast(e.message, true); }
+};
+
+// ---------------------------------------------------------------- modelos
+async function cargarModelos() {
+  try {
+    var m = await api("/api/modelos");
+    $("#instalados").innerHTML = ""; $("#catalogo").innerHTML = "";
+    (m.catalogo || []).forEach(function (x) {
+      var f = document.createElement("div");
+      if (x.instalado) {
+        f.innerHTML = '<span class="n">' + esc(x.nombre || x.id) + ' <span class="tenue">' + esc(x.instalado.cuant) + " · " + tam(x.instalado.bytes) + (m.defecto === x.id ? " · por defecto" : "") + '</span></span><button class="sec">Usar</button>';
+        if (seccion) { $("#biblio").appendChild(f); return; }
+      f.querySelector("button").onclick = async function () { try { await api("/api/modelos/defecto", {id: x.id}); toast("✓ " + x.id + " por defecto"); cargarModelos(); cargarModelosChat(); } catch (e) { toast(e.message, true); } };
+        $("#instalados").appendChild(f);
+      } else {
+        f.innerHTML = '<span class="n">' + esc(x.nombre || x.id) + ' <span class="tenue">' + esc(x.nota || "") + '</span></span><button>Instalar</button>';
+        f.querySelector("button").onclick = async function () { try { await api("/api/descargas", {modelo: x.id}); toast("⬇ Instalando " + x.id + " en el PC"); vigilarDescargas(); } catch (e) { toast(e.message, true); } };
+        $("#catalogo").appendChild(f);
+      }
+    });
+    vigilarDescargas();
+  } catch (e) { toast(e.message, true); }
+}
+async function vigilarDescargas() {
+  clearTimeout(vigilarDescargas.t);
+  try {
+    var d = await api("/api/descargas"), activas = d.filter(function (x) { return x.estado === "en marcha"; });
+    $("#descargas").innerHTML = d.slice(0, 4).map(function (x) {
+      return '<div class="caja"><b>' + esc(x.modelo) + '</b> <span class="tenue">' + esc(x.estado) + (x.progreso ? " · " + Math.round(x.progreso) + "%" : "") +
+        '</span><div class="barra-prog"><div style="width:' + Math.round(x.progreso || 0) + '%"></div></div></div>';
+    }).join("");
+    if (activas.length) vigilarDescargas.t = setTimeout(vigilarDescargas, 2000);
+    else if (vigilarDescargas.habia) { vigilarDescargas.habia = false; cargarModelos(); cargarModelosChat(); }
+    if (activas.length) vigilarDescargas.habia = true;
+  } catch (e) {}
+}
+
+// ---------------------------------------------------------------- consola
+var sistema = "";
+function prepararConsola() {
+  var s = $("#shell");
+  if (!s.options.length) s.innerHTML = sistema === "windows" ? '<option value="powershell">PowerShell 5.1</option><option value="cmd">cmd</option>' : '<option value="bash">bash</option>';
+  $("#orden").focus();
+}
+async function ejecutar() {
+  var o = $("#orden").value; if (!o.trim()) return; $("#orden").value = "";
+  var s = $("#salida"); s.textContent += "> " + o + "\n"; $("#b-orden").disabled = true;
+  try {
+    var r = await api("/api/movil/consola", {orden: o, shell: $("#shell").value});
+    s.textContent += r.salida + (r.salida && r.salida.slice(-1) !== "\n" ? "\n" : "") + (r.codigo ? "[código " + r.codigo + "]\n" : "");
+    $("#carpeta").textContent = r.carpeta;
+  } catch (e) { s.textContent += "✗ " + e.message + "\n"; }
+  $("#b-orden").disabled = false; s.scrollTop = s.scrollHeight;
+}
+$("#b-orden").onclick = ejecutar;
+$("#orden").onkeydown = function (e) { if (e.key === "Enter") ejecutar(); };
+
+// ---------------------------------------------------------------- biblioteca
+var rutaBiblio = "", NOMBRES = {peliculas: "🎬 Películas", series: "📺 Series", musica: "🎵 Música", videos: "📹 Vídeos", fotos: "🖼️ Fotos", documentos: "📄 Documentos"};
+$("#secciones").innerHTML = '<button class="sec" data-r="">🏠 Todo</button>' + Object.keys(NOMBRES).map(function (k) { return '<button class="sec" data-r="' + k + '">' + NOMBRES[k] + "</button>"; }).join("");
+document.querySelectorAll("#secciones button").forEach(function (b) { b.onclick = function () { abrirBiblio(b.dataset.r); }; });
+function url(ruta, bajar) { return "/movil/archivo?ruta=" + encodeURIComponent(ruta) + (bajar ? "&descargar=1" : ""); }
+async function abrirBiblio(ruta) {
+  rutaBiblio = ruta;
+  $("#ruta-biblio").textContent = "📁 " + (ruta || "Biblioteca");
+  try {
+    var r = await api("/api/movil/biblioteca?ruta=" + encodeURIComponent(ruta));
+    var fotos = r.cosas.filter(function (x) { return x.tipo === "foto"; }), resto = r.cosas.filter(function (x) { return x.tipo !== "foto"; });
+    $("#fotos").innerHTML = ""; $("#biblio").innerHTML = "";
+    if (ruta) {
+      var arriba = document.createElement("div"); arriba.innerHTML = '<span>⬆️</span><span class="n">..</span>';
+      arriba.onclick = function () { abrirBiblio(ruta.split("/").slice(0, -1).join("/")); }; $("#biblio").appendChild(arriba);
+    }
+    fotos.forEach(function (x) { var i = document.createElement("img"); i.loading = "lazy"; i.src = url(x.ruta); i.onclick = function () { reproducir(x); }; $("#fotos").appendChild(i); });
+    resto.forEach(function (x) {
+      var ic = {carpeta: "📁", video: "🎬", audio: "🎵"}[x.tipo] || "📄";
+      var f = document.createElement("div"), seccion = !ruta && NOMBRES[x.nombre];
+      f.innerHTML = (seccion ? "" : "<span>" + ic + "</span>") + '<span class="n">' + esc(seccion || x.nombre) + (x.bytes != null ? ' <span class="tenue">' + tam(x.bytes) + "</span>" : "") + "</span>" +
+        (seccion ? "" : '<button class="sec">🗑</button>');
+      f.querySelector(".n").onclick = function () { if (x.tipo === "carpeta") abrirBiblio(x.ruta); else reproducir(x); };
+      f.querySelector("button").onclick = async function () {
+        if (!confirm("¿Borrar «" + x.nombre + "»? (va a la papelera de la biblioteca)")) return;
+        try { await api("/api/movil/biblioteca/borrar", {ruta: x.ruta}); abrirBiblio(ruta); } catch (e) { toast(e.message, true); }
+      };
+      $("#biblio").appendChild(f);
+    });
+    if (!r.cosas.length) $("#biblio").innerHTML += '<p class="tenue">Vacío. Sube cosas desde el móvil o cópialas en el PC a esta carpeta.</p>';
+  } catch (e) { toast(e.message, true); }
+}
+function reproducir(x) {
+  var d = $("#repro-dentro"); d.innerHTML = "";
+  var e;
+  if (x.tipo === "video") { e = document.createElement("video"); e.controls = true; e.autoplay = true; e.setAttribute("playsinline", ""); }
+  else if (x.tipo === "audio") { e = document.createElement("audio"); e.controls = true; e.autoplay = true; e.style.width = "92%"; }
+  else if (x.tipo === "foto") e = document.createElement("img");
+  else { location.href = url(x.ruta, true); return; }
+  e.src = url(x.ruta); d.appendChild(e);
+  $("#repro-n").textContent = x.nombre; $("#repro-bajar").href = url(x.ruta, true); $("#repro").classList.add("ver");
+}
+$("#b-cerrar").onclick = function () { $("#repro").classList.remove("ver"); $("#repro-dentro").innerHTML = ""; };
+$("#b-carpeta").onclick = async function () {
+  var n = prompt("Nombre de la carpeta"); if (!n) return;
+  try { await api("/api/movil/biblioteca/carpeta", {ruta: (rutaBiblio ? rutaBiblio + "/" : "") + n}); abrirBiblio(rutaBiblio); } catch (e) { toast(e.message, true); }
+};
+$("#subir").onchange = function () {
+  var archivos = this.files; if (!archivos.length) return;
+  var fd = new FormData(); for (var i = 0; i < archivos.length; ++i) fd.append("archivo", archivos[i], archivos[i].name);
+  var x = new XMLHttpRequest(), p = $("#prog-subir");
+  p.style.display = "block";
+  x.upload.onprogress = function (e) { if (e.lengthComputable) p.firstChild.style.width = Math.round(e.loaded / e.total * 100) + "%"; };
+  x.onload = function () { p.style.display = "none"; p.firstChild.style.width = "0"; if (x.status === 200) { toast("✓ Subido"); abrirBiblio(rutaBiblio); } else toast("✗ No se pudo subir (" + x.status + ")", true); };
+  x.onerror = function () { p.style.display = "none"; toast("✗ No se pudo subir", true); };
+  x.open("POST", "/api/movil/biblioteca/subir?ruta=" + encodeURIComponent(rutaBiblio)); x.send(fd);
+  this.value = "";
+};
+
+// ---------------------------------------------------------------- arranque
+async function empezar() {
+  try {
+    var yo = await api("/api/movil/yo");
+    sistema = yo.sistema;
+    $("#vincular").style.display = "none"; $("#app").style.display = "block";
+    $("#cab").textContent = "🖥️ " + yo.equipo + " · " + yo.version;
+    cargarModelosChat();
+  } catch (e) {}
+}
+function porEnlace() { var m = location.hash.match(/c=(\d{6})/); if (m) { $("#codigo").value = m[1]; vincular(m[1]); return true; } return false; }
+window.addEventListener("hashchange", porEnlace);
+if (!porEnlace()) empezar();
+</script>
+</body>
+</html>

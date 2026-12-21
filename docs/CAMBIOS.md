@@ -2,6 +2,26 @@
 
 Lo nuevo arriba. Volver al [README](../README.md).
 
+## 📱 4.8: Cece en el móvil · 🧩 elegir CUDA, Vulkan o nvdriver
+
+- **📱 El móvil por la Wi-Fi** (Android 8 o más, o cualquier móvil con navegador; nada que instalar en él), dentro de
+  la app y de `cece servir`: chat en directo, tareas para la IA (el agente que controla el PC), abrir apps del PC (o
+  una web), instalar modelos y elegir el de por defecto, una consola en cmd o PowerShell 5.1 (bash en Linux y macOS) y
+  una biblioteca para películas, series, música, vídeos, fotos y documentos: verlos y oírlos con saltos (Range),
+  subirlos desde el móvil, carpetas y papelera.
+  - Se vincula en **📱 Móvil** del panel del PC con un QR o un código de 6 cifras (una vez, cambia cada 10 minutos y
+    tras 5 fallos); cada móvil tiene su llave (cookie solo para esa web) y se puede quitar. Sin vincular no responde a
+    nada; solo abre las apps de la lista o webs; la biblioteca no deja salir de su carpeta; los POST piden JSON.
+  - Escucha en la red de casa en el puerto 8090 (`cece config movil-puerto`); `cece config movil no` lo apaga y
+    `cece config biblioteca RUTA` cambia la carpeta de la biblioteca (`UserAndChats/biblioteca`).
+  - Idea de homedroid (que convierte un móvil en servidor), al revés y hecho aquí: el servidor es el PC.
+- **🧩 Gráfica NVIDIA: CUDA, Vulkan o nvdriver.** `cece config backend nvdriver` (o `./instalar.sh nvdriver`) usa CUDA
+  sobre nvdriver, el driver del núcleo de Linux en Rust (github.com/nvdriver/nvdriver). Cece no instala el driver (cambia
+  el de la gráfica y aún está empezando): si su módulo no está cargado, avisa y sigue con el de NVIDIA. En Windows y
+  macOS no existe: se avisa y sigue como siempre. `cece equipo` dice qué driver de NVIDIA hay.
+- Pruebas nuevas: el móvil de punta a punta (vincular, nada sin vincular, código de un solo uso, chat en directo,
+  consola, apps, biblioteca con subida, Range, nada fuera de ella, borrar, quitar el móvil).
+
 ## 🎨 4.7: el agente crea imágenes, audio, vídeos y PDF · 📁 maneja archivos en cualquier carpeta
 
 - **🎨 `generar`:** el agente crea archivos multimedia y los guarda donde quiera (o en `UserAndChats/agente/generado`):

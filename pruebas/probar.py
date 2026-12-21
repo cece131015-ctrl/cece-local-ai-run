@@ -7,7 +7,7 @@ Solo usa la biblioteca estándar de Python.  Usa una carpeta de datos nueva con 
 probar también las rutas.  --modelos: carpeta con los GGUF de prueba (rama datos-pruebas); --nucleo: carpeta donde se
 compilaron las herramientas del núcleo (cmake -S nucleo -DCECE_NUCLEO_HERRAMIENTAS=ON).
 """
-import argparse, functools, http.server, json, os, pathlib, platform, re, shutil, subprocess, sys, tempfile, threading, time
+import argparse, functools, http.server, json, os, pathlib, platform, re, shutil, subprocess, sys, tempfile, threading, time, urllib.parse
 
 for _f in (sys.stdout, sys.stderr):  # en Windows la consola de Python va en cp1252 y no sabe escribir ✓, ñ...
     try:
@@ -174,6 +174,130 @@ def probar_navegador(env):
     # (el texto dentro de un botón con borde es lo más difícil para tesseract: si falla, solo aviso)
     c, s = correr([PROGRAMA, "__probar-ocr", str(png), "--espera", "saludar", "--sin-color"], timeout=180, env=env)
     comprobar("OCR: lee el texto de un botón con borde («Saludar»)", c, s, 0, ["OCR BIEN"], opcional=True)
+
+
+def probar_movil(env, ia_clave):
+    """📱 El móvil por la Wi-Fi: vincular con el código (y nada sin vincular), la API del panel por el móvil (estado y
+    chat en directo), la consola, las apps, la biblioteca (subir, listar, ver a trozos con Range, borrar, nada fuera de
+    ella) y quitar el móvil desde el panel del PC."""
+    import socket, threading, urllib.error, urllib.request
+    puertos = []
+    for _ in range(2):
+        with socket.socket() as so:
+            so.bind(("127.0.0.1", 0))
+            puertos.append(so.getsockname()[1])
+    pc, mv = f"http://127.0.0.1:{puertos[0]}", f"http://127.0.0.1:{puertos[1]}"
+    env = dict(env, OPENAI_API_KEY=ia_clave)
+    proc = subprocess.Popen([PROGRAMA, "servir", "--puerto", str(puertos[0]), "--movil-puerto", str(puertos[1]), "--sin-revisar", "--sin-color"],
+                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env=env)
+    registro = []
+    threading.Thread(target=lambda: registro.extend(l.decode("utf-8", "replace") for l in proc.stdout), daemon=True).start()
+
+    def pedir(url, cuerpo=None, cab=None, metodo=None, crudo=False, tipo="application/json"):
+        datos = json.dumps(cuerpo).encode() if isinstance(cuerpo, (dict, list)) else cuerpo
+        h = {"Content-Type": tipo}
+        h.update(cab or {})
+        q = urllib.request.Request(url, data=datos, headers=h, method=metodo or ("POST" if datos is not None else "GET"))
+        try:
+            with urllib.request.urlopen(q, timeout=120) as r:
+                b = r.read()
+                if crudo:
+                    return r.status, b, dict(r.headers)
+                t = b.decode("utf-8", "replace")
+                return r.status, (json.loads(t) if t.strip().startswith(("{", "[")) else t), dict(r.headers)
+        except urllib.error.HTTPError as e:
+            return e.code, e.read().decode("utf-8", "replace"), dict(e.headers)
+        except Exception as e:  # noqa: BLE001
+            return 0, str(e), {}
+
+    try:
+        listo = False
+        for _ in range(240):
+            if proc.poll() is not None:
+                break
+            if pedir(pc + "/health")[0] == 200:
+                listo = True
+                break
+            time.sleep(0.5)
+        comprobar("móvil: servir arranca con el móvil", 0 if listo else 1, "".join(registro), 0, ["Móvil", f":{puertos[1]}/movil"])
+        if not listo:
+            return
+        c, html, _ = pedir(pc + "/")
+        m = re.search(r'const TOKEN = "([^"]+)"', html if isinstance(html, str) else "")
+        tok = {"X-Cece-Token": m.group(1) if m else ""}
+        c, est, _ = pedir(pc + "/api/movil", cab=tok)
+        ok = c == 200 and isinstance(est, dict) and est.get("activo") and len(est.get("codigo", "")) == 6 and "<svg" in est.get("qr", "")
+        comprobar("móvil: el panel del PC enseña la dirección, el código y el QR", 0 if ok else 1, json.dumps(est)[:600], 0)
+        if not ok:
+            return
+        codigo = est["codigo"]
+        c, t, _ = pedir(mv + "/movil")
+        comprobar("móvil: la página del móvil", c, str(t), 200, ["Conectar con Cece", "Biblioteca", "Consola"])
+        c1, _, _ = pedir(mv + "/api/movil/yo")
+        c2, _, _ = pedir(mv + "/api/estado")
+        malo = "%06d" % ((int(codigo) + 1) % 1000000)
+        c3, t3, _ = pedir(mv + "/movil/vincular", {"codigo": malo, "nombre": "prueba"})
+        comprobar("móvil: sin vincular no deja nada; con un código malo, tampoco", 0 if (c1, c2, c3) == (401, 401, 403) else 1,
+                  f"yo={c1} estado={c2} malo={c3} {t3}", 0)
+        c, j, h = pedir(mv + "/movil/vincular", {"codigo": codigo, "nombre": "Móvil de prueba"})
+        galleta = re.search(r"cece_movil=([A-Za-z0-9]+)", h.get("Set-Cookie", "") or "")
+        comprobar("móvil: vincular con el código", c, json.dumps(j) + " " + str(h.get("Set-Cookie")), 200, ['"ok": true'])
+        if not galleta:
+            return
+        yo = {"Cookie": "cece_movil=" + galleta.group(1)}
+        c4, t4, _ = pedir(mv + "/movil/vincular", {"codigo": codigo, "nombre": "otro"})
+        comprobar("móvil: el código sirve una sola vez", c4, str(t4), 403)
+        c, j, _ = pedir(mv + "/api/movil/yo", cab=yo)
+        comprobar("móvil: vinculado", c, json.dumps(j, ensure_ascii=False), 200, ['"movil": "Móvil de prueba"', '"equipo"'])
+        c, j, _ = pedir(mv + "/api/estado", cab=yo)
+        comprobar("móvil: la API del panel por el móvil (estado)", c, json.dumps(j), 200, ['"version"'])
+        c, t, _ = pedir(mv + "/api/chat", {"mensaje": "hola desde el móvil", "modelo": "openai:gpt-5.5", "nivel": "no"}, cab=yo, crudo=True)
+        t = t.decode("utf-8", "replace") if isinstance(t, bytes) else str(t)
+        comprobar("móvil: chatear (en directo, por el móvil)", c, t[-800:], 200, ['"tipo":"texto"', "eco:", '"tipo":"fin"'])
+        c, j, _ = pedir(mv + "/api/movil/consola", {"orden": "echo hola-movil-42"}, cab=yo)
+        comprobar("móvil: la consola (PowerShell 5.1 en Windows, bash en Linux y macOS)", c, json.dumps(j), 200, ["hola-movil-42"])
+        if WIN:
+            c, j, _ = pedir(mv + "/api/movil/consola", {"orden": "echo hola-cmd-42", "shell": "cmd"}, cab=yo)
+            comprobar("móvil: la consola en cmd", c, json.dumps(j), 200, ["hola-cmd-42"])
+        c, j, _ = pedir(mv + "/api/movil/consola", {"orden": "cd .."}, cab=yo)
+        c2, j2, _ = pedir(mv + "/api/movil/consola", {"orden": "cd"}, cab=yo)
+        comprobar("móvil: «cd» cambia la carpeta de la consola", 0 if c == 200 and isinstance(j, dict) and isinstance(j2, dict) and
+                  j.get("carpeta") == j2.get("salida") else 1, json.dumps([j, j2]), 0)
+        c, j, _ = pedir(mv + "/api/movil/apps", cab=yo)
+        c2, t2, _ = pedir(mv + "/api/movil/abrir", {"abrir": "rm -rf /no-es-una-app"}, cab=yo)
+        comprobar("móvil: lista de apps del PC (y solo abre las de la lista o webs)", 0 if c == 200 and isinstance(j, list) and c2 == 404 else 1,
+                  f"apps={c} ({len(j) if isinstance(j, list) else j}) abrir_rara={c2} {t2}", 0)
+        c, j, _ = pedir(mv + "/api/movil/biblioteca", cab=yo)
+        nombres = [x.get("nombre") for x in j.get("cosas", [])] if isinstance(j, dict) else []
+        comprobar("móvil: la biblioteca con sus carpetas", 0 if c == 200 and all(n in nombres for n in ("peliculas", "series", "musica", "videos", "fotos")) else 1,
+                  json.dumps(j)[:400], 0)
+        contenido = bytes(range(256)) * 40
+        lim = "----cece" + str(os.getpid())
+        cuerpo = (f"--{lim}\r\nContent-Disposition: form-data; name=\"archivo\"; filename=\"prueba móvil.mp4\"\r\nContent-Type: video/mp4\r\n\r\n").encode() + \
+            contenido + f"\r\n--{lim}--\r\n".encode()
+        c, j, _ = pedir(mv + "/api/movil/biblioteca/subir?ruta=videos", cuerpo, cab=yo, tipo="multipart/form-data; boundary=" + lim)
+        comprobar("móvil: subir un vídeo a la biblioteca", c, json.dumps(j, ensure_ascii=False) if not isinstance(j, str) else j, 200, ["prueba móvil.mp4"])
+        ruta_v = urllib.parse.quote("videos/prueba móvil.mp4")
+        c, b, h = pedir(mv + "/movil/archivo?ruta=" + ruta_v, cab=dict(yo, Range="bytes=2-9"), crudo=True)
+        comprobar("móvil: ver el vídeo a trozos (Range: se puede saltar)", 0 if c == 206 and b == contenido[2:10] else 1, f"{c} {b[:20]!r} {h.get('Content-Range')}", 0)
+        malos = [pedir(mv + "/movil/archivo?ruta=" + urllib.parse.quote(r), cab=yo)[0] for r in ("../movil/dispositivos.json", "/etc/passwd", "videos/../../claves.json")]
+        comprobar("móvil: nada fuera de la biblioteca", 0 if all(x == 404 for x in malos) else 1, str(malos), 0)
+        c, j, _ = pedir(mv + "/api/movil/biblioteca/borrar", {"ruta": "videos/prueba móvil.mp4"}, cab=yo)
+        c2, j2, _ = pedir(mv + "/api/movil/biblioteca?ruta=videos", cab=yo)
+        comprobar("móvil: borrar (a la papelera de la biblioteca)", 0 if c == 200 and "prueba" not in json.dumps(j2) else 1, json.dumps([j, j2])[:400], 0)
+        c, t, _ = pedir(mv + "/api/movil/consola", b"orden=ls", cab=yo, tipo="text/plain")
+        comprobar("móvil: un POST sin JSON (de otra web) no vale", c, str(t), 415)
+        disp = pedir(pc + "/api/movil", cab=tok)[1].get("dispositivos", [])
+        if disp:
+            pedir(pc + "/api/movil/quitar", {"id": disp[0]["id"]}, cab=tok)
+        c, _, _ = pedir(mv + "/api/movil/yo", cab=yo)
+        comprobar("móvil: quitado desde el panel del PC, ya no entra", 0 if disp and c == 401 else 1, f"{len(disp)} vinculados · yo={c}", 0)
+    finally:
+        proc.terminate()
+        try:
+            proc.wait(timeout=30)
+        except subprocess.TimeoutExpired:
+            proc.kill()
 
 
 def probar_carga(modelo, env):
@@ -634,6 +758,7 @@ def main():
     probar_equipo(ENV)
     probar_agente(env_api)
     probar_navegador(ENV)
+    probar_movil(env_api, CLAVE)
     # 🎨📁 El agente crea y maneja archivos en cualquier sitio y genera imágenes, PDF, vídeos y voz (y por API, con la de prueba).
     c, s = correr([PROGRAMA, "__probar-generar", "--sin-color"], timeout=600, env=env_api)
     comprobar("agente: archivos y generar (imágenes, PDF, vídeo, voz; por API)", c, s, 0, ["GENERAR BIEN", "✓ archivos: borrar"], ["GENERAR MAL"])

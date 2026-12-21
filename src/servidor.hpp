@@ -17,6 +17,7 @@
 #include "api_ia.hpp"
 #include "integrar.hpp"
 #include "monitor.hpp"
+#include "movil.hpp"
 #include "panel_web.hpp"
 
 #include <cpp-httplib/httplib.h>
@@ -240,6 +241,24 @@ class Servidor {
         std::printf("   %sAnthropic%s      %s%s%s      (v1/messages)\n", NEGRITA, RESET, CIAN, base.c_str(), RESET);
         std::printf("   %sModelo%s         %s\n", NEGRITA, RESET, modelo_defecto().empty() ? "(ninguno instalado: instálalo desde el panel)" : modelo_defecto().c_str());
         std::printf("   %sClave%s          %s\n", NEGRITA, RESET, o_.clave.empty() ? "ninguna (solo este equipo)" : "pedida (Authorization: Bearer … o x-api-key)");
+        // 📱 El móvil por la Wi-Fi (un servidor aparte, en la red de casa; sin vincular no deja hacer nada).
+        if (!a_.tiene("--sin-movil")) {
+            movil::ServidorMovil::Opciones mo;
+            mo.puerto = (int) a_.num("--movil-puerto", 8090);
+            mo.puerto_panel = o_.puerto;
+            mo.token_panel = token_panel_;
+            mo.biblioteca = a_.str("--biblioteca", "").empty() ? carpeta_usuario() / "biblioteca" : ruta(a_.str("--biblioteca"));
+            mo.version = kVersion;
+            auto m = std::make_unique<movil::ServidorMovil>();
+            std::string err;
+            if (m->arrancar(mo, err)) {
+                movil_ = std::move(m);
+                std::printf("   %sMóvil%s          %s%s%s   (código %s; el QR, en el panel: 📱 Móvil)\n", NEGRITA, RESET, CIAN, movil_->url().c_str(), RESET,
+                            movil_->vinculos().codigo().c_str());
+            } else {
+                std::printf("   %sMóvil%s          %s(%s)%s\n", NEGRITA, RESET, TENUE, err.c_str(), RESET);
+            }
+        }
         std::printf("   %sConectar herramientas:%s cece-local-ai-run integrar vscode|opencode|codex|claude-code\n", TENUE, RESET);
         std::printf("   %sCtrl+C para parar.%s\n\n", TENUE, RESET);
         std::fflush(stdout);
@@ -263,6 +282,7 @@ class Servidor {
         srv_.listen_after_bind();
         fin = true;
         vigia.join();
+        if (movil_) movil_->parar();
         {
             std::lock_guard<std::mutex> l(mu_pool_);
             cargados_.clear();  // (los motores se cierran en orden: lote, gráfica, memoria)
@@ -282,6 +302,7 @@ class Servidor {
     std::atomic<bool> parando_{false};
     std::atomic<uint64_t> rechazadas_{0}, errores_{0}, peticiones_{0};
     httplib::Server srv_;
+    std::unique_ptr<movil::ServidorMovil> movil_;  // 📱 el del móvil (si está encendido)
     Monitor monitor_;
     std::string token_panel_;
     Agentes agentes_;
@@ -1664,6 +1685,22 @@ class Servidor {
             r.set_content(datos, tipo.empty() ? "application/octet-stream" : tipo.c_str());
         });
         // ⏹ Parar de forma ordenada (como Ctrl+C: guarda el contexto en el disco).  Solo desde el panel (con su token).
+        // 📱 El móvil: la dirección, el código y su QR, los móviles vinculados.
+        srv_.Get("/api/movil", [this](const httplib::Request &, httplib::Response & r) {
+            if (!movil_) return responder_json(r, {{"activo", false}, {"motivo", a_.tiene("--sin-movil") ? "apagado (cece config movil si)" : "no pudo arrancar (¿puerto en uso?)"}});
+            responder_json(r, movil_->estado());
+        });
+        srv_.Post("/api/movil/codigo", [this](const httplib::Request &, httplib::Response & r) {
+            if (!movil_) return error_openai(r, 409, "el móvil está apagado");
+            movil_->vinculos().renovar();
+            responder_json(r, movil_->estado());
+        });
+        srv_.Post("/api/movil/quitar", [this](const httplib::Request & q, httplib::Response & r) {
+            jsonv j;
+            if (!leer_cuerpo(q, j)) return error_openai(r, 400, "JSON");
+            if (!movil_) return error_openai(r, 409, "el móvil está apagado");
+            responder_json(r, {{"ok", movil_->vinculos().quitar(j.value("id", ""))}});
+        });
         srv_.Post("/api/apagar", [](const httplib::Request &, httplib::Response & r) {
             responder_json(r, {{"ok", true}});
             g_salir_servidor = true;

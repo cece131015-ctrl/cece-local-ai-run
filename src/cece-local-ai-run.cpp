@@ -122,7 +122,7 @@ inline int cpu_take(const CpuBusRates& r, double blob, int n, const std::vector<
 }  // namespace cece::prefill
 // ==================================================================================================================================================
 
-static const char * kVersion = "4.7.0";
+static const char * kVersion = "4.8.0";
 static bool g_verbose = false;
 
 // ------------------------------------------------------------------ argumentos
@@ -145,13 +145,23 @@ struct Args {
 // ni un número (la especulativa da el mismo texto con y sin ella).  Ya no cambia el motor: sigue leyendo ik_llama.cpp y
 // escribiendo el propio.  El mismo texto exacto que llama.cpp (el propio suma los decimales en otro orden y, con modelos
 // comprimidos, alguna vez elige otro token cuando dos empatan) solo con --motor llama.
+// 🧩 El driver del núcleo de la NVIDIA en Linux: "nvdriver" (nvidia_rs), "nvidia" o "" (ninguno cargado).
+[[maybe_unused]] static std::string driver_nvidia() {
+#if defined(__linux__)
+    std::error_code ec;
+    if (fs::exists("/sys/module/nvidia_rs", ec)) return "nvdriver";
+    if (fs::exists("/sys/module/nvidia", ec)) return "nvidia";
+#endif
+    return "";
+}
+
 static bool precision_estricta(const Args & a) { return minus(a.str("--precision", "normal")) == "estricta"; }
 
 static Args leer_args(const std::vector<std::string> & a) {
     static const char * banderas[] = {"--si", "--verbose", "--sin-color", "--sin-pensar", "--cpu", "--kv-f16", "--elegir",
                                       "--ayuda", "-h", "--help", "--version", "--medir", "--sin-especulativa",
                                       "--repetitivo", "--sin-mtp", "--sin-adivino", "--sin-revisar", "--sin-perfil", "--sin-memoria", "--sin-plugins", "--todos",
-                                      "--reordenar", "--abrir", "--escribir", "--accion", "--sin-vision", "--sin-engram"};
+                                      "--reordenar", "--abrir", "--escribir", "--accion", "--sin-vision", "--sin-engram", "--sin-movil"};
     Args r;
     for (size_t i = 1; i < a.size(); ++i) {
         const std::string & x = a[i];
@@ -292,7 +302,10 @@ static const Ajuste kAjustes[] = {
     {"vram", "--vram", "num", "GB de VRAM que puede usar"},
     {"gpu", "--gpu", "texto", "gráficas que usa: 0,1 o todas"},
     {"cpu", "--cpu", "si/no", "solo la CPU (sin gráfica)"},
-    {"backend", "--backend", "texto", "cuda, rocm, sycl, vulkan, metal o cpu"},
+    {"backend", "--backend", "texto", "cuda, vulkan, nvdriver (Linux), rocm, sycl, metal o cpu"},
+    {"movil", "--sin-movil", "si/no", "📱 el móvil por la Wi-Fi (panel → 📱 Móvil)"},
+    {"movil-puerto", "--movil-puerto", "num", "puerto del móvil (8090)"},
+    {"biblioteca", "--biblioteca", "texto", "carpeta de la biblioteca del móvil (películas, series, música…)"},
     {"kv", "--kv", "auto|q8|f16", "memoria K/V de llama.cpp"},
     {"especulativa", "--especulativa", "auto|mtp|ngram|no", "escritura especulativa"},
     {"borrador", "--borrador", "num", "tokens que propone la especulativa"},
@@ -3108,6 +3121,11 @@ static int cmd_equipo(const Equipo & e) {
     std::string bk;
     for (const auto & b : e.backends) bk += (bk.empty() ? "" : ", ") + b;
     std::printf("  ⚙️  Backends cargados: %s · llama.cpp %s\n", bk.c_str(), CECE_LLAMA_TAG);
+#if defined(__linux__)
+    if (const std::string d = driver_nvidia(); !d.empty())
+        std::printf("  🧩 Driver de NVIDIA: %s%s\n", d == "nvdriver" ? "nvdriver (nvidia_rs, en Rust)" : "el de NVIDIA",
+                    d == "nvdriver" ? "" : " · para usar nvdriver: instálalo aparte y «cece config backend nvdriver»");
+#endif
     const bool hay_gpu_bk = std::any_of(e.backends.begin(), e.backends.end(), [](const std::string & b) { return b != "CPU" && b != "BLAS" && b != "RPC"; });
     if (!hay_gpu_bk)
         std::printf("  %s⚠ Este programa se compiló sin backends de GPU. Vuelve a instalar con Vulkan (sirve para NVIDIA, AMD e Intel) o CUDA.%s\n", AMARILLO, RESET);
@@ -3771,6 +3789,20 @@ int main(int argc, char ** argv) {
     }
     PreferenciasGpu pref;
     std::string bks = a.str("--backend", std::getenv("CECE_BACKEND") ? std::getenv("CECE_BACKEND") : "");
+    // 🦀 nvdriver (github.com/nvdriver/nvdriver): un driver del núcleo de Linux para NVIDIA que hace funcionar el CUDA de
+    // siempre.  Elegirlo es usar CUDA; si su módulo (nvidia_rs) no está cargado, se avisa y va con el driver de NVIDIA.
+    if (minus(recortar(bks)) == "nvdriver") {
+#if defined(__linux__)
+        const bool cargado = driver_nvidia() == "nvdriver";
+        if (a.orden == "chat" || a.orden == "bench" || a.orden == "equipo" || a.orden == "servir" || a.orden == "serve" || a.orden == "app")
+            std::printf(cargado ? "%s🦀 nvdriver (nvidia_rs) cargado: la gráfica va por CUDA sobre nvdriver.%s\n"
+                                : "%s⚠ nvdriver no está cargado (se instala aparte: github.com/nvdriver/nvdriver); sigo con CUDA sobre el driver de NVIDIA.%s\n",
+                        cargado ? VERDE : AMARILLO, RESET);
+#else
+        std::printf("%s⚠ nvdriver solo existe en Linux: aquí sigo con la gráfica como siempre (CUDA o Vulkan).%s\n", AMARILLO, RESET);
+#endif
+        bks = "cuda";
+    }
     for (auto & b : partir(bks, ',')) if (!recortar(b).empty()) pref.backends.push_back(recortar(b));
     for (auto & x : partir(a.str("--gpu"), ',')) if (!recortar(x).empty()) pref.solo.push_back(std::atoi(x.c_str()));
     pref.sin_gpu = a.tiene("--cpu") || minus(bks) == "cpu";

@@ -93,6 +93,7 @@ details.razon div{white-space:pre-wrap;font-size:12.5px;border-left:2px solid va
   <button data-v="memoria">🧠 Memoria</button>
   <button data-v="ajustes">⚙️ Ajustes</button>
   <button data-v="integrar">🔌 Integraciones</button>
+  <button data-v="movil">📱 Móvil</button>
   <div class="pie" id="pie">…</div>
 </nav>
 <main>
@@ -191,6 +192,12 @@ details.razon div{white-space:pre-wrap;font-size:12.5px;border-left:2px solid va
   <div id="ajustes"></div>
 </section>
 
+<section class="vista" id="v-movil">
+  <h1>📱 Móvil</h1>
+  <p class="tenue">Con un Android 8 o más (o cualquier móvil) en la misma Wi-Fi: chatear, mandar tareas a la IA, abrir apps de este PC, instalar modelos, una consola (cmd o PowerShell 5.1) y la biblioteca de películas, series, música, vídeos y fotos. Nada que instalar en el móvil: escanea el QR con la cámara (o abre la dirección y escribe el código).</p>
+  <div id="movil"></div>
+</section>
+
 <section class="vista" id="v-integrar">
   <h1>🔌 Integraciones</h1>
   <p class="tenue">Copia esto en cada herramienta (o en la terminal: <code>cece-local-ai-run integrar NOMBRE --escribir</code>). El modelo <code>auto</code> lo elige el router; cualquier nombre desconocido usa el de por defecto.</p>
@@ -222,7 +229,7 @@ document.querySelectorAll("nav button").forEach(b => b.onclick = () => ver(b.dat
 function ver(v) {
   document.querySelectorAll("nav button").forEach(b => b.classList.toggle("activo", b.dataset.v === v));
   document.querySelectorAll(".vista").forEach(s => s.classList.toggle("activa", s.id === "v-" + v));
-  ({chat: cargarChat, modelos: cargarModelos, agentes: cargarAgentes, docs: cargarDocs, memoria: cargarMemoria, ajustes: cargarAjustes, integrar: cargarIntegrar})[v]?.();
+  ({chat: cargarChat, modelos: cargarModelos, agentes: cargarAgentes, docs: cargarDocs, memoria: cargarMemoria, ajustes: cargarAjustes, integrar: cargarIntegrar, movil: cargarMovil})[v]?.();
   location.hash = v;
 }
 
@@ -531,6 +538,28 @@ async function cargarAjustes() {
 }
 
 // ---------- integraciones
+async function cargarMovil(nuevo) {
+  clearTimeout(cargarMovil.t);
+  try {
+    const m = nuevo ? await api("/api/movil/codigo", {}) : await api("/api/movil");
+    const c = $("#movil");
+    if (!m.activo) { c.innerHTML = `<div class="tarjeta">El móvil está apagado: ${esc(m.motivo || "")}.</div>`; return; }
+    c.innerHTML = `<div class="tarjeta" style="display:flex;gap:20px;flex-wrap:wrap;align-items:center">
+        <div style="width:220px;height:220px;background:#fff;border-radius:12px;padding:6px">${m.qr}</div>
+        <div><div class="tenue">Dirección</div><div style="font-size:18px"><b>${esc(m.url)}</b></div>
+          <div class="tenue" style="margin-top:12px">Código (cambia cada 10 minutos)</div><div style="font-size:34px;letter-spacing:6px"><b>${esc(m.codigo)}</b></div>
+          <p><button id="b-movil-codigo">Otro código</button></p>
+          ${m.red ? "" : '<p style="color:var(--mal)">⚠ No veo la red: conecta el PC a la Wi-Fi.</p>'}
+          <p class="tenue">Biblioteca: <code>${esc(m.biblioteca)}</code></p></div></div>
+      <h3>Móviles vinculados</h3>
+      <div>${m.dispositivos.length ? m.dispositivos.map(d => `<div class="tarjeta" style="display:flex;align-items:center;gap:10px"><span style="flex:1">📱 <b>${esc(d.nombre)}</b> <span class="tenue">· visto ${esc(d.visto)}</span></span><button data-q="${esc(d.id)}">Quitar</button></div>`).join("") : '<p class="tenue">Ninguno todavía.</p>'}</div>
+      <p class="tenue">Si Windows pregunta por el firewall al abrir Cece, deja «Redes privadas» marcado: así el móvil llega al PC.</p>`;
+    $("#b-movil-codigo").onclick = () => cargarMovil(true);
+    c.querySelectorAll("[data-q]").forEach(b => b.onclick = async () => { await api("/api/movil/quitar", {id: b.dataset.q}).catch(e => toast(e.message, true)); cargarMovil(); });
+    if (document.querySelector("#v-movil.activa")) cargarMovil.t = setTimeout(() => cargarMovil(), 30000);
+  } catch (e) { toast(e.message, true); }
+}
+
 async function cargarIntegrar() {
   const a = await api("/api/integraciones");
   $("#integraciones").innerHTML = a.map((x, i) => `<div class="tarjeta" style="margin-bottom:12px"><div class="fila"><b>${esc(x.nombre)}</b>

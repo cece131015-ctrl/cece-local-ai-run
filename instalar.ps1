@@ -1,7 +1,7 @@
 ﻿# Compila e instala cece-local-ai-run en Windows, para cualquier gráfica.
 #
 #   .\instalar.ps1                    detecta lo que hay: CUDA (NVIDIA) y/o Vulkan (NVIDIA, AMD, Intel)
-#   .\instalar.ps1 -Backends cuda,vulkan
+#   .\instalar.ps1 -Backends cuda,vulkan    (elige: cuda o vulkan con NVIDIA; nvdriver es solo para Linux)
 #   .\instalar.ps1 -Backends vulkan,hip      + ROCm para Radeon (necesita el AMD HIP SDK y Ninja)  [experimental]
 #   .\instalar.ps1 -Backends vulkan,sycl     + SYCL para Intel Arc (necesita Intel oneAPI y Ninja)  [experimental]
 #   .\instalar.ps1 -Nativo                   solo para este PC (compila más rápido, no sirve en otros equipos)
@@ -322,6 +322,10 @@ if ($Backends -eq "auto") {
     if (VulkanSdk) { $lista += "vulkan" }
 } else {
     $lista = @($Backends.ToLower().Split(",") | ForEach-Object { $_.Trim() } | Where-Object { $_ })
+    if ($lista -contains "nvdriver") {   # (nvdriver es un driver del núcleo de Linux: aquí, CUDA)
+        Write-Host "⚠ nvdriver solo existe en Linux: en Windows uso CUDA." -ForegroundColor Yellow
+        $lista = @($lista | ForEach-Object { if ($_ -eq "nvdriver") { "cuda" } else { $_ } } | Select-Object -Unique)
+    }
 }
 if (VulkanSdk) {
     ActualizarWinget "KhronosGroup.VulkanSDK" "Vulkan SDK"

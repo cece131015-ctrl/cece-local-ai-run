@@ -88,8 +88,8 @@ cece_incrustar("${CMAKE_CURRENT_SOURCE_DIR}/plantillas" kPlantillasPlugins "${CM
 # 🖥️ El panel web de «servir» (panel/index.html), dentro del programa.
 cece_incrustar("${CMAKE_CURRENT_SOURCE_DIR}/panel" kPanel "${CMAKE_CURRENT_BINARY_DIR}/generado/panel.hpp")
 
-add_executable(cece-local-ai-run src/cece-local-ai-run.cpp)
-target_include_directories(cece-local-ai-run PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/generado")
+add_executable(cece-local-ai-run src/cece-local-ai-run.cpp terceros/qrcodegen/qrcodegen.cpp)  # (QR de Nayuki, MIT: vincular el móvil)
+target_include_directories(cece-local-ai-run PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/generado" "${CMAKE_CURRENT_SOURCE_DIR}/terceros/qrcodegen")
 # 🌐 cpp-httplib (el de llama.cpp, MIT) para «servir»: la API local y el panel web.
 target_link_libraries(cece-local-ai-run PRIVATE llama llama-common cece-nucleo cpp-httplib mtmd vendor::stb)  # (stb: leer PNG)
 if(WIN32)

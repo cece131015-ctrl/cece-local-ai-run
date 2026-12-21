@@ -2,7 +2,8 @@
 # Compila e instala cece-local-ai-run en Linux y macOS, para cualquier gráfica.
 #
 #   ./instalar.sh                     detecta lo que hay: CUDA (NVIDIA), ROCm (AMD), Vulkan (NVIDIA, AMD, Intel), Metal (Mac)
-#   ./instalar.sh cuda,vulkan         elige tú (cuda, vulkan, hip, sycl, metal, cpu)
+#   ./instalar.sh cuda,vulkan         elige tú (cuda, vulkan, nvdriver, hip, sycl, metal, cpu); nvdriver = CUDA sobre
+#                                     el driver nvdriver (Linux; el driver se instala aparte)
 #   ./instalar.sh --nativo            solo para este equipo (compila más rápido, no sirve en otros)
 #
 # En Linux el resultado es universal: un programa y una biblioteca por backend y por tipo de CPU, que se cargan al
@@ -261,6 +262,7 @@ done
 flags=(-DCMAKE_BUILD_TYPE=Release)
 lista=()
 sycl_aparte=0
+nvdriver_pedido=0
 
 if [[ "$(uname)" == "Darwin" ]]; then
   lista=(metal); flags+=(-DGGML_METAL=ON)   # en un Mac: Metal y la CPU de Apple
@@ -284,12 +286,13 @@ else
   for b in ${lista[@]+"${lista[@]}"}; do
     case "$b" in
       cuda)   export PATH="/usr/local/cuda/bin:$PATH"; flags+=(-DGGML_CUDA=ON) ;;  # RTX 20, 30, 40 y 50
+      nvdriver) export PATH="/usr/local/cuda/bin:$PATH"; flags+=(-DGGML_CUDA=ON); nvdriver_pedido=1 ;;  # CUDA sobre nvdriver
       vulkan) flags+=(-DGGML_VULKAN=ON) ;;
       hip)    command -v hipconfig >/dev/null || falta ROCm "https://rocm.docs.amd.com"
               HIPCXX="$(hipconfig -l)/clang"; HIP_PATH="$(hipconfig -R)"; export HIPCXX HIP_PATH; flags+=(-DGGML_HIP=ON) ;;
       sycl)   sycl_aparte=1 ;;
       cpu|"") ;;
-      *) echo "Backend desconocido: $b (usa cuda, vulkan, hip, sycl, metal o cpu)"; exit 1 ;;
+      *) echo "Backend desconocido: $b (usa cuda, vulkan, nvdriver, hip, sycl, metal o cpu)"; exit 1 ;;
     esac
   done
 fi
@@ -460,6 +463,12 @@ case ":$PATH:" in
   *":${HOME}/.local/bin:"*) ;;
   *) echo "  Añade esto a tu ~/.zshrc o ~/.bashrc:  export PATH=\"\$HOME/.local/bin:\$PATH\"" ;;
 esac
+# 🦀 nvdriver: el driver del núcleo no se toca desde aquí (cambia el de la gráfica); se elige para Cece y se instala aparte.
+if [[ $nvdriver_pedido == 1 ]]; then
+  "$destino/cece-local-ai-run" config backend nvdriver >/dev/null 2>&1 || true
+  echo "🦀 Cece usará la gráfica con CUDA sobre nvdriver. El driver (github.com/nvdriver/nvdriver) se instala aparte, con su install.sh;"
+  echo "   mientras no esté cargado, Cece sigue con el driver de NVIDIA."
+fi
 "$destino/cece-local-ai-run" equipo || true
 echo
 echo "  Siguiente:  cece-local-ai-run instalar qwen3.6-35b-a3b   y luego   cece-local-ai-run chat"

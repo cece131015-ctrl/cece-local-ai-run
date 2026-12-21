@@ -176,3 +176,21 @@ modelos reales.
 ik_llama.cpp entero con un modelo de verdad y con CUDA: aquí solo con la CPU y un modelo de prueba con pesos al azar
 (arranca, lee, escribe y respeta `max_tokens`); la visión con ik_llama.cpp no se pudo probar (los modelos de prueba usan un
 tokenizador que ik_llama.cpp no conoce, y desde aquí no se pueden bajar modelos reales).
+
+## 📱 El móvil (puerto 8090, en la red de casa)
+
+Un segundo servidor, solo para móviles vinculados (ver el README: **📱 Cece en el móvil**). Sin la cookie `cece_movil`
+(o la cabecera `X-Cece-Movil`) de un móvil vinculado solo responde a `/movil` (la página), su icono y
+`POST /movil/vincular {"codigo", "nombre"}`.
+
+| Ruta | Qué |
+|---|---|
+| `GET /api/estado`, `/api/modelos`, `/api/descargas`, `/api/chats`… · `POST /api/chat`, `/api/descargas`, `/api/modelos/defecto`, `/api/respuesta`, `/api/permiso` | las del panel, pasadas a `127.0.0.1` con su token |
+| `GET /api/movil/yo` · `POST /api/movil/salir` | quién soy · desvincular este móvil |
+| `GET /api/movil/apps` · `POST /api/movil/abrir {"abrir"}` | apps del PC · abrir una de la lista (o una web) |
+| `POST /api/movil/consola {"orden", "shell": "powershell" o "cmd"}` | una orden (`cd` cambia la carpeta de ese móvil) |
+| `GET /api/movil/biblioteca?ruta=` · `GET /movil/archivo?ruta=` (con Range) | listar · ver u oír |
+| `POST /api/movil/biblioteca/subir?ruta=` (multipart) · `/carpeta` · `/borrar` | subir · crear carpeta · a la papelera |
+
+En el panel del PC: `GET /api/movil` (dirección, código, QR y móviles), `POST /api/movil/codigo` (otro código) y
+`POST /api/movil/quitar {"id"}`.

@@ -9,7 +9,7 @@
 Motor propio en C++ · API compatible con OpenAI y Anthropic · panel web · agente que controla el equipo · Windows, macOS y Linux
 
 [![Pruebas](https://github.com/cece131015-ctrl/cece-local-ai-run/actions/workflows/pruebas.yml/badge.svg)](https://github.com/cece131015-ctrl/cece-local-ai-run/actions/workflows/pruebas.yml)
-![Versión](https://img.shields.io/badge/versi%C3%B3n-4.7.0-blue)
+![Versión](https://img.shields.io/badge/versi%C3%B3n-4.8.0-blue)
 ![Sistemas](https://img.shields.io/badge/Windows%20%7C%20macOS%20%7C%20Linux-informational)
 [![Licencia](https://img.shields.io/badge/licencia-MIT-green)](LICENSE)
 
@@ -253,6 +253,28 @@ modelo no ve, le llega una nota.
 archivos leídos, salidas de la terminal, respuestas…), no solo lo último: al reescribir un archivo que leyó al principio,
 acierta **3,99 tokens por paso en vez de 1,73**.
 
+## 📱 Cece en el móvil
+
+Un Android 8 o más (o cualquier móvil con navegador) en la misma Wi-Fi que el PC. **Nada que instalar en el móvil.**
+
+1. En el PC, abre Cece (la app o `cece servir`) → **📱 Móvil**: sale un QR y un código de 6 cifras.
+2. En el móvil, escanea el QR con la cámara (o abre la dirección y escribe el código). Puedes añadirla a la pantalla de inicio.
+
+| En el móvil | Qué hace |
+|---|---|
+| 💬 Chat | chatear con cualquier modelo, en directo |
+| 🤖 Tareas | mandar tareas a la IA: las hace en el PC (apps, archivos, terminal, navegador…) y te pregunta si le falta algo |
+| 🖥️ Apps | abrir las apps del PC (o una web) |
+| 🧠 Modelos | instalar modelos y elegir el de por defecto |
+| ⌨️ Consola | órdenes en **cmd o PowerShell 5.1** (Windows) o bash; `cd` cambia de carpeta |
+| 🎞️ Biblioteca | películas, series, música, vídeos, fotos y documentos: verlos y oírlos (saltando en el vídeo), subirlos desde el móvil, carpetas, borrar (a una papelera) |
+
+> [!NOTE]
+> 🔒 Sin vincular no hace nada: el código sirve una vez, cambia cada 10 minutos y tras 5 fallos. Cada móvil tiene su llave
+> y se quita desde **📱 Móvil**. La biblioteca está en `UserAndChats/biblioteca` (`cece config biblioteca RUTA` para otra).
+> `cece config movil no` lo apaga; puerto: `cece config movil-puerto 8090`. En Windows, si el firewall pregunta, deja
+> «Redes privadas». Idea de [homedroid](https://github.com/sudiptacmd/homedroid), al revés: aquí el servidor es el PC.
+
 ## 💭 Niveles de razonamiento
 
 | `no` | `bajo` | `medio` | `alto` ⭐ | `extra` | `max` | `xmax` | `personalizado` |
@@ -332,13 +354,18 @@ Máquina de pruebas: **2 núcleos, sin gráfica, RAM de 26 GB/s**. En tu equipo:
 
 | Gráfica | Usa |
 |---|---|
-| NVIDIA RTX 20 a 50 | CUDA o Vulkan |
+| NVIDIA RTX 20 a 50 | CUDA o Vulkan; en Linux también CUDA sobre [nvdriver](https://github.com/nvdriver/nvdriver) |
 | AMD Radeon RX 5000 a 9000 e integradas | Vulkan (ROCm opcional) |
 | Intel Arc e Iris Xe | Vulkan (SYCL opcional) |
 | Apple M1 a M4 | Metal |
 | Sin gráfica | CPU (elige sola SSE4.2, AVX2, AVX-512…) |
 
 Varias gráficas, incluso de marcas distintas, se reparten el modelo. `cece equipo` dice qué ve.
+
+**Elegir con NVIDIA:** `cece config backend cuda`, `vulkan` o `nvdriver` (al instalar: `./instalar.sh cuda`, `vulkan` o
+`nvdriver`; en Windows `.\instalar.ps1 -Backends cuda` o `vulkan`). nvdriver es un driver del núcleo de Linux en Rust que
+mueve el CUDA de siempre; todavía está empezando, así que Cece no lo instala: se pone aparte con su `install.sh` y, si
+no está cargado, Cece sigue con el driver de NVIDIA. `cece equipo` dice qué driver hay.
 
 ## 🧰 Más herramientas
 
@@ -391,6 +418,7 @@ python pruebas/probar.py --modelos <carpeta con los GGUF de prueba>
 [Hermes Agent](https://github.com/NousResearch/hermes-agent) (compactación) · [cpp-httplib](https://github.com/yhirose/cpp-httplib) (servidor) · ggml y llamafile (núcleos) · todos MIT.
 [Magnitude](https://github.com/magnitudedev/magnitude) (motor gráfica + RAM + SSD): Apache 2.0, se compila aparte de su
 código y su licencia va al lado (`LICENSE-magnitude.txt`).
+[QR Code generator](https://www.nayuki.io/page/qr-code-generator-library) de Nayuki (el QR del móvil, MIT, en `terceros/qrcodegen`).
 Lo copiado y sus licencias: [nucleo/AVISOS.md](nucleo/AVISOS.md).
 
 ---
