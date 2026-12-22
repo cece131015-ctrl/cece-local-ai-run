@@ -130,11 +130,21 @@ if(CECE_IK)
   else()
     set(_ik_salida ${CMAKE_BINARY_DIR}/bin)
   endif()
+  # 💪 Windows on ARM: ik_llama.cpp uses GCC-style inline assembly on ARM, which MSVC can't build; clang-cl (the
+  # «ClangCL» toolset of Visual Studio) can.  If that toolset isn't installed the ik parts just aren't built (optional).
+  set(_ik_herramientas "")
+  set(_ik_compiladores -DCMAKE_C_COMPILER=${CMAKE_C_COMPILER} -DCMAKE_CXX_COMPILER=${CMAKE_CXX_COMPILER})
+  if(MSVC AND CMAKE_GENERATOR MATCHES "Visual Studio" AND (CMAKE_GENERATOR_PLATFORM MATCHES "^(ARM64|arm64)$" OR
+     (NOT CMAKE_GENERATOR_PLATFORM AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(ARM64|arm64|aarch64)$")))
+    set(_ik_herramientas CMAKE_GENERATOR_TOOLSET ClangCL)
+    set(_ik_compiladores "")
+  endif()
   ExternalProject_Add(cece-ik
     SOURCE_DIR ${CMAKE_CURRENT_SOURCE_DIR}/lector-ik
     BINARY_DIR ${CMAKE_BINARY_DIR}/lector-ik
+    ${_ik_herramientas}
     CMAKE_ARGS -DCMAKE_BUILD_TYPE=Release -DCECE_IK_SALIDA=${_ik_salida} -DCECE_IK_NATIVO=${CECE_IK_NATIVO}
-               -DCMAKE_C_COMPILER=${CMAKE_C_COMPILER} -DCMAKE_CXX_COMPILER=${CMAKE_CXX_COMPILER}
+               ${_ik_compiladores}
     BUILD_COMMAND ${CMAKE_COMMAND} --build <BINARY_DIR> --config Release --target cece_ik --parallel ${_ik_hilos}
     INSTALL_COMMAND ""
     BUILD_ALWAYS TRUE
@@ -150,9 +160,10 @@ if(CECE_IK)
   ExternalProject_Add(cece-ik-servidor
     SOURCE_DIR ${CMAKE_CURRENT_SOURCE_DIR}/ik-servidor
     BINARY_DIR ${CMAKE_BINARY_DIR}/ik-servidor
+    ${_ik_herramientas}
     CMAKE_ARGS -DCMAKE_BUILD_TYPE=Release -DCECE_IK_SALIDA=${_ik_salida} -DCECE_IK_NATIVO=${CECE_IK_NATIVO} -DCECE_IK_CUDA=${_ik_cuda}
                -DCECE_IK_DIR=${CMAKE_BINARY_DIR}/lector-ik/ik_llama.cpp
-               -DCMAKE_C_COMPILER=${CMAKE_C_COMPILER} -DCMAKE_CXX_COMPILER=${CMAKE_CXX_COMPILER}
+               ${_ik_compiladores}
     BUILD_COMMAND ${CMAKE_COMMAND} --build <BINARY_DIR> --config Release --target cece-ik-servidor --parallel ${_ik_hilos}
     INSTALL_COMMAND ""
     BUILD_ALWAYS TRUE

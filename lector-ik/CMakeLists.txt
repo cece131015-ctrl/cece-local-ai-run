@@ -74,6 +74,10 @@ endif()
 if(APPLE AND CMAKE_SYSTEM_PROCESSOR MATCHES "arm64|aarch64")
   add_compile_options(-march=armv8.4-a+fp16+dotprod)
 endif()
+# 💪 Windows on ARM with clang-cl: the same ARM features, said the clang way (every Windows-on-ARM CPU has them).
+if(WIN32 AND CMAKE_C_COMPILER_ID STREQUAL "Clang" AND CMAKE_SYSTEM_PROCESSOR MATCHES "ARM64|arm64|aarch64")
+  add_compile_options(/clang:-march=armv8.2-a+fp16+dotprod)
+endif()
 add_subdirectory(${_ik} ik EXCLUDE_FROM_ALL)
 
 # La biblioteca va junto al programa (CECE_IK_SALIDA: su carpeta bin).

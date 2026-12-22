@@ -1126,8 +1126,11 @@ def main():
             p("precisión estricta con --motor llama", b_est + ["--precision", "estricta", "--motor", "llama"], ["Strict precision", "mean"],
               no_espera=["Own engine:"], timeout=900)
             p("precisión que no existe", b_est + ["--precision", "rara", "--motor", "cece", "--leer", "cece"], ["doesn't exist", "mean"], timeout=900)
+            hay_lector_ik = any((pathlib.Path(PROGRAMA).resolve().parent / n).is_file() for n in ("cece_ik.dll", "libcece_ik.so", "libcece_ik.dylib"))
+            # (sin el lector ik_llama.cpp compilado, el motor mixto lee con el propio: lo dice y sigue)
             p("mixto: --motor mixto en el chat", ["chat", "prueba-moe-F16", "--motor", "mixto", "--max", "6", "--sin-revisar", "--verbose",
-              "--sin-plugins", "--sin-memoria"], ["Mixed engine", "reads every prompt token", "(por ", "tok/s"], entrada="hola, cuéntame algo sobre los gatos y los perros\n")
+              "--sin-plugins", "--sin-memoria"], ["Mixed engine", "reads every prompt token", "(por ", "tok/s"] if hay_lector_ik else
+              ["isn't built", "tok/s"], entrada="hola, cuéntame algo sobre los gatos y los perros\n")
             # 🔀 Lector ik_llama.cpp (biblioteca aparte junto al programa): lee el prompt y el propio escribe.  Con pesos F16
             # el texto sale igual que si lee el propio.
             carpeta = pathlib.Path(PROGRAMA).resolve().parent
@@ -1321,7 +1324,7 @@ def main():
                           if (datos / "perfiles" / "prueba-moe-F16.ik").is_file() else "(no está)", 0, ['"ok": true'])
             p("config motor mixto se aplica", ["config", "motor", "mixto"], ["motor = mixto"])
             p("config aplicada en bench", ["bench", "prueba-moe-F16", "--prompt", "32", "--gen", "4", "--rep", "1", "--sin-revisar"],
-              ["Mixed engine"], timeout=900)
+              ["Mixed engine"] if hay_lector_ik else ["isn't built", "mean"], timeout=900)
             p("config: lo de la orden manda", ["bench", "prueba-moe-F16", "--prompt", "32", "--gen", "4", "--rep", "1", "--sin-revisar",
               "--motor", "cece", "--leer", "cece"], ["mean"], no_espera=["Mixed engine"], timeout=900)
             p("config reiniciar (2)", ["config", "reiniciar"], ["Factory settings"])

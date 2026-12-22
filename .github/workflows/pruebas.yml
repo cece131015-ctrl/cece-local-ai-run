@@ -72,7 +72,7 @@ jobs:
         run: |
           cd repo
           env -u CI -u GITHUB_ACTIONS ./instalar.sh cpu 2>&1 | tee ../actualizar.log
-          grep -q "Poniendo al día" ../actualizar.log
+          grep -q "Updating" ../actualizar.log
 
       - name: Herramientas de prueba del núcleo
         shell: bash

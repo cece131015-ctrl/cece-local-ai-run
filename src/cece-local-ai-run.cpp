@@ -3243,10 +3243,10 @@ static int cmd_equipo(const Equipo & e) {
     std::printf("  🧑‍🍳 RAM: %s free of %s%s%s\n", gb(e.ram_libre).c_str(), gb(e.ram_total).c_str(),
                 e.ram_gbs > 0 ? fmt(" · reads at %.0f GB/s", e.ram_gbs).c_str() : "", e.memoria_unificada ? " · unified memory" : "");
     std::printf("  🏃 CPU: %s · %d cores / %d threads\n", e.cpu.c_str(), e.nucleos, e.hilos);
-    std::printf("  🥫 SSD: %s libres en %s\n", gb(disco_libre(carpeta_modelos())).c_str(), ruta_txt(carpeta_modelos()).c_str());
+    std::printf("  🥫 SSD: %s free in %s\n", gb(disco_libre(carpeta_modelos())).c_str(), ruta_txt(carpeta_modelos()).c_str());
     std::string bk;
     for (const auto & b : e.backends) bk += (bk.empty() ? "" : ", ") + b;
-    std::printf("  ⚙️  Backends cargados: %s · llama.cpp %s\n", bk.c_str(), CECE_LLAMA_TAG);
+    std::printf("  ⚙️  Backends loaded: %s · llama.cpp %s\n", bk.c_str(), CECE_LLAMA_TAG);
 #if defined(__linux__)
     if (const std::string d = driver_nvidia(); !d.empty())
         std::printf("  🧩 NVIDIA driver: %s%s\n", d == "nvdriver" ? "nvdriver (nvidia_rs, en Rust)" : "el de NVIDIA",
