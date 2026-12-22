@@ -366,7 +366,8 @@ if (VulkanSdk) {
 }
 
 $flags = @("-DCMAKE_BUILD_TYPE=Release")
-if ($Nativo) { $flags += "-DCECE_UNIVERSAL=OFF"; $flags += "-DGGML_NATIVE=ON" } else { $flags += "-DCECE_UNIVERSAL=ON" }
+# On ARM64, MSVC can only build the CPU part for this machine (GGML_NATIVE): always native there.
+if ($Nativo -or $esArm) { $flags += "-DCECE_UNIVERSAL=OFF"; $flags += "-DGGML_NATIVE=ON" } else { $flags += "-DCECE_UNIVERSAL=ON" }
 if ($lista -contains "cuda") {
     if (-not $cudaOk) { Falta "the CUDA Toolkit" "winget install Nvidia.CUDA (12.8 or newer for the RTX 50)" }
     $flags += "-DGGML_CUDA=ON"   # sin arquitectura fija: RTX 20, 30, 40 y 50
