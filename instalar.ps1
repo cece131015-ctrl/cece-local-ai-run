@@ -207,8 +207,17 @@ function CMakeValido {   # versión 3.18 o más nueva y que conozca el Visual St
     return [bool](GeneradorConocido)
 }
 function ConseguirCMake {
-    # 1) ¿Ya hay uno válido? Entonces se salta todo este paso.
-    if (CMakeValido) { Bien "CMake ya instalado: se usa ese."; ActualizarWinget "Kitware.CMake" "CMake"; RecargarPath; return }
+    # 1) ¿Ya hay uno válido? Entonces se salta todo este paso (y se pone al día con winget).  Si el que deja winget no
+    #    sirve o no está en el PATH (pasa al cambiar de versión), se vuelve al de antes o se busca otro: nunca se para aquí.
+    if (CMakeValido) {
+        Bien "CMake ya instalado: se usa ese."
+        $antes = Split-Path (Get-Command cmake).Source
+        ActualizarWinget "Kitware.CMake" "CMake"
+        RecargarPath
+        if (CMakeValido) { return }
+        if (Test-Path (Join-Path $antes "cmake.exe")) { $env:Path = "$antes;$env:Path"; if (CMakeValido) { return } }
+        Write-Host "  (el CMake recién puesto al día no conoce tu Visual Studio aquí: busco otro)" -ForegroundColor DarkGray
+    }
     $candidatos = @((Join-Path $env:ProgramFiles "CMake\bin"))
     $vs = RutaVs
     if ($vs) { $candidatos += (Join-Path $vs "Common7\IDE\CommonExtensions\Microsoft\CMake\CMake\bin") }
@@ -267,7 +276,10 @@ if (-not (Existe curl.exe)) { Falta "curl" "Viene con Windows 10/11; actualiza W
 
 # Generador de CMake: el Visual Studio con C++ más nuevo que conozca este CMake
 $generador = GeneradorConocido
-if (-not $generador) { Falta "un CMake que conozca tu Visual Studio" "Actualízalo: winget upgrade Kitware.CMake" }
+if (-not $generador) {
+    $c = Get-Command cmake -ErrorAction SilentlyContinue
+    Falta "un CMake que conozca tu Visual Studio" ("Actualízalo: winget upgrade Kitware.CMake  (ahora: " + $(if ($c) { "$($c.Source), $((& cmake --version | Select-Object -First 1))" } else { "ninguno en el PATH" }) + "; Visual Studio: " + ((GeneradoresVs) -join ", ") + ")")
+}
 Bien "Compilador: $generador"
 
 # ¿Qué gráficas hay?
