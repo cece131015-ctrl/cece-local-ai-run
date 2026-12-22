@@ -426,16 +426,21 @@ class MotorIk : public MotorLocal {
         // su borrador por sufijos (lo trocea con el tokenizador del modelo).  Pequeño: el árbol vive en la RAM.
         const fs::path corpus = o.especulativa ? preparar_corpus_ik() : fs::path();
         // Intentos, de más a menos: con todo; sin el diccionario; sin especulativa; solo la CPU y lo básico.
-        struct Intento { bool gpu, esp, dicc; };
+        // ⚡ El primero, además, con los atajos de ik_llama.cpp que no cambian ningún número y escriben más rápido: Q, K y
+        // V en un solo tensor (-mqkv) y, en los MoE, up y gate de los expertos juntos (-muge).  Si no arranca así, sin ellos.
+        struct Intento { bool gpu, esp, dicc, rapido; };
         std::vector<Intento> intentos;
         auto anadir = [&](Intento x) {
-            for (const auto & y : intentos) if (y.gpu == x.gpu && y.esp == x.esp && y.dicc == x.dicc) return;
+            for (const auto & y : intentos)
+                if (y.gpu == x.gpu && y.esp == x.esp && y.dicc == x.dicc && y.rapido == x.rapido) return;
             intentos.push_back(x);
         };
-        anadir({hay_gpu, o.especulativa, !corpus.empty()});
-        anadir({hay_gpu, o.especulativa, false});
-        anadir({hay_gpu, false, false});
-        anadir({false, false, false});
+        const bool atajos = !std::getenv("CECE_IK_SIN_ATAJOS");
+        anadir({hay_gpu, o.especulativa, !corpus.empty(), atajos});
+        anadir({hay_gpu, o.especulativa, !corpus.empty(), false});
+        anadir({hay_gpu, o.especulativa, false, false});
+        anadir({hay_gpu, false, false, false});
+        anadir({false, false, false, false});
         for (size_t intento = 0; intento < intentos.size(); ++intento) {
             const bool con_gpu = intentos[intento].gpu, con_esp = intentos[intento].esp, con_dicc = intentos[intento].dicc;
             std::vector<std::string> args = {"-m", ruta_txt(m.archivos.at(0)), "--host", "127.0.0.1", "--port", "0", "-c", std::to_string(ctx_),
@@ -443,6 +448,10 @@ class MotorIk : public MotorLocal {
                                              "--reasoning-format", "deepseek"};
             if (p.cp.n_threads_batch > 0) { args.push_back("-tb"); args.push_back(std::to_string(p.cp.n_threads_batch)); }
             if (e.ram_total > 0) { args.push_back("--cache-ram"); args.push_back(std::to_string(cache_mb)); }
+            if (intentos[intento].rapido) {
+                args.push_back("-mqkv");
+                if (m.es_moe()) args.push_back("-muge");
+            }
             if (con_gpu) {
                 args.push_back("-ngl"); args.push_back("999"); args.push_back("--fit");
                 // 📖 La tabla Engram (Qwen4, DeepSeek V4.1…) es un diccionario enorme: se queda en el SSD (mmap) y se lee

@@ -672,12 +672,19 @@ class ServidorMovil {
         json j = {{"activo", true},        {"url", u},          {"codigo", c},          {"qr", qr_svg(u + "#c=" + c)},
                   {"red", !ip_lan().empty()}, {"puerto", o_.puerto}, {"biblioteca", ruta_txt(o_.biblioteca)}, {"dispositivos", vinculos_.lista()},
                   {"ffmpeg", hay_ffmpeg()}};
+        if (!apk().empty()) j["apk"] = u + "/cece.apk";
         std::lock_guard<std::mutex> l(mu_red_);
         if (red_.sabido) j["windows"] = {{"red", red_.nombre}, {"publica", red_.publica}, {"firewall", red_.regla}};
         return j;
     }
 
   private:
+    // The Android app next to the program (cece.apk), or nothing.
+    static fs::path apk() {
+        std::error_code ec;
+        const fs::path f = carpeta_del_programa() / "cece.apk";
+        return fs::is_regular_file(f, ec) && fs::file_size(f, ec) > 10000 ? f : fs::path();
+    }
     static void responder(httplib::Response & r, const json & j, int estado = 200) {
         r.status = estado;
         r.set_content(j.dump(-1, ' ', false, json::error_handler_t::replace), "application/json; charset=utf-8");
@@ -802,7 +809,7 @@ class ServidorMovil {
             r.set_header("X-Frame-Options", "DENY");
             r.set_header("Referrer-Policy", "no-referrer");
             const bool libre = q.path == "/" || q.path == "/movil" || q.path == "/movil/" || q.path == "/movil/manifest.json" ||
-                               q.path == "/movil/icono.svg" || q.path == "/movil/vincular";
+                               q.path == "/movil/icono.svg" || q.path == "/movil/vincular" || q.path == "/movil/cece.apk";
             if (!libre) {
                 std::string quien;
                 if (!vinculos_.valido(token_de(q), &quien)) {
@@ -825,6 +832,13 @@ class ServidorMovil {
         };
         srv_.Get("/movil", pagina);
         srv_.Get("/movil/", pagina);
+        // 📲 Cece for Android (the installers download it next to the program): public, it's just the app.
+        srv_.Get("/movil/cece.apk", [](const httplib::Request &, httplib::Response & r) {
+            const fs::path f = apk();
+            if (f.empty()) return mal(r, 404, "the Android app isn't downloaded on this PC yet (update cece)");
+            r.set_header("Content-Disposition", "attachment; filename=\"cece.apk\"");
+            r.set_file_content(ruta_txt(f), "application/vnd.android.package-archive");
+        });
         srv_.Get("/movil/manifest.json", [](const httplib::Request &, httplib::Response & r) {
             r.set_content(json({{"name", "Cece"}, {"short_name", "Cece"}, {"start_url", "/movil"}, {"display", "standalone"},
                                 {"background_color", "#0f1115"}, {"theme_color", "#0f1115"},

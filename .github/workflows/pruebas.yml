@@ -1,4 +1,4 @@
-name: Pruebas (Windows, macOS, Linux)
+name: Pruebas (Windows, macOS, Linux; x64 y arm64)
 # Instala cece-local-ai-run con sus propios instaladores (como lo haría un usuario) y lo prueba entero en los tres
 # sistemas: órdenes, carpetas, plugins de serie y en todos los lenguajes que haya, modelos con los dos motores, el núcleo
 # contra llama.cpp y la sintaxis de los .ps1.  Las pruebas están en pruebas/probar.py; los modelos, en la rama datos-pruebas.
@@ -21,7 +21,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        so: [windows-latest, macos-latest, ubuntu-latest]
+        # 💪 arm64 también: Windows en ARM (Snapdragon), Linux ARM64 (y macOS, que ya es Apple Silicon).
+        so: [windows-latest, macos-latest, ubuntu-latest, ubuntu-24.04-arm, windows-11-arm]
     env:
       CECE_SI: "1"   # los instaladores responden que sí a sus preguntas
     steps:
@@ -81,7 +82,10 @@ jobs:
 
       - name: Turnos en Rust (cargo test)
         shell: bash
-        run: cargo test --release --lib --manifest-path repo/nucleo/rust/turnos/Cargo.toml
+        run: |
+          command -v cargo >/dev/null || export PATH="$HOME/.cargo/bin:$USERPROFILE/.cargo/bin:$PATH"
+          if ! command -v cargo >/dev/null; then echo "(sin Rust en esta máquina: los turnos van en C++)"; exit 0; fi
+          cargo test --release --lib --manifest-path repo/nucleo/rust/turnos/Cargo.toml
 
       - name: Scripts de shell (shellcheck)
         if: runner.os == 'Linux'

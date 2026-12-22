@@ -23,7 +23,13 @@ else()
   set(_universal_def ON)
 endif()
 option(CECE_UNIVERSAL "backends cargables y todas las variantes de CPU (cualquier equipo)" ${_universal_def})
-option(CECE_CPU_VARIANTES "en modo universal, compilar todas las variantes de CPU" ON)
+# Windows en ARM (arm64): llama.cpp aún no tiene variantes de CPU para ARM en Windows (sí en Linux, Android y Mac).
+if(WIN32 AND (CMAKE_GENERATOR_PLATFORM MATCHES "^(ARM64|arm64)$" OR CMAKE_SYSTEM_PROCESSOR MATCHES "^(ARM64|arm64|aarch64)$"))
+  set(_variantes_def OFF)
+else()
+  set(_variantes_def ON)
+endif()
+option(CECE_CPU_VARIANTES "en modo universal, compilar todas las variantes de CPU" ${_variantes_def})
 
 # Todo el programa (exe, bibliotecas y backends) en build/bin, para copiarlo junto.
 set(CMAKE_RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/bin)

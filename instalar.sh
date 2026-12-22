@@ -354,7 +354,7 @@ else
     esac
   done
 fi
-if [[ $nativo == 1 ]]; then flags+=(-DCECE_UNIVERSAL=OFF -DGGML_NATIVE=ON); fi
+if [[ $nativo == 1 || $termux == 1 ]]; then flags+=(-DCECE_UNIVERSAL=OFF -DGGML_NATIVE=ON); fi
 [[ -n "${CECE_LLAMA_TAG:-}" ]] && flags+=(-DCECE_LLAMA_TAG="$CECE_LLAMA_TAG")
 # Backends de GPU pedidos o detectados (sin contar "cpu", que siempre va)
 con_gpu=""
@@ -373,6 +373,7 @@ fi
 echo "👨‍🍳 Compilando cece-local-ai-run (${con_gpu}cpu). La primera vez descarga llama.cpp y tarda bastante…"
 cmake -S . -B build "${flags[@]}"
 nucleos="$(getconf _NPROCESSORS_ONLN 2>/dev/null || sysctl -n hw.ncpu 2>/dev/null || echo 4)"
+[[ $termux == 1 && $nucleos -gt 2 ]] && nucleos=2   # (un móvil se queda sin memoria compilando con más a la vez)
 cmake --build build --config Release -j "$nucleos"
 
 # 🔀 Lector ik_llama.cpp: lee el prompt más rápido en la CPU y el motor propio escribe.  Biblioteca aparte: si no se puede
@@ -453,6 +454,8 @@ for f in build/bin/*; do
   cp -a "$f" "$destino/"
 done
 ln -sf "$destino/cece-local-ai-run" "${HOME}/.local/bin/cece-local-ai-run"
+# (en Termux, ~/.local/bin no está en el PATH: el enlace va también a $PREFIX/bin)
+[[ $termux == 1 && -n "${PREFIX:-}" ]] && ln -sf "$destino/cece-local-ai-run" "$PREFIX/bin/cece-local-ai-run" && ln -sf "$destino/cece-local-ai-run" "$PREFIX/bin/cece"
 # Alias corto: «cece» hace lo mismo (si ya hay otro programa llamado cece, no se pisa).
 otro="$(command -v cece 2>/dev/null || true)"
 if [[ -z "$otro" || "$otro" == "${HOME}/.local/bin/cece" ]]; then
@@ -532,6 +535,46 @@ if [[ $nvdriver_pedido == 1 ]]; then
   echo "🦀 Cece usará la gráfica con CUDA sobre nvdriver."
   instalar_nvdriver
 fi
+# 📲 Cece para Android: la app del móvil (versión «android-latest» de GitHub), para dársela al móvil desde Cece → 📱 Móvil.
+if [[ $termux == 0 ]] && curl -fsSL -o "$destino/cece.apk.nuevo" https://github.com/cece131015-ctrl/cece-local-ai-run/releases/download/android-latest/cece.apk 2>/dev/null; then
+  mv -f "$destino/cece.apk.nuevo" "$destino/cece.apk" && echo "✓ App de Android lista para el móvil (Cece → 📱 Móvil)"
+else
+  rm -f "$destino/cece.apk.nuevo"
+fi
+
+# 📱 Termux: el móvil hace de servidor de casa (como homedroid, pero con Cece): la biblioteca es el almacenamiento del
+# móvil (películas, música, fotos…), se ve y se convierte al vuelo desde otros equipos por la Wi-Fi (vinculándolos con
+# el código), con la IA, la consola y, si quieres, SSH.  Arranca solo al encender el móvil con la app Termux:Boot.
+termux_servidor() {
+  [[ $termux == 1 ]] || return 0
+  echo "📱 El móvil como servidor de Cece (biblioteca, IA y consola por la Wi-Fi)"
+  if [[ ! -d "$HOME/storage/shared" ]] && tengo termux-setup-storage; then
+    echo "   Dale permiso a Termux para ver tus archivos (sale un aviso de Android)…"
+    termux-setup-storage || true
+    sleep 3
+  fi
+  if [[ -d "$HOME/storage/shared" ]]; then
+    "$destino/cece-local-ai-run" config biblioteca "$HOME/storage/shared" >/dev/null 2>&1 && echo "✓ Biblioteca: el almacenamiento del móvil (Movies, Music, DCIM, Download…)"
+  fi
+  tengo ffmpeg || sistema_instalar ffmpeg || true
+  if ! tengo sshd && pregunta "   ¿Encender también SSH (entrar a la consola del móvil desde el PC, puerto 8022; te pedirá una contraseña)?"; then
+    sistema_instalar openssh || true
+    if tengo sshd; then echo "   Pon una contraseña con «passwd» y entra con: ssh -p 8022 $(whoami)@IP-DEL-MÓVIL"; fi
+  fi
+  mkdir -p "$HOME/.termux/boot"
+  cat > "$HOME/.termux/boot/cece-servidor" <<BOOT
+#!/data/data/com.termux/files/usr/bin/sh
+# Hecho por cece-local-ai-run: arranca Cece (y SSH si está) al encender el móvil (con la app Termux:Boot).
+termux-wake-lock
+command -v sshd >/dev/null 2>&1 && sshd
+exec "$destino/cece-local-ai-run" serve --sin-revisar > "$HOME/.cece-servidor.log" 2>&1
+BOOT
+  chmod 700 "$HOME/.termux/boot/cece-servidor"
+  echo "✓ Arranque solo: ~/.termux/boot/cece-servidor (instala la app Termux:Boot y ábrela una vez)"
+  echo "   Ahora a mano: cece serve   ·   desde otro equipo: abre la dirección del móvil (puerto 8090) y escribe el código"
+}
+termux_servidor
+
 # 🔌 Claude Code, Codex, OpenCode, Continue, Aider: si están instalados, cece se añade como una opción más (su cuenta de
 # siempre sigue siendo la de por defecto).  Lo hace cada instalación y cada actualización.
 if [[ -z "${CECE_SIN_INTEGRAR:-}" ]]; then

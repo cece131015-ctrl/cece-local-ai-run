@@ -1,0 +1,58 @@
+name: Cece for Android (APK)
+# Builds the Android app (android/compilar.sh, with the SDK tools of the runner) and publishes it in the release
+# «android-latest», where the installers pick it up (so the phone can install it from cece → 📱 Phone).
+on:
+  push:
+    branches: [main]
+    paths: ["android/**", ".github/workflows/android.yml"]
+  workflow_dispatch:
+permissions:
+  contents: write
+concurrency:
+  group: android-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      # (the repository uses SHA-256 hashes, which actions/checkout can't read: it's cloned with git)
+      - name: Code
+        shell: bash
+        run: |
+          git clone "https://github.com/${{ github.repository }}" repo
+          git -C repo checkout --detach "${{ github.sha }}"
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: "17"
+      # A stable signing key, so a new version installs over the old one: the CECE_APK_KEYSTORE secret (a .jks in
+      # base64) and CECE_APK_CLAVE if you set them; otherwise one kept in this repository's (private) Actions cache.
+      - name: Signing key from the cache
+        uses: actions/cache@v5
+        with:
+          path: ~/.cece-apk
+          key: cece-apk-keystore-v1
+      - name: Build
+        shell: bash
+        env:
+          KS: ${{ secrets.CECE_APK_KEYSTORE }}
+          CLAVE_KS: ${{ secrets.CECE_APK_CLAVE }}
+        run: |
+          [ -n "$CLAVE_KS" ] && export CECE_APK_CLAVE="$CLAVE_KS"
+          if [ -n "$KS" ]; then echo "$KS" | base64 -d > "$RUNNER_TEMP/cece.jks"; fi
+          if [ -f "$RUNNER_TEMP/cece.jks" ]; then export CECE_APK_KEYSTORE="$RUNNER_TEMP/cece.jks"
+          elif [ -f ~/.cece-apk/clave.jks ]; then export CECE_APK_KEYSTORE=~/.cece-apk/clave.jks; fi
+          version="$(grep -o 'kVersion = "[0-9.]*"' repo/src/cece-local-ai-run.cpp | grep -o '[0-9][0-9.]*')"
+          CECE_VERSION="$version" bash repo/android/compilar.sh
+          if [ ! -f ~/.cece-apk/clave.jks ] && [ -f repo/android/build/clave.jks ]; then mkdir -p ~/.cece-apk && cp repo/android/build/clave.jks ~/.cece-apk/; fi
+      - name: Publish (release android-latest)
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cd repo
+          gh release view android-latest -R "${{ github.repository }}" >/dev/null 2>&1 || \
+            gh release create android-latest -R "${{ github.repository }}" --prerelease --title "Cece for Android" \
+              --notes "The Cece Android app (Android 8+). The installers download it; on the phone, open cece → 📱 Phone on your PC and tap «cece for Android»."
+          gh release upload android-latest android/build/cece.apk -R "${{ github.repository }}" --clobber

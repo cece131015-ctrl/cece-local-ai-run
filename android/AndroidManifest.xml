@@ -1,0 +1,36 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Cece for Android (8.0+): the phone panel of your PC (chat, tasks for the AI, apps, models, console and your library)
+     in its own app.  Opens the address of your PC, or the cece link of the QR code (http://PC:8090/movil#c=CODE). -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="io.github.cece131015.cece"
+    android:versionCode="1"
+    android:versionName="4.10.0">
+
+    <uses-permission android:name="android.permission.INTERNET" />
+
+    <application
+        android:label="@string/app_name"
+        android:icon="@drawable/icono"
+        android:usesCleartextTraffic="true"
+        android:networkSecurityConfig="@xml/red"
+        android:allowBackup="false"
+        android:theme="@android:style/Theme.Material">
+        <activity
+            android:name=".MainActivity"
+            android:exported="true"
+            android:launchMode="singleTask"
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboardHidden|uiMode">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+            <!-- The QR code of cece → Phone (scanned with the camera) can open the app -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="http" android:host="*" android:port="8090" android:pathPrefix="/movil" />
+            </intent-filter>
+        </activity>
+    </application>
+</manifest>

@@ -576,6 +576,14 @@ if (-not $env:CI) {
     }
 }
 
+# 📲 Cece para Android: la app del móvil (la publica GitHub en la versión «android-latest»).  El móvil la descarga desde
+# Cece → 📱 Móvil.  Si no se puede bajar ahora, el móvil sigue funcionando con el navegador.
+try {
+    Invoke-WebRequest -UseBasicParsing -Uri "https://github.com/cece131015-ctrl/cece-local-ai-run/releases/download/android-latest/cece.apk" -OutFile "$destino\cece.apk.nuevo"
+    Move-Item -Force "$destino\cece.apk.nuevo" "$destino\cece.apk"
+    Bien "App de Android lista para el móvil (Cece → 📱 Móvil)"
+} catch { Remove-Item "$destino\cece.apk.nuevo" -ErrorAction SilentlyContinue }
+
 # 📱 El móvil por la Wi-Fi: el firewall de Windows deja entrar al puerto del móvil (8090) solo a cece-local-ai-run.exe,
 # en redes privadas y públicas (un móvil haciendo de punto de acceso suele ser «pública»).  Sin vincular el móvil con
 # su código, ese puerto no deja hacer nada.  Pide permiso de administrador una vez.

@@ -298,7 +298,7 @@ def probar_movil(env, ia_clave):
             return
         codigo = est["codigo"]
         c, t, _ = pedir(mv + "/movil")
-        comprobar("móvil: la página del móvil", c, str(t), 200, ["Conectar con Cece", "Biblioteca", "Consola"])
+        comprobar("móvil: la página del móvil", c, str(t), 200, ["Connect to Cece", "Library", "Console"])
         c1, _, _ = pedir(mv + "/api/movil/yo")
         c2, _, _ = pedir(mv + "/api/estado")
         malo = "%06d" % ((int(codigo) + 1) % 1000000)
