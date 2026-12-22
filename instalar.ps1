@@ -40,9 +40,15 @@ function Paso($texto) { Write-Host "⬇  $texto" -ForegroundColor Yellow }
 function Bien($texto) { Write-Host "✓ $texto" -ForegroundColor Green }
 function Existe($nombre) { return [bool](Get-Command $nombre -ErrorAction SilentlyContinue) }
 function RecargarPath {
-    # Lo que acaba de instalar winget está en el PATH del sistema, pero no en el de esta ventana.
-    $env:Path = [Environment]::GetEnvironmentVariable("Path", "Machine") + ";" + [Environment]::GetEnvironmentVariable("Path", "User") + ";" + $env:Path
+    # Lo que acaba de instalar winget está en el PATH del sistema, pero no en el de esta ventana: se añade AL FINAL lo que
+    # falte, sin cambiar el orden de ahora (si no, un programa viejo del sistema, como el CMake de Strawberry Perl, taparía
+    # al que ya se eligió).
+    $ya = @($env:Path -split ";" | Where-Object { $_ } | ForEach-Object { $_.TrimEnd("\") })
+    $todas = [Environment]::GetEnvironmentVariable("Path", "Machine") + ";" + [Environment]::GetEnvironmentVariable("Path", "User")
+    $nuevas = @($todas -split ";" | Where-Object { $_ -and ($ya -notcontains $_.TrimEnd("\")) } | Select-Object -Unique)
+    if ($nuevas.Count) { $env:Path = $env:Path.TrimEnd(";") + ";" + ($nuevas -join ";") }
 }
+$script:binCMake = $null   # la carpeta del CMake elegido: va primera en el PATH al compilar
 $herramientas = Join-Path $env:LOCALAPPDATA "cece-local-ai\herramientas"
 $actualizar = -not ($env:CECE_SIN_ACTUALIZAR -or $env:CI -or $env:GITHUB_ACTIONS)
 
@@ -204,7 +210,9 @@ function CMakeValido {   # versión 3.18 o más nueva y que conozca el Visual St
     if ($t -match "(\d+)\.(\d+)") {
         if (-not ([int]$Matches[1] -gt 3 -or ([int]$Matches[1] -eq 3 -and [int]$Matches[2] -ge 18))) { return $false }
     }
-    return [bool](GeneradorConocido)
+    if (-not (GeneradorConocido)) { return $false }
+    $script:binCMake = Split-Path (Get-Command cmake).Source
+    return $true
 }
 function ConseguirCMake {
     # 1) ¿Ya hay uno válido? Entonces se salta todo este paso (y se pone al día con winget).  Si el que deja winget no
@@ -275,6 +283,7 @@ ConseguirRust
 if (-not (Existe curl.exe)) { Falta "curl" "Viene con Windows 10/11; actualiza Windows." }
 
 # Generador de CMake: el Visual Studio con C++ más nuevo que conozca este CMake
+if ($script:binCMake) { $env:Path = "$($script:binCMake);$env:Path" }
 $generador = GeneradorConocido
 if (-not $generador) {
     $c = Get-Command cmake -ErrorAction SilentlyContinue
