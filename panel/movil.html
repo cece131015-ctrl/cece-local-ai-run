@@ -29,7 +29,7 @@ textarea{resize:vertical;min-height:44px}.fila{display:flex;gap:8px;align-items:
 .chips{display:flex;gap:6px;overflow-x:auto;padding:4px 0}.chips button{white-space:nowrap;padding:7px 12px;border-radius:20px;font-size:13px}
 pre.salida{background:#000;color:#cfe3cf;border-radius:10px;padding:10px;white-space:pre-wrap;word-wrap:break-word;font:12px/1.4 ui-monospace,Consolas,monospace;max-height:60vh;overflow:auto}
 .rejilla{display:grid;grid-template-columns:repeat(3,1fr);gap:4px}.rejilla img{width:100%;aspect-ratio:1;object-fit:cover;border-radius:6px;background:var(--caja)}
-.reproductor{position:fixed;inset:0;z-index:20;background:#000;display:none;flex-direction:column}.reproductor.ver{display:flex}
+.reproductor{position:fixed;top:0;left:0;right:0;bottom:0;z-index:20;background:#000;display:none;flex-direction:column}.reproductor.ver{display:flex}
 .reproductor .barra{display:flex;align-items:center;gap:8px;padding:10px;color:#fff}.reproductor .barra .n{flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .reproductor .dentro{flex:1;display:flex;align-items:center;justify-content:center;overflow:hidden}.reproductor video,.reproductor img{max-width:100%;max-height:100%}
 .toast{position:fixed;left:12px;right:12px;bottom:78px;z-index:30;background:#222a;border:1px solid var(--borde);backdrop-filter:blur(6px);border-radius:12px;padding:10px 12px;display:none}
@@ -327,15 +327,45 @@ async function abrirBiblio(ruta) {
     if (!r.cosas.length) $("#biblio").innerHTML += '<p class="tenue">Vacío. Sube cosas desde el móvil o cópialas en el PC a esta carpeta.</p>';
   } catch (e) { toast(e.message, true); }
 }
-function reproducir(x) {
+function urlVer(ruta, t) { return "/movil/ver?ruta=" + encodeURIComponent(ruta) + "&t=" + (t || 0).toFixed(2); }
+function hms(s) { s = Math.max(0, Math.floor(s || 0)); var h = Math.floor(s / 3600), m = Math.floor(s / 60) % 60, x = s % 60; return (h ? h + ":" + (m < 10 ? "0" : "") : "") + m + ":" + (x < 10 ? "0" : "") + x; }
+async function reproducir(x) {
   var d = $("#repro-dentro"); d.innerHTML = "";
-  var e;
-  if (x.tipo === "video") { e = document.createElement("video"); e.controls = true; e.autoplay = true; e.setAttribute("playsinline", ""); }
-  else if (x.tipo === "audio") { e = document.createElement("audio"); e.controls = true; e.autoplay = true; e.style.width = "92%"; }
-  else if (x.tipo === "foto") e = document.createElement("img");
-  else { location.href = url(x.ruta, true); return; }
-  e.src = url(x.ruta); d.appendChild(e);
   $("#repro-n").textContent = x.nombre; $("#repro-bajar").href = url(x.ruta, true); $("#repro").classList.add("ver");
+  if (x.tipo === "foto") { var im = document.createElement("img"); im.src = url(x.ruta); d.appendChild(im); return; }
+  if (x.tipo !== "video" && x.tipo !== "audio") { location.href = url(x.ruta, true); $("#repro").classList.remove("ver"); return; }
+  var info = {directo: true};
+  try { info = await api("/api/movil/info?ruta=" + encodeURIComponent(x.ruta)); } catch (e) {}
+  var caja = document.createElement("div"); caja.style.cssText = "width:100%;display:flex;flex-direction:column;align-items:center;gap:8px";
+  var e = document.createElement(x.tipo === "video" ? "video" : "audio");
+  e.controls = true; e.autoplay = true; e.setAttribute("playsinline", "");
+  if (x.tipo === "audio") e.style.width = "92%";
+  caja.appendChild(e); d.appendChild(caja);
+  // Convertido (Jellyfin): el vídeo empieza en «desde» y la barra propia salta pidiendo otro trozo.
+  var desde = 0, convertido = false, barra = null, aviso = null;
+  function pistas() {
+    Array.prototype.slice.call(e.querySelectorAll("track")).forEach(function (t) { e.removeChild(t); });
+    (info.subtitulos || []).forEach(function (s, i) {
+      var t = document.createElement("track"); t.kind = "subtitles"; t.label = s.nombre;
+      t.src = "/movil/subtitulos?ruta=" + encodeURIComponent(s.ruta) + (s.pista != null ? "&pista=" + s.pista : "") + "&t=" + (convertido ? desde : 0);
+      if (i === 0) t.default = true; e.appendChild(t);
+    });
+  }
+  function convertir(t) {
+    convertido = true; desde = t || 0; e.src = urlVer(x.ruta, desde); pistas(); e.play().catch(function () {});
+    if (!barra && info.duracion) {
+      barra = document.createElement("div"); barra.style.cssText = "width:92%;display:flex;gap:8px;align-items:center;color:#fff;font-size:12px";
+      barra.innerHTML = '<span class="a">0:00</span><input type="range" min="0" step="1" style="flex:1"><span>' + hms(info.duracion) + "</span>";
+      var r = barra.querySelector("input"); r.max = Math.floor(info.duracion);
+      r.onchange = function () { convertir(+r.value); };
+      e.ontimeupdate = function () { if (!convertido) return; var now = desde + (e.currentTime || 0); barra.querySelector(".a").textContent = hms(now); if (document.activeElement !== r) r.value = Math.floor(now); };
+      caja.appendChild(barra);
+    }
+    if (!aviso) { aviso = document.createElement("div"); aviso.className = "tenue"; aviso.style.fontSize = "12px"; caja.appendChild(aviso); }
+    aviso.textContent = "Convertido al vuelo en el PC" + (info.codificador ? " con " + info.codificador : "");
+  }
+  e.onerror = function () { if (!convertido && info.convertir) convertir(0); else if (!info.convertir) toast("El móvil no sabe reproducir este formato y el PC no tiene ffmpeg para convertirlo", true); };
+  if (info.directo || !info.convertir) { e.src = url(x.ruta); pistas(); } else convertir(0);
 }
 $("#b-cerrar").onclick = function () { $("#repro").classList.remove("ver"); $("#repro-dentro").innerHTML = ""; };
 $("#b-carpeta").onclick = async function () {

@@ -3,7 +3,7 @@
 #
 #   ./instalar.sh                     detecta lo que hay: CUDA (NVIDIA), ROCm (AMD), Vulkan (NVIDIA, AMD, Intel), Metal (Mac)
 #   ./instalar.sh cuda,vulkan         elige tú (cuda, vulkan, nvdriver, hip, sycl, metal, cpu); nvdriver = CUDA sobre
-#                                     el driver nvdriver (Linux; el driver se instala aparte)
+#                                     el driver nvdriver (Linux; pregunta antes de instalar el driver)
 #   ./instalar.sh --nativo            solo para este equipo (compila más rápido, no sirve en otros)
 #
 # En Linux el resultado es universal: un programa y una biblioteca por backend y por tipo de CPU, que se cargan al
@@ -62,6 +62,10 @@ paquetes_de() {
       zypper:ocr)                      echo tesseract-ocr tesseract-ocr-traineddata-spanish ;;
       pacman:ocr)                      echo tesseract tesseract-data-spa tesseract-data-eng ;;
       apk:ocr)                         echo tesseract-ocr tesseract-ocr-data-spa ;;
+      apt-get:cabeceras)               echo "linux-headers-$(uname -r)" ;;
+      dnf:cabeceras)                   echo "kernel-devel-$(uname -r)" ;;
+      zypper:cabeceras)                echo kernel-devel ;;
+      pacman:cabeceras|apk:cabeceras)  echo linux-headers ;;
       *)                               echo "$w" ;;
     esac
   done
@@ -172,6 +176,49 @@ agente_linux() {
   fi
 }
 
+# 🎬 ffmpeg: los vídeos que crea el agente, la cámara y ver en el móvil películas y series en cualquier formato
+# (convertidas al vuelo con la gráfica).  En macOS, con Homebrew si lo hay.
+multimedia() {
+  [[ -z "${CI:-}" && -z "${CECE_SIN_FFMPEG:-}" ]] || return 0
+  tengo ffmpeg && return 0
+  echo "🎬 Para los vídeos del agente y las películas en el móvil instalo ffmpeg…"
+  if [[ "$(uname)" == Darwin ]]; then
+    if tengo brew; then brew install ffmpeg || true; else echo "  (sin Homebrew: instala ffmpeg a mano, brew install ffmpeg)"; fi
+  else
+    sistema_instalar ffmpeg || true
+  fi
+}
+
+# 🦀 nvdriver (github.com/nvdriver/nvdriver): un driver del núcleo de Linux en Rust para las NVIDIA que mueve el CUDA de
+# siempre.  Con «./instalar.sh nvdriver» se instala (versión fijada), pero cambia el driver de la gráfica y todavía está
+# en pruebas: se pregunta antes (CECE_NVDRIVER=si para no preguntar).  Se quita con su uninstall.sh y vuelve el de NVIDIA.
+NVDRIVER_COMMIT=b2e8705dceb4ff489a4bc79c0743a66586c1ed0c
+instalar_nvdriver() {
+  [[ "$(uname)" == Linux ]] || { echo "  (nvdriver solo existe en Linux)"; return 0; }
+  [[ -d /sys/module/nvidia_rs ]] && { echo "✓ nvdriver ya está cargado"; return 0; }
+  if ! cat /sys/bus/pci/devices/*/vendor 2>/dev/null | grep -q 0x10de; then echo "  (no veo ninguna NVIDIA: no instalo nvdriver)"; return 0; fi
+  local dir="$datos/herramientas/nvdriver" r=""
+  echo "🦀 nvdriver cambia el driver del núcleo de tu NVIDIA por uno en Rust (todavía en pruebas en muchas tarjetas)."
+  echo "   Si algo va mal, se vuelve al de NVIDIA con:  sudo \"$dir/uninstall.sh\"  (y reiniciar)"
+  if [[ "${CECE_NVDRIVER:-}" != si ]]; then
+    if [[ -t 0 ]]; then read -r -p "   ¿Instalarlo ahora? [s/N] " r; [[ $r =~ ^[sSyY] ]] || { echo "   No lo instalo: Cece sigue con el driver de NVIDIA."; return 0; }
+    else echo "   (sin terminal no pregunto: CECE_NVDRIVER=si ./instalar.sh nvdriver para instalarlo)"; return 0; fi
+  fi
+  [[ -x "$HOME/.cargo/bin/rustup" ]] && export PATH="$HOME/.cargo/bin:$PATH"
+  tengo rustup || { echo "   ⚠ nvdriver necesita rustup (https://rustup.rs): no lo instalo."; return 0; }
+  sistema_instalar cabeceras || true
+  mkdir -p "$dir"
+  if [[ ! -d "$dir/.git" ]]; then git -C "$dir" init -q; git -C "$dir" remote add origin https://github.com/nvdriver/nvdriver.git; fi
+  if ! { git -C "$dir" fetch -q --depth 1 origin "$NVDRIVER_COMMIT" && git -C "$dir" checkout -q FETCH_HEAD; }; then
+    echo "   ⚠ No pude bajar nvdriver: Cece sigue con el driver de NVIDIA."; return 0
+  fi
+  if (cd "$dir" && ./install.sh); then
+    echo "✓ nvdriver instalado (si la imagen hace cosas raras: sudo \"$dir/uninstall.sh\" y reinicia)"
+  else
+    echo "   ⚠ nvdriver no se instaló (mira lo de arriba): Cece sigue con el driver de NVIDIA."
+  fi
+}
+
 # 🐧 La app con ventana (Cece) usa GTK y WebKitGTK: si hay escritorio y faltan sus paquetes de desarrollo, se instalan.
 # Sin ellos todo funciona igual y «cece app» abre el panel en el navegador.
 app_linux() {
@@ -249,6 +296,7 @@ conseguir_cmake() {
 }
 conseguir_cmake || falta "CMake 3.18 o más nuevo" "Instálalo (brew install cmake / sudo apt install cmake / https://cmake.org/download)."
 agente_linux
+multimedia
 app_linux
 
 pedido="auto"; nativo=0
@@ -463,11 +511,11 @@ case ":$PATH:" in
   *":${HOME}/.local/bin:"*) ;;
   *) echo "  Añade esto a tu ~/.zshrc o ~/.bashrc:  export PATH=\"\$HOME/.local/bin:\$PATH\"" ;;
 esac
-# 🦀 nvdriver: el driver del núcleo no se toca desde aquí (cambia el de la gráfica); se elige para Cece y se instala aparte.
+# 🦀 nvdriver: Cece usa CUDA sobre él y, si se acepta, se instala el driver (mientras no esté cargado, el de NVIDIA).
 if [[ $nvdriver_pedido == 1 ]]; then
   "$destino/cece-local-ai-run" config backend nvdriver >/dev/null 2>&1 || true
-  echo "🦀 Cece usará la gráfica con CUDA sobre nvdriver. El driver (github.com/nvdriver/nvdriver) se instala aparte, con su install.sh;"
-  echo "   mientras no esté cargado, Cece sigue con el driver de NVIDIA."
+  echo "🦀 Cece usará la gráfica con CUDA sobre nvdriver."
+  instalar_nvdriver
 fi
 "$destino/cece-local-ai-run" equipo || true
 echo

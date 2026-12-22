@@ -2,6 +2,25 @@
 
 Lo nuevo arriba. Volver al [README](../README.md).
 
+## 🎬 4.9: el móvil como Jellyfin · 🧱 todo se instala solo · 🦀 nvdriver desde el instalador
+
+- **🎬 Ver en el móvil cualquier película o serie:** lo que el navegador del móvil no sabe reproducir (MKV, AVI, HEVC…)
+  se convierte al vuelo en el PC a MP4 por trozos, con el codificador de la gráfica si funciona (NVENC en NVIDIA, Quick
+  Sync en Intel, AMF en AMD, VideoToolbox en Mac; se prueba una vez) o x264 en la CPU; con barra para saltar (se pide
+  desde ese segundo) y como mucho 3 a la vez. Si un MP4 no se puede ver directo, se convierte solo.
+- **💬 Subtítulos:** los `.srt` y `.vtt` de al lado del vídeo («Capítulo 1.srt», «Capítulo 1.es.srt»…) y las pistas de
+  dentro del MKV (con ffprobe), en WebVTT y corridos al saltar.
+- **🧱 Windows, solo:** el instalador pone ffmpeg (winget) y la regla del firewall para el puerto del móvil (8090, solo
+  para cece-local-ai-run.exe, en redes privadas y públicas: un móvil haciendo de punto de acceso suele ser «pública»;
+  pide permiso de administrador una vez). El panel (**📱 Móvil**) avisa si la red es pública o falta la regla, con un
+  botón para ponerla, y si falta ffmpeg.
+- **🐧🍎 Linux y macOS:** el instalador pone ffmpeg (el gestor de paquetes o Homebrew).
+- **🦀 nvdriver desde el instalador:** `./instalar.sh nvdriver` baja nvdriver (versión fijada), pone las cabeceras del
+  núcleo y ejecuta su `install.sh` (firma para Secure Boot incluida); antes pregunta, porque cambia el driver de la
+  gráfica (`CECE_NVDRIVER=si` para no preguntar). Se quita con su `uninstall.sh`.
+- Pruebas nuevas: subtítulos (y corridos), información del vídeo (duración, subtítulos de al lado) y un MKV convertido
+  al vuelo.
+
 ## 📱 4.8: Cece en el móvil · 🧩 elegir CUDA, Vulkan o nvdriver
 
 - **📱 El móvil por la Wi-Fi** (Android 8 o más, o cualquier móvil con navegador; nada que instalar en él), dentro de

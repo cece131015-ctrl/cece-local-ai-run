@@ -9,7 +9,7 @@
 Motor propio en C++ · API compatible con OpenAI y Anthropic · panel web · agente que controla el equipo · Windows, macOS y Linux
 
 [![Pruebas](https://github.com/cece131015-ctrl/cece-local-ai-run/actions/workflows/pruebas.yml/badge.svg)](https://github.com/cece131015-ctrl/cece-local-ai-run/actions/workflows/pruebas.yml)
-![Versión](https://img.shields.io/badge/versi%C3%B3n-4.8.0-blue)
+![Versión](https://img.shields.io/badge/versi%C3%B3n-4.9.0-blue)
 ![Sistemas](https://img.shields.io/badge/Windows%20%7C%20macOS%20%7C%20Linux-informational)
 [![Licencia](https://img.shields.io/badge/licencia-MIT-green)](LICENSE)
 
@@ -268,12 +268,17 @@ Un Android 8 o más (o cualquier móvil con navegador) en la misma Wi-Fi que el 
 | 🧠 Modelos | instalar modelos y elegir el de por defecto |
 | ⌨️ Consola | órdenes en **cmd o PowerShell 5.1** (Windows) o bash; `cd` cambia de carpeta |
 | 🎞️ Biblioteca | películas, series, música, vídeos, fotos y documentos: verlos y oírlos (saltando en el vídeo), subirlos desde el móvil, carpetas, borrar (a una papelera) |
+| 🎬 Como Jellyfin | lo que el móvil no sabe reproducir (MKV, AVI, HEVC…) se **convierte al vuelo con la gráfica** (NVENC en NVIDIA, Quick Sync en Intel, AMF en AMD, VideoToolbox en Mac; si no, la CPU), con barra para saltar y **subtítulos** (los `.srt`/`.vtt` de al lado y los de dentro del MKV) |
 
 > [!NOTE]
 > 🔒 Sin vincular no hace nada: el código sirve una vez, cambia cada 10 minutos y tras 5 fallos. Cada móvil tiene su llave
 > y se quita desde **📱 Móvil**. La biblioteca está en `UserAndChats/biblioteca` (`cece config biblioteca RUTA` para otra).
-> `cece config movil no` lo apaga; puerto: `cece config movil-puerto 8090`. En Windows, si el firewall pregunta, deja
-> «Redes privadas». Idea de [homedroid](https://github.com/sudiptacmd/homedroid), al revés: aquí el servidor es el PC.
+> `cece config movil no` lo apaga; puerto: `cece config movil-puerto 8090`. Idea de
+> [homedroid](https://github.com/sudiptacmd/homedroid), al revés: aquí el servidor es el PC.
+>
+> 🧱 **Se instala solo:** el instalador de Windows pone la regla del firewall para el puerto del móvil (también en redes
+> «públicas», como la de un móvil haciendo de punto de acceso; pide permiso de administrador una vez) y ffmpeg (para
+> convertir vídeos). Si falta la regla, **📱 Móvil** lo avisa y tiene un botón para ponerla.
 
 ## 💭 Niveles de razonamiento
 
@@ -364,8 +369,9 @@ Varias gráficas, incluso de marcas distintas, se reparten el modelo. `cece equi
 
 **Elegir con NVIDIA:** `cece config backend cuda`, `vulkan` o `nvdriver` (al instalar: `./instalar.sh cuda`, `vulkan` o
 `nvdriver`; en Windows `.\instalar.ps1 -Backends cuda` o `vulkan`). nvdriver es un driver del núcleo de Linux en Rust que
-mueve el CUDA de siempre; todavía está empezando, así que Cece no lo instala: se pone aparte con su `install.sh` y, si
-no está cargado, Cece sigue con el driver de NVIDIA. `cece equipo` dice qué driver hay.
+mueve el CUDA de siempre. `./instalar.sh nvdriver` lo instala (versión fijada, con su `install.sh`), pero como cambia el
+driver de la gráfica y todavía está en pruebas, **pregunta antes** (`CECE_NVDRIVER=si` para no preguntar); se quita con su
+`uninstall.sh` y vuelve el de NVIDIA. Si no está cargado, Cece sigue con el driver de NVIDIA. `cece equipo` dice qué driver hay.
 
 ## 🧰 Más herramientas
 

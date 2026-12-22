@@ -280,6 +280,34 @@ def probar_movil(env, ia_clave):
         ruta_v = urllib.parse.quote("videos/prueba móvil.mp4")
         c, b, h = pedir(mv + "/movil/archivo?ruta=" + ruta_v, cab=dict(yo, Range="bytes=2-9"), crudo=True)
         comprobar("móvil: ver el vídeo a trozos (Range: se puede saltar)", 0 if c == 206 and b == contenido[2:10] else 1, f"{c} {b[:20]!r} {h.get('Content-Range')}", 0)
+        # 🎬 Como Jellyfin: subtítulos .srt → WebVTT (y corridos al saltar), y un MKV convertido al vuelo con ffmpeg.
+        srt = "1\r\n00:00:01,000 --> 00:00:02,500\r\nHola desde los subtítulos\r\n\r\n2\r\n00:00:03,000 --> 00:00:04,000\r\nAdiós\r\n"
+        cuerpo = (f"--{lim}\r\nContent-Disposition: form-data; name=\"archivo\"; filename=\"capitulo.es.srt\"\r\n\r\n").encode() + srt.encode() + \
+            f"\r\n--{lim}--\r\n".encode()
+        pedir(mv + "/api/movil/biblioteca/subir?ruta=series", cuerpo, cab=yo, tipo="multipart/form-data; boundary=" + lim)
+        c, t, _ = pedir(mv + "/movil/subtitulos?ruta=" + urllib.parse.quote("series/capitulo.es.srt"), cab=yo)
+        c2, t2, _ = pedir(mv + "/movil/subtitulos?ruta=" + urllib.parse.quote("series/capitulo.es.srt") + "&t=2", cab=yo)
+        comprobar("móvil: subtítulos .srt a WebVTT (y corridos al saltar en el vídeo)", 0 if c == 200 and str(t).startswith("WEBVTT") and
+                  "00:00:01.000 --> 00:00:02.500" in str(t) and "Hola desde" in str(t) and "00:00:00.000 --> 00:00:00.500" in str(t2) and
+                  "00:00:01.000 --> 00:00:02.000\nAdiós" in str(t2) else 1, f"{t!r}\n{t2!r}", 0)
+        mkv = pathlib.Path(tempfile.mkdtemp()) / "capitulo.mkv"
+        hecho = shutil.which("ffmpeg") and subprocess.run(["ffmpeg", "-hide_banner", "-loglevel", "error", "-y", "-f", "lavfi", "-i", "testsrc=size=320x240:rate=25:duration=2",
+                                                        "-f", "lavfi", "-i", "sine=frequency=440:duration=2", "-c:v", "mpeg4", "-c:a", "libvorbis", str(mkv)],
+                                                       capture_output=True).returncode == 0 and mkv.is_file()
+        if not hecho:
+            comprobar("móvil: ver un MKV convertido al vuelo (Jellyfin)", 1, "sin ffmpeg en este equipo", 0, opcional=True)
+        else:
+            cuerpo = (f"--{lim}\r\nContent-Disposition: form-data; name=\"archivo\"; filename=\"capitulo.mkv\"\r\n\r\n").encode() + mkv.read_bytes() + \
+                f"\r\n--{lim}--\r\n".encode()
+            pedir(mv + "/api/movil/biblioteca/subir?ruta=series", cuerpo, cab=yo, tipo="multipart/form-data; boundary=" + lim)
+            c, j, _ = pedir(mv + "/api/movil/info?ruta=" + urllib.parse.quote("series/capitulo.mkv"), cab=yo)
+            ok = c == 200 and isinstance(j, dict) and j.get("directo") is False and abs(float(j.get("duracion", 0)) - 2) < 0.5 and \
+                any(x.get("ruta") == "series/capitulo.es.srt" for x in j.get("subtitulos", []))
+            comprobar("móvil: info del vídeo (dura, no va directo, sus subtítulos de al lado)", 0 if ok else 1, json.dumps(j, ensure_ascii=False), 0)
+            c, b, h = pedir(mv + "/movil/ver?ruta=" + urllib.parse.quote("series/capitulo.mkv") + "&t=0.5", cab=yo, crudo=True)
+            ok = c == 200 and isinstance(b, bytes) and len(b) > 2000 and b[4:8] == b"ftyp"
+            comprobar("móvil: ver un MKV convertido al vuelo (MP4 por trozos, Jellyfin)", 0 if ok else 1,
+                      f"{c} {len(b) if isinstance(b, bytes) else b} {b[:12] if isinstance(b, bytes) else ''!r} codificador={j.get('codificador') if isinstance(j, dict) else ''}", 0)
         malos = [pedir(mv + "/movil/archivo?ruta=" + urllib.parse.quote(r), cab=yo)[0] for r in ("../movil/dispositivos.json", "/etc/passwd", "videos/../../claves.json")]
         comprobar("móvil: nada fuera de la biblioteca", 0 if all(x == 404 for x in malos) else 1, str(malos), 0)
         c, j, _ = pedir(mv + "/api/movil/biblioteca/borrar", {"ruta": "videos/prueba móvil.mp4"}, cab=yo)

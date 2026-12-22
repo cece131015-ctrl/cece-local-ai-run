@@ -531,6 +531,34 @@ if (Test-Path "$destino\cece-app.exe") {
 } else {
     Write-Host "  (sin la app cece-app.exe: hace falta bajar el SDK de WebView2 al compilar; el programa de terminal funciona igual)" -ForegroundColor DarkGray
 }
+# 🎬 ffmpeg: para los vídeos que crea el agente, la cámara y ver en el móvil películas en cualquier formato (convertidas
+# al vuelo con la gráfica).  Con winget, sin preguntar; si ya está, se pone al día.
+if (-not $env:CI) {
+    if (Existe ffmpeg) { ActualizarWinget "Gyan.FFmpeg" "ffmpeg" }
+    elseif (Existe winget) {
+        Paso "Instalando ffmpeg con winget (vídeos del agente y películas en el móvil)…"
+        Ejecutar winget install --id Gyan.FFmpeg -e --silent --accept-package-agreements --accept-source-agreements
+        RecargarPath
+        if (Existe ffmpeg) { Bien "ffmpeg listo" } else { Write-Host "  (ffmpeg se verá al abrir una terminal nueva)" -ForegroundColor DarkGray }
+    }
+}
+
+# 📱 El móvil por la Wi-Fi: el firewall de Windows deja entrar al puerto del móvil (8090) solo a cece-local-ai-run.exe,
+# en redes privadas y públicas (un móvil haciendo de punto de acceso suele ser «pública»).  Sin vincular el móvil con
+# su código, ese puerto no deja hacer nada.  Pide permiso de administrador una vez.
+$reglaMovil = "Cece (móvil por la Wi-Fi)"
+if (-not $env:CI -and -not (Get-NetFirewallRule -DisplayName $reglaMovil -ErrorAction SilentlyContinue | Where-Object { $_.Enabled -eq "True" })) {
+    Paso "Dejo que el móvil llegue a Cece por la Wi-Fi: regla del firewall para el puerto 8090 (acepta el aviso de administrador)…"
+    $orden = "Remove-NetFirewallRule -DisplayName '$reglaMovil' -ErrorAction SilentlyContinue; " +
+             "New-NetFirewallRule -DisplayName '$reglaMovil' -Direction Inbound -Action Allow -Protocol TCP -LocalPort 8090 " +
+             "-Program '$destino\cece-local-ai-run.exe' -Profile Private,Public | Out-Null"
+    try {
+        $p = Start-Process powershell -Verb RunAs -WindowStyle Hidden -Wait -PassThru -ArgumentList @("-NoProfile", "-Command", $orden)
+        if ($p.ExitCode -eq 0) { Bien "Firewall: el móvil puede conectarse" }
+        else { Write-Host "  (no se puso la regla del firewall: en Cece → 📱 Móvil hay un botón para ponerla)" -ForegroundColor DarkGray }
+    } catch { Write-Host "  (sin permiso de administrador no hay regla del firewall: en Cece → 📱 Móvil hay un botón para ponerla)" -ForegroundColor DarkGray }
+}
+
 # Plugins para las IAs, carpeta de modelos y carpeta del usuario (el programa mueve ahí lo de versiones anteriores)
 $datos = Join-Path $env:LOCALAPPDATA "cece-local-ai"
 New-Item -ItemType Directory -Force -Path (Join-Path $datos "Modelos") | Out-Null          # todos los modelos

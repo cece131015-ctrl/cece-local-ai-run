@@ -1695,6 +1695,14 @@ class Servidor {
             movil_->vinculos().renovar();
             responder_json(r, movil_->estado());
         });
+        // (Windows: deja pasar al móvil por el firewall; pide permiso de administrador en el PC)
+        srv_.Post("/api/movil/firewall", [this](const httplib::Request &, httplib::Response & r) {
+            if (!movil_) return error_openai(r, 409, "el móvil está apagado");
+            const std::string err = movil::permitir_en_firewall(movil_->puerto());
+            movil_->revisar_red();
+            if (!err.empty()) return error_openai(r, 400, err);
+            responder_json(r, movil_->estado());
+        });
         srv_.Post("/api/movil/quitar", [this](const httplib::Request & q, httplib::Response & r) {
             jsonv j;
             if (!leer_cuerpo(q, j)) return error_openai(r, 400, "JSON");

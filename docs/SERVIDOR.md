@@ -191,6 +191,7 @@ Un segundo servidor, solo para móviles vinculados (ver el README: **📱 Cece e
 | `POST /api/movil/consola {"orden", "shell": "powershell" o "cmd"}` | una orden (`cd` cambia la carpeta de ese móvil) |
 | `GET /api/movil/biblioteca?ruta=` · `GET /movil/archivo?ruta=` (con Range) | listar · ver u oír |
 | `POST /api/movil/biblioteca/subir?ruta=` (multipart) · `/carpeta` · `/borrar` | subir · crear carpeta · a la papelera |
+| `GET /api/movil/info?ruta=` · `GET /movil/ver?ruta=&t=` · `GET /movil/subtitulos?ruta=[&pista=]&t=` | duración y subtítulos · convertido al vuelo (MP4 por trozos) desde el segundo `t` · subtítulos en WebVTT |
 
-En el panel del PC: `GET /api/movil` (dirección, código, QR y móviles), `POST /api/movil/codigo` (otro código) y
-`POST /api/movil/quitar {"id"}`.
+En el panel del PC: `GET /api/movil` (dirección, código, QR, móviles, red y firewall), `POST /api/movil/codigo` (otro
+código), `POST /api/movil/quitar {"id"}` y `POST /api/movil/firewall` (Windows: pone la regla; pide administrador).

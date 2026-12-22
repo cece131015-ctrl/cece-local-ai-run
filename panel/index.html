@@ -550,11 +550,15 @@ async function cargarMovil(nuevo) {
           <div class="tenue" style="margin-top:12px">Código (cambia cada 10 minutos)</div><div style="font-size:34px;letter-spacing:6px"><b>${esc(m.codigo)}</b></div>
           <p><button id="b-movil-codigo">Otro código</button></p>
           ${m.red ? "" : '<p style="color:var(--mal)">⚠ No veo la red: conecta el PC a la Wi-Fi.</p>'}
+          ${m.windows && !m.windows.firewall ? `<p style="color:var(--mal)">⚠ El firewall de Windows no deja entrar al móvil${m.windows.publica ? ` (tu red «${esc(m.windows.red)}» es pública)` : ""}.</p><p><button id="b-movil-firewall">Permitir el móvil en el firewall</button> <span class="tenue">(pide permiso de administrador)</span></p>` : ""}
+          ${m.ffmpeg ? "" : '<p class="tenue">Para ver en el móvil vídeos MKV, AVI… (convertidos al vuelo) hace falta ffmpeg: <code>winget install Gyan.FFmpeg</code></p>'}
           <p class="tenue">Biblioteca: <code>${esc(m.biblioteca)}</code></p></div></div>
       <h3>Móviles vinculados</h3>
       <div>${m.dispositivos.length ? m.dispositivos.map(d => `<div class="tarjeta" style="display:flex;align-items:center;gap:10px"><span style="flex:1">📱 <b>${esc(d.nombre)}</b> <span class="tenue">· visto ${esc(d.visto)}</span></span><button data-q="${esc(d.id)}">Quitar</button></div>`).join("") : '<p class="tenue">Ninguno todavía.</p>'}</div>
-      <p class="tenue">Si Windows pregunta por el firewall al abrir Cece, deja «Redes privadas» marcado: así el móvil llega al PC.</p>`;
+      <p class="tenue">Si Windows pregunta por el firewall al abrir Cece, déjale entrar: así el móvil llega al PC.</p>`;
     $("#b-movil-codigo").onclick = () => cargarMovil(true);
+    const bf = $("#b-movil-firewall");
+    if (bf) bf.onclick = async () => { bf.disabled = true; try { await api("/api/movil/firewall", {}); toast("✓ El móvil ya puede entrar"); } catch (e) { toast(e.message, true); } cargarMovil(); };
     c.querySelectorAll("[data-q]").forEach(b => b.onclick = async () => { await api("/api/movil/quitar", {id: b.dataset.q}).catch(e => toast(e.message, true)); cargarMovil(); });
     if (document.querySelector("#v-movil.activa")) cargarMovil.t = setTimeout(() => cargarMovil(), 30000);
   } catch (e) { toast(e.message, true); }
