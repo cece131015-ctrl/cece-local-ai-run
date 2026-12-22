@@ -172,7 +172,7 @@ function ConseguirVs {
     }
     Paso "Visual Studio 2022 Build Tools with C++ is missing (~6 GB, it takes a while). Accept the administrator prompt…"
     $opciones = "--add Microsoft.VisualStudio.Workload.VCTools --includeRecommended --passive --norestart --wait"
-    if ($esArm) { $opciones = "--add Microsoft.VisualStudio.Workload.VCTools --add Microsoft.VisualStudio.Component.VC.Tools.ARM64 --add Microsoft.VisualStudio.Component.VC.Llvm.Clang --add Microsoft.VisualStudio.Component.VC.Llvm.ClangToolset --includeRecommended --passive --norestart --wait" }
+    if ($esArm) { $opciones = "--add Microsoft.VisualStudio.Workload.VCTools --add Microsoft.VisualStudio.Component.VC.Tools.ARM64 --includeRecommended --passive --norestart --wait" }
     # El instalador oficial sirve tanto si no hay nada como si Visual Studio ya está pero sin C++ (winget, en ese caso,
     # dice "ya instalado" y no añade el componente).
     try {

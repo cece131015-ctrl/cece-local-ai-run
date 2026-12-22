@@ -26,7 +26,7 @@ leaves it in `%LOCALAPPDATA%\cece-local-ai\bin` (or `~/.local/share/cece-local-a
 
 | System | What happens |
 |---|---|
-| Windows on ARM | builds with the Visual Studio ARM64 tools (`-A ARM64`), CPU tuned for the machine; Vulkan if the SDK is there; no CUDA |
+| Windows on ARM | builds with the Visual Studio ARM64 tools (`-A ARM64`), CPU tuned for the machine; Vulkan if the SDK is there; no CUDA. ik_llama.cpp doesn't build there yet (its code is x86/GCC-only on Windows): the own engine reads the prompt |
 | Linux ARM64 | built natively for the CPU it runs on (`GGML_NATIVE`) |
 | Android (Termux) | built natively with clang (`pkg install …`), 2 build jobs; the phone becomes a Cece server (below) |
 
