@@ -77,8 +77,6 @@ endif()
 # 💪 Windows on ARM with clang-cl: the same ARM features, said the clang way (every Windows-on-ARM CPU has them).
 if(WIN32 AND CMAKE_C_COMPILER_ID STREQUAL "Clang" AND CMAKE_SYSTEM_PROCESSOR MATCHES "ARM64|arm64|aarch64")
   add_compile_options(/clang:-march=armv8.2-a+fp16+dotprod)
-  # (with _MSC_VER its fp16 type is a 16-bit integer, then read as __fp16: the same bits; new clang calls that an error)
-  add_compile_options(/clang:-Wno-error=incompatible-pointer-types)
 endif()
 add_subdirectory(${_ik} ik EXCLUDE_FROM_ALL)
 
