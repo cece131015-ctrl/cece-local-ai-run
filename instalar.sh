@@ -326,7 +326,8 @@ if [[ "$(uname)" == "Darwin" ]]; then
   lista=(metal); flags+=(-DGGML_METAL=ON)   # en un Mac: Metal y la CPU de Apple
 else
   hay_vulkan() { command -v glslc >/dev/null && [[ -e /usr/include/vulkan/vulkan.h || -n "${VULKAN_SDK:-}" ]]; }
-  gpus="$(command -v lspci >/dev/null && lspci | grep -iE 'vga|3d|display' || true)"
+  gpus=""
+  if command -v lspci >/dev/null; then gpus="$(lspci | grep -iE 'vga|3d|display' || true)"; fi
   if [[ "$pedido" == "auto" ]]; then
     if command -v nvcc >/dev/null || [[ -x /usr/local/cuda/bin/nvcc ]]; then lista+=(cuda); fi
     if command -v hipconfig >/dev/null; then lista+=(hip); fi
@@ -513,7 +514,7 @@ Terminal=false
 Categories=Development;Utility;
 StartupWMClass=cece-app
 DESKTOP
-    tengo update-desktop-database && update-desktop-database "$apps" >/dev/null 2>&1 || true
+    if tengo update-desktop-database; then update-desktop-database "$apps" >/dev/null 2>&1 || true; fi
     echo "✓ App: «Cece» in the applications menu"
   fi
 fi
