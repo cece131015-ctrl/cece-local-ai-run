@@ -176,6 +176,72 @@ def probar_navegador(env):
     comprobar("OCR: lee el texto de un botón con borde («Saludar»)", c, s, 0, ["OCR BIEN"], opcional=True)
 
 
+def probar_claves_api(env):
+    """🔑 API keys: with --clave the server asks for a key; keys made in the panel (or `api-keys create`) also work, with
+    Bearer or x-api-key; none, a wrong one or a revoked one don't.  The list never has the key nor its hash."""
+    import socket, urllib.request, urllib.error
+    rc, s = correr([PROGRAMA, "api-keys", "create", "cli", "test"], env=env)
+    m = re.search(r"id ([0-9a-f]{12})", s)
+    comprobar("api-keys create (CLI)", rc, s, 0, ["New API key", "cece-"])
+    rc, s2 = correr([PROGRAMA, "api-keys", "list"], env=env)
+    comprobar("api-keys list", rc, s2, 0, ["cli test", "cece-"], no_espera=[re.search(r"cece-[0-9a-f]{40}", s).group(0)] if re.search(r"cece-[0-9a-f]{40}", s) else [])
+    if m:
+        p("api-keys revoke", ["api-keys", "revoke", m.group(1)], ["revoked"])
+    with socket.socket() as so:
+        so.bind(("127.0.0.1", 0))
+        puerto = so.getsockname()[1]
+    base = f"http://127.0.0.1:{puerto}"
+    proc = subprocess.Popen([PROGRAMA, "serve", "--port", str(puerto), "--clave", "secreto-de-prueba", "--sin-revisar", "--sin-color", "--no-phone"],
+                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env=env)
+    reg = []
+    threading.Thread(target=lambda: reg.extend(l.decode("utf-8", "replace") for l in proc.stdout), daemon=True).start()
+
+    def pedir(ruta, cuerpo=None, cab=None):
+        q = urllib.request.Request(base + ruta, data=json.dumps(cuerpo).encode() if cuerpo is not None else None,
+                                   method="POST" if cuerpo is not None else "GET", headers=dict({"Content-Type": "application/json"}, **(cab or {})))
+        try:
+            with urllib.request.urlopen(q, timeout=60) as r:
+                t = r.read().decode("utf-8", "replace")
+                try:
+                    return r.status, json.loads(t)
+                except Exception:  # noqa: BLE001
+                    return r.status, t
+        except urllib.error.HTTPError as e:
+            return e.code, e.read().decode("utf-8", "replace")
+        except Exception as e:  # noqa: BLE001
+            return 0, str(e)
+    try:
+        for _ in range(120):
+            if pedir("/health")[0] == 200:
+                break
+            time.sleep(0.5)
+        c, html = pedir("/")
+        m = re.search(r'const TOKEN = "([^"]+)"', html if isinstance(html, str) else "")
+        tok = {"X-Cece-Token": m.group(1) if m else ""}
+        c1, _ = pedir("/v1/models")
+        c2, _ = pedir("/v1/models", cab={"Authorization": "Bearer secreto-de-prueba"})
+        c, k = pedir("/api/claves-api", {"nombre": "prueba"}, cab=tok)
+        clave = k.get("clave", "") if isinstance(k, dict) else ""
+        c3, _ = pedir("/v1/models", cab={"Authorization": "Bearer " + clave})
+        c4, _ = pedir("/v1/models", cab={"x-api-key": clave})
+        c5, _ = pedir("/v1/models", cab={"Authorization": "Bearer cece-" + "0" * 40})
+        comprobar("api keys: --clave and a panel key (Bearer and x-api-key) yes; none or a wrong one, no",
+                  0 if (c1, c2, c3, c4, c5) == (401, 200, 200, 200, 401) else 1,
+                  f"none={c1} clave={c2} key={c3} x-api-key={c4} wrong={c5} {''.join(reg)[-800:]}", 0)
+        c, l = pedir("/api/claves-api", cab=tok)
+        ok = isinstance(l, list) and any(x.get("nombre") == "prueba" and "hash" not in x for x in l) and bool(clave) and clave not in json.dumps(l)
+        comprobar("api keys: listed without the key or its hash", 0 if ok else 1, json.dumps(l)[:300], 0)
+        c, _ = pedir("/api/claves-api/borrar", {"id": k.get("id", "") if isinstance(k, dict) else ""}, cab=tok)
+        c6, _ = pedir("/v1/models", cab={"Authorization": "Bearer " + clave})
+        comprobar("api keys: a revoked key no longer works", c6, "", 401)
+    finally:
+        proc.terminate()
+        try:
+            proc.wait(timeout=30)
+        except Exception:  # noqa: BLE001
+            proc.kill()
+
+
 def probar_movil(env, ia_clave):
     """📱 El móvil por la Wi-Fi: vincular con el código (y nada sin vincular), la API del panel por el móvil (estado y
     chat en directo), la consola, las apps, la biblioteca (subir, listar, ver a trozos con Range, borrar, nada fuera de
@@ -742,7 +808,7 @@ def main():
         f.write_text(s, encoding="utf-8")
         rc2, s2 = correr(["bash", "-c", f'source "{f}"; COMP_WORDS=(cece config mo); COMP_CWORD=2; _cece_completar; '
                                          f'echo "${{COMPREPLY[@]}}"; COMP_WORDS=(cece chat --leer ""); COMP_CWORD=3; _cece_completar; echo "${{COMPREPLY[@]}}"'])
-        comprobar("completar bash: funciona", rc2, s2, 0, ["modelo motor", "ik llama cece auto"])
+        comprobar("completar bash: funciona", rc2, s2, 0, ["modelo motor", "ik cece auto"])
     rc, s = prog(["completar", "powershell"])
     comprobar("completar powershell", rc, s, 0, ["Register-ArgumentCompleter", "'cece'", "'mixto'"])
     for nombre, cmd in interprete_ps():
@@ -787,6 +853,7 @@ def main():
     probar_agente(env_api)
     probar_navegador(ENV)
     probar_movil(env_api, CLAVE)
+    probar_claves_api(env_api)
     # 🎨📁 El agente crea y maneja archivos en cualquier sitio y genera imágenes, PDF, vídeos y voz (y por API, con la de prueba).
     c, s = correr([PROGRAMA, "__probar-generar", "--sin-color"], timeout=600, env=env_api)
     comprobar("agente: archivos y generar (imágenes, PDF, vídeo, voz; por API)", c, s, 0, ["GENERAR BIEN", "✓ archivos: borrar"], ["GENERAR MAL"])
@@ -1026,17 +1093,29 @@ def main():
             probar_carga("prueba-moe-F16", env_api)
             p("integrar: Codex", ["integrar", "codex"], ["[model_providers.cece]", 'wire_api = "responses"', "/v1"])
             p("integrar: OpenCode", ["integrar", "opencode"], ["@ai-sdk/openai-compatible", "baseURL"])
-            p("integrar: Claude Code", ["integrar", "claude-code"], ["ANTHROPIC_BASE_URL", "ANTHROPIC_AUTH_TOKEN"])
+            p("integrar: Claude Code", ["integrar", "claude-code"], ["ANTHROPIC_BASE_URL", "ANTHROPIC_AUTH_TOKEN", "cece-claude"])
+            # 🔌 integrate --auto (the installer runs it): Codex installed → cece as an extra profile, its default untouched.
+            casa = pathlib.Path(tempfile.mkdtemp())
+            (casa / ".codex").mkdir()
+            (casa / ".codex" / "config.toml").write_text('model = "gpt-5.5"\nmodel_provider = "openai"\n', encoding="utf-8")
+            (casa / ".config" / "opencode").mkdir(parents=True)
+            (casa / ".config" / "opencode" / "opencode.json").write_text('{"model": "anthropic/claude-sonnet-5-5"}', encoding="utf-8")
+            rc, s = correr([PROGRAMA, "integrate", "--auto"], env=dict(ENV, HOME=str(casa), USERPROFILE=str(casa)))
+            t = (casa / ".codex" / "config.toml").read_text(encoding="utf-8")
+            o = (casa / ".config" / "opencode" / "opencode.json").read_text(encoding="utf-8")
+            comprobar("integrate --auto: Codex and OpenCode get cece as an extra option (their default stays)", rc, s + t + o, 0,
+                      ["Codex", "OpenCode", "[profiles.cece]", 'model = "gpt-5.5"', 'model_provider = "openai"', '"cece"',
+                       '"model": "anthropic/claude-sonnet-5-5"'])
+            rc, s = correr([PROGRAMA, "integrate", "--auto"], env=dict(ENV, HOME=str(casa), USERPROFILE=str(casa)))
+            comprobar("integrate --auto: a second time changes nothing", rc, s, 0, ["already connected"])
 
-            # 🔀 Motor mixto: llama.cpp lee el prompt y el propio escribe.  Con pesos F16 el texto sale igual que si lee el
-            # propio (misma huella), y repetir da lo mismo (la suma de expertos va en orden fijo).
+            # 🔀 Motor mixto: ik_llama.cpp lee el prompt y el propio escribe (llama.cpp ya no lee: queda de respaldo).
+            # Repetir da lo mismo (la suma de expertos va en orden fijo).
             bench = ["bench", "prueba-moe-F16", "--motor", "cece", "--prompt", "48", "--gen", "16", "--rep", "2", "--sin-revisar", "--sin-especulativa"]
             s_cece = p("mixto: lee el propio", bench + ["--leer", "cece"], ["media"], timeout=900)
-            s_mix = p("mixto: lee llama.cpp", bench + ["--leer", "llama"], ["Motor mixto", "llama.cpp", "media"], timeout=900)
+            s_mix = p("mixto: --leer llama ya lee ik_llama.cpp", bench + ["--leer", "llama"], ["ya lee ik_llama.cpp", "media"], timeout=900)
             hc, hm = huellas(s_cece), huellas(s_mix)
-            comprobar("mixto: mismo texto que el propio", 0, f"propio {hc} · mixto {hm}", 0,
-                      [hc[0][0]] if hc else ["(sin huellas del propio)"])
-            comprobar("mixto: lo leyó llama.cpp", 0, str(hm), 0, ["llama.cpp"], no_espera=["'cece'"])
+            comprobar("mixto: llama.cpp no lee", 0, str(hm), 0, [], no_espera=["'llama.cpp'"])
             comprobar("motor propio: misma salida en cada repetición", 0, str(hc), 0,
                       [] if len(hc) >= 2 and hc[0][0] == hc[1][0] else ["(las huellas cambian)"])
             # 🎯 Precisión estricta: K/V en 16 bits (nunca en 8), pero siguen leyendo ik_llama.cpp y escribiendo el propio.
@@ -1126,9 +1205,9 @@ def main():
             srv_mag = carpeta / ("cece-magnitude.exe" if WIN else "cece-magnitude")
             comprobar("Magnitude compilado junto al programa", 0 if srv_mag.is_file() else 1, str(srv_mag), 0, opcional=True)
             if not srv_mag.is_file():
-                p("magnitude: si no está, sigue otro motor", ["chat", "llama-moe", "--motor", "magnitude", "--max", "4", "--sin-revisar",
+                p("magnitude: si no está, sigue otro motor", ["chat", "llama-moe", "--motor", "magnitude-solo", "--max", "4", "--sin-revisar",
                   "--sin-plugins", "--sin-memoria"], ["no está cece-magnitude", "tok/s"], entrada="hola\n")
-            p("magnitude: una arquitectura que no sabe, otro motor", ["chat", "phi3-dense", "--motor", "magnitude", "--max", "4",
+            p("magnitude: una arquitectura que no sabe, otro motor", ["chat", "phi3-dense", "--motor", "magnitude-solo", "--max", "4",
               "--sin-revisar", "--sin-plugins", "--sin-memoria"], ["tok/s"], entrada="hola\n", no_espera=["Magnitude (lee y escribe)"])
             if not WIN:
                 falso = datos / "magnitude-falso.sh"
@@ -1136,7 +1215,7 @@ def main():
                 falso.chmod(0o755)
                 reg = datos / "magnitude-falso.log"
                 env_m = dict(ENV, CECE_MAGNITUDE=str(falso), MAGNITUDE_FALSO_REGISTRO=str(reg))
-                orden_m = [PROGRAMA, "chat", "llama-moe", "--motor", "magnitude", "--max", "20", "--sin-revisar", "--sin-plugins",
+                orden_m = [PROGRAMA, "chat", "llama-moe", "--motor", "magnitude-solo", "--max", "20", "--sin-revisar", "--sin-plugins",
                            "--sin-memoria", "--sin-color", "--pensar", "medio"]
                 rc, s = correr(orden_m, entrada="hola magnitude\n/pensar no\notra vez\n", env=env_m, timeout=300)
                 comprobar("magnitude: chat (arranca su servidor y le habla)", rc, s, 0,
@@ -1152,11 +1231,22 @@ def main():
                           ['"model": "local"', '"reasoning_effort": "medium"', '"stream": true'], no_espera=["chat_template_kwargs"])
                 rc, s = correr(orden_m, entrada="hola\n", env=dict(env_m, MAGNITUDE_FALSO_FALLA="1"), timeout=600)
                 comprobar("magnitude: si no puede cargarlo, sigue otro motor", rc, s, 0, ["Magnitude no pudo cargar el modelo", "tok/s"])
+                # 🌋 El modo Magnitude (los tres motores): si cabe en la memoria rápida, ik_llama.cpp lee y el propio
+                # escribe; si no cabe, Magnitude.
+                orden_3 = [PROGRAMA, "chat", "prueba-moe-F16", "--motor", "magnitude", "--max", "8", "--sin-revisar", "--sin-plugins",
+                           "--sin-memoria", "--sin-color"]
+                rc, s = correr(orden_3, entrada="hola\n", env=env_m, timeout=600)
+                comprobar("magnitude (los tres): si cabe, ik_llama.cpp lee y el propio escribe", rc, s, 0,
+                          ["Modo Magnitude: cabe en la memoria rápida", "Motor propio", "tok/s"], no_espera=["Magnitude (lee y escribe)"])
+                orden_3[2] = "llama-moe"
+                rc, s = correr(orden_3, entrada="hola\n", env=dict(env_m, CECE_PRUEBA_SIN_SITIO="1"), timeout=600)
+                comprobar("magnitude (los tres): si no cabe, Magnitude", rc, s, 0,
+                          ["no cabe en la memoria rápida", "Magnitude (lee y escribe)"])
                 # Con «servir»: la API local le pasa las peticiones.
                 with socket.socket() as so:
                     so.bind(("127.0.0.1", 0))
                     pm = so.getsockname()[1]
-                pr = subprocess.Popen([PROGRAMA, "servir", "llama-moe", "--motor", "magnitude", "--puerto", str(pm), "--sin-revisar",
+                pr = subprocess.Popen([PROGRAMA, "servir", "llama-moe", "--motor", "magnitude-solo", "--puerto", str(pm), "--sin-revisar",
                                        "--sin-color"], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env=env_m)
                 salida_m = []
                 threading.Thread(target=lambda: salida_m.extend(l.decode("utf-8", "replace") for l in pr.stdout), daemon=True).start()

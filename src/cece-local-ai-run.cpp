@@ -157,26 +157,85 @@ struct Args {
 
 static bool precision_estricta(const Args & a) { return minus(a.str("--precision", "normal")) == "estricta"; }
 
+// 🇬🇧 English names for commands, options and values (the Spanish ones keep working: they are what cece uses inside).
+static const std::map<std::string, std::string> & alias_ordenes() {
+    static const std::map<std::string, std::string> m = {
+        {"serve", "servir"}, {"integrate", "integrar"}, {"integrations", "integrar"}, {"api-keys", "claves-api"}, {"access-keys", "claves-api"},
+        {"keys", "claves"}, {"install", "instalar"}, {"search", "buscar"}, {"models", "modelos"}, {"computer", "equipo"},
+        {"hardware", "equipo"}, {"gpus", "graficas"}, {"drivers", "controladores"}, {"use", "usar"}, {"uninstall", "desinstalar"},
+        {"remove", "desinstalar"}, {"profile", "perfil"}, {"profiles", "perfiles"}, {"settings", "config"}, {"complete", "completar"},
+        {"compress", "comprimir"}, {"quantize", "comprimir"}, {"update", "actualizar"}, {"analyze", "analizar"}, {"dictionary", "diccionario"},
+        {"help", "ayuda"}, {"agent", "agente"}};
+    return m;
+}
+static const std::map<std::string, std::string> & alias_opciones() {
+    static const std::map<std::string, std::string> m = {
+        {"--engine", "--motor"}, {"--reader", "--leer"}, {"--port", "--puerto"}, {"--key", "--clave"}, {"--parallel", "--paralelo"},
+        {"--open", "--abrir"}, {"--write", "--escribir"}, {"--yes", "--si"}, {"-y", "--si"}, {"--continue", "--continuar"},
+        {"--context", "--contexto"}, {"--system", "--sistema"}, {"--think", "--pensar"}, {"--no-think", "--sin-pensar"},
+        {"--no-thinking", "--sin-pensar"}, {"--quant", "--cuant"}, {"--choose", "--elegir"}, {"--no-color", "--sin-color"},
+        {"--threads", "--hilos"}, {"--mode", "--modo"}, {"--no-check", "--sin-revisar"}, {"--no-memory", "--sin-memoria"},
+        {"--no-plugins", "--sin-plugins"}, {"--no-speculative", "--sin-especulativa"}, {"--speculative", "--especulativa"},
+        {"--draft", "--borrador"}, {"--no-vision", "--sin-vision"}, {"--no-engram", "--sin-engram"}, {"--no-phone", "--sin-movil"},
+        {"--phone-port", "--movil-puerto"}, {"--library", "--biblioteca"}, {"--no-predictor", "--sin-adivino"},
+        {"--extra-experts", "--adivino-extra"}, {"--gpu-experts", "--expertos-gpu"}, {"--ram-experts", "--expertos-ram"},
+        {"--no-profile", "--sin-perfil"}, {"--no-mtp", "--sin-mtp"}, {"--measure", "--medir"}, {"--all", "--todos"},
+        {"--reorder", "--reordenar"}, {"--action", "--accion"}, {"--repetitive", "--repetitivo"}, {"--batch", "--lote"},
+        {"--hardware-profile", "--equipo"}, {"--vram-margin", "--margen-vram"}, {"--load", "--carga"}, {"--input", "--entrada"},
+        {"--output", "--salida"}, {"--model", "--modelo"}, {"--provider", "--proveedor"}, {"--external-dir", "--externo-dir"},
+        {"--external-config", "--externo-config"}, {"--keep", "--conservar"}, {"--redo", "--rehacer"}, {"--help", "--ayuda"}};
+    return m;
+}
+// Values in English → the internal ones.
+static std::string valor_en_espanol(const std::string & op, const std::string & v) {
+    const std::string x = minus(v);
+    static const std::map<std::string, std::string> pensar = {{"low", "bajo"}, {"medium", "medio"}, {"high", "alto"}, {"custom", "personalizado"}};
+    if (op == "--pensar" && pensar.count(x)) return pensar.at(x);
+    if (op == "--precision" && x == "strict") return "estricta";
+    if (op == "--modo" && x == "agent") return "agente";
+    if (op == "--motor" && (x == "mixed")) return "mixto";
+    if (op == "--motor" && (x == "external")) return "externo";
+    if (op == "--motor" && (x == "own" || x == "cece-only")) return "cece";
+    if (op == "--motor" && (x == "magnitude-only")) return "magnitude-solo";
+    if (op == "--leer" && x == "own") return "cece";
+    if (x == "yes" && (op == "--vision" || op == "--especulativa")) return "si";
+    return v;
+}
+
 static Args leer_args(const std::vector<std::string> & a) {
     static const char * banderas[] = {"--si", "--verbose", "--sin-color", "--sin-pensar", "--cpu", "--kv-f16", "--elegir",
                                       "--ayuda", "-h", "--help", "--version", "--medir", "--sin-especulativa",
                                       "--repetitivo", "--sin-mtp", "--sin-adivino", "--sin-revisar", "--sin-perfil", "--sin-memoria", "--sin-plugins", "--todos",
-                                      "--reordenar", "--abrir", "--escribir", "--accion", "--sin-vision", "--sin-engram", "--sin-movil"};
+                                      "--reordenar", "--abrir", "--escribir", "--accion", "--sin-vision", "--sin-engram", "--sin-movil",
+                                      "--auto", "--rehacer", "--conservar"};
     Args r;
     for (size_t i = 1; i < a.size(); ++i) {
-        const std::string & x = a[i];
-        if (empieza(x, "--") || x == "-h") {
+        std::string x = a[i];
+        if (empieza(x, "--") || x == "-h" || x == "-y") {
             const size_t eq = x.find('=');
-            if (eq != std::string::npos) { r.v[x.substr(0, eq)] = x.substr(eq + 1); continue; }
+            std::string op = eq == std::string::npos ? x : x.substr(0, eq);
+            if (auto it = alias_opciones().find(op); it != alias_opciones().end()) op = it->second;
+            if (eq != std::string::npos) { r.v[op] = valor_en_espanol(op, x.substr(eq + 1)); continue; }
             bool bandera = false;
-            for (const char * b : banderas) bandera |= x == b;
-            if (bandera || i + 1 >= a.size()) r.v[x] = "1";
-            else r.v[x] = a[++i];
+            for (const char * b : banderas) bandera |= op == b;
+            if (bandera || i + 1 >= a.size()) r.v[op] = "1";
+            else r.v[op] = valor_en_espanol(op, a[++i]);
         } else if (r.orden.empty()) {
             r.orden = minus(x);
+            if (auto it = alias_ordenes().find(r.orden); it != alias_ordenes().end()) r.orden = it->second;
         } else {
             r.sueltos.push_back(x);
         }
+    }
+    // Sub-commands in English.
+    if (!r.sueltos.empty()) {
+        static const std::map<std::string, std::string> sub = {
+            {"program", "programa"}, {"all", "todo"}, {"set", "poner"}, {"remove", "quitar"}, {"test", "probar"}, {"new", "nuevo"},
+            {"list", "lista"}, {"status", "estado"}, {"learn", "aprender"}, {"clear", "borrar"}, {"search", "buscar"}};
+        const std::string s0 = minus(r.sueltos[0]);
+        const bool con_sub = r.orden == "actualizar" || r.orden == "claves" || r.orden == "plugins" || r.orden == "plugin" ||
+                             r.orden == "engram" || r.orden == "diccionario";
+        if (con_sub && sub.count(s0)) r.sueltos[0] = sub.at(s0);
     }
     return r;
 }
@@ -217,9 +276,9 @@ static void ayuda() {
         "  %splugins%s                       herramientas de la IA, en cualquier lenguaje: plugins nuevo <nombre> [--lenguajes python,javascript]\n"
         "        · plugins probar <herramienta> [texto=hola | '{json}'] · plugins lenguajes · plugins carpeta · plugins restaurar\n\n"
         "  Gráficas: --backend cuda|rocm|sycl|vulkan|metal · --gpu 0,1 · --cpu (sin GPU) · equipo --medir\n"
-        "  Motor: --motor auto|externo|cece|magnitude|ik|llama|mixto (auto: externo, el propio, Magnitude para Engram y lo que sabe, ik_llama.cpp para lo demás, llama.cpp de respaldo) · --externo-dir D --externo-config J · --temp 0.7 · --max 4096 · --hilos N\n"
-        "         --leer ik|llama|cece|auto  quién lee el prompt con el motor propio (ik, lo normal: ik_llama.cpp lee todos los\n"
-        "         tokens y el propio escribe; llama: llama.cpp; cece: el propio; auto: el que mida más rápido en este equipo)\n"
+        "  Motor: --motor auto|externo|cece|mixto|ik|magnitude|magnitude-solo|llama (auto: externo, el propio, Magnitude para Engram y lo que sabe, ik_llama.cpp para lo demás, llama.cpp de respaldo; magnitude: los tres, Magnitude para lo que no cabe e ik_llama.cpp + el propio para lo que cabe) · --externo-dir D --externo-config J · --temp 0.7 · --max 4096 · --hilos N\n"
+        "         --leer ik|cece|auto  quién lee el prompt con el motor propio (ik, lo normal: ik_llama.cpp lee todos los\n"
+        "         tokens y el propio escribe; cece: el propio; auto: el que mida más rápido en este equipo)\n"
         "         --modo chat|agente  💬 chat (lo normal) · 🤖 agente: la IA controla tu equipo entero (pantalla, ratón,\n"
         "         teclado, ventanas, apps, terminal y archivos) para programar y probar, sin pedir permiso (solo hace preguntas).\n"
         "         Para pararla: Ctrl+C o el ratón a la esquina de arriba a la izquierda.  --carpeta DIR: donde trabaja\n"
@@ -269,6 +328,7 @@ static bool resolver_modelo(const std::string & nombre_in, fs::path & archivo, s
 static double bits_de_tipo(const std::string & t_in);
 static int cmd_completar(const Args & a);
 static int actualizar_programa(const Args & a);
+static bool lanzar_actualizacion(std::string & err);
 
 // ⚙️ Ajustes por defecto (orden «config»): lo que se pondría en cada orden con --clave valor, guardado una vez.
 // Lo que se escriba en la orden manda sobre lo guardado.
@@ -279,10 +339,10 @@ struct Ajuste {
     const char * ayuda;
 };
 static const Ajuste kAjustes[] = {
-    {"motor", "--motor", "auto|externo|cece|magnitude|ik|llama|mixto", "motor (magnitude: gráfica + RAM + SSD; ik: ik_llama.cpp lee y escribe todo; mixto o cece: ik_llama.cpp lee y el propio escribe)"},
+    {"motor", "--motor", "auto|externo|cece|mixto|ik|magnitude|magnitude-solo|llama", "motor (mixto o cece: ik_llama.cpp lee y el propio escribe; ik: ik_llama.cpp lee y escribe todo; magnitude: los tres, Magnitude para lo que no cabe en la memoria rápida y el mixto para lo que cabe; magnitude-solo: solo Magnitude; llama: llama.cpp, el de respaldo)"},
     {"magnitude", "--magnitude", "auto|no", "🌋 Magnitude para los modelos que sabe ejecutar (los Engram y los que el propio no sabe); no: ik_llama.cpp"},
     {"engram", "--sin-engram", "si/no", "📖 diccionario Engram: aprende de tus chats, código y documentos y propone texto a cualquier modelo"},
-    {"leer", "--leer", "ik|llama|cece|auto", "quién lee el prompt con el motor propio (ik: ik_llama.cpp, lo normal)"},
+    {"leer", "--leer", "ik|cece|auto", "quién lee el prompt con el motor propio (ik: ik_llama.cpp, lo normal)"},
     {"modo", "--modo", "chat|agente", "chat: conversar; agente: la IA controla el equipo entero para programar y probar"},
     {"vision", "--vision", "auto|si|no", "👁 auto: escribe el motor propio (aún no ve) y los demás motores ven; si: los modelos con mmproj ven siempre (los calcula otro motor, más lento)"},
     {"precision", "--precision", "normal|estricta", "estricta: memoria K/V en 16 bits (el mismo texto exacto que llama.cpp: motor llama)"},
@@ -647,11 +707,14 @@ static OpcionesCece opciones_cece(const Args & a, const InfoModelo * m = nullptr
     // motor propio escribe todos los de la respuesta (--motor mixto es lo mismo).
     const bool leer_pedido = a.tiene("--leer");
     std::string leer = minus(a.str("--leer", "ik"));
-    if (leer == "llama.cpp") leer = "llama";
+    if (leer == "llama" || leer == "llama.cpp") {
+        std::printf("%s🔀 --leer llama: en el motor mixto ya lee ik_llama.cpp (llama.cpp queda solo de respaldo).%s\n", TENUE, RESET);
+        leer = "ik";
+    }
     if (leer == "ik_llama" || leer == "ik_llama.cpp" || leer == "ik-llama" || leer == "externo" || leer == "mixto") leer = "ik";
     if (leer == "propio" || leer == "nucleo") leer = "cece";
-    if (leer != "ik" && leer != "llama" && leer != "cece" && leer != "auto") {
-        std::printf("%s⚠ --leer %s no existe (ik, llama, cece o auto): uso ik.%s\n", AMARILLO, leer.c_str(), RESET);
+    if (leer != "ik" && leer != "cece" && leer != "auto") {
+        std::printf("%s⚠ --leer %s no existe (ik, cece o auto): uso ik.%s\n", AMARILLO, leer.c_str(), RESET);
         leer = "ik";
     }
     o.leer = leer;
@@ -1293,7 +1356,7 @@ static bool usar_motor_externo(const Args & a, const InfoModelo & m) {
 // 🔀 Dice quién lee el prompt con el motor propio.
 static void contar_lector(const MotorCece & motor) {
     if (!motor.aviso_lectura().empty()) std::printf("   %s⚠ %s%s\n", AMARILLO, motor.aviso_lectura().c_str(), RESET);
-    if (motor.modo_lectura() == "llama" || motor.modo_lectura() == "ik")
+    if (motor.modo_lectura() == "ik")
         std::printf("   %s🔀 Motor mixto: %s lee todos los tokens del prompt y el motor propio escribe todos los de la respuesta%s%s%s%s\n",
                     TENUE, motor.nombre_lector(), motor.nota_lectura().empty() ? "" : " (", motor.nota_lectura().c_str(),
                     motor.nota_lectura().empty() ? "" : ")", RESET);
@@ -1334,9 +1397,25 @@ static bool usar_motor_ik(const Args & a, const InfoModelo & m, bool avisar = tr
 // 🌋 ¿Lo ejecuta Magnitude (gráfica + RAM + SSD)?  --motor magnitude lo pide; en auto, va antes que ik_llama.cpp con lo que
 // el motor propio no sabe ejecutar, con los modelos que traen tabla Engram (la deja en el SSD como diccionario) y con
 // visión, siempre que Magnitude sepa esa arquitectura.
+// 🌋 --motor magnitude: el modo Magnitude, con los tres motores.  Magnitude ejecuta lo que no cabe en la memoria rápida
+// (gráfica + RAM: él reparte el modelo entre la gráfica, la RAM y el SSD), lo que trae tabla Engram, lo que el propio aún
+// no sabe y la visión; si cabe, ik_llama.cpp lee el prompt y el motor propio escribe.  --motor magnitude-solo: solo él.
+static bool magnitude_solo(const Args & a) {
+    const std::string q = minus(a.str("--motor", "auto"));
+    return q == "magnitude-solo" || q == "solo-magnitude" || q == "magnitude-only";
+}
 static bool pide_magnitude(const Args & a) {
     const std::string q = minus(a.str("--motor", "auto"));
-    return q == "magnitude" || q == "mag" || q == "magnitud";
+    return q == "magnitude" || q == "mag" || q == "magnitud" || magnitude_solo(a);
+}
+inline uint64_t g_vram_libre = 0;  // (la gráfica libre del equipo detectado, para el modo Magnitude)
+// ¿Cabe entero (sin la tabla Engram) en la memoria rápida libre (gráfica + RAM), con un 10 % de margen?
+static bool cabe_en_memoria_rapida(const InfoModelo & m) {
+    if (std::getenv("CECE_PRUEBA_SIN_SITIO")) return false;  // (solo pruebas: como si no cupiera)
+    uint64_t total = 0, libre = 0;
+    leer_ram(total, libre);
+    if (libre == 0) return true;  // (no se sabe: como si cupiera)
+    return (double) (m.bytes_total - m.bytes_tablas) <= ((double) libre + (double) g_vram_libre) * 0.9;
 }
 static bool usar_motor_magnitude(const Args & a, const InfoModelo & m, bool avisar = true) {
     const std::string q = minus(a.str("--motor", "auto"));
@@ -1352,8 +1431,10 @@ static bool usar_motor_magnitude(const Args & a, const InfoModelo & m, bool avis
             std::printf("%s⚠ Magnitude aún no sabe ejecutar «%s» → sigo con otro motor.%s\n", AMARILLO, m.arch.c_str(), RESET);
         return false;
     }
-    if (q != "auto") return true;
-    return !motor_cece_sabe(m) || m.engram || agente_con_vision(a, m);
+    if (magnitude_solo(a)) return true;
+    const bool lo_necesita = !motor_cece_sabe(m) || m.engram || agente_con_vision(a, m);
+    if (q == "auto") return lo_necesita;
+    return lo_necesita || !cabe_en_memoria_rapida(m);  // 🌋 modo Magnitude (los tres)
 }
 
 static OpcionesMagnitude opciones_magnitude(const Args & a) {
@@ -1377,7 +1458,7 @@ static bool previsto_propio(const Args & a, const InfoModelo & m) {
     if (usar_motor_magnitude(a, m, false) || usar_motor_ik(a, m, false)) return true;  // (se reparten la memoria ellos solos)
     if (agente_con_vision(a, m)) return false;
     const std::string q = a.tiene("--motor") ? minus(a.str("--motor")) : "auto";
-    if (q != "auto" && q != "cece" && q != "mixto") return false;
+    if (q != "auto" && q != "cece" && q != "mixto" && !pide_magnitude(a)) return false;
     if (!motor_cece_sabe(m)) return false;
     if (q == "auto" && motor_externo_sabe(m) && externo_disponible(opciones_externo(a))) return false;
     return true;
@@ -1402,7 +1483,14 @@ static const char * nombre_motor_local(const Args & a, const InfoModelo & m) {
 // --motor cece | llama | auto (auto: el propio si sabe ejecutar esa arquitectura).
 static bool usar_motor_cece(const Args & a, const InfoModelo & m) {
     const std::string q = a.tiene("--motor") ? minus(a.str("--motor")) : "auto";
-    if (q == "llama" || q == "llama.cpp" || q == "ik" || q == "ik_llama.cpp" || q == "ik_llama" || pide_magnitude(a)) return false;
+    if (q == "llama" || q == "llama.cpp" || q == "ik" || q == "ik_llama.cpp" || q == "ik_llama" || magnitude_solo(a)) return false;
+    if (pide_magnitude(a) && usar_motor_magnitude(a, m, false)) {
+        std::printf("%s🌋 Modo Magnitude: %s → lo ejecuta Magnitude (gráfica + RAM + SSD).%s\n", TENUE,
+                    m.engram ? "trae tabla Engram" : !motor_cece_sabe(m) ? "el motor propio aún no sabe ejecutarlo"
+                                                    : agente_con_vision(a, m) ? "con visión" : "no cabe en la memoria rápida",
+                    RESET);
+        return false;
+    }
     if (q == "auto" && m.engram && motor_cece_sabe(m) && usar_motor_magnitude(a, m, false)) {
         std::printf("%s📖 Trae tabla Engram (%s): lo ejecuta Magnitude, que la deja en el SSD y la lee como un diccionario.%s\n", TENUE,
                     gb(m.bytes_tablas).c_str(), RESET);
@@ -1417,7 +1505,9 @@ static bool usar_motor_cece(const Args & a, const InfoModelo & m) {
     if (sabe && !m.mmproj.empty() && !a.tiene("--sin-vision") && minus(a.str("--vision", "auto")) == "auto")
         std::printf("%s👁 Trae visión (%s), pero escribe el motor propio, que aún no ve imágenes (cece config vision si: ver, más lento).%s\n",
                     TENUE, ruta_txt(m.mmproj.filename()).c_str(), RESET);
-    if ((q == "cece" || q == "mixto") && !sabe)
+    if (pide_magnitude(a) && sabe)
+        std::printf("%s🌋 Modo Magnitude: cabe en la memoria rápida → ik_llama.cpp lee el prompt y el motor propio escribe.%s\n", TENUE, RESET);
+    if ((q == "cece" || q == "mixto" || pide_magnitude(a)) && !sabe)
         std::printf("%s⚠ El motor propio aún no sabe ejecutar «%s»: uso %s.%s\n", AMARILLO, m.arch.c_str(), nombre_motor_local(a, m), RESET);
     else if (q == "auto" && !sabe)
         std::printf("%s🔀 El motor propio aún no sabe ejecutar «%s»: lo ejecuta %s.%s\n", TENUE, m.arch.c_str(), nombre_motor_local(a, m), RESET);
@@ -1434,7 +1524,7 @@ static bool abrible(Args & a, const InfoModelo & m, std::string & err) {
     if (pide_magnitude(a) || (q == "auto" && magnitude_disponible() && magnitude_sabe(m.arch) && minus(a.str("--magnitude", "auto")) != "no")) {
         if (!magnitude_disponible() || !magnitude_sabe(m.arch)) return false;
         std::printf("%s🔀 %s → lo ejecuta Magnitude%s.%s\n", TENUE, err.c_str(), ik_servidor_disponible() ? " (o ik_llama.cpp si no puede)" : "", RESET);
-        a.v["--motor"] = "magnitude";
+        a.v["--motor"] = "magnitude-solo";
         err.clear();
         return true;
     }
@@ -1452,7 +1542,7 @@ static bool cargar_ik(MotorIk & motor, const Args & a, const InfoModelo & m, con
     if (motor.cargar(m, plan, e, err, opciones_ik(a))) {
         std::printf("   %s%s%s\n", TENUE, motor.descripcion().c_str(), RESET);
         if (!motor.aviso_gpu().empty()) std::printf("   %s💡 %s%s\n", AMARILLO, motor.aviso_gpu().c_str(), RESET);
-        if (a.tiene("--temp")) { motor.muestreo.temp = (float) a.num("--temp", 0.7); motor.rehacer_muestreo(); }
+        if (a.tiene("--temp")) { motor.muestreo.temp = (float) a.num("--temp", 0.7); motor.muestreo.temp_usuario = true; motor.rehacer_muestreo(); }
         return true;
     }
     std::printf("%s⚠ %s → sigo con llama.cpp%s\n", AMARILLO, err.c_str(), RESET);
@@ -1465,7 +1555,7 @@ static bool cargar_magnitude(MotorMagnitude & motor, const Args & a, const InfoM
     std::printf("\n%s🌋 Magnitude:%s arrancando su servidor en este equipo (reparte el modelo entre gráfica, RAM y SSD)…\n", NEGRITA, RESET);
     if (motor.cargar(m, plan, e, err, opciones_magnitude(a))) {
         std::printf("   %s%s%s\n", TENUE, motor.descripcion().c_str(), RESET);
-        if (a.tiene("--temp")) { motor.muestreo.temp = (float) a.num("--temp", 0.7); motor.rehacer_muestreo(); }
+        if (a.tiene("--temp")) { motor.muestreo.temp = (float) a.num("--temp", 0.7); motor.muestreo.temp_usuario = true; motor.rehacer_muestreo(); }
         return true;
     }
     std::printf("%s⚠ %s → sigo con %s%s\n", AMARILLO, err.c_str(), ik_servidor_disponible() ? "ik_llama.cpp" : "llama.cpp", RESET);
@@ -1534,7 +1624,7 @@ static int cmd_chat(Args a, const Equipo & e) {
         std::printf("\n%s🔌 Motor externo:%s arrancando su servidor y cargando el modelo (tarda minutos)…\n", NEGRITA, RESET);
         if (motor.cargar(m, plan, err, opciones_externo(a))) {
             std::printf("   %s%s%s\n", TENUE, motor.descripcion().c_str(), RESET);
-            if (a.tiene("--temp")) motor.muestreo.temp = (float) a.num("--temp", 0.7);
+            if (a.tiene("--temp")) { motor.muestreo.temp = (float) a.num("--temp", 0.7); motor.muestreo.temp_usuario = true; }
             return conversar(motor, a, m, e, plan, chat, id);
         }
         std::printf("%s⚠ %s → sigo con otro motor%s\n", AMARILLO, err.c_str(), RESET);
@@ -1549,7 +1639,7 @@ static int cmd_chat(Args a, const Equipo & e) {
             if (!motor.aviso_contexto().empty()) std::printf("   %s⚠ %s%s\n", AMARILLO, motor.aviso_contexto().c_str(), RESET);
             if (!motor.aviso_memoria().empty()) std::printf("   %s⚠ %s%s\n", AMARILLO, motor.aviso_memoria().c_str(), RESET);
             contar_lector(motor);
-            if (a.tiene("--temp")) { motor.muestreo.temp = (float) a.num("--temp", 0.7); motor.rehacer_muestreo(); }
+            if (a.tiene("--temp")) { motor.muestreo.temp = (float) a.num("--temp", 0.7); motor.muestreo.temp_usuario = true; motor.rehacer_muestreo(); }
             return conversar(motor, a, m, e, plan, chat, id);
         }
         // Cualquier modelo: si el motor propio no puede con este, siguen Magnitude, ik_llama.cpp y llama.cpp.
@@ -1581,7 +1671,7 @@ static int cmd_chat(Args a, const Equipo & e) {
     std::string err;
     if (!motor.cargar(m, plan, err)) { std::printf("%s✗ %s%s\n", ROJO, err.c_str(), RESET); return 1; }
     if (!motor.aviso_especulativa().empty()) std::printf("   %s⚠ %s%s\n", AMARILLO, motor.aviso_especulativa().c_str(), RESET);
-    if (a.tiene("--temp")) { motor.muestreo.temp = (float) a.num("--temp", 0.7); motor.rehacer_muestreo(); }
+    if (a.tiene("--temp")) { motor.muestreo.temp = (float) a.num("--temp", 0.7); motor.muestreo.temp_usuario = true; motor.rehacer_muestreo(); }
     return conversar(motor, a, m, e, plan, chat, id);
 }
 
@@ -1623,7 +1713,7 @@ static int chat_remoto(const Args & a) {
     }
     MotorRemoto motor;
     motor.configurar(d, clave, a.str("--url"), (uint32_t) std::max(0.0, a.num("--contexto", 0)));
-    if (a.tiene("--temp")) { motor.muestreo.temp = (float) a.num("--temp", 0.7); motor.rehacer_muestreo(); }
+    if (a.tiene("--temp")) { motor.muestreo.temp = (float) a.num("--temp", 0.7); motor.muestreo.temp_usuario = true; motor.rehacer_muestreo(); }
     std::printf("\n%s☁️  %s%s por API · %s%s%s %s(clave de %s: %s)%s\n", NEGRITA, d.prov->nombre, RESET, CIAN, d.modelo.c_str(), RESET,
                 TENUE, origen.c_str(), enmascarar(clave).c_str(), RESET);
     InfoModelo m;
@@ -1788,6 +1878,7 @@ static int conversar(M & motor, const Args & a, const InfoModelo & m, const Equi
         modo = "chat";
     }
     const bool agente = modo == "agente";
+    g_programando = agente;  // 🧑‍💻 el agente programa: muestreo de código (sin presence_penalty)
     AgenteEquipo ag;
     if (agente) {
         ag.ve_imagenes = motor.ve_imagenes();
@@ -2069,7 +2160,7 @@ static int conversar(M & motor, const Args & a, const InfoModelo & m, const Equi
                     avisar_contexto();
                 } else std::printf("%sUsa /pensar %s (ahora: %s).%s\n", AMARILLO, NivelPensar::kNiveles, nivel.nombre.c_str(), RESET);
             }
-            else if (cmd == "/temp") { motor.muestreo.temp = (float) std::atof(arg.c_str()); motor.rehacer_muestreo(); std::printf("%s✓ temperatura %.2f%s\n", VERDE, motor.muestreo.temp, RESET); }
+            else if (cmd == "/temp") { motor.muestreo.temp = (float) std::atof(arg.c_str()); motor.muestreo.temp_usuario = true; motor.rehacer_muestreo(); std::printf("%s✓ temperatura %.2f%s\n", VERDE, motor.muestreo.temp, RESET); }
             else if (cmd == "/plan") {
                 if constexpr (std::is_same_v<M, MotorCece> || std::is_same_v<M, MotorRemoto>) std::printf("%s%s%s\n", TENUE, motor.descripcion().c_str(), RESET);
                 else imprimir_plan(m, e, plan);
@@ -2354,7 +2445,7 @@ static int probar_vision_aqui(const Args & a, const Equipo & e) {
     if (!motor.cargar(m, plan, err)) { std::printf("✗ %s\n", err.c_str()); return 1; }
     std::printf("ve imágenes: %s%s\n", motor.ve_imagenes() ? "sí" : "no", motor.aviso_vision().empty() ? "" : (" · " + motor.aviso_vision()).c_str());
     if (!motor.ve_imagenes()) return 1;
-    motor.muestreo.temp = 0;
+    motor.muestreo.temp = 0; motor.muestreo.temp_usuario = true;
     motor.rehacer_muestreo();
     g_callado = true;
     std::vector<Mensaje> h;
@@ -2509,6 +2600,27 @@ static int probar_bucles_aqui() {
         size_t n = 0;
         for (size_t q = r.find("Voy a pulsar"); q != std::string::npos; q = r.find("Voy a pulsar", q + 1)) ++n;
         ver("queda una sola copia", n == 1 && empieza(r, "Vale. "));
+    }
+    {   // 🔁 lista que se alarga con lo mismo (solo cambia el número): salta y deja un elemento
+        std::string t = "Pasos para crear un modelo 3D:\n\n";
+        for (int i = 1; i <= 100; ++i)
+            t += std::to_string(i) + ". **Modelado de Texturas de Textura de Textura:** Este paso implica la creación de texturas que se aplicarán al modelo 3D.\n\n";
+        VigiaBucle v;
+        const long donde = meter(v, t, 6);
+        ver("lista repetida con números: salta antes del elemento 8", donde > 0 && donde < (long) t.find("\n8. ") + 2);
+        std::string r = t.substr(0, (size_t) std::max(0L, donde));
+        VigiaBucle::quitar_repeticion(r);
+        size_t n = 0;
+        for (size_t q = r.find("Modelado"); q != std::string::npos; q = r.find("Modelado", q + 1)) ++n;
+        ver("de la lista queda un elemento", n == 1 && empieza(r, "Pasos para crear"));
+    }
+    {   // datos que repiten forma pero cambian dentro (INSERT, filas): nada
+        std::string t;
+        for (int i = 1; i <= 60; ++i)
+            t += "INSERT INTO usuarios (id, nombre) VALUES (" + std::to_string(i) + ", 'Usuario " + std::to_string(i) + "');\n";
+        for (int i = 1; i <= 30; ++i) t += std::to_string(i) + ". Revisar el capítulo " + std::to_string(i) + " del libro de texto.\n";
+        VigiaBucle v;
+        ver("filas de datos distintas: no salta", meter(v, t, 8) < 0);
     }
     {   // patrón corto ("jajaja…"): salta a los 600 caracteres
         VigiaBucle w;
@@ -2738,7 +2850,7 @@ static int medir_a_la_vez(MotorCece & motor, const Args & a, const Equipo & e, c
     if (ns.empty()) ns = {1, 2, 4};
     std::sort(ns.begin(), ns.end());
     ns.erase(std::unique(ns.begin(), ns.end()), ns.end());
-    motor.muestreo.temp = 0;
+    motor.muestreo.temp = 0; motor.muestreo.temp_usuario = true;
     motor.muestreo.semilla = 42;
     motor.muestreo.ignorar_fin = true;
     motor.rehacer_muestreo();
@@ -2816,7 +2928,7 @@ static int medir_a_la_vez(MotorCece & motor, const Args & a, const Equipo & e, c
 }
 
 template <class M> static int medir_con(M & motor, const Args & a, int n_prompt, int n_gen, int reps) {
-    motor.muestreo.temp = (float) a.num("--temp", 0.0);  // voraz: el texto es el mismo con y sin especulativa
+    motor.muestreo.temp = (float) a.num("--temp", 0.0); motor.muestreo.temp_usuario = true;  // voraz: el texto es el mismo con y sin especulativa
     motor.muestreo.semilla = 42;
     motor.muestreo.ignorar_fin = true;
     motor.rehacer_muestreo();
@@ -3194,6 +3306,28 @@ static int descubrir_familias(json & cat) {
 // 🔄 actualizar programa: vuelve a lanzar el instalador web, que trae el código nuevo, pone al día las herramientas
 // (Git, CMake, Vulkan SDK, Build Tools / paquetes del sistema) y recompila.  En Windows va en otra ventana: este
 // programa se cierra para que el instalador pueda reemplazarlo.
+// 🔄 From the panel (Settings → Update): the same update, without asking, and the app opens again when it's done.  On
+// Windows the update window waits for this program to close (the server shuts down after answering); on Linux and macOS
+// it runs in the background and the installer restarts the app.
+static bool lanzar_actualizacion(std::string & err) {
+    static const char * kRaiz = "https://raw.githubusercontent.com/cece131015-ctrl/cece-local-ai-run/main/";
+#if defined(_WIN32)
+    const std::string ps = "$env:CECE_REABRIR_APP='1'; Wait-Process -Id " + std::to_string((unsigned long) GetCurrentProcessId()) +
+                           " -ErrorAction SilentlyContinue; irm " + std::string(kRaiz) + "instalar-web.ps1 | iex; Read-Host 'Press Enter to close'";
+    const std::string orden = "start \"cece-local-ai-run - update\" powershell -NoProfile -ExecutionPolicy Bypass -Command \"" + ps + "\"";
+    if (ejecutar_orden(orden) != 0) { err = "couldn't open PowerShell"; return false; }
+    return true;
+#else
+    const fs::path reg = carpeta_datos() / "registros" / "actualizar.log";
+    std::error_code ec;
+    fs::create_directories(reg.parent_path(), ec);
+    const std::string orden = "nohup sh -c 'sleep 2; curl -fsSL " + std::string(kRaiz) + "instalar-web.sh | bash' > '" +
+                              ruta_txt(reg) + "' 2>&1 < /dev/null &";
+    if (ejecutar_orden(orden) != 0) { err = "couldn't start the update"; return false; }
+    return true;
+#endif
+}
+
 static int actualizar_programa(const Args & a) {
     static const char * kRaiz = "https://raw.githubusercontent.com/cece131015-ctrl/cece-local-ai-run/main/";
     std::printf("\n%s🔄 Actualizar cece-local-ai-run%s (versión %s)\n", NEGRITA, RESET, kVersion);
@@ -3539,6 +3673,47 @@ static int cmd_servir(const Args & a, const Equipo & e) {
     return s.correr();
 }
 
+// 🔑 cece api-keys [list | create NAME | revoke ID]: keys for cece's own API (other programs, your network, your phone).
+static int cmd_claves_api(const Args & a) {
+    ClavesApi & c = ClavesApi::una();
+    const std::string q = a.sueltos.empty() ? "list" : minus(a.sueltos[0]);
+    if (q == "create" || q == "new" || q == "crear" || q == "nueva") {
+        std::string nombre;
+        for (size_t i = 1; i < a.sueltos.size(); ++i) nombre += (nombre.empty() ? "" : " ") + a.sueltos[i];
+        const auto n = c.crear(nombre);
+        std::printf("%s✓ New API key «%s» (id %s).%s Copy it now, it won't be shown again:\n\n   %s%s%s\n\n", VERDE, n.nombre.c_str(), n.id.c_str(),
+                    RESET, NEGRITA, n.clave.c_str(), RESET);
+        std::printf("%sUse it as «Authorization: Bearer KEY» (OpenAI) or «x-api-key: KEY» (Anthropic).  To reach cece from other devices,\n"
+                    "start it with --host 0.0.0.0 (cece-local-ai-run config host 0.0.0.0).%s\n", TENUE, RESET);
+        return 0;
+    }
+    if (q == "revoke" || q == "delete" || q == "remove" || q == "borrar" || q == "quitar" || q == "revocar") {
+        if (a.sueltos.size() < 2) { std::printf("%s✗ Which one? cece-local-ai-run api-keys revoke ID%s\n", ROJO, RESET); return 1; }
+        if (!c.borrar(a.sueltos[1])) { std::printf("%s✗ There's no key with id «%s».%s\n", ROJO, a.sueltos[1].c_str(), RESET); return 1; }
+        std::printf("%s✓ Key %s revoked: programs using it can no longer reach the API.%s\n", VERDE, a.sueltos[1].c_str(), RESET);
+        return 0;
+    }
+    const auto l = c.listar();
+    if (l.empty()) {
+        std::printf("%s🔑 No API keys: only this computer can use cece's API.%s Create one: %scece-local-ai-run api-keys create NAME%s\n", TENUE, RESET, CIAN, RESET);
+        return 0;
+    }
+    std::printf("\n%s🔑 API keys%s\n\n", NEGRITA, RESET);
+    for (const auto & k : l)
+        std::printf("  %s%-12s%s %-24s %s%s…%s  created %s · last used %s\n", CIAN, k.value("id", "").c_str(), RESET, k.value("nombre", "").c_str(),
+                    TENUE, k.value("prefijo", "").c_str(), RESET, k.value("creada", "").c_str(),
+                    k.value("usada", "").empty() ? "never" : k.value("usada", "").c_str());
+    std::printf("\n  %scece-local-ai-run api-keys revoke ID%s removes one.\n", TENUE, RESET);
+    return 0;
+}
+
+// 🔌 Connect a tool installed on this computer (as an extra option: its default doesn't change).  true: connected.
+static bool conectar_integracion(const Integracion & x, const std::string & clave, std::string & msg) {
+    const bool ok = escribir_integracion(x, msg);
+    if (ok && x.id == "codex") lanzador_codex(carpeta_del_programa(), clave);
+    return ok;
+}
+
 static int cmd_integrar(const Args & a) {
     const OpcionesServidor o = opciones_servidor(Args{});
     const std::string base = "http://" + (o.host == "0.0.0.0" ? std::string("127.0.0.1") : o.host) + ":" + std::to_string(o.puerto);
@@ -3549,12 +3724,29 @@ static int cmd_integrar(const Args & a) {
         bool en = false;
         if (resolver_modelo("", f, id, en)) modelo = id;
     }
-    const auto v = integraciones(base, o.clave, modelo);
+    const auto v = integraciones(base, o.clave, modelo, carpeta_del_programa());
     const std::string q = a.sueltos.empty() ? "" : minus(a.sueltos[0]);
+    // --auto (the installer, when installing and updating): every installed tool that isn't connected yet.
+    if (a.tiene("--auto") || q == "auto") {
+        int n = 0;
+        for (const auto & x : v) {
+            if (!x.instalado || x.archivo.empty()) continue;
+            if (x.conectado && !a.tiene("--rehacer")) { std::printf("%s✓ %s: already connected%s\n", TENUE, x.nombre.c_str(), RESET); continue; }
+            std::string msg;
+            const bool ok = conectar_integracion(x, o.clave, msg);
+            std::printf("%s%s %s: %s%s\n", ok ? VERDE : AMARILLO, ok ? "✓" : "⚠", x.nombre.c_str(), msg.c_str(), RESET);
+            n += ok;
+        }
+        if (n == 0) std::printf("%s🔌 No new coding tools to connect (Claude Code, Codex, OpenCode, Continue, Aider).%s\n", TENUE, RESET);
+        return 0;
+    }
     if (q.empty()) {
-        std::printf("\n%s🔌 Conecta tus herramientas a cece servir%s %s(%s)%s\n\n", NEGRITA, RESET, TENUE, base.c_str(), RESET);
-        for (const auto & x : v) std::printf("  %s%-12s%s %s\n", CIAN, x.id.c_str(), RESET, x.nombre.c_str());
-        std::printf("\n  %scece-local-ai-run integrar <nombre>%s enseña qué poner · con %s--escribir%s lo escribe en su archivo.\n", CIAN, RESET, CIAN, RESET);
+        std::printf("\n%s🔌 Connect your tools to cece serve%s %s(%s) · cece is added as an extra option%s\n\n", NEGRITA, RESET, TENUE, base.c_str(), RESET);
+        for (const auto & x : v)
+            std::printf("  %s%-12s%s %s%s\n", CIAN, x.id.c_str(), RESET, x.nombre.c_str(),
+                        x.formato == "env" ? "" : x.conectado ? "  ✓ connected" : x.instalado ? "  · installed" : "");
+        std::printf("\n  %scece-local-ai-run integrate <name>%s shows what to add · %s--write%s writes it · %s--auto%s connects every installed one.\n",
+                    CIAN, RESET, CIAN, RESET, CIAN, RESET);
         return 0;
     }
     for (const auto & x : v) {
@@ -3562,16 +3754,16 @@ static int cmd_integrar(const Args & a) {
         std::printf("\n%s%s%s%s\n", NEGRITA, x.nombre.c_str(), RESET, x.archivo.empty() ? "" : ("  →  " + x.archivo).c_str());
         std::printf("\n%s\n%s%s%s\n", x.texto.c_str(), TENUE, x.nota.c_str(), RESET);
         if (a.tiene("--escribir")) {
-            if (!preguntar(fmt("¿Lo escribo en %s?", x.archivo.c_str()), a)) return 1;
+            if (!preguntar(fmt("Write it to %s?", x.archivo.c_str()), a)) return 1;
             std::string msg;
-            const bool ok = escribir_integracion(x, msg);
+            const bool ok = conectar_integracion(x, o.clave, msg);
             std::printf("%s%s %s%s\n", ok ? VERDE : AMARILLO, ok ? "✓" : "⚠", msg.c_str(), RESET);
             return ok ? 0 : 1;
         }
-        std::printf("\n%sPrimero arranca el servidor: cece-local-ai-run servir%s\n", TENUE, RESET);
+        std::printf("\n%sStart the server first: cece-local-ai-run serve%s\n", TENUE, RESET);
         return 0;
     }
-    std::printf("%s✗ No conozco «%s».%s Hay: claude-code, codex, opencode, vscode, openai\n", ROJO, q.c_str(), RESET);
+    std::printf("%s✗ I don't know «%s».%s There are: claude-code, codex, opencode, vscode, aider, openai\n", ROJO, q.c_str(), RESET);
     return 1;
 }
 
@@ -3668,7 +3860,7 @@ int main(int argc, char ** argv) {
                                           "graficas", "gráficas", "controladores", "actualizar", "update", "usar", "desinstalar",
                                           "perfil", "perfiles", "plugins", "plugin", "config", "configurar", "ajustes",
                                           "completar", "comprimir", "cuantizar", "claves", "api", "apikeys", "__probar-ik", "servir", "serve",
-                                          "servidor", "integrar", "integraciones", "agente", "agent", "__probar-vision", "__probar-equipo", "__probar-cuant", "__probar-navegador", "__probar-ocr", "__probar-bucles", "__probar-generar", "app", "engram", "diccionario"};
+                                          "servidor", "integrar", "integraciones", "claves-api", "agente", "agent", "__probar-vision", "__probar-equipo", "__probar-cuant", "__probar-navegador", "__probar-ocr", "__probar-bucles", "__probar-generar", "app", "engram", "diccionario"};
         bool conocida = false;
         for (const char * o : kOrdenes) conocida |= a.orden == o;
         if (!conocida) {
@@ -3712,6 +3904,7 @@ int main(int argc, char ** argv) {
         return 0;
     }
     if (a.orden == "integrar" || a.orden == "integraciones") return cmd_integrar(a);
+    if (a.orden == "claves-api") return cmd_claves_api(a);
     if (a.orden == "chat") {   // ☁️ por API: sin cargar gráficas ni llama.cpp
         const int rc = chat_remoto(a);
         if (rc >= 0) return rc;
@@ -3807,6 +4000,7 @@ int main(int argc, char ** argv) {
     for (auto & x : partir(a.str("--gpu"), ',')) if (!recortar(x).empty()) pref.solo.push_back(std::atoi(x.c_str()));
     pref.sin_gpu = a.tiene("--cpu") || minus(bks) == "cpu";
     Equipo e = detectar_equipo(pref);
+    g_vram_libre = e.memoria_unificada ? 0 : e.vram_libre();
     if (g_perfil) {
         limitar_equipo(e, *g_perfil);
         if (a.orden == "chat" || a.orden == "bench" || a.orden == "analizar") anunciar_perfil();

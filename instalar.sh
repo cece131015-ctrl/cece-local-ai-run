@@ -24,11 +24,15 @@ pregunta() { read -r -p "$1 [S/n] " r || true; [[ -z "$r" || "$r" =~ ^[sSyY] ]];
 tengo() { command -v "$1" >/dev/null 2>&1; }
 SUDO=""
 [[ "$(id -u)" -ne 0 ]] && SUDO="sudo"
+# 📱 Termux (Android 7+, arm64): paquetes con «pkg», sin sudo, sin escritorio; el móvil hace de servidor (ver abajo).
+termux=0
+if [[ -n "${TERMUX_VERSION:-}" || "${PREFIX:-}" == *com.termux* ]]; then termux=1; SUDO=""; fi
 
 # Gestor de paquetes del sistema (apt, dnf, pacman, zypper, apk) y nombres de los paquetes de cada palabra clave:
 # compilador, git, curl, cmake, vulkan.
 gestor_paquetes() {
   local g
+  [[ $termux == 1 ]] && { echo pkg; return 0; }
   for g in apt-get dnf pacman zypper apk; do
     if tengo "$g"; then echo "$g"; return 0; fi
   done
@@ -39,6 +43,10 @@ paquetes_de() {
   shift
   for w in "$@"; do
     case "$gestor:$w" in
+      pkg:compilador)                  echo clang make binutils ;;
+      pkg:vulkan)                      echo vulkan-headers vulkan-loader-android shaderc ;;
+      pkg:ocr)                         echo tesseract ;;
+      pkg:xtst|pkg:webkit|pkg:cabeceras) ;;
       apt-get:compilador)              echo build-essential ;;
       apt-get:vulkan)                  echo libvulkan-dev glslc spirv-headers mesa-vulkan-drivers ;;
       dnf:compilador|zypper:compilador) echo gcc-c++ make ;;
@@ -86,6 +94,7 @@ sistema_instalar() {
     pacman)  cmd="pacman -S --needed --noconfirm" ;;
     zypper)  cmd="zypper --non-interactive install" ;;
     apk)     cmd="apk add" ;;
+    pkg)     pkg update -y >/dev/null 2>&1 || true; cmd="pkg install -y" ;;
   esac
   for p in "${paquetes[@]}"; do
     # shellcheck disable=SC2086
@@ -116,7 +125,7 @@ sistema_actualizar() {
   read -r -a paquetes <<< "$(paquetes_de "$gestor" "$@" | tr '\n' ' ')"
   for p in "${paquetes[@]}"; do
     case "$gestor" in
-      apt-get) dpkg -s "$p" >/dev/null 2>&1 && hay+=("$p") ;;
+      apt-get|pkg) dpkg -s "$p" >/dev/null 2>&1 && hay+=("$p") ;;
       dnf|zypper) rpm -q "$p" >/dev/null 2>&1 && hay+=("$p") ;;
       apk) apk info -e "$p" >/dev/null 2>&1 && hay+=("$p") ;;
       pacman) pacman -Q "$p" >/dev/null 2>&1 && hay+=("$p") ;;
@@ -126,6 +135,7 @@ sistema_actualizar() {
   echo "🔄 Poniendo al día: ${hay[*]} (puede pedir tu contraseña)"
   case "$gestor" in
     apt-get) { { [[ $apt_al_dia == 1 ]] || $SUDO apt-get update -qq; } && apt_al_dia=1 && $SUDO apt-get install -y -qq --only-upgrade "${hay[@]}"; } >/dev/null 2>&1 || echo "  (no pude ponerlos al día ahora)" ;;
+    pkg)     pkg upgrade -y "${hay[@]}" >/dev/null 2>&1 || echo "  (no pude ponerlos al día ahora)" ;;
     dnf)     $SUDO dnf upgrade -y -q "${hay[@]}" >/dev/null 2>&1 || echo "  (no pude ponerlos al día ahora)" ;;
     zypper)  $SUDO zypper --non-interactive -q update "${hay[@]}" >/dev/null 2>&1 || echo "  (no pude ponerlos al día ahora)" ;;
     apk)     $SUDO apk add -q -u "${hay[@]}" >/dev/null 2>&1 || echo "  (no pude ponerlos al día ahora)" ;;
@@ -155,7 +165,7 @@ actualizar_codigo() {
 # 🤖 Modo agente en Linux: el ratón y el teclado van por X11 con libXtst (casi todos los escritorios ya la traen) y el
 # OCR (leer la pantalla en texto) con tesseract.  En Wayland, además: grim, spectacle o gnome-screenshot para ver la pantalla e ydotool (con ydotoold) para el ratón.
 agente_linux() {
-  [[ "$(uname)" == Linux && -n "${DISPLAY:-}${WAYLAND_DISPLAY:-}" ]] || return 0
+  [[ "$(uname)" == Linux && $termux == 0 && -n "${DISPLAY:-}${WAYLAND_DISPLAY:-}" ]] || return 0
   if ! { ldconfig -p 2>/dev/null || /sbin/ldconfig -p 2>/dev/null || true; } | grep -q 'libXtst\.so\.6'; then
     echo "🤖 Para el modo agente (ratón y teclado) instalo libXtst…"
     sistema_instalar xtst || true
@@ -222,7 +232,7 @@ instalar_nvdriver() {
 # 🐧 La app con ventana (Cece) usa GTK y WebKitGTK: si hay escritorio y faltan sus paquetes de desarrollo, se instalan.
 # Sin ellos todo funciona igual y «cece app» abre el panel en el navegador.
 app_linux() {
-  [[ "$(uname)" == Linux && -n "${DISPLAY:-}${WAYLAND_DISPLAY:-}${CI:-}" && -z "${CECE_SIN_APP:-}" ]] || return 0
+  [[ "$(uname)" == Linux && $termux == 0 && -n "${DISPLAY:-}${WAYLAND_DISPLAY:-}${CI:-}" && -z "${CECE_SIN_APP:-}" ]] || return 0
   if ! { tengo pkg-config && { pkg-config --exists webkit2gtk-4.1 || pkg-config --exists webkit2gtk-4.0; }; }; then
     echo "🪟 Para la app con ventana (Cece) instalo GTK y WebKitGTK (sus paquetes de desarrollo)…"
     sistema_instalar webkit || true
@@ -431,6 +441,11 @@ fi
 # Instalar: todo junto en una carpeta y un enlace en ~/.local/bin.
 destino="${HOME}/.local/share/cece-local-ai/bin"
 mkdir -p "$destino" "${HOME}/.local/bin"
+# ¿Está abierta la app?  Al acabar se vuelve a abrir, ya al día (motor, app y panel).
+app_abierta=0
+if command -v pgrep >/dev/null 2>&1 && { pgrep -f "$destino/cece-app" >/dev/null 2>&1 || pgrep -f "Cece.app/Contents/MacOS/Cece" >/dev/null 2>&1; }; then
+  app_abierta=1
+fi
 # Se borra cada archivo antes de copiar el nuevo: así se puede reemplazar aunque el programa esté abierto
 # (actualizar programa), sin «Text file busy».
 for f in build/bin/*; do
@@ -516,6 +531,22 @@ if [[ $nvdriver_pedido == 1 ]]; then
   "$destino/cece-local-ai-run" config backend nvdriver >/dev/null 2>&1 || true
   echo "🦀 Cece usará la gráfica con CUDA sobre nvdriver."
   instalar_nvdriver
+fi
+# 🔌 Claude Code, Codex, OpenCode, Continue, Aider: si están instalados, cece se añade como una opción más (su cuenta de
+# siempre sigue siendo la de por defecto).  Lo hace cada instalación y cada actualización.
+if [[ -z "${CECE_SIN_INTEGRAR:-}" ]]; then
+  "$destino/cece-local-ai-run" integrate --auto || true
+fi
+if [[ $app_abierta == 1 ]]; then
+  pkill -TERM -f "$destino/cece-app" >/dev/null 2>&1 || true
+  pkill -TERM -f "Cece.app/Contents/MacOS/Cece" >/dev/null 2>&1 || true
+  sleep 3
+  if [[ "$(uname)" == Darwin && -d "$HOME/Applications/Cece.app" ]]; then
+    open "$HOME/Applications/Cece.app" || true
+  elif [[ -x "$destino/cece-app" ]]; then
+    nohup "$destino/cece-app" >/dev/null 2>&1 &
+  fi
+  echo "✓ La app se ha vuelto a abrir, ya actualizada (motor, app y panel)"
 fi
 "$destino/cece-local-ai-run" equipo || true
 echo

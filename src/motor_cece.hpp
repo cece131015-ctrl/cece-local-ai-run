@@ -7,7 +7,6 @@
 #include "../nucleo/src/charla/charla.hpp"
 #include "hardware.hpp"
 #include "lector_ik.hpp"
-#include "lector_llama.hpp"
 
 #include <nlohmann/json.hpp>
 
@@ -32,7 +31,7 @@ struct OpcionesCece {
     bool especulativa = true;    // comprobar de golpe lo que ya se escribió antes (n-gramas)
     bool borrador_propio = true; // ⚡ y, si eso no da pistas, lo que propone el propio modelo con menos expertos
     int borrador = 6;
-    std::string leer = "auto";   // 🔀 quién lee el prompt: ik (ik_llama.cpp) | llama (llama.cpp) | cece (el propio) | auto (el más rápido)
+    std::string leer = "auto";   // 🔀 quién lee el prompt: ik (ik_llama.cpp) | cece (el propio) | auto (el más rápido)
     bool leer_pedido = false;    // lo pidió el usuario (--leer o config), no es el valor por defecto
 };
 
@@ -75,6 +74,7 @@ class MotorCece {
             ch_ = std::make_unique<nucleo::Charla>(m.archivos.at(0), o);
             if (!ch_->aviso_gpu().empty()) aviso_ = "gráfica: " + ch_->aviso_gpu() + " (sigo en la CPU)";
             preparar_lector(m, p, oc);
+            muestreo_de_familia(muestreo, m.arch);  // 🔁 (Qwen: presence_penalty 1.5 contra los bucles)
             rehacer_muestreo();
             // 📖 El diccionario Engram (lo tuyo: chats, código, documentos) también propone borradores al motor propio.
             if (oc.especulativa && Engram::global().activo()) {
@@ -93,15 +93,17 @@ class MotorCece {
     }
 
     void rehacer_muestreo() {
-        if (!ch_) return;
-        nucleo::MuestreoCharla & s = ch_->muestreo;
-        s.temp = muestreo.temp;
-        s.top_p = muestreo.top_p;
-        s.top_k = muestreo.top_k;
-        s.min_p = muestreo.min_p;
-        s.repeticion = muestreo.repeticion;
-        s.semilla = muestreo.semilla;
-        s.ignorar_fin = muestreo.ignorar_fin;
+        if (ch_) poner_muestreo(ch_->muestreo, muestreo_efectivo(muestreo, false));
+    }
+    static void poner_muestreo(nucleo::MuestreoCharla & s, const Muestreo & e) {
+        s.temp = e.temp;
+        s.top_p = e.top_p;
+        s.top_k = e.top_k;
+        s.min_p = e.min_p;
+        s.repeticion = e.repeticion;
+        s.presencia = e.presencia;
+        s.semilla = e.semilla;
+        s.ignorar_fin = e.ignorar_fin;
     }
 
     // 🚦 Lote continuo: varias peticiones a la vez (servir --paralelo N).  Cada conversación con su memoria K/V de
@@ -139,6 +141,7 @@ class MotorCece {
         bool en_razon = false;
         g_parar = false;
         g_generando = true;
+        poner_muestreo(ch_->muestreo, muestreo_efectivo(muestreo, pz.activo));  // (Qwen pensando: otro muestreo)
         GuardaVigia vigia;
         const nucleo::ResultadoCharla x = ch_->responder(h, sistema, pz, max_tokens, olvidados, [&](const std::string & s, bool razon) {
             vigiar(s, razon);
@@ -189,9 +192,11 @@ class MotorCece {
         if (const char * e = nivel.esfuerzo()) t.pensar.esfuerzo = e;
         if (nivel.xmax()) t.pensar.instruccion = NivelPensar::kInstruccionXmax;
         t.max_tokens = max_tokens;
+        Muestreo b = muestreo;
+        if (g_temp_hilo >= 0) { b.temp = (float) g_temp_hilo; b.temp_usuario = true; }
+        if (g_top_p_hilo >= 0) b.top_p = (float) g_top_p_hilo;
         t.muestreo = ch_->muestreo;
-        if (g_temp_hilo >= 0) t.muestreo.temp = (float) g_temp_hilo;
-        if (g_top_p_hilo >= 0) t.muestreo.top_p = (float) g_top_p_hilo;
+        poner_muestreo(t.muestreo, muestreo_efectivo(b, nivel.activo()));
         t.conversacion = g_conversacion;
         DestinoTrozo * d = g_destino;  // (la salida llega desde el hilo del lote)
         GuardaVigia vigia;
@@ -283,16 +288,16 @@ class MotorCece {
     bool guardar_estado_ram(std::vector<uint8_t> & b, size_t max_bytes) { return ch_ && ch_->guardar_estado(b, max_bytes); }
     size_t cargar_estado_ram(const std::vector<uint8_t> & b) { return ch_ ? ch_->cargar_estado(b) : 0; }
 
-    // 🔀 Motor mixto: quién lee el prompt ("ik", "llama", "cece" o "auto") y por qué no se usa el lector si se pidió.
+    // 🔀 Motor mixto: quién lee el prompt ("ik", "cece" o "auto") y por qué no se usa el lector si se pidió.
     const std::string & modo_lectura() const { return modo_leer_; }
     const std::string & aviso_lectura() const { return aviso_leer_; }
     double velocidad_lectura_llama() const { return vel_llama_; }
     const std::string & nota_lectura() const { return nota_leer_; }
-    const char * nombre_lector() const { return lector_ ? lector_->nombre() : (lector_pedido_.empty() ? "llama.cpp" : lector_pedido_.c_str()); }
+    const char * nombre_lector() const { return lector_ ? lector_->nombre() : "ik_llama.cpp"; }
     double velocidad_lectura_cece() const { return vel_cece_; }
     // En una línea: quién lee y quién escribe (para el registro de «servir» y la app).
     std::string resumen_lectura() const {
-        if (lector_ && (modo_leer_ == "ik" || modo_leer_ == "llama" || modo_leer_ == "auto"))
+        if (lector_ && (modo_leer_ == "ik" || modo_leer_ == "auto"))
             return std::string(" · 🔀 lee ") + lector_->nombre() + (modo_leer_ == "auto" ? " (o el propio, el más rápido)" : "") +
                    ", escribe el motor propio";
         return " · lee y escribe el motor propio" + (nota_leer_.empty() ? std::string() : " (" + nota_leer_ + ")");
@@ -310,7 +315,7 @@ class MotorCece {
     int lecturas_ = 0, fallos_lector_ = 0;
     int n_llama_ = 0, n_cece_ = 0;  // lecturas medidas (de 64 tokens o más) en esta sesión
     // Lo medido se guarda por modelo (perfiles/<modelo>.lectura): la próxima vez, --leer auto empieza con el más
-    // rápido, y si el propio le saca más de un 15 % a llama.cpp ni siquiera se abre llama.cpp (ahorra RAM y carga).
+    // rápido, y si el propio le saca más de un 15 % a ik_llama.cpp ni siquiera se abre (ahorra RAM y carga).
     // Con otra versión del motor o otro equipo (SIMD, hilos) se vuelve a medir.
     fs::path archivo_lectura_;
     std::string firma_lectura_;
@@ -435,7 +440,7 @@ class MotorCece {
 
     // 🔀 Quién lee el prompt.  Lo normal ("ik"): ik_llama.cpp lee TODOS los tokens del prompt (también los mensajes
     // cortos) y el motor propio escribe todos los de la respuesta.  Si ik_llama.cpp no está o no sabe con este modelo,
-    // lee llama.cpp; y si tampoco, el propio (se dice por qué).  "llama": llama.cpp; "cece": el propio; "auto": el que
+    // lee el propio (se dice por qué).  "cece": el propio; "auto": el que
     // mida más rápido en este equipo.
     void preparar_lector(const InfoModelo & m, const Plan & p, const OpcionesCece & oc) {
         lector_.reset();
@@ -447,9 +452,9 @@ class MotorCece {
         n_llama_ = n_cece_ = 0;
         if (oc.leer == "cece") return;
         const bool forzado = oc.leer != "auto";
-        const bool probar_ik = oc.leer != "llama";
+        const bool probar_ik = true;
         BibliotecaIk & bik = BibliotecaIk::una();
-        lector_pedido_ = probar_ik ? "ik_llama.cpp" : "llama.cpp";
+        lector_pedido_ = "ik_llama.cpp";
         archivo_lectura_ = carpeta_datos() / "perfiles" / ruta(ruta_txt(m.archivos.at(0).stem()) + ".lectura");
         firma_lectura_ = std::string("3.9 · ") + lector_pedido_ + " · " + ch_->descripcion() + " · ctx " + std::to_string(ch_->contexto());
         cargar_velocidades();
@@ -480,43 +485,14 @@ class MotorCece {
                 if (validar_ik(*l, m, no_ik, dif)) lector_ = std::move(l);
             }
         }
-        // 2) llama.cpp, solo si se pide (--leer llama): si ik_llama.cpp no puede, lee el propio, nunca llama.cpp.
-        if (!lector_ && oc.leer != "llama") {
+        // 2) Si ik_llama.cpp no puede, lee el propio (se dice por qué).  llama.cpp ya no lee en el motor mixto.
+        if (!lector_) {
             const std::string por_que = no_ik.empty() ? std::string() : "ik_llama.cpp: " + no_ik;
             if (oc.leer_pedido && !por_que.empty()) aviso_leer_ = "--leer " + oc.leer + ": " + por_que + "; lee el motor propio";
             else nota_leer_ = por_que;
             return;
         }
-        if (!lector_) {
-            std::string no_llama;
-            if (ch_->recurrente()) no_llama = "llama.cpp no pasa el estado de las capas recurrentes";
-            else if (!lector_llama_sabe(m.arch)) no_llama = "llama.cpp tampoco sabe con " + m.arch;
-            else {
-                // Reordenar los pesos para la CPU (como hace llama.cpp) solo si sobra RAM para la copia.
-                const bool reordenar = ram_libre == 0 || (double) m.bytes_total * 2.2 < (double) ram_libre;
-                auto l = std::make_unique<LectorLlama>();
-                if (l->abrir(m.archivos.at(0), ch_->contexto(), hilos, reordenar, no_llama)) lector_ = std::move(l);
-            }
-            const std::string ik = no_ik.empty() ? "" : "ik_llama.cpp: " + no_ik;
-            if (!lector_) {
-                const std::string por_que = (ik.empty() ? "" : ik + " · ") + no_llama;
-                if (oc.leer_pedido) aviso_leer_ = "--leer " + oc.leer + ": " + por_que + "; lee el motor propio";
-                else nota_leer_ = por_que;
-                return;
-            }
-            if (!ik.empty()) {
-                if (oc.leer == "ik" && oc.leer_pedido) aviso_leer_ = "--leer ik: " + ik + "; lee llama.cpp";
-                else nota_leer_ = ik;
-            }
-            if (lector_pedido_ != "llama.cpp") {  // ik no pudo: se mide de nuevo, ahora con llama.cpp
-                lector_pedido_ = "llama.cpp";
-                firma_lectura_ = std::string("3.9 · llama.cpp · ") + ch_->descripcion() + " · ctx " + std::to_string(ch_->contexto());
-                vel_llama_ = vel_cece_ = 0;
-                n_llama_ = n_cece_ = 0;
-                cargar_velocidades();
-            }
-        }
-        modo_leer_ = forzado ? (std::string(lector_->nombre()) == "ik_llama.cpp" ? "ik" : "llama") : "auto";
+        modo_leer_ = forzado ? "ik" : "auto";
         ch_->usar_lector([this](const std::vector<int32_t> & pr, int desde, int hasta, nucleo::Estado & st) {
             if (modo_leer_ == "cece") return false;
             if (modo_leer_ == "auto") {

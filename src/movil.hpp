@@ -312,6 +312,17 @@ inline const std::vector<std::string> & secciones() {
     static const std::vector<std::string> s = {"peliculas", "series", "musica", "videos", "fotos", "documentos"};
     return s;
 }
+// 📱 The phone as a server (cece in Termux, like homedroid): the library can be the phone's shared storage, with its own
+// folders (Movies, Music, DCIM…).  Then cece's sections aren't created and those folders can't be deleted either.
+inline bool es_almacenamiento_android(const fs::path & raiz) {
+    std::error_code ec;
+    return fs::is_directory(raiz / "DCIM", ec) && fs::is_directory(raiz / "Download", ec);
+}
+inline const std::vector<std::string> & carpetas_android() {
+    static const std::vector<std::string> s = {"Movies", "Music", "DCIM", "Pictures", "Documents", "Download", "Podcasts",
+                                               "Audiobooks", "Recordings", "Ringtones", "Alarms", "Notifications", "Android"};
+    return s;
+}
 
 inline std::string tipo_de(const fs::path & p) {
     const std::string e = minus(ruta_txt(p.extension()));
@@ -349,6 +360,9 @@ inline fs::path dentro(const fs::path & raiz, const std::string & rel) {
     const fs::path a = fs::weakly_canonical(raiz / r, ec), b = fs::weakly_canonical(raiz, ec);
     const std::string sa = ruta_txt(a), sb = ruta_txt(b);
     if (sa.size() < sb.size() || sa.compare(0, sb.size(), sb) != 0) return {};
+    // (inside means the same folder or below it: «/x/bib2» is not inside «/x/bib», even if it starts the same way)
+    if (sa.size() > sb.size() && sa[sb.size()] != '/' && sa[sb.size()] != '\\' && !sb.empty() && sb.back() != '/' && sb.back() != '\\')
+        return {};
     return raiz / r;
 }
 
@@ -467,7 +481,8 @@ inline const Codificador & codificador() {
             {"h264_nvenc", "NVENC (gráfica NVIDIA)", {"-preset", "p4", "-rc", "vbr", "-cq", "23"}},
             {"h264_qsv", "Quick Sync (gráfica Intel)", {"-preset", "veryfast", "-global_quality", "25"}},
             {"h264_amf", "AMF (gráfica AMD)", {"-quality", "speed", "-rc", "cqp", "-qp_i", "23", "-qp_p", "25"}},
-            {"h264_videotoolbox", "VideoToolbox (Mac)", {"-b:v", "6M", "-realtime", "1"}}};
+            {"h264_videotoolbox", "VideoToolbox (Mac)", {"-b:v", "6M", "-realtime", "1"}},
+            {"h264_mediacodec", "MediaCodec (Android)", {"-b:v", "6M"}}};
         std::string enc;
         if (hay_ffmpeg()) correr_con_tiempo({"ffmpeg", "-hide_banner", "-encoders"}, fs::temp_directory_path(), 20, enc, 400000);
         for (const auto & x : lista) {
@@ -611,7 +626,8 @@ class ServidorMovil {
         o_ = o;
         vinculos_.cargar();
         std::error_code ec;
-        for (const auto & s : secciones()) fs::create_directories(o_.biblioteca / s, ec);
+        if (!es_almacenamiento_android(o_.biblioteca))
+            for (const auto & s : secciones()) fs::create_directories(o_.biblioteca / s, ec);
         rutas();
         srv_.set_read_timeout(3600, 0);
         srv_.set_write_timeout(3600, 0);
@@ -912,7 +928,10 @@ class ServidorMovil {
             std::error_code ec;
             if (p.empty() || rel.empty() || !fs::exists(p, ec)) return mal(r, 404, "no existe");
             for (const auto & s : secciones())
-                if (rel == s) return mal(r, 400, "las carpetas de la biblioteca no se borran");
+                if (rel == s) return mal(r, 400, "the library's own folders can't be deleted");
+            if (es_almacenamiento_android(o_.biblioteca))
+                for (const auto & s : carpetas_android())
+                    if (rel == s) return mal(r, 400, "the phone's own folders can't be deleted");
             // (a la papelera de la biblioteca, por si acaso)
             const fs::path pap = o_.biblioteca / ".papelera" / (ahora("%Y%m%d-%H%M%S") + "-" + id_aleatorio("", 4));
             fs::create_directories(pap, ec);

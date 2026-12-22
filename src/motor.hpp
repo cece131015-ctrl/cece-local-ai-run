@@ -30,10 +30,46 @@ namespace cece {
 
 struct Muestreo {
     float temp = 0.7f, top_p = 0.95f, min_p = 0.05f, repeticion = 1.0f;
+    float presencia = 0.0f;    // 🔁 presence_penalty: resta a cada token ya escrito (contra los bucles)
     int top_k = 40;
     uint32_t semilla = LLAMA_DEFAULT_SEED;
     bool ignorar_fin = false;  // solo para medir: no para al generar fin de texto
+    std::string familia;       // "qwen": usa el muestreo que recomienda su autor (distinto pensando y programando)
+    bool temp_usuario = false; // la temperatura la eligió el usuario (--temp, /temp, la petición): no se cambia
 };
+
+// 🔁 El muestreo que recomienda el autor de cada familia (antes de leer el que traiga el GGUF).  Qwen 3, 3.5, 3.6 y 4:
+// top_k 20, top_p 0.8, min_p 0 y presence_penalty 1.5, que es lo que evita que los modelos pequeños se queden
+// repitiendo lo mismo (p. ej. una lista que se alarga sin fin).
+inline void muestreo_de_familia(Muestreo & s, const std::string & arch) {
+    std::string a;
+    for (char c : arch) a += (char) std::tolower((unsigned char) c);
+    if (a.rfind("qwen3", 0) == 0 || a.rfind("qwen4", 0) == 0) {
+        s.familia = "qwen";
+        s.temp = 0.7f;
+        s.top_p = 0.8f;
+        s.top_k = 20;
+        s.min_p = 0.0f;
+        s.presencia = 1.5f;
+    }
+}
+
+// 🧑‍💻 Esta generación es del agente que programa: muestreo de código (sin presence_penalty, que estropea el código).
+inline thread_local bool g_programando = false;
+
+// El muestreo de esta generación: Qwen pensando va con temperatura 1.0 y top_p 0.95 (0.6 programando); programando, sin
+// presence_penalty.  Voraz (temperatura 0: pruebas y medidas), sin penalizaciones: el texto exacto de siempre.
+inline Muestreo muestreo_efectivo(Muestreo s, bool piensa) {
+    if (s.familia == "qwen") {
+        if (piensa) {
+            if (!s.temp_usuario) s.temp = g_programando ? 0.6f : 1.0f;
+            s.top_p = 0.95f;
+        }
+        if (g_programando) s.presencia = 0.0f;
+    }
+    if (s.temp <= 0.0f) s.presencia = 0.0f;
+    return s;
+}
 
 struct Respuesta {
     std::string texto, razonamiento, error;
@@ -389,6 +425,10 @@ class Motor {
         rm_tgt_ = common_context_can_seq_rm(ctx_);
         llama_memory_clear(llama_get_memory(ctx_), true);
         if (ctx_dft_) llama_memory_clear(llama_get_memory(ctx_dft_), true);
+        {
+            char a[64] = {0};
+            if (llama_model_meta_val_str(model_, "general.architecture", a, sizeof a) >= 0) muestreo_de_familia(muestreo, a);
+        }
         leer_muestreo_recomendado();
         {   // huella del estado guardable: archivo(s), tamaño, fecha y parámetros que cambian el formato del KV
             std::error_code ec;
@@ -662,12 +702,14 @@ class Motor {
   private:
     void construir_muestreo(const common_chat_params * cp, int presupuesto) {
         common_params_sampling s;
-        s.temp = muestreo.temp;
-        s.top_k = muestreo.top_k;
-        s.top_p = muestreo.top_p;
-        s.min_p = muestreo.min_p;
-        s.penalty_repeat = muestreo.repeticion;
-        s.penalty_last_n = muestreo.repeticion != 1.0f ? 256 : 0;
+        const Muestreo e = muestreo_efectivo(muestreo, piensa_);
+        s.temp = e.temp;
+        s.top_k = e.top_k;
+        s.top_p = e.top_p;
+        s.min_p = e.min_p;
+        s.penalty_repeat = e.repeticion;
+        s.penalty_present = e.presencia;
+        s.penalty_last_n = e.repeticion != 1.0f || e.presencia != 0.0f ? 256 : 0;
         s.seed = muestreo.semilla;
         s.ignore_eos = muestreo.ignorar_fin;
         s.no_perf = true;
@@ -703,8 +745,10 @@ class Motor {
     // `sitio`: tokens que puede ocupar el razonamiento sin dejar la respuesta sin contexto.
     void preparar_muestreo(const common_chat_params & cp, const NivelPensar & nivel, int sitio) {
         const int p = nivel.presupuesto();
+        piensa_ = nivel.activo();
         construir_muestreo(&cp, nivel.activo() ? (p >= 0 ? std::min(p, sitio) : sitio) : -1);
     }
+    bool piensa_ = false;  // (el muestreo de Qwen cambia pensando)
 
     llama_model * model_ = nullptr, * model_dft_ = nullptr;
     llama_context * ctx_ = nullptr, * ctx_dft_ = nullptr;

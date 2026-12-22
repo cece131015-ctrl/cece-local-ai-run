@@ -408,6 +408,7 @@ class MotorIk : public MotorLocal {
   public:
     bool cargar(const InfoModelo & m, const Plan & p, const Equipo & e, std::string & err, const OpcionesIk & o = {}) {
         if (!ik_servidor_disponible(&err)) return false;
+        muestreo_de_familia(muestreo, m.arch);  // 🔁 (Qwen: presence_penalty 1.5 contra los bucles)
         ctx_ = std::max<uint32_t>(2048, p.cp.n_ctx > 0 ? p.cp.n_ctx : 8192);
         const int hilos = std::max(1, (int) (p.cp.n_threads > 0 ? p.cp.n_threads : e.nucleos));
         registro_ = carpeta_datos() / "registros" / "ik-servidor.log";

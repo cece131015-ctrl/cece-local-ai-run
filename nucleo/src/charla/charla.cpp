@@ -856,12 +856,23 @@ int Charla::preparar_memoria(const std::vector<int32_t> & prompt) {
     return 0;
 }
 
+// Tokens escritos que miran las penalizaciones (repetición y presence_penalty), como penalty_last_n en llama.cpp.
+static constexpr size_t kVentanaRepeticion = 256;
+
 int Charla::muestrear(std::vector<float> & lg, const std::vector<int32_t> & recientes) {
     const MuestreoCharla & s = muestreo;
     const int V = (int) lg.size();
-    if (s.repeticion != 1.0f)
-        for (int32_t t : recientes)
-            if (t >= 0 && t < V) lg[t] = lg[t] > 0 ? lg[t] / s.repeticion : lg[t] * s.repeticion;
+    if (s.repeticion != 1.0f || s.presencia != 0.0f) {
+        // Una vez por token distinto (como llama.cpp), aunque se repita en la ventana.
+        std::vector<int32_t> u(recientes.begin(), recientes.end());
+        std::sort(u.begin(), u.end());
+        u.erase(std::unique(u.begin(), u.end()), u.end());
+        for (int32_t t : u) {
+            if (t < 0 || t >= V) continue;
+            if (s.repeticion != 1.0f) lg[t] = lg[t] > 0 ? lg[t] / s.repeticion : lg[t] * s.repeticion;
+            lg[t] -= s.presencia;
+        }
+    }
     if (s.temp <= 0.0f) return (int) (std::max_element(lg.begin(), lg.end()) - lg.begin());
     int k = s.top_k > 0 ? std::min(s.top_k, V) : V;
     std::vector<int> idx;
@@ -1010,7 +1021,7 @@ ResultadoCharla Charla::responder(const std::vector<MensajeCharla> & historial, 
         r.huella = (r.huella ^ (uint64_t) (uint32_t) t) * 1099511628211ull;
         generados_.push_back(t);
         recientes.push_back(t);
-        if (recientes.size() > 64) recientes.erase(recientes.begin());
+        if (recientes.size() > kVentanaRepeticion) recientes.erase(recientes.begin());
         utf8_pend += tok_->pieza(t, t == tok_inicio_ || t == tok_cierre_);
         const size_t listo = utf8_completo(utf8_pend);
         if (listo > 0) {
@@ -1344,7 +1355,7 @@ void LoteCharla::paso() {
         ++r.tokens;
         r.huella = (r.huella ^ (uint64_t) (uint32_t) tok) * 1099511628211ull;
         h->recientes.push_back(tok);
-        if (h->recientes.size() > 64) h->recientes.erase(h->recientes.begin());
+        if (h->recientes.size() > kVentanaRepeticion) h->recientes.erase(h->recientes.begin());
         h->utf8_pend += ch_.tok_->pieza(tok, tok == ch_.tok_inicio_ || tok == ch_.tok_cierre_);
         const size_t listo = utf8_completo(h->utf8_pend);
         if (listo > 0) {

@@ -15,6 +15,7 @@
 #include "agente_equipo.hpp"
 #include "agentes.hpp"
 #include "api_ia.hpp"
+#include "claves_api.hpp"
 #include "integrar.hpp"
 #include "monitor.hpp"
 #include "movil.hpp"
@@ -74,9 +75,9 @@ template <class M> class Adaptador : public MotorServidor {
     size_t cargar_ram(const std::vector<uint8_t> & b) override { return m.cargar_estado_ram(b); }
     void muestreo(double temp, double top_p) override {
         Muestreo x = base_;
-        if (temp >= 0) x.temp = (float) temp;
+        if (temp >= 0) { x.temp = (float) temp; x.temp_usuario = true; }
         if (top_p >= 0) x.top_p = (float) top_p;
-        if (x.temp == m.muestreo.temp && x.top_p == m.muestreo.top_p) return;
+        if (x.temp == m.muestreo.temp && x.top_p == m.muestreo.top_p && x.temp_usuario == m.muestreo.temp_usuario) return;
         m.muestreo = x;
         m.rehacer_muestreo();
     }
@@ -222,8 +223,9 @@ class Servidor {
     }
 
     int correr() {
-        if (!es_local(o_.host) && o_.clave.empty()) {
-            std::printf("%s✗ Para escuchar fuera de este equipo (%s) hace falta una clave: --clave TEXTO%s\n", ROJO, o_.host.c_str(), RESET);
+        if (!es_local(o_.host) && o_.clave.empty() && !ClavesApi::una().hay()) {
+            std::printf("%s✗ To listen beyond this computer (%s) you need an API key: create one with «cece-local-ai-run api-keys create NAME» "
+                        "(or in the panel: Settings → API keys), or pass --clave TEXT%s\n", ROJO, o_.host.c_str(), RESET);
             return 1;
         }
         rutas();
@@ -419,19 +421,25 @@ class Servidor {
     // ¿Viene de este equipo (o de quien tenga la clave)?  Contra páginas web que intenten usar el servidor desde el
     // navegador: se comprueba el Host (rebinding de DNS) y, en la API del panel, un token que solo tiene el panel.
     bool host_valido(const httplib::Request & q) const {
-        if (!es_local(o_.host) && !o_.clave.empty()) return true;
+        if (!es_local(o_.host) && (!o_.clave.empty() || ClavesApi::una().hay())) return true;
         std::string h = q.get_header_value("Host");
         const size_t dp = h.rfind(':');
         if (dp != std::string::npos && h.find(']') == std::string::npos) h = h.substr(0, dp);
         else if (!h.empty() && h[0] == '[') h = h.substr(1, h.find(']') - 1);
         return h.empty() || es_local(h) || h == o_.host;
     }
+    // 🔑 The API: with --clave, that key; with keys made in the panel (or `api-keys create`), any of them.  From this
+    // computer (loopback) no key is needed unless --clave was given (as before: it only listened here).
+    static bool es_loopback(const std::string & ip) {
+        return ip == "127.0.0.1" || ip == "::1" || ip == "::ffff:127.0.0.1" || empieza(ip, "127.");
+    }
     bool clave_valida(const httplib::Request & q) const {
-        if (o_.clave.empty()) return true;
         std::string a = q.get_header_value("Authorization");
         if (empieza(a, "Bearer ")) a = a.substr(7);
         if (a.empty()) a = q.get_header_value("x-api-key");
-        return a == o_.clave;
+        if (!o_.clave.empty() && iguales_seguro(a, o_.clave)) return true;
+        if (!a.empty() && ClavesApi::una().valida(a)) return true;
+        return o_.clave.empty() && es_loopback(q.remote_addr);
     }
     bool panel_valido(const httplib::Request & q) const { return q.get_header_value("X-Cece-Token") == token_panel_; }
 
@@ -690,8 +698,10 @@ class Servidor {
             }
             g_destino = &destino;
             g_parar_hilo = false;
+            g_programando = con_herr;  // 🧑‍💻 con herramientas (agente, VS Code, Claude Code…): muestreo de código
             int olvidados = 0;
             x.r = mc.motor->responder(p.mensajes, sistema, nivel, p.max_tokens, olvidados);
+            g_programando = false;
             // 📖 Lo último que escribiste y lo que respondió, al diccionario Engram (para todos los modelos).
             for (size_t i = p.mensajes.size(); i-- > 0;)
                 if (p.mensajes[i].rol == "user") { Engram::global().aprender(p.mensajes[i].texto); break; }
@@ -1662,7 +1672,34 @@ class Servidor {
             responder_json(r, rag_.buscar_json(q.get_param_value("q"), 8));
         });
         srv_.Get("/api/integraciones", [this](const httplib::Request &, httplib::Response & r) {
-            responder_json(r, integraciones_json(base_url(), o_.clave, modelo_defecto()));
+            responder_json(r, integraciones_json(base_url(), o_.clave, modelo_defecto(), carpeta_del_programa()));
+        });
+        // 🔌 Connect a tool installed here (as an extra option: its default doesn't change).
+        srv_.Post("/api/integraciones/conectar", [this](const httplib::Request & q, httplib::Response & r) {
+            const jsonv j = jsonv::parse(q.body, nullptr, false);
+            const std::string id = j.is_object() ? j.value("id", "") : "";
+            for (const auto & x : integraciones(base_url(), o_.clave, modelo_defecto(), carpeta_del_programa())) {
+                if (x.id != id) continue;
+                std::string msg;
+                const bool ok = escribir_integracion(x, msg);
+                if (ok && x.id == "codex") lanzador_codex(carpeta_del_programa(), o_.clave);
+                if (!ok) { error_openai(r, 400, msg); return; }
+                responder_json(r, {{"ok", true}, {"mensaje", x.nombre + ": " + msg}});
+                return;
+            }
+            error_openai(r, 404, "unknown integration «" + id + "»");
+        });
+        // 🔑 API keys for cece's API (the key itself only comes back once, when it is created).
+        srv_.Get("/api/claves-api", [](const httplib::Request &, httplib::Response & r) { responder_json(r, ClavesApi::una().listar()); });
+        srv_.Post("/api/claves-api", [](const httplib::Request & q, httplib::Response & r) {
+            const jsonv j = jsonv::parse(q.body, nullptr, false);
+            const auto n = ClavesApi::una().crear(j.is_object() ? j.value("nombre", "") : "");
+            responder_json(r, {{"id", n.id}, {"nombre", n.nombre}, {"clave", n.clave}});
+        });
+        srv_.Post("/api/claves-api/borrar", [](const httplib::Request & q, httplib::Response & r) {
+            const jsonv j = jsonv::parse(q.body, nullptr, false);
+            if (!ClavesApi::una().borrar(j.is_object() ? j.value("id", "") : "")) { error_openai(r, 404, "no such key"); return; }
+            responder_json(r, {{"ok", true}});
         });
         srv_.Get("/api/herramientas", [](const httplib::Request &, httplib::Response & r) { responder_json(r, herramientas_json()); });
         srv_.Post("/api/respuesta", [this](const httplib::Request & q, httplib::Response & r) {
@@ -1712,6 +1749,17 @@ class Servidor {
         srv_.Post("/api/apagar", [](const httplib::Request &, httplib::Response & r) {
             responder_json(r, {{"ok", true}});
             g_salir_servidor = true;
+        });
+        // 🔄 Update everything (engine, app, panel): see lanzar_actualizacion.
+        srv_.Post("/api/actualizar", [](const httplib::Request &, httplib::Response & r) {
+            std::string err;
+            if (!lanzar_actualizacion(err)) return error_openai(r, 500, err);
+#if defined(_WIN32)
+            responder_json(r, {{"ok", true}, {"mensaje", "Updating in a new window: cece closes now and opens again when it's done."}});
+            std::thread([] { std::this_thread::sleep_for(std::chrono::milliseconds(800)); g_salir_servidor = true; }).detach();
+#else
+            responder_json(r, {{"ok", true}, {"mensaje", "Updating in the background (log: registros/actualizar.log); the app restarts when it's done."}});
+#endif
         });
         srv_.Post("/api/permiso", [this](const httplib::Request & q, httplib::Response & r) {
             jsonv j;

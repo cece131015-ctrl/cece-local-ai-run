@@ -59,6 +59,7 @@ class MotorMagnitude : public MotorLocal {
   public:
     bool cargar(const InfoModelo & m, const Plan & p, const Equipo & e, std::string & err, const OpcionesMagnitude & o = {}) {
         if (!magnitude_disponible(&err)) return false;
+        muestreo_de_familia(muestreo, m.arch);  // 🔁 (Qwen: presence_penalty 1.5 contra los bucles)
         ctx_ = std::max<uint32_t>(2048, p.cp.n_ctx > 0 ? p.cp.n_ctx : 8192);
         registro_ = carpeta_datos() / "registros" / "magnitude.log";
         const fs::path cache = carpeta_datos() / "magnitude";  // núcleos afinados para este equipo (se reutilizan)

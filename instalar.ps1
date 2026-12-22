@@ -21,6 +21,11 @@ Set-Location $PSScriptRoot
 try { [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12 } catch {}
 $ProgressPreference = "SilentlyContinue"   # sin barras de progreso: descargar y descomprimir va mucho más rápido
 
+# 💪 Windows en ARM (Snapdragon y otros arm64): se compila para ARM64 con las herramientas ARM64 de Visual Studio.
+$esArm = ($env:PROCESSOR_ARCHITECTURE -eq "ARM64") -or ($env:PROCESSOR_ARCHITEW6432 -eq "ARM64")
+$plataforma = if ($esArm) { "ARM64" } else { "x64" }
+$componenteVc = if ($esArm) { "Microsoft.VisualStudio.Component.VC.Tools.ARM64" } else { "Microsoft.VisualStudio.Component.VC.Tools.x86.x64" }
+
 function Falta($que, $como) { Write-Host "✗ Falta $que. $como" -ForegroundColor Red; exit 1 }
 function Pregunta($q) {
     # Sin teclado (tareas automáticas, CI) o con CECE_SI=1 se responde que sí en vez de quedarse esperando.
@@ -155,7 +160,7 @@ function ConseguirGit {
 # ---------------------------------------------------------------- Visual Studio Build Tools (C++)
 function RutaVs {   # carpeta de un Visual Studio que tenga las herramientas de C++ (o nada)
     if (-not (Test-Path $vswhere)) { return $null }
-    $r = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+    $r = & $vswhere -latest -products * -requires $componenteVc -property installationPath
     if ($r) { return @($r)[0] }
     return $null
 }
@@ -167,6 +172,7 @@ function ConseguirVs {
     }
     Paso "Falta Visual Studio 2022 Build Tools con C++ (~6 GB, tarda bastante). Acepta el aviso de administrador…"
     $opciones = "--add Microsoft.VisualStudio.Workload.VCTools --includeRecommended --passive --norestart --wait"
+    if ($esArm) { $opciones = "--add Microsoft.VisualStudio.Workload.VCTools --add Microsoft.VisualStudio.Component.VC.Tools.ARM64 --includeRecommended --passive --norestart --wait" }
     # El instalador oficial sirve tanto si no hay nada como si Visual Studio ya está pero sin C++ (winget, en ese caso,
     # dice "ya instalado" y no añade el componente).
     try {
@@ -191,7 +197,7 @@ function GeneradoresVs {   # generadores de CMake de los Visual Studio con C++ i
     $nombres = @{ 18 = "Visual Studio 18 2026"; 17 = "Visual Studio 17 2022"; 16 = "Visual Studio 16 2019" }
     $r = @()
     if (Test-Path $vswhere) {
-        $vers = @(& $vswhere -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationVersion)
+        $vers = @(& $vswhere -products * -requires $componenteVc -property installationVersion)
         foreach ($m in @($vers | ForEach-Object { [int](("$_" -split "\.")[0]) } | Sort-Object -Descending -Unique)) {
             if ($nombres.ContainsKey($m)) { $r += $nombres[$m] }
         }
@@ -237,13 +243,14 @@ function ConseguirCMake {
     }
     # 2) No hay: se descarga lo necesario (CMake portátil, sin administrador ni winget) y se usa en esta instalación.
     $dir = $herramientas
-    $bin = Join-Path $dir "cmake-4.2.1-windows-x86_64\bin"   # 4.2 ya conoce Visual Studio 2026
+    $sufijo = if ($esArm) { "windows-arm64" } else { "windows-x86_64" }
+    $bin = Join-Path $dir "cmake-4.2.1-$sufijo\bin"   # 4.2 ya conoce Visual Studio 2026
     if (-not (Test-Path (Join-Path $bin "cmake.exe"))) {
         Paso "No hay CMake: descargando lo necesario (~40 MB)…"
         New-Item -ItemType Directory -Force -Path $dir | Out-Null
         $zip = Join-Path $dir "cmake.zip"
         try {
-            Invoke-WebRequest -UseBasicParsing -Uri "https://github.com/Kitware/CMake/releases/download/v4.2.1/cmake-4.2.1-windows-x86_64.zip" -OutFile $zip
+            Invoke-WebRequest -UseBasicParsing -Uri "https://github.com/Kitware/CMake/releases/download/v4.2.1/cmake-4.2.1-$sufijo.zip" -OutFile $zip
             Expand-Archive -Force -Path $zip -DestinationPath $dir
         } catch { Falta "CMake" "No pude descargarlo ($($_.Exception.Message)). Instálalo a mano: winget install Kitware.CMake" }
         Remove-Item $zip -ErrorAction SilentlyContinue
@@ -321,7 +328,7 @@ function CudaPath {
 $cudaOk = [bool](CudaPath)
 # ⚡ Con una NVIDIA, CUDA: llama.cpp y ik_llama.cpp usan la gráfica (ik_llama.cpp no tiene Vulkan).  Se instala con winget
 # (unos 3 GB; acepta el aviso de administrador).  -SinCuda o CECE_SIN_CUDA=1 para no instalarlo.
-if ($hayNvidia -and -not $cudaOk -and $Backends -eq "auto" -and -not $SinCuda -and -not $env:CECE_SIN_CUDA -and -not $env:CI -and (Existe winget)) {
+if ($hayNvidia -and -not $esArm -and -not $cudaOk -and $Backends -eq "auto" -and -not $SinCuda -and -not $env:CECE_SIN_CUDA -and -not $env:CI -and (Existe winget)) {
     if (Pregunta "Tu NVIDIA irá mucho más rápida con CUDA (ik_llama.cpp la usa solo con CUDA). ¿Instalo el CUDA Toolkit con winget (unos 3 GB)?") {
         Paso "Instalando el CUDA Toolkit con winget (tarda; acepta el aviso de administrador)…"
         Ejecutar winget install --id Nvidia.CUDA -e --silent --accept-package-agreements --accept-source-agreements
@@ -332,7 +339,10 @@ if ($hayNvidia -and -not $cudaOk -and $Backends -eq "auto" -and -not $SinCuda -a
 }
 
 $lista = @()
-if ($Backends -eq "auto") {
+if ($esArm) { Write-Host "💪 Windows en ARM (arm64): compilo para ARM64 (CPU; Vulkan si ya tienes el Vulkan SDK)." -ForegroundColor Cyan }
+if ($Backends -eq "auto" -and $esArm) {
+    if (VulkanSdk) { $lista += "vulkan" }   # (CUDA no existe en ARM; el Vulkan SDK de ARM64 no se instala solo)
+} elseif ($Backends -eq "auto") {
     if ($cudaOk) { $lista += "cuda" }
     elseif ($hayNvidia) {
         Write-Host "Consejo: con el CUDA Toolkit (12.8+ para las RTX 50) irá más rápido:  winget install Nvidia.CUDA" -ForegroundColor Yellow
@@ -382,7 +392,7 @@ if (Test-Path $cache) {
 }
 
 Write-Host "Compilando cece-local-ai-run ($([string]::Join(', ', (@($lista | Where-Object { $_ -ne 'cpu' }) + 'cpu')))). La primera vez descarga llama.cpp y tarda bastante…" -ForegroundColor Cyan
-Ejecutar cmake -S . -B build -G $generador -A x64 @flags
+Ejecutar cmake -S . -B build -G $generador -A $plataforma @flags
 if ($LASTEXITCODE -ne 0) { Falta "que CMake configure el proyecto" "Mira el error de arriba. Si habla de rutas demasiado largas, instala en una carpeta más corta (ej. C:\cece)." }
 
 # La compilación se guarda en un registro, para poder ver el error de verdad (el resumen de MSBuild, "MSB8066 ... código N",
@@ -432,7 +442,7 @@ if ($codigo -ne 0 -and $Backends -eq "auto" -and ($lista -contains "vulkan")) {
     Write-Host "  o con una NVIDIA instala el CUDA Toolkit (winget install Nvidia.CUDA) y vuelve a lanzar el instalador." -ForegroundColor Yellow
     $lista = @($lista | Where-Object { $_ -ne "vulkan" })
     $flags = @($flags | Where-Object { $_ -ne "-DGGML_VULKAN=ON" }) + "-DGGML_VULKAN=OFF"
-    Ejecutar cmake -S . -B build -G $generador -A x64 @flags
+    Ejecutar cmake -S . -B build -G $generador -A $plataforma @flags
     if ($LASTEXITCODE -ne 0) { Falta "que CMake configure el proyecto sin Vulkan" "Mira el error de arriba." }
     $codigo = Compilar
 }
@@ -516,6 +526,8 @@ $destino = Join-Path $env:LOCALAPPDATA "cece-local-ai\bin"
 New-Item -ItemType Directory -Force -Path $destino | Out-Null
 # Si el programa aún se está cerrando (actualizar programa), se espera un poco antes de reemplazarlo.
 # La app (cece-app.exe) se cierra sola si se lo pide el instalador: al salir para su motor de forma ordenada.
+# (si estaba abierta, se vuelve a abrir al acabar: la app, el código y el panel quedan al día de una vez)
+$appAbierta = [bool](Get-Process cece-app -ErrorAction SilentlyContinue | Where-Object { $_.Path -like "$destino\*" })
 Get-Process cece-app -ErrorAction SilentlyContinue | Where-Object { $_.Path -like "$destino\*" } | ForEach-Object { $_.CloseMainWindow() | Out-Null }
 foreach ($i in 1..20) { if (-not (Get-Process cece-local-ai-run, cece, cece-app, cece-ik-servidor, cece-magnitude -ErrorAction SilentlyContinue | Where-Object { $_.Path -like "$destino\*" })) { break }; Start-Sleep 1 }
 try { Copy-Item "$bin\*" $destino -Force -Recurse }
@@ -599,6 +611,15 @@ try { Ejecutar "$destino\cece-local-ai-run.exe" equipo }
 catch {
     if ("$($_.Exception.Message)" -match "4551|Application Control|control de aplicaciones") { ExplicarSmartAppControl }
     else { Write-Host "⚠ No pude abrir cece-local-ai-run.exe: $($_.Exception.Message)" -ForegroundColor Yellow }
+}
+# 🔌 Claude Code, Codex, OpenCode, Continue, Aider: si están instalados, cece se añade como una opción más (su cuenta de
+# siempre sigue siendo la de por defecto).  Lo hace cada instalación y cada actualización.
+if (-not $env:CECE_SIN_INTEGRAR) {
+    try { Ejecutar "$destino\cece-local-ai-run.exe" integrate --auto } catch { Write-Host "  (no pude conectar las herramientas de programación: $($_.Exception.Message))" -ForegroundColor DarkGray }
+}
+if (($appAbierta -or $env:CECE_REABRIR_APP) -and (Test-Path "$destino\cece-app.exe")) {
+    Start-Process "$destino\cece-app.exe"
+    Bien "La app se ha vuelto a abrir, ya actualizada (motor, app y panel)"
 }
 Write-Host "`n  Siguiente:  abre «Cece» desde el menú Inicio (o: cece app)  ·  en la terminal: cece-local-ai-run instalar qwen3.6-35b-a3b   y luego   cece-local-ai-run chat"
 Write-Host "  Ajustes:    cece-local-ai-run config        ·  Autocompletar con Tab:  cece-local-ai-run completar powershell | Out-String | Invoke-Expression"

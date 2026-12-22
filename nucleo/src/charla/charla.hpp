@@ -59,6 +59,7 @@ struct OpcionesCharla {
 
 struct MuestreoCharla {
     float temp = 0.7f, top_p = 0.95f, min_p = 0.05f, repeticion = 1.0f;
+    float presencia = 0.0f;  // presence_penalty: se resta una vez a cada token de los últimos escritos
     int top_k = 40;
     uint32_t semilla = 0xFFFFFFFFu;  // al azar
     bool ignorar_fin = false;

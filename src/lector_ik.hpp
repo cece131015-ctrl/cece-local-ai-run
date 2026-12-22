@@ -1,12 +1,12 @@
 // lector_ik.hpp - 🔀 lector ik_llama.cpp: ik_llama.cpp lee el prompt y el motor propio escribe la respuesta.
 //
-// Igual que lector_llama.hpp, pero con ik_llama.cpp (núcleos de CPU más rápidos leyendo muchos tokens a la vez).  Está
-// en una biblioteca aparte (cece_ik, ver lector-ik/) que se abre al arrancar si está junto al programa: tiene sus propios
-// ggml y llama, escondidos, así que no choca con el llama.cpp del programa.  Si no está, o la CPU no tiene lo que se usó
-// al compilarla, o no sabe leer el modelo, lee llama.cpp como antes.
+// ik_llama.cpp tiene núcleos de CPU muy rápidos leyendo muchos tokens a la vez.  Está en una biblioteca aparte (cece_ik,
+// ver lector-ik/) que se abre al arrancar si está junto al programa: tiene sus propios ggml y llama, escondidos, así que
+// no choca con el llama.cpp de respaldo del programa.  Si no está, o la CPU no tiene lo que se usó al compilarla, o no
+// sabe leer el modelo, lee el motor propio.
 #pragma once
 
-#include "lector_llama.hpp"
+#include "lector.hpp"
 
 #include "../lector-ik/cece_ik.h"
 
@@ -187,7 +187,7 @@ struct BibliotecaIk {
 // Arquitecturas cuya caché pasa entre ik_llama.cpp y el motor propio: las de atención normal, DeepSeek/Kimi (MLA: solo
 // la K comprimida) y los Qwen híbridos (Qwen3-Next, Qwen3.5/3.6: también el estado de sus capas recurrentes).
 inline bool lector_ik_sabe(const std::string & arch) {
-    return lector_llama_sabe(arch) || arch == "deepseek2" || arch == "qwen3next" || arch == "qwen35" || arch == "qwen35moe";
+    return lector_atencion_normal(arch) || arch == "deepseek2" || arch == "qwen3next" || arch == "qwen35" || arch == "qwen35moe";
 }
 
 // 🔀 Prueba en otro proceso que ik_llama.cpp abre este modelo y lee: con algunos modelos que no conoce, ik_llama.cpp

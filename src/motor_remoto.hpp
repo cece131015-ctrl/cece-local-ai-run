@@ -223,6 +223,7 @@ struct Peticion {
     bool enviar_temp = false;
     float temp = 0.7f;
     float top_p = 0.95f, min_p = 0.05f;  // (los usa el servidor local de ik_llama.cpp)
+    float presencia = 0.0f;              // 🔁 presence_penalty (servidores locales)
     int top_k = 40;
     Retoques ret;
 };
@@ -309,6 +310,7 @@ inline json cuerpo_openai(const Proveedor & p, const Peticion & q) {
         j["top_p"] = q.top_p;
         j["top_k"] = q.top_k;
         j["min_p"] = q.min_p;
+        if (q.presencia != 0.0f) j["presence_penalty"] = q.presencia;
         j["cache_prompt"] = true;
         if (piensa && !q.tope_del_usuario) tope = std::max(tope, 16000);
         j["max_tokens"] = q.tope_del_usuario ? std::max(1, q.tope) : tope;  // (--max: justo eso)
@@ -320,6 +322,7 @@ inline json cuerpo_openai(const Proveedor & p, const Peticion & q) {
         j["top_p"] = q.top_p;
         j["top_k"] = q.top_k;
         j["min_p"] = q.min_p;
+        if (q.presencia != 0.0f) j["presence_penalty"] = q.presencia;
         j["cache_prompt"] = true;
         if (piensa && !q.tope_del_usuario) tope = std::max(tope, 16000);
         j["max_tokens"] = q.tope_del_usuario ? std::max(1, q.tope) : tope;
@@ -610,10 +613,12 @@ class MotorRemoto {
         q.pensar = nivel.activo();
         q.presupuesto = nivel.activo() ? nivel.presupuesto() : 0;
         q.enviar_temp = enviar_temp_;
-        q.temp = muestreo.temp;
-        q.top_p = muestreo.top_p;
-        q.top_k = muestreo.top_k;
-        q.min_p = muestreo.min_p;
+        const Muestreo e = muestreo_efectivo(muestreo, nivel.activo());
+        q.temp = e.temp;
+        q.top_p = e.top_p;
+        q.top_k = e.top_k;
+        q.min_p = e.min_p;
+        q.presencia = e.presencia;
         const int reserva = nivel.personalizado() ? nivel.respuesta_personalizada() : 4096;
         const int maximo = d_.prov->max_salida;
         if (max_tokens > 0) { q.tope = max_tokens; q.tope_del_usuario = true; }

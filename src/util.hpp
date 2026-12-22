@@ -18,6 +18,7 @@
 #include <iostream>
 #include <sstream>
 #include <string>
+#include <cctype>
 #include <vector>
 
 #if defined(_WIN32)
@@ -371,6 +372,7 @@ inline bool hay_que_parar() { return g_parar.load() || g_parar_hilo || g_cortar_
 struct VigiaBucle {
     std::string texto[2];  // 0: la respuesta · 1: el razonamiento
     size_t revisado[2] = {0, 0};
+    bool linea_nueva[2] = {false, false};  // ha llegado un salto de línea desde la última revisión
     bool disparado = false;
 
     // Mete un trozo; true si ya es un bucle (hay que cortar).
@@ -378,12 +380,70 @@ struct VigiaBucle {
         if (disparado) return true;
         std::string & t = texto[razon ? 1 : 0];
         t += s;
+        if (s.find('\n') != std::string::npos) linea_nueva[razon ? 1 : 0] = true;
         size_t & r = revisado[razon ? 1 : 0];
         if (t.size() < r + 16) return false;
         r = t.size();
         size_t p = 0, tramo = 0;
         if (periodo_final(t, p, tramo) && bucle(p, tramo)) disparado = true;
+        else if (linea_nueva[razon ? 1 : 0] && lineas_en_bucle(t)) disparado = true;
+        linea_nueva[razon ? 1 : 0] = false;
         return disparado;
+    }
+    // Una línea para comparar: el número de lista del principio no cuenta («94. Lo mismo» = «95. Lo mismo») y los
+    // espacios de más tampoco.  Los demás números sí (una tabla o unos INSERT que cambian de número no son un bucle).
+    static std::string normal(const std::string & l, size_t & letras) {
+        size_t i = 0;
+        while (i < l.size() && (l[i] == ' ' || l[i] == '\t' || l[i] == '-' || l[i] == '*' || l[i] == '>' || l[i] == '#')) ++i;
+        size_t j = i;
+        while (j < l.size() && l[j] >= '0' && l[j] <= '9') ++j;
+        std::string r = l.substr(0, i);
+        if (j > i && j < l.size() && (l[j] == '.' || l[j] == ')')) r += "#";
+        else j = i;
+        letras = 0;
+        bool esp = false;
+        for (size_t k = j; k < l.size(); ++k) {
+            const unsigned char c = (unsigned char) l[k];
+            if (c == ' ' || c == '\t' || c == '\r') { if (!esp) r += ' '; esp = true; continue; }
+            esp = false;
+            if (std::isalpha(c) || c >= 0x80) ++letras;
+            r += (char) c;
+        }
+        while (!r.empty() && r.back() == ' ') r.pop_back();
+        return r;
+    }
+    // Las últimas líneas (sin contar las vacías) repiten el mismo bloque de 1 a 3 líneas 6 veces seguidas: el modelo
+    // alarga una lista con lo mismo una y otra vez.  `corte`: dónde empieza la segunda copia (para dejar solo una).
+    static bool lineas_en_bucle(const std::string & t, size_t * corte = nullptr) {
+        const size_t fin = t.rfind('\n');
+        if (fin == std::string::npos) return false;
+        std::vector<std::string> v;
+        std::vector<size_t> ini_v, letras_v;
+        size_t e = fin;
+        for (int vuelta = 0; v.size() < 40 && vuelta < 400; ++vuelta) {
+            const size_t b = e == 0 ? std::string::npos : t.rfind('\n', e - 1);
+            const size_t ini = b == std::string::npos ? 0 : b + 1;
+            size_t le = 0;
+            std::string n = normal(t.substr(ini, e - ini), le);
+            if (!n.empty()) { v.push_back(std::move(n)); ini_v.push_back(ini); letras_v.push_back(le); }
+            if (b == std::string::npos) break;
+            e = b;
+        }
+        const size_t veces = 6;
+        for (size_t p = 1; p <= 3; ++p) {
+            if (v.size() < p * veces) continue;
+            size_t letras = 0;
+            for (size_t i = 0; i < p; ++i) letras += letras_v[i];
+            if (letras < 20) continue;  // (líneas cortas que se repiten de verdad: llaves, «pass», separadores…)
+            bool igual = true;
+            for (size_t i = p; i < p * veces && igual; ++i) igual = v[i] == v[i - p];
+            if (!igual) continue;
+            size_t k = p * veces;
+            while (k < v.size() && v[k] == v[k - p]) ++k;
+            if (corte) *corte = ini_v[k - p - 1];  // (v va de la última línea hacia atrás)
+            return true;
+        }
+        return false;
     }
     static bool bucle(size_t p, size_t tramo) {
         if (p == 0) return false;
@@ -407,7 +467,14 @@ struct VigiaBucle {
     // Deja una sola copia de lo repetido al final (para el historial: que el modelo no relea su bucle).
     static bool quitar_repeticion(std::string & t) {
         size_t p = 0, tramo = 0;
-        if (!periodo_final(t, p, tramo) || !bucle(p, tramo)) return false;
+        if (!periodo_final(t, p, tramo) || !bucle(p, tramo)) {
+            // (la última línea, si quedó a medias, no cuenta)
+            const size_t ult = t.rfind('\n');
+            size_t c = 0;
+            if (ult == std::string::npos || !lineas_en_bucle(t.substr(0, ult + 1), &c) || c == 0 || c >= t.size()) return false;
+            t.resize(c);
+            return true;
+        }
         // Se corta tras la primera copia, donde acabe una línea (o una frase) si se puede.
         const size_t ini = t.size() - tramo, tope = std::min(t.size(), ini + 2 * p);
         size_t corte = 0;
