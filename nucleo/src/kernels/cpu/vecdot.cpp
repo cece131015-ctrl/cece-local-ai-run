@@ -10,7 +10,7 @@
 #include <atomic>
 #include <cstdlib>
 
-#if defined(_MSC_VER)
+#if defined(_MSC_VER) && (defined(_M_X64) || defined(_M_IX86))  // (x86 only: MSVC on ARM64 has no immintrin.h)
 #include <immintrin.h>
 #include <intrin.h>
 #endif
