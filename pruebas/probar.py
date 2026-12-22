@@ -163,7 +163,7 @@ def probar_navegador(env):
     pagina.write_text(PAGINA_PRUEBA, encoding="utf-8")
     png = pathlib.Path(tmp) / "pagina.png"
     c, s = correr([PROGRAMA, "__probar-navegador", str(pagina), "--png", str(png), "--sin-color"], timeout=300, env=env)
-    sin = "no encuentro Chrome" in s
+    sin = "no encuentro Chrome" in s or "can't find Chrome" in s
     comprobar("navegador del agente: abrir, escribir, pulsar, Enter, js y pestañas (Chrome por CDP)", c, s, 0,
               ["NAVEGADOR BIEN", "Hola, Cece", "Hola, Mundo", "captura PNG: bien"], ["NAVEGADOR MAL"], opcional=sin)
     if not png.is_file():
