@@ -1,6 +1,36 @@
-# 📜 Historial de cambios
+# 📜 Changelog
 
-Lo nuevo arriba. Volver al [README](../README.md).
+Newest first. Back to the [README](../README.md). (Entries before 4.10 are kept in Spanish, as they were written.)
+
+## 🌍 4.10: everything in English · ⚡ ik_llama.cpp replaces llama.cpp · 🌋 Magnitude mode · 📱 Android app · 💪 ARM64
+
+- **⚡ ik_llama.cpp everywhere in the mixed engine:** ik_llama.cpp reads the prompt and the own engine writes; the
+  llama.cpp reader is gone (`--reader llama` now means ik). llama.cpp stays only as a backup for a model nobody else can
+  open. The own engine (`nucleo/`) is unchanged.
+- **🌋 Magnitude mode:** `--engine magnitude` uses ik_llama.cpp + the own engine when the model fits in fast memory
+  (GPU + RAM) and Magnitude when it doesn't; `--engine magnitude-solo` uses Magnitude alone.
+- **🔁 No more endless repeats:** each model family gets its recommended sampling (Qwen 3.x/4: temp 0.7, top_p 0.8,
+  top_k 20, presence penalty 1.5; thinking and coding variants too), presence penalty in the own engine with a 256-token
+  window, and the loop guard now catches repeated lines (also numbered lists, like the «Texture Modeling» case).
+- **🏎️ Faster writing (tg):** ik_llama.cpp starts with its lossless fast paths (merged Q/K/V, merged up/gate experts for
+  MoE), falling back without them if a model refuses.
+- **🔑 API keys for cece:** `cece api-keys create|revoke` and Settings → API keys; hashed, constant-time, revocable at
+  once. With keys the API can listen on your network.
+- **🧩 Auto-connect coding tools:** if Claude Code, Codex, OpenCode, Aider or Continue are installed, the installer
+  connects them as an extra option (`cece-claude`, `codex --profile cece`…); their default stays.
+- **⚙️ Settings in one place:** engine (auto, mixto, magnitude, magnitude-solo, ik, cece, llama), reader and GPU backend
+  (cuda, nvdriver, vulkan, metal, rocm, sycl, cpu) as cards in the redesigned panel.
+- **🔄 Updating updates everything:** `cece update program` or Settings → Update now rebuilds the engine, the app and the
+  panel and reopens the app.
+- **📱 Phone:** an Android app of our own (`cece.apk`, built by the CI, release `android-latest`), the phone page links to
+  it, and in Termux the phone itself becomes a Cece server (library on the phone's storage, starts with Termux:Boot).
+- **💪 ARM64:** Windows on ARM, Linux ARM64 and Android (Termux); CI runs on ARM64 too.
+- **🌍 English:** the program, the panel, the phone page, the installers and the docs; commands and options in English
+  (`serve`, `install`, `--engine`, `/new`, `/think`…), with the Spanish names kept as aliases.
+- **🔒 Security:** the panel token only goes to this computer (it used to reach anyone on the network when the API
+  listened there); pairing a phone pauses after 5 wrong codes; `/metrics` needs a key from other computers; the panel
+  token is compared in constant time; the phone library never deletes Android's own folders and a sibling folder with
+  the same prefix is no longer «inside».
 
 ## 🎬 4.9: el móvil como Jellyfin · 🧱 todo se instala solo · 🦀 nvdriver desde el instalador
 

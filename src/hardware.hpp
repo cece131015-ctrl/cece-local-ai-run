@@ -518,7 +518,7 @@ inline void medir_equipo(Equipo & e, bool forzar, bool decir) {
             return;
         }
     }
-    if (decir) std::printf("%s⏱️  Midiendo la RAM y la conexión con la gráfica (solo la primera vez)…%s\n", TENUE, RESET);
+    if (decir) std::printf("%s⏱️  Measuring the RAM and the GPU link (only the first time)…%s\n", TENUE, RESET);
     e.ram_gbs = medir_ram(e.nucleos, e.ram_libre);
     std::string out = firma + "\n" + fmt("%.2f", e.ram_gbs) + "\n";
     for (auto & g : e.gpus) {

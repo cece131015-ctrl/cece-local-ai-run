@@ -31,8 +31,8 @@ inline bool magnitude_disponible(std::string * por_que = nullptr) {
     std::error_code ec;
     if (fs::exists(ruta_magnitude(), ec)) return true;
     if (por_que)
-        *por_que = "no está cece-magnitude junto al programa: vuelve a ejecutar el instalador (lo compila del código de "
-                   "GitHub con Rust; si falla, sigue ik_llama.cpp)";
+        *por_que = "cece-magnitude isn't next to the program: run the installer again (it builds it from the code on "
+                   "GitHub with Rust; if that fails, ik_llama.cpp takes over)";
     return false;
 }
 
@@ -85,14 +85,14 @@ class MotorMagnitude : public MotorLocal {
                 espec_ = "DFlash (" + ruta_txt(dflash.filename()) + ")";
             } else if (con_esp && m.capas_mtp > 0) {
                 args.insert(args.end(), {"--method", "auto"});
-                espec_ = "MTP del modelo";
+                espec_ = "the model's MTP";
             } else {
                 args.insert(args.end(), {"--method", con_esp ? "auto" : "plain"});
             }
-            std::printf("%s   🌋 Magnitude cargando el modelo%s%s%s%s…%s\n", TENUE, con_gpu ? " (gráfica + RAM + SSD)" : " (CPU + SSD)",
-                        espec_.empty() ? "" : (" · especulativa " + espec_).c_str(), vision_ ? " · 👁 visión" : "",
-                        m.engram ? " · 📖 Engram en el SSD" : "", RESET);
-            std::printf("%s      (la primera vez afina sus núcleos para tu equipo: puede tardar unos minutos)%s\n", TENUE, RESET);
+            std::printf("%s   🌋 Magnitude loading the model%s%s%s%s…%s\n", TENUE, con_gpu ? " (GPU + RAM + SSD)" : " (CPU + SSD)",
+                        espec_.empty() ? "" : (" · speculative " + espec_).c_str(), vision_ ? " · 👁 vision" : "",
+                        m.engram ? " · 📖 Engram on the SSD" : "", RESET);
+            std::printf("%s      (the first time it tunes its kernels for your computer: it can take a few minutes)%s\n", TENUE, RESET);
             std::fflush(stdout);
             const int r = arrancar(ruta_magnitude(), args, 3, o.espera_s, err);
             if (r == 1) {
@@ -107,15 +107,15 @@ class MotorMagnitude : public MotorLocal {
             const bool no_lo_lee = contiene(pq, "architecture") || contiene(pq, "is not \"") || contiene(pq, "unsupported") ||
                                    contiene(pq, "not a gguf") || contiene(pq, "magic");
             if (intento == 1 || !con_gpu || r == -3 || no_lo_lee) {  // (lo que no es por la gráfica no cambia con la CPU)
-                err = "Magnitude no pudo cargar el modelo" + (por_que.empty() ? std::string() : ": " + por_que) + " (registro: " + ruta_txt(registro_) + ")";
+                err = "Magnitude couldn't load the model" + (por_que.empty() ? std::string() : ": " + por_que) + " (registro: " + ruta_txt(registro_) + ")";
                 return false;
             }
-            std::printf("%s   ⚠ Magnitude no arrancó así (%s): pruebo solo con la CPU%s\n", AMARILLO, cortar(por_que, 200).c_str(), RESET);
+            std::printf("%s   ⚠ Magnitude didn't start like that (%s): trying with the CPU only%s\n", AMARILLO, cortar(por_que, 200).c_str(), RESET);
         }
         conectar(proveedor_magnitude());
-        desc_ = "Magnitude (lee y escribe) · " + m.arch + " · " + m.tipo_principal + " · contexto " + std::to_string(ctx_) +
-                (gpu_ ? " · gráfica + RAM + SSD" : " · CPU + SSD") + (espec_.empty() ? "" : " · especulativa " + espec_) +
-                (vision_ ? " · 👁 ve imágenes" : "") + (m.engram ? " · 📖 Engram en el SSD" : "");
+        desc_ = "Magnitude (reads and writes) · " + m.arch + " · " + m.tipo_principal + " · context " + std::to_string(ctx_) +
+                (gpu_ ? " · GPU + RAM + SSD" : " · CPU + SSD") + (espec_.empty() ? "" : " · speculative " + espec_) +
+                (vision_ ? " · 👁 sees images" : "") + (m.engram ? " · 📖 Engram on the SSD" : "");
         return true;
     }
 

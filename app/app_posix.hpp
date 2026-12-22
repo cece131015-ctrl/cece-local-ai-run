@@ -236,9 +236,9 @@ struct Motor {
         if (puerto_pedido <= 0 && es_cece(8080)) { puerto = 8080; propio = false; return 1; }
         if (puerto_pedido > 0 && es_cece(puerto_pedido)) { puerto = puerto_pedido; propio = false; return 1; }
         puerto = puerto_pedido > 0 ? puerto_pedido : (puerto_libre(8080) ? 8080 : otro_puerto());
-        if (puerto <= 0) { error = "no encuentro un puerto libre en 127.0.0.1"; return -1; }
+        if (puerto <= 0) { error = "I can't find a free port on 127.0.0.1"; return -1; }
         const std::string exe = programa();
-        if (!existe(exe)) { error = "no encuentro " + exe + " (vuelve a ejecutar el instalador)"; return -1; }
+        if (!existe(exe)) { error = "no encuentro " + exe + " (run the installer again)"; return -1; }
         const std::string datos = carpeta_datos();
         crear_carpetas(datos + "/registros");
         registro = datos + "/registros/app-motor.log";
@@ -267,7 +267,7 @@ struct Motor {
         if (h < 0) {
             if (log >= 0) close(log);
             if (nul >= 0) close(nul);
-            error = std::string("no se pudo arrancar el motor: ") + std::strerror(errno);
+            error = std::string("couldn't start the engine: ") + std::strerror(errno);
             return -1;
         }
         if (h == 0) {
@@ -294,11 +294,11 @@ struct Motor {
     bool esperar(const std::atomic<bool> & cancelar) {
         if (!propio) return error.empty();
         for (int i = 0; i < 360 && !cancelar.load(); ++i) {
-            if (!vivo()) { error = "el motor se cerró al arrancar"; return false; }
+            if (!vivo()) { error = "the engine closed while starting"; return false; }
             if (es_cece(puerto)) return true;
             std::this_thread::sleep_for(std::chrono::milliseconds(500));
         }
-        error = cancelar.load() ? "cancelado" : "el motor no respondió en 3 minutos";
+        error = cancelar.load() ? "cancelado" : "the engine didn't answer in 3 minutes";
         return false;
     }
 
@@ -338,14 +338,14 @@ inline std::string pagina(const std::string & cuerpo) {
            cuerpo + "</div></body></html>";
 }
 inline std::string pagina_arranque() {
-    return pagina("<div class='logo'>C</div><div class='g'></div><div>Arrancando el motor…</div>"
-                  "<div class='t'>La primera vez tarda un poco más.</div>");
+    return pagina("<div class='logo'>C</div><div class='g'></div><div>Starting the engine…</div>"
+                  "<div class='t'>The first time takes a bit longer.</div>");
 }
 inline std::string pagina_error(const Motor & m) {
     const std::string cola = leer_cola(m.registro);
-    return pagina("<div class='logo'>C</div><h2 style='margin:0'>El motor no arrancó</h2><div class='t'>" + html_seguro(m.error) +
+    return pagina("<div class='logo'>C</div><h2 style='margin:0'>The engine didn't start</h2><div class='t'>" + html_seguro(m.error) +
                   "</div>" + (cola.empty() ? "" : "<pre>" + html_seguro(cola) + "</pre>") +
-                  "<div><a class='b' href='cece:reiniciar'>Reintentar</a><a class='b s' href='cece:registro'>Ver el registro</a></div>");
+                  "<div><a class='b' href='cece:reiniciar'>Try again</a><a class='b s' href='cece:registro'>See the log</a></div>");
 }
 
 // ---------------------------------------------------------------- una sola app abierta

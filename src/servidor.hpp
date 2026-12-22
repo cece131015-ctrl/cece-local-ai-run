@@ -233,16 +233,16 @@ class Servidor {
         srv_.set_write_timeout(600, 0);
         srv_.set_payload_max_length(64 * 1024 * 1024);
         if (!srv_.bind_to_port(o_.host, o_.puerto)) {
-            std::printf("%s✗ No puedo escuchar en %s:%d (¿ya está en uso? prueba --puerto 8081)%s\n", ROJO, o_.host.c_str(), o_.puerto, RESET);
+            std::printf("%s✗ I can't listen on %s:%d (is it in use? try --port 8081)%s\n", ROJO, o_.host.c_str(), o_.puerto, RESET);
             return 1;
         }
         const std::string base = "http://" + (o_.host == "0.0.0.0" ? std::string("127.0.0.1") : o_.host) + ":" + std::to_string(o_.puerto);
-        std::printf("\n%s🌐 cece-local-ai-run %s sirviendo%s\n", NEGRITA, kVersion, RESET);
+        std::printf("\n%s🌐 cece-local-ai-run %s serving%s\n", NEGRITA, kVersion, RESET);
         std::printf("   %sPanel%s          %s%s/%s\n", NEGRITA, RESET, CIAN, base.c_str(), RESET);
         std::printf("   %sOpenAI%s         %s%s/v1%s   (chat/completions, responses, models)\n", NEGRITA, RESET, CIAN, base.c_str(), RESET);
         std::printf("   %sAnthropic%s      %s%s%s      (v1/messages)\n", NEGRITA, RESET, CIAN, base.c_str(), RESET);
-        std::printf("   %sModelo%s         %s\n", NEGRITA, RESET, modelo_defecto().empty() ? "(ninguno instalado: instálalo desde el panel)" : modelo_defecto().c_str());
-        std::printf("   %sClave%s          %s\n", NEGRITA, RESET, o_.clave.empty() ? "ninguna (solo este equipo)" : "pedida (Authorization: Bearer … o x-api-key)");
+        std::printf("   %sModel%s          %s\n", NEGRITA, RESET, modelo_defecto().empty() ? "(none installed: install one from the panel)" : modelo_defecto().c_str());
+        std::printf("   %sAPI key%s        %s\n", NEGRITA, RESET, o_.clave.empty() ? "none (this computer only)" : "required (Authorization: Bearer … or x-api-key)");
         // 📱 El móvil por la Wi-Fi (un servidor aparte, en la red de casa; sin vincular no deja hacer nada).
         if (!a_.tiene("--sin-movil")) {
             movil::ServidorMovil::Opciones mo;
@@ -255,14 +255,14 @@ class Servidor {
             std::string err;
             if (m->arrancar(mo, err)) {
                 movil_ = std::move(m);
-                std::printf("   %sMóvil%s          %s%s%s   (código %s; el QR, en el panel: 📱 Móvil)\n", NEGRITA, RESET, CIAN, movil_->url().c_str(), RESET,
+                std::printf("   %sPhone%s          %s%s%s   (code %s; the QR code is in the panel: 📱 Phone)\n", NEGRITA, RESET, CIAN, movil_->url().c_str(), RESET,
                             movil_->vinculos().codigo().c_str());
             } else {
-                std::printf("   %sMóvil%s          %s(%s)%s\n", NEGRITA, RESET, TENUE, err.c_str(), RESET);
+                std::printf("   %sPhone%s          %s(%s)%s\n", NEGRITA, RESET, TENUE, err.c_str(), RESET);
             }
         }
-        std::printf("   %sConectar herramientas:%s cece-local-ai-run integrar vscode|opencode|codex|claude-code\n", TENUE, RESET);
-        std::printf("   %sCtrl+C para parar.%s\n\n", TENUE, RESET);
+        std::printf("   %sConnect tools:%s cece-local-ai-run integrate --auto (Claude Code, Codex, OpenCode, VS Code, Aider)\n", TENUE, RESET);
+        std::printf("   %sCtrl+C to stop.%s\n\n", TENUE, RESET);
         std::fflush(stdout);
         g_servidor_activo = this;
         if (o_.abrir_panel) { if (o_.como_app) abrir_como_app(base + "/"); else abrir_navegador(base + "/"); }
@@ -271,7 +271,7 @@ class Servidor {
         std::thread vigia([&] {
             while (!fin.load()) {
                 if (g_salir_servidor.load()) {
-                    std::printf("\n%s⏹  Parando: no acepto más peticiones y corto las que van (otra vez Ctrl+C: salida inmediata)…%s\n", AMARILLO, RESET);
+                    std::printf("\n%s⏹  Stopping: no more requests, cutting the running ones (Ctrl+C again: quit right away)…%s\n", AMARILLO, RESET);
                     std::fflush(stdout);
                     parando_ = true;
                     g_parar = true;
@@ -330,7 +330,7 @@ class Servidor {
     std::map<std::string, std::pair<bool, std::string>> preguntas_;
 
     std::string preguntar_usuario(const std::string & q, EmisorSSE * em) {
-        if (!em) return "(no hay nadie a quien preguntar: decide tú lo más razonable)";
+        if (!em) return "(there's nobody to ask: decide what's most reasonable)";
         const std::string id = id_aleatorio("preg_", 16);
         {
             std::lock_guard<std::mutex> l(mu_perm_);
@@ -345,7 +345,7 @@ class Servidor {
         }
         const auto r = preguntas_[id];
         preguntas_.erase(id);
-        return r.first ? r.second : "(el usuario no contestó: decide tú lo más razonable)";
+        return r.first ? r.second : "(the user didn't answer: decide what's most reasonable)";
     }
 
     bool pedir_permiso(const std::string & nombre, const jsonv & args, ConversacionAgente & conv) {
@@ -441,7 +441,11 @@ class Servidor {
         if (!a.empty() && ClavesApi::una().valida(a)) return true;
         return o_.clave.empty() && es_loopback(q.remote_addr);
     }
-    bool panel_valido(const httplib::Request & q) const { return q.get_header_value("X-Cece-Token") == token_panel_; }
+    // The panel (and the phone server, which forwards from 127.0.0.1) only works from this computer: its token is
+    // never handed to another device, even when the API listens on the network with keys.
+    bool panel_valido(const httplib::Request & q) const {
+        return es_loopback(q.remote_addr) && iguales_seguro(q.get_header_value("X-Cece-Token"), token_panel_);
+    }
 
     static void responder_json(httplib::Response & r, const jsonv & j, int estado = 200) {
         r.status = estado;
@@ -467,7 +471,7 @@ class Servidor {
         if (q.empty() || minus(q) == "auto" || minus(q) == "cece" || minus(q) == "default") {
             const std::string r = p ? router_elegir(*p) : "";
             if (!r.empty()) {
-                if (nota) *nota = "elegido por el router";
+                if (nota) *nota = "picked by the router";
                 return r;
             }
             return modelo_defecto();
@@ -478,7 +482,7 @@ class Servidor {
         std::string id;
         bool en_cat = false;
         if (resolver_modelo(q, f, id, en_cat)) return q;
-        if (nota) *nota = "«" + q + "» no está: uso el de por defecto";
+        if (nota) *nota = "«" + q + "» isn't there: using the default one";
         return modelo_defecto();
     }
 
@@ -504,7 +508,7 @@ class Servidor {
         if (destino_de_texto(nombre, d)) {  // ☁️ por API key
             std::string origen;
             const std::string clave = clave_de(*d.prov, &origen);
-            if (clave.empty()) { err = std::string("falta la API key de ") + d.prov->nombre + " (cece-local-ai-run claves poner " + d.prov->id + ")"; return nullptr; }
+            if (clave.empty()) { err = std::string("missing the API key of ") + d.prov->nombre + " (cece-local-ai-run keys set " + d.prov->id + ")"; return nullptr; }
             auto x = std::make_unique<Adaptador<MotorRemoto>>("api");
             x->m.configurar(d, clave, a.str("--url"), 0);
             x->desc = x->m.descripcion();
@@ -514,7 +518,7 @@ class Servidor {
         fs::path archivo;
         std::string id;
         bool en_cat = false;
-        if (!resolver_modelo(nombre, archivo, id, en_cat)) { err = "«" + nombre + "» no está instalado"; return nullptr; }
+        if (!resolver_modelo(nombre, archivo, id, en_cat)) { err = "«" + nombre + "» isn't installed"; return nullptr; }
         const InfoModelo m = leer_gguf(archivo);
         if (!m.ok) { err = m.error; return nullptr; }
         // 👁 Con «vision si», un modelo con su proyector de imágenes lo calcula un motor que ve; ver agente_con_vision.
@@ -538,11 +542,11 @@ class Servidor {
                 if (!x->m.aviso_lectura().empty()) std::printf("%s⚠ %s%s\n", AMARILLO, x->m.aviso_lectura().c_str(), RESET);
                 std::string aviso;
                 if (o_.paralelo > 1 && x->m.activar_lote(o_.paralelo, aviso))
-                    x->desc += fmt(" · 🚦 lote continuo: %d conversaciones a la vez", o_.paralelo) + (aviso.empty() ? "" : " (" + aviso + ")");
+                    x->desc += fmt(" · 🚦 continuous batching: %d chats at once", o_.paralelo) + (aviso.empty() ? "" : " (" + aviso + ")");
                 x->fijar_base();
                 return x;
             }
-            std::printf("%s⚠ %s → sigo con %s%s\n", AMARILLO, err.c_str(), nombre_motor_local(a, m), RESET);
+            std::printf("%s⚠ %s → going on with %s%s\n", AMARILLO, err.c_str(), nombre_motor_local(a, m), RESET);
             err.clear();
             if (magnitude_disponible() && magnitude_sabe(m.arch)) {
                 auto y = std::make_unique<Adaptador<MotorMagnitude>>("magnitude");
@@ -567,7 +571,7 @@ class Servidor {
         if (sin_medir) plan = planificar(m, e_, opc);
         auto x = std::make_unique<Adaptador<Motor>>("llama");
         if (!x->m.cargar(m, plan, err)) return nullptr;
-        x->desc = "llama.cpp " + std::string(CECE_LLAMA_TAG) + " · " + m.arch + " · " + m.tipo_principal + " · contexto " + std::to_string(x->m.contexto());
+        x->desc = "llama.cpp " + std::string(CECE_LLAMA_TAG) + " · " + m.arch + " · " + m.tipo_principal + " · context " + std::to_string(x->m.contexto());
         x->fijar_base();
         return x;
     }
@@ -590,7 +594,7 @@ class Servidor {
                     if (mc->en_cola.load() == 0 && mc->ultimo_uso < t) { t = mc->ultimo_uso; viejo = k; }
                 }
                 if (locales < std::max(1, o_.max_locales) || viejo.empty()) break;
-                std::printf("%s⏏  Descargo %s de la memoria para cargar %s%s\n", TENUE, viejo.c_str(), nombre.c_str(), RESET);
+                std::printf("%s⏏  Unloading %s from memory to load %s%s\n", TENUE, viejo.c_str(), nombre.c_str(), RESET);
                 cargados_.erase(viejo);
             }
         }
@@ -788,7 +792,7 @@ class Servidor {
         if (empieza(p.modelo, "agente:")) agentes_.aplicar(p.modelo.substr(7), p, false);
         std::string nota;
         modelo_real = resolver(p.modelo, &p, &nota);
-        if (modelo_real.empty()) { err = "no hay ningún modelo instalado (instala uno desde el panel o con: cece-local-ai-run instalar …)"; return false; }
+        if (modelo_real.empty()) { err = "no model is installed (install one from the panel or with: cece-local-ai-run install …)"; return false; }
         if (!nota.empty()) std::printf("%s   %s → %s (%s)%s\n", TENUE, p.modelo.c_str(), modelo_real.c_str(), nota.c_str(), RESET);
         mc = obtener(modelo_real, err);
         if (!mc) { ++errores_; return false; }
@@ -797,7 +801,7 @@ class Servidor {
         // sin fin (el cliente reintenta tras Retry-After).
         if (mc->en_cola.load() >= o_.max_cola) {
             ++rechazadas_;
-            err = "ocupado: " + std::to_string(mc->en_cola.load()) + " peticiones con este modelo (prueba en unos segundos)";
+            err = "ocupado: " + std::to_string(mc->en_cola.load()) + " requests with this model (try again in a few seconds)";
             ocupado_ = true;
             mc.reset();
             return false;
@@ -815,7 +819,7 @@ class Servidor {
 
     void chat_completions(const httplib::Request & q, httplib::Response & res) {
         jsonv j;
-        if (!leer_cuerpo(q, j)) return error_openai(res, 400, "el cuerpo no es JSON");
+        if (!leer_cuerpo(q, j)) return error_openai(res, 400, "the body isn't JSON");
         auto p = std::make_shared<PeticionIA>(peticion_openai(j));
         std::shared_ptr<ModeloCargado> mc;
         std::string modelo, err;
@@ -863,7 +867,7 @@ class Servidor {
 
     void messages(const httplib::Request & q, httplib::Response & res) {
         jsonv j;
-        if (!leer_cuerpo(q, j)) return error_anthropic(res, 400, "el cuerpo no es JSON");
+        if (!leer_cuerpo(q, j)) return error_anthropic(res, 400, "the body isn't JSON");
         auto p = std::make_shared<PeticionIA>(peticion_anthropic(j));
         std::shared_ptr<ModeloCargado> mc;
         std::string modelo, err;
@@ -934,7 +938,7 @@ class Servidor {
 
     void contar_tokens(const httplib::Request & q, httplib::Response & res) {
         jsonv j;
-        if (!leer_cuerpo(q, j)) return error_anthropic(res, 400, "el cuerpo no es JSON");
+        if (!leer_cuerpo(q, j)) return error_anthropic(res, 400, "the body isn't JSON");
         PeticionIA p = peticion_anthropic(j);
         std::string modelo = resolver(p.modelo, &p), err;
         int n = 0;
@@ -952,7 +956,7 @@ class Servidor {
 
     void responses(const httplib::Request & q, httplib::Response & res) {
         jsonv j;
-        if (!leer_cuerpo(q, j)) return error_openai(res, 400, "el cuerpo no es JSON");
+        if (!leer_cuerpo(q, j)) return error_openai(res, 400, "the body isn't JSON");
         auto p = std::make_shared<PeticionIA>(peticion_responses(j));
         std::shared_ptr<ModeloCargado> mc;
         std::string modelo, err;
@@ -1123,7 +1127,7 @@ class Servidor {
         std::string repo = ent ? ent->value("repo", "") : "";
         if (repo.empty() && empieza(id, "hf:")) repo = id.substr(3);
         jsonv r = {{"modelo", id}, {"repo", repo}, {"cuants", jsonv::array()}};
-        if (repo.empty()) { r["error"] = "sin repo conocido: escribe hf:usuario/repo"; return r; }
+        if (repo.empty()) { r["error"] = "no known repo: write hf:user/repo"; return r; }
         std::string err;
         const auto cs = archivos_de_repo(repo, err);
         if (!err.empty()) r["error"] = err;
@@ -1153,7 +1157,7 @@ class Servidor {
             orden += " 2>&1";
 #endif
             FILE * f = abrir_proceso(orden, "r");
-            if (!f) { std::lock_guard<std::mutex> l(mu_desc_); d->estado = "error"; d->registro = "no pude lanzar la descarga"; return; }
+            if (!f) { std::lock_guard<std::mutex> l(mu_desc_); d->estado = "error"; d->registro = "couldn't start the download"; return; }
             char b[4096];
             std::string linea;
             int c;
@@ -1200,7 +1204,7 @@ class Servidor {
 
     bool poner_ajuste(const std::string & clave, const std::string & valor, std::string & err) {
         const Ajuste * x = buscar_ajuste(clave);
-        if (!x) { err = "no conozco el ajuste «" + clave + "»"; return false; }
+        if (!x) { err = "I don't know the setting «" + clave + "»"; return false; }
         json c = cargar_config();
         if (valor.empty()) {
             if (c.contains("opciones")) c["opciones"].erase(clave);
@@ -1217,7 +1221,7 @@ class Servidor {
     // un agente con sus herramientas), pero escribiendo al navegador.
     void chat_panel(const httplib::Request & q, httplib::Response & res) {
         jsonv j;
-        if (!leer_cuerpo(q, j)) return error_openai(res, 400, "el cuerpo no es JSON");
+        if (!leer_cuerpo(q, j)) return error_openai(res, 400, "the body isn't JSON");
         std::string texto = j.value("mensaje", "");
         // 📎 Lo que se adjunta desde el panel: imágenes (data URL), archivos (base64, con su nombre) y la pantalla.
         std::vector<std::string> imagenes;
@@ -1227,7 +1231,7 @@ class Servidor {
                 if (x.is_string()) {
                     const std::string f = adjuntos::imagen_de_api(x.get<std::string>());
                     if (!f.empty()) imagenes.push_back(f);
-                    else aviso_adj += "una imagen no se pudo leer (PNG, JPG, GIF, BMP o WebP). ";
+                    else aviso_adj += "an image couldn't be read (PNG, JPG, GIF, BMP or WebP). ";
                 }
         if (j.contains("archivos") && j["archivos"].is_array())
             for (const auto & x : j["archivos"]) {
@@ -1247,12 +1251,12 @@ class Servidor {
                 if (!a.texto.empty()) adjunto += (adjunto.empty() ? "" : "\n\n") + a.texto;
             }
         const bool con_pantalla = j.value("pantalla", false);
-        if (recortar(texto).empty() && imagenes.empty() && adjunto.empty() && !con_pantalla) return error_openai(res, 400, "falta el mensaje");
-        if (recortar(texto).empty()) texto = "¿Qué ves?";
+        if (recortar(texto).empty() && imagenes.empty() && adjunto.empty() && !con_pantalla) return error_openai(res, 400, "the message is missing");
+        if (recortar(texto).empty()) texto = "What do you see?";
         auto chat = std::make_shared<Chat>();
         const std::string cid = j.value("chat", "");
         if (!cid.empty() && (!std::regex_match(cid, std::regex("[A-Za-z0-9._-]{1,120}")) || !cargar_chat(cid, *chat)))
-            return error_openai(res, 404, "no encuentro ese chat");
+            return error_openai(res, 404, "I can't find that chat");
         const std::string agente = j.value("agente", "");
         const std::string pedido = j.value("modelo", chat->modelo);
         const std::string nivel = j.value("nivel", "");
@@ -1276,7 +1280,7 @@ class Servidor {
                 else {
                     quitar_capturas(chat->mensajes);
                     u.imagenes.push_back(f);
-                    em.dato({{"tipo", "aviso"}, {"texto", "🖥 Con una captura de la pantalla"}, {"imagen", ruta_txt(ruta(f).filename())}});
+                    em.dato({{"tipo", "aviso"}, {"texto", "🖥 With a screenshot"}, {"imagen", ruta_txt(ruta(f).filename())}});
                 }
             }
             u.hora = ahora();
@@ -1286,7 +1290,7 @@ class Servidor {
             if (con_memoria) {
                 std::string dato;
                 const int que = memoria_pedida(texto, dato);
-                if (que > 0 && memoria_anadir(memoria, dato) && guardar_memoria(memoria)) em.dato({{"tipo", "aviso"}, {"texto", "🧠 Anotado en la memoria"}});
+                if (que > 0 && memoria_anadir(memoria, dato) && guardar_memoria(memoria)) em.dato({{"tipo", "aviso"}, {"texto", "🧠 Noted in memory"}});
                 else if (que < 0 && memoria_quitar_texto(memoria, dato) > 0 && guardar_memoria(memoria)) em.dato({{"tipo", "aviso"}, {"texto", "🧠 Olvidado"}});
             }
             ConversacionAgente conv;
@@ -1299,7 +1303,7 @@ class Servidor {
                 const std::string ctx = rag_.contexto(texto, 6);
                 if (!ctx.empty()) {
                     conv.sistema += (conv.sistema.empty() ? "" : "\n\n") + ctx;
-                    em.dato({{"tipo", "aviso"}, {"texto", "📚 Con trozos de tus documentos"}});
+                    em.dato({{"tipo", "aviso"}, {"texto", "📚 With pieces of your documents"}});
                 }
             }
             const std::string modelo_usado = correr_agente(conv, chat->mensajes, em);
@@ -1354,7 +1358,7 @@ class Servidor {
             if (!x.r.error.empty() && x.r.texto.empty() && x.llamadas.empty()) { em.dato({{"tipo", "error"}, {"texto", x.r.error}}); break; }
             conv.tok_s = x.r.tok_s;
             conv.tokens += x.r.tokens;
-            if (x.r.bucle) em.dato({{"tipo", "aviso"}, {"texto", "🔁 Cortado: repetía lo mismo una y otra vez (queda una sola copia)."}});
+            if (x.r.bucle) em.dato({{"tipo", "aviso"}, {"texto", "🔁 Stopped: it kept repeating the same thing (one copy is kept)."}});
             Mensaje ia;
             ia.rol = "assistant";
             ia.texto = x.texto;
@@ -1394,7 +1398,7 @@ class Servidor {
                 const std::string aviso = vigia_acc.revisar(hechas, vigia_para);
                 resultados += aviso;
                 if (!aviso.empty()) em.dato({{"tipo", "aviso"}, {"texto", "🔁 " + recortar(aviso)}});
-                if (bucle_antes) resultados += "\n[Aviso] Tu último mensaje se cortó porque repetías lo mismo una y otra vez. Sigue con el siguiente paso.";
+                if (bucle_antes) resultados += "\n[Notice] Your last message was cut because you kept repeating the same thing. Go on with the next step.";
                 if (ronda >= 3) resultados += recordar_tarea(tarea);
             }
             bucle_antes = x.r.bucle;
@@ -1416,11 +1420,11 @@ class Servidor {
             }
             if (parar) {
                 equipo::frenado() = false;
-                em.dato({{"tipo", "aviso"}, {"texto", "🛑 Agente parado (ratón en la esquina de arriba a la izquierda)."}});
+                em.dato({{"tipo", "aviso"}, {"texto", "🛑 Agent stopped (mouse in the top-left corner)."}});
                 break;
             }
             if (vigia_para) {
-                em.dato({{"tipo", "aviso"}, {"texto", "🔁 Agente parado: repetía lo mismo sin avanzar. Escribe para que siga."}});
+                em.dato({{"tipo", "aviso"}, {"texto", "🔁 Agent stopped: it kept repeating itself without progress. Type to make it go on."}});
                 break;
             }
         }
@@ -1434,20 +1438,20 @@ class Servidor {
         if (!permitidas.empty() && std::find(permitidas.begin(), permitidas.end(), nombre) == permitidas.end() &&
             std::find(permitidas.begin(), permitidas.end(), "*") == permitidas.end() &&
             !(es_plugin && std::find(permitidas.begin(), permitidas.end(), "plugins") != permitidas.end()))
-            return "ERROR: este agente no puede usar «" + nombre + "».";
+            return "ERROR: this agent can't use «" + nombre + "».";
         // 🔐 Ejecutar código, escribir archivos o usar un plugin: se pregunta en el panel (salvo «aprobar»: "auto").
         const InfoHerramienta * info = info_herramienta(nombre);
         if ((es_plugin || (info && info->permiso)) && !conv.aprobar_auto && !pedir_permiso(nombre, args, conv))
-            return "El usuario no permitió ejecutar «" + nombre + "».";
+            return "The user didn't allow running «" + nombre + "».";
         if (nombre == "buscar_documentos") return rag_.contexto(args.value("consulta", std::string()), args.value("cuantos", 5));
         if (nombre == "recordar") {
             auto mem = cargar_memoria();
-            return memoria_anadir(mem, args.value("dato", std::string())) && guardar_memoria(mem) ? "Anotado." : "No se pudo anotar.";
+            return memoria_anadir(mem, args.value("dato", std::string())) && guardar_memoria(mem) ? "Anotado." : "Couldn't note it.";
         }
         if (nombre == "delegar") {
             // 🤝 Multiagente: otro agente (con su modelo) hace una parte y devuelve el resultado.
             const std::string otro = args.value("agente", std::string()), tarea = args.value("tarea", std::string());
-            if (!agentes_.buscar(otro)) return "ERROR: no hay ningún agente «" + otro + "». Hay: " + agentes_.nombres();
+            if (!agentes_.buscar(otro)) return "ERROR: there's no agent «" + otro + "». Hay: " + agentes_.nombres();
             if (conv.profundidad >= 2) return "ERROR: demasiadas delegaciones seguidas.";
             ConversacionAgente sub;
             sub.agente = otro;
@@ -1488,15 +1492,15 @@ class Servidor {
     // ---------------------------------------------------------------- rutas
     void rutas() {
         srv_.set_pre_routing_handler([this](const httplib::Request & q, httplib::Response & r) {
-            if (!host_valido(q)) { error_openai(r, 403, "Host no permitido"); return httplib::Server::HandlerResponse::Handled; }
-            if (parando_) { r.set_header("Retry-After", "10"); error_openai(r, 503, "el servidor se está parando"); return httplib::Server::HandlerResponse::Handled; }
+            if (!host_valido(q)) { error_openai(r, 403, "Host not allowed"); return httplib::Server::HandlerResponse::Handled; }
+            if (parando_) { r.set_header("Retry-After", "10"); error_openai(r, 503, "the server is stopping"); return httplib::Server::HandlerResponse::Handled; }
             const bool v1 = empieza(q.path, "/v1/") || q.path == "/v1";
             const bool api = empieza(q.path, "/api/");
-            if (v1 && !clave_valida(q)) { error_openai(r, 401, "falta la clave (Authorization: Bearer …)", "authentication_error"); return httplib::Server::HandlerResponse::Handled; }
-            if (api && !panel_valido(q)) { error_openai(r, 403, "solo desde el panel"); return httplib::Server::HandlerResponse::Handled; }
+            if (v1 && !clave_valida(q)) { error_openai(r, 401, "missing the API key (Authorization: Bearer …)", "authentication_error"); return httplib::Server::HandlerResponse::Handled; }
+            if (api && !panel_valido(q)) { error_openai(r, 403, "only from the panel"); return httplib::Server::HandlerResponse::Handled; }
             // Un POST desde otra web con «text/plain» no necesita permiso del navegador: se exige JSON.
             if ((v1 || api) && q.method == "POST" && !contiene(minus(q.get_header_value("Content-Type")), "json")) {
-                error_openai(r, 415, "Content-Type tiene que ser application/json");
+                error_openai(r, 415, "Content-Type has to be application/json");
                 return httplib::Server::HandlerResponse::Handled;
             }
             return httplib::Server::HandlerResponse::Unhandled;
@@ -1535,15 +1539,16 @@ class Servidor {
             responder_json(r, {{"status", parando_ ? "stopping" : "ok"}, {"version", kVersion}, {"modelos", m}, {"en_marcha", cola},
                                {"capacidad", o_.max_cola}, {"error_al_cargar", error_carga_}});
         });
-        srv_.Get("/metrics", [this](const httplib::Request &, httplib::Response & r) {
+        srv_.Get("/metrics", [this](const httplib::Request & q, httplib::Response & r) {
+            if (!clave_valida(q)) return error_openai(r, 401, "missing the API key (Authorization: Bearer …)", "authentication_error");
             r.set_content(metricas_prometheus(), "text/plain; version=0.0.4; charset=utf-8");
         });
 
         // --- panel
-        srv_.Get("/", [this](const httplib::Request &, httplib::Response & r) {
+        srv_.Get("/", [this](const httplib::Request & q, httplib::Response & r) {
             std::string h = panel_html();
             const size_t i = h.find("__CECE_TOKEN__");
-            if (i != std::string::npos) h.replace(i, 14, token_panel_);
+            if (i != std::string::npos) h.replace(i, 14, es_loopback(q.remote_addr) ? token_panel_ : std::string());
             r.set_header("Cache-Control", "no-store");
             r.set_header("X-Frame-Options", "DENY");
             r.set_content(h, "text/html; charset=utf-8");
@@ -1552,7 +1557,7 @@ class Servidor {
         srv_.Get("/api/modelos", [this](const httplib::Request &, httplib::Response & r) { responder_json(r, modelos_json()); });
         srv_.Get("/api/cuants", [this](const httplib::Request & q, httplib::Response & r) {
             const std::string m = q.get_param_value("modelo");
-            if (!nombre_seguro(m)) return error_openai(r, 400, "nombre de modelo no válido");
+            if (!nombre_seguro(m)) return error_openai(r, 400, "invalid model name");
             responder_json(r, cuants_json(m));
         });
         srv_.Post("/api/modelos/cargar", [this](const httplib::Request & q, httplib::Response & r) {
@@ -1579,7 +1584,7 @@ class Servidor {
             std::string x;
             bool en = false;
             Destino d;
-            if (!destino_de_texto(id, d) && !resolver_modelo(id, f, x, en)) return error_openai(r, 404, "ese modelo no está instalado");
+            if (!destino_de_texto(id, d) && !resolver_modelo(id, f, x, en)) return error_openai(r, 404, "that model isn't installed");
             json c = cargar_config();
             c["modelo"] = destino_de_texto(id, d) ? d.id() : x;
             guardar_config(c);
@@ -1590,7 +1595,7 @@ class Servidor {
             jsonv j;
             if (!leer_cuerpo(q, j)) return error_openai(r, 400, "JSON");
             const std::string id = j.value("id", "");
-            if (!nombre_seguro(id)) return error_openai(r, 400, "nombre no válido");
+            if (!nombre_seguro(id)) return error_openai(r, 400, "invalid name");
             {
                 std::lock_guard<std::mutex> l(mu_pool_);
                 cargados_.erase(id);
@@ -1603,7 +1608,7 @@ class Servidor {
             jsonv j;
             if (!leer_cuerpo(q, j)) return error_openai(r, 400, "JSON");
             const std::string m = j.value("modelo", ""), c = j.value("cuant", "");
-            if (!nombre_seguro(m) || (!c.empty() && !nombre_seguro(c, 40))) return error_openai(r, 400, "nombre no válido");
+            if (!nombre_seguro(m) || (!c.empty() && !nombre_seguro(c, 40))) return error_openai(r, 400, "invalid name");
             jsonv x;
             descargar(m, c, x);
             responder_json(r, x);
@@ -1616,7 +1621,7 @@ class Servidor {
         });
         srv_.Get(R"(/api/chats/([A-Za-z0-9._-]{1,120}))", [](const httplib::Request & q, httplib::Response & r) {
             Chat c;
-            if (!cargar_chat(q.matches[1], c)) return error_openai(r, 404, "no está");
+            if (!cargar_chat(q.matches[1], c)) return error_openai(r, 404, "not found");
             responder_json(r, jsonv::parse(chat_a_json(c).dump()));
         });
         srv_.Delete(R"(/api/chats/([A-Za-z0-9._-]{1,120}))", [](const httplib::Request & q, httplib::Response & r) {
@@ -1629,7 +1634,7 @@ class Servidor {
             if (!leer_cuerpo(q, j)) return error_openai(r, 400, "JSON");
             std::string err;
             if (!poner_ajuste(j.value("clave", ""), j.value("valor", ""), err)) return error_openai(r, 400, err);
-            responder_json(r, {{"ok", true}, {"nota", "se aplica a los modelos que se carguen desde ahora"}});
+            responder_json(r, {{"ok", true}, {"nota", "applies to the models loaded from now on"}});
         });
         srv_.Get("/api/memoria", [](const httplib::Request &, httplib::Response & r) {
             jsonv a = jsonv::array();
@@ -1707,7 +1712,7 @@ class Servidor {
             if (!leer_cuerpo(q, j)) return error_openai(r, 400, "JSON");
             std::lock_guard<std::mutex> l(mu_perm_);
             auto it = preguntas_.find(j.value("id", ""));
-            if (it == preguntas_.end()) return error_openai(r, 404, "esa pregunta ya no está pendiente");
+            if (it == preguntas_.end()) return error_openai(r, 404, "that question isn't pending any more");
             it->second = {true, j.value("texto", std::string())};
             cv_perm_.notify_all();
             responder_json(r, {{"ok", true}});
@@ -1724,17 +1729,17 @@ class Servidor {
         // ⏹ Parar de forma ordenada (como Ctrl+C: guarda el contexto en el disco).  Solo desde el panel (con su token).
         // 📱 El móvil: la dirección, el código y su QR, los móviles vinculados.
         srv_.Get("/api/movil", [this](const httplib::Request &, httplib::Response & r) {
-            if (!movil_) return responder_json(r, {{"activo", false}, {"motivo", a_.tiene("--sin-movil") ? "apagado (cece config movil si)" : "no pudo arrancar (¿puerto en uso?)"}});
+            if (!movil_) return responder_json(r, {{"activo", false}, {"motivo", a_.tiene("--sin-movil") ? "off (cece settings movil si)" : "couldn't start (port in use?)"}});
             responder_json(r, movil_->estado());
         });
         srv_.Post("/api/movil/codigo", [this](const httplib::Request &, httplib::Response & r) {
-            if (!movil_) return error_openai(r, 409, "el móvil está apagado");
+            if (!movil_) return error_openai(r, 409, "the phone server is off");
             movil_->vinculos().renovar();
             responder_json(r, movil_->estado());
         });
         // (Windows: deja pasar al móvil por el firewall; pide permiso de administrador en el PC)
         srv_.Post("/api/movil/firewall", [this](const httplib::Request &, httplib::Response & r) {
-            if (!movil_) return error_openai(r, 409, "el móvil está apagado");
+            if (!movil_) return error_openai(r, 409, "the phone server is off");
             const std::string err = movil::permitir_en_firewall(movil_->puerto());
             movil_->revisar_red();
             if (!err.empty()) return error_openai(r, 400, err);
@@ -1743,7 +1748,7 @@ class Servidor {
         srv_.Post("/api/movil/quitar", [this](const httplib::Request & q, httplib::Response & r) {
             jsonv j;
             if (!leer_cuerpo(q, j)) return error_openai(r, 400, "JSON");
-            if (!movil_) return error_openai(r, 409, "el móvil está apagado");
+            if (!movil_) return error_openai(r, 409, "the phone server is off");
             responder_json(r, {{"ok", movil_->vinculos().quitar(j.value("id", ""))}});
         });
         srv_.Post("/api/apagar", [](const httplib::Request &, httplib::Response & r) {
@@ -1766,7 +1771,7 @@ class Servidor {
             if (!leer_cuerpo(q, j)) return error_openai(r, 400, "JSON");
             std::lock_guard<std::mutex> l(mu_perm_);
             auto it = permisos_.find(j.value("id", ""));
-            if (it == permisos_.end()) return error_openai(r, 404, "ese permiso ya no está pendiente");
+            if (it == permisos_.end()) return error_openai(r, 404, "that permission isn't pending any more");
             it->second.estado = j.value("si", false) ? 1 : 2;
             it->second.siempre = j.value("siempre", false);
             cv_perm_.notify_all();
@@ -1781,25 +1786,25 @@ class Servidor {
             t += n + (etiquetas.empty() ? "" : "{" + etiquetas + "}") + " " + fmt("%.6g", v) + "\n";
         };
         auto tipo = [&](const char * n, const char * que, const char * clase) { t += std::string("# HELP ") + n + " " + que + "\n# TYPE " + n + " " + clase + "\n"; };
-        tipo("cece_peticiones_total", "peticiones a la API", "counter");
+        tipo("cece_peticiones_total", "API requests", "counter");
         linea("cece_peticiones_total", "", (double) peticiones_.load());
-        tipo("cece_rechazadas_total", "peticiones rechazadas por sobrecarga (503)", "counter");
+        tipo("cece_rechazadas_total", "requests refused for overload (503)", "counter");
         linea("cece_rechazadas_total", "", (double) rechazadas_.load());
-        tipo("cece_errores_total", "peticiones que no pudieron cargar el modelo", "counter");
+        tipo("cece_errores_total", "requests that couldn't load the model", "counter");
         linea("cece_errores_total", "", (double) errores_.load());
         const jsonv mon = monitor_.json(1).value("ahora", jsonv::object());
-        tipo("cece_cpu_porcentaje", "uso de la CPU del equipo", "gauge");
+        tipo("cece_cpu_porcentaje", "CPU use of the computer", "gauge");
         linea("cece_cpu_porcentaje", "", mon.value("cpu", 0.0));
         tipo("cece_ram_libre_bytes", "RAM libre", "gauge");
         linea("cece_ram_libre_bytes", "", (double) mon.value("ram_libre", 0ULL));
-        tipo("cece_vram_libre_bytes", "VRAM libre por gráfica", "gauge");
+        tipo("cece_vram_libre_bytes", "free VRAM per graphics card", "gauge");
         int g = 0;
         for (const auto & x : mon.value("gpus", jsonv::array())) linea("cece_vram_libre_bytes", "gpu=\"" + std::to_string(g++) + "\"", (double) x.value("libre", 0ULL));
         std::lock_guard<std::mutex> l(mu_pool_);
         const char * ms[] = {"cece_modelo_peticiones_total", "cece_modelo_tokens_escritos_total", "cece_modelo_tokens_leidos_total",
                              "cece_modelo_tokens_reutilizados_total", "cece_modelo_en_marcha", "cece_modelo_escribe_tok_s", "cece_modelo_lee_tok_s",
                              "cece_modelo_contextos_en_ram", "cece_modelo_contextos_bytes"};
-        for (const char * n : ms) tipo(n, "por modelo", contiene(n, "_total") ? "counter" : "gauge");
+        for (const char * n : ms) tipo(n, "per model", contiene(n, "_total") ? "counter" : "gauge");
         for (auto & [k, mc] : cargados_) {
             std::string e = "modelo=\"";
             for (char c : k) e += (c == '"' || c == '\\') ? '_' : c;

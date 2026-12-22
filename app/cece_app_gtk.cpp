@@ -59,7 +59,7 @@ struct App {
         listo = ok;
         if (ok) webkit_web_view_load_uri(web, url().c_str());
         else ensenar(pagina_error(motor));
-        std::printf("%s\n", ok ? ("Cece: el motor responde en " + url()).c_str() : ("Cece: " + motor.error).c_str());
+        std::printf("%s\n", ok ? ("Cece: the engine answers at " + url()).c_str() : ("Cece: " + motor.error).c_str());
         std::fflush(stdout);
     }
     // Cada 3 s: si el motor que arrancó la app se cerró, lo dice (con su registro) y deja reintentar.
@@ -67,7 +67,7 @@ struct App {
         auto * a = static_cast<App *>(p);
         if (a->listo && a->motor.propio && !a->motor.vivo()) {
             a->listo = false;
-            a->motor.error = "el motor se ha cerrado";
+            a->motor.error = "the engine has closed";
             a->ensenar(pagina_error(a->motor));
         }
         return G_SOURCE_CONTINUE;
@@ -164,7 +164,7 @@ int main(int argc, char ** argv) {
     g_app = &app;
     app.puerto_pedido = puerto_de_args(argc, argv);
     if (!app.una.tomar()) {
-        std::printf("Cece ya está abierta: la traigo delante.\n");
+        std::printf("Cece is already open: bringing it to the front.\n");
         return 0;
     }
     app.gapp = gtk_application_new("io.github.cece131015.Cece", G_APPLICATION_NON_UNIQUE);

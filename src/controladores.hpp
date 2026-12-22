@@ -124,26 +124,26 @@ inline void recomendar(EstadoGrafica & e) {
     const std::string & f = e.sis.fabricante;
 #if defined(_WIN32)
     if (f == "NVIDIA") {
-        e.consejo = "el controlador más reciente de NVIDIA (Game Ready o Studio, con Vulkan y CUDA) desde la NVIDIA App";
+        e.consejo = "the latest NVIDIA driver (Game Ready or Studio, with Vulkan and CUDA) from the NVIDIA App";
         e.pagina = "https://www.nvidia.com/en-us/software/nvidia-app/";
     } else if (f == "AMD") {
-        e.consejo = "AMD Software: Adrenalin Edition (controlador con Vulkan) con su herramienta de detección automática";
+        e.consejo = "AMD Software: Adrenalin Edition (driver with Vulkan) with its auto-detect tool";
         e.pagina = "https://www.amd.com/en/support/download/drivers.html";
     } else if (f == "Intel") {
-        e.consejo = "el Intel Driver & Support Assistant, que instala el controlador gráfico más reciente (con Vulkan)";
+        e.consejo = "the Intel Driver & Support Assistant, which installs the latest graphics driver (with Vulkan)";
         e.orden = {"winget", "install", "-e", "--id", "Intel.IntelDriverAndSupportAssistant"};
         e.pagina = "https://www.intel.com/content/www/us/en/support/detect.html";
     }
 #elif defined(__linux__)
     const std::string fam = familia_linux();
     if (f == "NVIDIA") {
-        e.consejo = "el controlador propietario de NVIDIA recomendado para tu sistema (trae Vulkan y CUDA)";
+        e.consejo = "the proprietary NVIDIA driver recommended for your system (with Vulkan and CUDA)";
         if (fam == "debian") e.orden = {"sudo", "ubuntu-drivers", "install"};
         else if (fam == "fedora") e.orden = {"sudo", "dnf", "install", "-y", "akmod-nvidia", "xorg-x11-drv-nvidia-cuda"};
         else if (fam == "arch") e.orden = {"sudo", "pacman", "-S", "--needed", "nvidia", "nvidia-utils", "vulkan-icd-loader"};
         e.pagina = "https://www.nvidia.com/en-us/drivers/";
     } else if (f == "AMD" || f == "Intel") {
-        e.consejo = std::string("los controladores Vulkan de Mesa (") + (f == "AMD" ? "RADV" : "ANV") + ") y el cargador de Vulkan";
+        e.consejo = std::string("Mesa's Vulkan drivers (") + (f == "AMD" ? "RADV" : "ANV") + ") and the Vulkan loader";
         if (fam == "debian") e.orden = {"sudo", "apt", "install", "-y", "mesa-vulkan-drivers", "libvulkan1"};
         else if (fam == "fedora") e.orden = {"sudo", "dnf", "install", "-y", "mesa-vulkan-drivers", "vulkan-loader"};
         else if (fam == "arch") e.orden = {"sudo", "pacman", "-S", "--needed", f == "AMD" ? "vulkan-radeon" : "vulkan-intel", "vulkan-icd-loader"};
@@ -169,17 +169,17 @@ inline std::vector<EstadoGrafica> revisar_graficas() {
             // Versiones mínimas razonables para IA con Vulkan.
             if (v.id_fabricante == 0x10DE) {
                 const uint32_t mayor = (v.version_driver >> 22) & 0x3ff;
-                if (mayor > 0 && mayor < 535) e.problema = fmt("controlador NVIDIA %u: antiguo para IA (mejor 550 o más nuevo)", mayor);
+                if (mayor > 0 && mayor < 535) e.problema = fmt("NVIDIA driver %u: old for AI (better 550 or newer)", mayor);
             } else if (contiene(minus(v.driver), "mesa") || contiene(minus(v.info_driver), "mesa")) {
                 const size_t p = v.info_driver.find("Mesa ");
                 const int mesa = p == std::string::npos ? 0 : std::atoi(v.info_driver.c_str() + p + 5);
-                if (mesa > 0 && mesa < 23) e.problema = fmt("Mesa %d: antiguo para IA (mejor 23 o más nuevo)", mesa);
+                if (mesa > 0 && mesa < 23) e.problema = fmt("Mesa %d: old for AI (better 23 or newer)", mesa);
             }
             if (((v.version_api >> 22) & 0x7F) == 1 && ((v.version_api >> 12) & 0x3FF) < 2)
-                e.problema = "el controlador solo tiene Vulkan 1.0/1.1: actualízalo";
+                e.problema = "the driver only has Vulkan 1.0/1.1: update it";
             break;
         }
-        if (!e.vulkan) e.problema = err.empty() || !vk.empty() ? "Vulkan no la ve: falta el controlador o es muy antiguo" : err;
+        if (!e.vulkan) e.problema = err.empty() || !vk.empty() ? "Vulkan doesn't see it: the driver is missing or very old" : err;
         if (!e.problema.empty()) recomendar(e);
         r.push_back(e);
     }
@@ -204,21 +204,21 @@ inline void ofrecer_controladores(const std::vector<EstadoGrafica> & est, bool p
         }
         std::printf("%s  ⚠ %s: %s%s\n", AMARILLO, e.sis.nombre.c_str(), e.problema.c_str(), RESET);
         if (e.consejo.empty()) continue;
-        std::printf("    Recomendado para IA: %s.\n", e.consejo.c_str());
+        std::printf("    Recommended for AI: %s.\n", e.consejo.c_str());
         std::string linea;
         for (const auto & p : e.orden) linea += (linea.empty() ? "" : " ") + p;
         const bool hay_orden = !e.orden.empty();
         if (!consola_interactiva()) {
-            std::printf("    %s %s\n", hay_orden ? "Para instalarlo:" : "Descárgalo de:", hay_orden ? linea.c_str() : e.pagina.c_str());
+            std::printf("    %s %s\n", hay_orden ? "To install it:" : "Download it from:", hay_orden ? linea.c_str() : e.pagina.c_str());
             continue;
         }
-        std::printf("    ¿%s ahora? [s/N] ", hay_orden ? ("Instalarlo (" + linea + ")").c_str() : ("Abrir la página oficial (" + e.pagina + ")").c_str());
+        std::printf("    %s now? [s(yes)/N] ", hay_orden ? ("Instalarlo (" + linea + ")").c_str() : ("Open the official page (" + e.pagina + ")").c_str());
         std::fflush(stdout);
         std::string r;
         if (!leer_linea(r)) { std::printf("\n"); continue; }
         r = minus(recortar(r));
         if (r != "s" && r != "si" && r != "sí" && r != "y" && r != "yes") {
-            std::printf("    Puedes hacerlo cuando quieras con: cece-local-ai-run graficas\n");
+            std::printf("    You can do it whenever you want with: cece-local-ai-run gpus\n");
             continue;
         }
         int rc;
@@ -232,8 +232,8 @@ inline void ofrecer_controladores(const std::vector<EstadoGrafica> & est, bool p
             rc = ejecutar({"xdg-open", e.pagina});
 #endif
         }
-        if (rc == 0) std::printf("%s    ✓ Hecho. Reinicia el equipo si el instalador lo pide y vuelve a abrir cece-local-ai-run.%s\n", VERDE, RESET);
-        else std::printf("%s    ✗ No se pudo (código %d). Página oficial: %s%s\n", ROJO, rc, e.pagina.c_str(), RESET);
+        if (rc == 0) std::printf("%s    ✓ Done. Restart the computer if the installer asks and open cece-local-ai-run again.%s\n", VERDE, RESET);
+        else std::printf("%s    ✗ It didn't work (code %d). Official page: %s%s\n", ROJO, rc, e.pagina.c_str(), RESET);
     }
 }
 

@@ -460,7 +460,7 @@ inline bool tamano(int & w, int & h) {
 inline bool capturar(Imagen & im, std::string & err) {
     iniciar();
     int w, h;
-    if (!tamano(w, h)) { err = "no veo la pantalla"; return false; }
+    if (!tamano(w, h)) { err = "I can't see the screen"; return false; }
     HDC pantalla = GetDC(nullptr);
     HDC mem = CreateCompatibleDC(pantalla);
     HBITMAP bmp = CreateCompatibleBitmap(pantalla, w, h);
@@ -479,7 +479,7 @@ inline bool capturar(Imagen & im, std::string & err) {
     DeleteObject(bmp);
     DeleteDC(mem);
     ReleaseDC(nullptr, pantalla);
-    if (filas != h) { err = "no se pudo copiar la pantalla"; return false; }
+    if (filas != h) { err = "couldn't copy the screen"; return false; }
     im.ancho = w;
     im.alto = h;
     im.rgb.resize((size_t) w * h * 3);
@@ -611,7 +611,7 @@ inline bool teclas(const std::string & combo, std::string & err) {
     for (const auto & k : ks) {
         bool ext = false;
         const int vk = vk_de(k, ext);
-        if (!vk) { err = "no conozco la tecla «" + k + "»"; return false; }
+        if (!vk) { err = "I don't know the key «" + k + "»"; return false; }
         INPUT a{};
         a.type = INPUT_KEYBOARD;
         a.ki.wVk = (WORD) vk;
@@ -787,13 +787,13 @@ inline bool disponible(std::string & por_que) {
     if (!a.ok) { por_que = "no encuentro CoreGraphics"; return false; }
     // Permisos de macOS (no se saltan: se piden como manda el sistema).
     if (a.AXIsProcessTrusted && !a.AXIsProcessTrusted())
-        por_que = "macOS no deja controlar el ratón y el teclado: Ajustes del Sistema → Privacidad y seguridad → Accesibilidad → "
-                  "activa tu Terminal (o la app desde la que abres cece) y vuelve a abrirla";
+        por_que = "macOS doesn't allow controlling the mouse and keyboard: System Settings → Privacy & Security → Accessibility → "
+                  "turn on your Terminal (or the app you open cece from) and open it again";
     if (a.PreflightScreenCaptureAccess && !a.PreflightScreenCaptureAccess()) {
         static bool pedido = false;
         if (!pedido && a.RequestScreenCaptureAccess) { pedido = true; a.RequestScreenCaptureAccess(); }  // (el aviso del sistema)
         por_que += std::string(por_que.empty() ? "" : " · ") +
-                   "macOS no deja ver la pantalla: Ajustes del Sistema → Privacidad y seguridad → Grabación de pantalla → activa tu Terminal";
+                   "macOS doesn't allow seeing the screen: System Settings → Privacy & Security → Screen Recording → turn on your Terminal";
     }
     return true;
 }
@@ -810,7 +810,7 @@ inline bool tamano(int & w, int & h) {
 inline bool capturar(Imagen & im, std::string & err) {
     // -x: sin sonido · -m: la pantalla principal
     if (capturar_con("screencapture -x -m -t png {}", ".png", im) || capturar_con("screencapture -x -m -t bmp {}", ".bmp", im)) return true;
-    err = "no se pudo capturar la pantalla (¿permiso de Grabación de pantalla para tu Terminal?)";
+    err = "couldn't capture the screen (Screen Recording permission for your Terminal?)";
     return false;
 }
 
@@ -909,7 +909,7 @@ inline bool teclas(const std::string & combo, std::string & err) {
     for (const auto & k : partir_teclas(combo)) {
         uint64_t b = 0;
         const int c = tecla_mac(k, b);
-        if (c < 0) { err = "no conozco la tecla «" + k + "»"; return false; }
+        if (c < 0) { err = "I don't know the key «" + k + "»"; return false; }
         banderas |= b;
         cods.push_back(c);
     }
@@ -1046,9 +1046,9 @@ inline Api & api() {
     static std::once_flag una;
     std::call_once(una, [] {
         const char * disp = std::getenv("DISPLAY");
-        if (!disp || !*disp) { a.por_que = "no hay pantalla X11 (DISPLAY vacío)"; return; }
+        if (!disp || !*disp) { a.por_que = "there's no X11 display (DISPLAY is empty)"; return; }
         void * x = dlopen("libX11.so.6", RTLD_LAZY | RTLD_LOCAL);
-        if (!x) { a.por_que = "falta libX11 (sudo apt install libx11-6)"; return; }
+        if (!x) { a.por_que = "libX11 is missing (sudo apt install libx11-6)"; return; }
         void * t = dlopen("libXtst.so.6", RTLD_LAZY | RTLD_LOCAL);
 #define CECE_X(n) a.n = reinterpret_cast<decltype(a.n)>(dlsym(x, #n))
         CECE_X(XOpenDisplay); CECE_X(XDefaultRootWindow); CECE_X(XGetGeometry); CECE_X(XGetImage); CECE_X(XFree); CECE_X(XFlush);
@@ -1065,10 +1065,10 @@ inline Api & api() {
         a.xtest = a.XTestFakeMotionEvent && a.XTestFakeButtonEvent && a.XTestFakeKeyEvent;
         if (!a.XOpenDisplay || !a.XGetImage || !a.XDefaultRootWindow) { a.por_que = "libX11 incompleta"; return; }
         a.d = a.XOpenDisplay(nullptr);
-        if (!a.d) { a.por_que = std::string("no pude abrir la pantalla ") + disp; return; }
+        if (!a.d) { a.por_que = std::string("couldn't open the display ") + disp; return; }
         a.raiz = a.XDefaultRootWindow(a.d);
         a.ok = true;
-        if (!a.xtest) a.por_que = "falta libXtst para el ratón y el teclado (sudo apt install libxtst6)";
+        if (!a.xtest) a.por_que = "libXtst is missing for the mouse and keyboard (sudo apt install libxtst6)";
     });
     return a;
 }
@@ -1130,9 +1130,9 @@ inline bool disponible(std::string & por_que) {
     auto & a = x11::api();
     if (sesion_wayland()) {
         std::string falta;
-        if (!*captura_wayland()) falta += " grim, spectacle o gnome-screenshot (para ver la pantalla)";
-        if (!con_ydotool()) falta += std::string(falta.empty() ? "" : " ·") + " ydotool con ydotoold en marcha (para el ratón y el teclado)";
-        if (!falta.empty()) por_que = "Wayland: instala" + falta + (a.ok ? "; mientras, solo con las apps de X11" : "");
+        if (!*captura_wayland()) falta += " grim, spectacle or gnome-screenshot (to see the screen)";
+        if (!con_ydotool()) falta += std::string(falta.empty() ? "" : " ·") + " ydotool with ydotoold running (for the mouse and keyboard)";
+        if (!falta.empty()) por_que = "Wayland: instala" + falta + (a.ok ? "; meanwhile, only with X11 apps" : "");
         return a.ok || (*captura_wayland() && con_ydotool());
     }
     por_que = a.por_que;
@@ -1167,19 +1167,19 @@ inline bool capturar(Imagen & im, std::string & err) {
     if (*captura_wayland() && capturar_con(captura_wayland(), strstr(captura_wayland(), "ppm") ? ".ppm" : ".png", im)) return true;
     auto & a = x11::api();
     if (!a.ok) {
-        err = a.por_que.empty() ? "no puedo ver la pantalla" : a.por_que;
-        if (sesion_wayland()) err = "Wayland: instala grim, spectacle o gnome-screenshot para que vea la pantalla";
+        err = a.por_que.empty() ? "I can't see the screen" : a.por_que;
+        if (sesion_wayland()) err = "Wayland: install grim, spectacle or gnome-screenshot so it can see the screen";
         return false;
     }
     int w, h;
     x11::XID r0;
     int x0, y0;
     unsigned uw, uh, b0, d0;
-    if (!a.XGetGeometry(a.d, a.raiz, &r0, &x0, &y0, &uw, &uh, &b0, &d0)) { err = "no sé el tamaño de la pantalla"; return false; }
+    if (!a.XGetGeometry(a.d, a.raiz, &r0, &x0, &y0, &uw, &uh, &b0, &d0)) { err = "I don't know the screen size"; return false; }
     w = (int) uw;
     h = (int) uh;
     x11::XImage * x = a.XGetImage(a.d, a.raiz, 0, 0, (unsigned) w, (unsigned) h, ~0ul, 2 /* ZPixmap */);
-    if (!x) { err = "X11 no dio la imagen de la pantalla"; return false; }
+    if (!x) { err = "X11 didn't give the screen image"; return false; }
     auto desplazar = [](unsigned long m) { int s = 0; while (m && !(m & 1)) { m >>= 1; ++s; } return s; };
     const int sr = desplazar(x->red_mask), sg = desplazar(x->green_mask), sb = desplazar(x->blue_mask);
     const unsigned long mr = x->red_mask >> sr, mg = x->green_mask >> sg, mb = x->blue_mask >> sb;
@@ -1355,12 +1355,12 @@ inline bool teclas(const std::string & combo, std::string & err) {
         std::string abajo, arriba;
         for (const auto & k : ks) {
             const int c = tecla_evdev(k);
-            if (c < 0) { err = "no conozco la tecla «" + k + "»"; return false; }
+            if (c < 0) { err = "I don't know the key «" + k + "»"; return false; }
             abajo += " " + std::to_string(c) + ":1";
             arriba = " " + std::to_string(c) + ":0" + arriba;
         }
         if (orden("ydotool key" + abajo + arriba) == 0) return true;
-        err = "no puedo pulsar teclas (instala ydotool y arranca ydotoold)";
+        err = "I can't press keys (install ydotool and start ydotoold)";
         return false;
     }
     std::vector<unsigned char> cods;
@@ -1369,7 +1369,7 @@ inline bool teclas(const std::string & combo, std::string & err) {
         const unsigned char c = s ? a.XKeysymToKeycode(a.d, s) : 0;
         if (!c) {
             if (ks.size() == 1 && s) { teclear_keysym(s); return true; }
-            err = "no conozco la tecla «" + k + "»";
+            err = "I don't know the key «" + k + "»";
             return false;
         }
         cods.push_back(c);
@@ -1449,7 +1449,7 @@ inline bool abrir(const std::string & que, std::string & err) {
         if (orden("command -v " + comillas(que)) == 0 && orden("setsid " + comillas(que) + " >/dev/null 2>&1 &") == 0) return true;
         if (hay_programa("gtk-launch") && orden("setsid gtk-launch " + comillas(que) + " >/dev/null 2>&1 &") == 0) return true;
     }
-    err = "no sé abrir «" + que + "» en este Linux";
+    err = "I don't know how to open «" + que + "» en este Linux";
     return false;
 }
 #endif

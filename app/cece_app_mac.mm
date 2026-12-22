@@ -64,15 +64,15 @@ static NSString * NS(const std::string & s) { return [NSString stringWithUTF8Str
     NSMenuItem * app = [NSMenuItem new];
     [barra addItem:app];
     NSMenu * m = [[NSMenu alloc] initWithTitle:@"Cece"];
-    [m addItemWithTitle:@"Acerca de Cece" action:@selector(orderFrontStandardAboutPanel:) keyEquivalent:@""];
+    [m addItemWithTitle:@"About Cece" action:@selector(orderFrontStandardAboutPanel:) keyEquivalent:@""];
     [m addItem:[NSMenuItem separatorItem]];
-    [m addItemWithTitle:@"Abrir en el navegador" action:@selector(abrirNavegador:) keyEquivalent:@"b"];
-    [m addItemWithTitle:@"Carpeta de modelos" action:@selector(abrirModelos:) keyEquivalent:@""];
-    [m addItemWithTitle:@"Registro del motor" action:@selector(abrirRegistro:) keyEquivalent:@""];
-    [m addItemWithTitle:@"Reiniciar el motor" action:@selector(reiniciar:) keyEquivalent:@"r"];
+    [m addItemWithTitle:@"Open in the browser" action:@selector(abrirNavegador:) keyEquivalent:@"b"];
+    [m addItemWithTitle:@"Models folder" action:@selector(abrirModelos:) keyEquivalent:@""];
+    [m addItemWithTitle:@"Engine log" action:@selector(abrirRegistro:) keyEquivalent:@""];
+    [m addItemWithTitle:@"Restart the engine" action:@selector(reiniciar:) keyEquivalent:@"r"];
     [m addItem:[NSMenuItem separatorItem]];
     [m addItemWithTitle:@"Ocultar Cece" action:@selector(hide:) keyEquivalent:@"h"];
-    [m addItemWithTitle:@"Salir de Cece" action:@selector(terminate:) keyEquivalent:@"q"];
+    [m addItemWithTitle:@"Quit Cece" action:@selector(terminate:) keyEquivalent:@"q"];
     for (NSMenuItem * i in m.itemArray)
         if (i.action == @selector(abrirNavegador:) || i.action == @selector(abrirModelos:) || i.action == @selector(abrirRegistro:) ||
             i.action == @selector(reiniciar:))
@@ -87,7 +87,7 @@ static NSString * NS(const std::string & s) { return [NSString stringWithUTF8Str
     [e addItemWithTitle:@"Cortar" action:@selector(cut:) keyEquivalent:@"x"];
     [e addItemWithTitle:@"Copiar" action:@selector(copy:) keyEquivalent:@"c"];
     [e addItemWithTitle:@"Pegar" action:@selector(paste:) keyEquivalent:@"v"];
-    [e addItemWithTitle:@"Seleccionar todo" action:@selector(selectAll:) keyEquivalent:@"a"];
+    [e addItemWithTitle:@"Select all" action:@selector(selectAll:) keyEquivalent:@"a"];
     ed.submenu = e;
     NSMenuItem * ve = [NSMenuItem new];
     [barra addItem:ve];
@@ -138,7 +138,7 @@ static NSString * NS(const std::string & s) { return [NSString stringWithUTF8Str
     _listo = ok;
     if (ok) [self.web loadRequest:[NSURLRequest requestWithURL:[NSURL URLWithString:NS([self url])]]];
     else [self ensenar:pagina_error(_motor)];
-    std::printf("%s\n", ok ? ("Cece: el motor responde en " + [self url]).c_str() : ("Cece: " + _motor.error).c_str());
+    std::printf("%s\n", ok ? ("Cece: the engine answers at " + [self url]).c_str() : ("Cece: " + _motor.error).c_str());
     std::fflush(stdout);
 }
 
@@ -146,7 +146,7 @@ static NSString * NS(const std::string & s) { return [NSString stringWithUTF8Str
 - (void)vigilar:(NSTimer *)t {
     if (_listo && _motor.propio && !_motor.vivo()) {
         _listo = NO;
-        _motor.error = "el motor se ha cerrado";
+        _motor.error = "the engine has closed";
         [self ensenar:pagina_error(_motor)];
     }
 }
@@ -291,7 +291,7 @@ int main(int argc, char ** argv) {
         NSApplication * a = [NSApplication sharedApplication];
         CeceApp * yo = [[CeceApp alloc] initConPuerto:puerto_de_args(argc, argv)];
         if (![yo tomar]) {
-            std::printf("Cece ya está abierta: la traigo delante.\n");
+            std::printf("Cece is already open: bringing it to the front.\n");
             return 0;
         }
         a.activationPolicy = NSApplicationActivationPolicyRegular;

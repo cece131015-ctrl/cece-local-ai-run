@@ -247,7 +247,7 @@ inline std::string texto_de_contenido(const jsonv & c, std::vector<std::string> 
         else if (t == "image_url" || t == "image" || t == "input_image") {
             const std::string f = imagenes ? imagen_de_parte(p) : std::string();
             if (!f.empty()) imagenes->push_back(f);
-            else r += imagenes ? "[imagen que no se pudo leer: mándala en base64 (data:image/…;base64,…)]" : "[imagen: este modelo no ve imágenes]";
+            else r += imagenes ? "[an image that couldn't be read: send it in base64 (data:image/…;base64,…)]" : "[image: this model can't see images]";
         }
         else if (t == "tool_result") r += texto_de_contenido(p.contains("content") ? p["content"] : jsonv(), imagenes);
         else if (p.contains("text")) r += p.value("text", "");
@@ -414,7 +414,7 @@ inline PeticionIA peticion_anthropic(const jsonv & j) {
             } else if (t == "image" && rol == "user") {
                 const std::string f = imagen_de_parte(b);
                 if (!f.empty()) imgs.push_back(f);
-                else x += (x.empty() ? "" : "\n") + std::string("[imagen que no se pudo leer: mándala en base64]");
+                else x += (x.empty() ? "" : "\n") + std::string("[an image that couldn't be read: send it in base64]");
             } else if (t == "document") {
                 // PDF o texto en base64/texto plano: va como texto (el PDF, con pdftotext si está).
                 const jsonv & s = b.contains("source") ? b["source"] : jsonv();
@@ -422,7 +422,7 @@ inline PeticionIA peticion_anthropic(const jsonv & j) {
                 if (s.is_object() && s.value("type", "") == "text") doc = s.value("data", "");
                 else if (s.is_object() && s.value("type", "") == "base64" && s.value("media_type", "") == "text/plain")
                     doc = adjuntos::desde_base64(s.value("data", ""));
-                x += (x.empty() ? "" : "\n") + (doc.empty() ? std::string("[documento adjunto: mándalo como texto]")
+                x += (x.empty() ? "" : "\n") + (doc.empty() ? std::string("[attached document: send it as text]")
                                                               : "📎 " + b.value("title", std::string("documento")) + ":\n" + doc);
             }
             // thinking / redacted_thinking: no vuelven al modelo

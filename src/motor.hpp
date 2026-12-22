@@ -258,7 +258,7 @@ struct NivelPensar {
     int entrada = 0, salida = 0;  // personalizado: tokens para leer y para escribir (0: sin elegir)
     static constexpr int kBajo = 1024, kMedio = 4096, kAlto = 12000, kExtra = 20000, kMax = 56000;
     static constexpr const char * kNiveles = "no, bajo (1024), medio (4096), alto (12000), extra (20000), max (56000), xmax, "
-                                             "personalizado (--entrada N --salida N) o un número de tokens";
+                                             "personalizado (custom: --input N --output N) or a number of tokens";
     static bool es_numero(const std::string & n) {
         return !n.empty() && n.size() < 8 && std::all_of(n.begin(), n.end(), [](char c) { return c >= '0' && c <= '9'; });
     }
@@ -305,13 +305,13 @@ struct NivelPensar {
     // Lo que significa el nivel, para mostrarlo.
     std::string explicar() const {
         if (!activo()) return "responde directamente";
-        if (xmax()) return "sin límite, razona a fondo y repasa antes de responder";
+        if (xmax()) return "no limit, reasons deeply and reviews before answering";
         if (personalizado()) {
-            if (entrada <= 0 || salida <= 0) return "personalizado: falta elegir --entrada N y --salida N";
-            return std::to_string(entrada) + " tokens de entrada y " + std::to_string(salida) + " de salida (razona hasta " +
+            if (entrada <= 0 || salida <= 0) return "custom: --input N and --output N are missing";
+            return std::to_string(entrada) + " input tokens and " + std::to_string(salida) + " output (reasons up to " +
                    std::to_string(presupuesto()) + ")";
         }
-        return "razona hasta " + std::to_string(presupuesto()) + " tokens";
+        return "reasons up to " + std::to_string(presupuesto()) + " tokens";
     }
     static constexpr const char * kInstruccionXmax =
         "Think deeply and step by step before answering. Consider several approaches, check every step, look for "
@@ -384,7 +384,7 @@ class Motor {
             model_ = llama_model_load_from_file(ruta_txt(m.archivos.at(0)).c_str(), p.mp);
         }
         if (g_color) std::fprintf(stderr, "\r%60s\r", "");
-        if (!model_) { err = "llama.cpp no pudo cargar el modelo (¿memoria insuficiente o archivo incompleto?)"; return false; }
+        if (!model_) { err = "llama.cpp couldn't load the model (not enough memory or an incomplete file?)"; return false; }
 
         recurrente_ = llama_model_is_recurrent(model_) || llama_model_is_hybrid(model_);
         if (p.mtp && recurrente_ && p.cp.n_rs_seq == 0) p.cp.n_rs_seq = (uint32_t) p.borrador;
@@ -398,13 +398,13 @@ class Motor {
             p.gpu_cache = 0;
             ctx_ = llama_init_from_model(model_, p.cp);
         }
-        if (!ctx_) { err = "no se pudo crear el contexto (prueba con --contexto 4096)"; return false; }
+        if (!ctx_) { err = "couldn't create the context (try --context 4096)"; return false; }
         hilos_.unir(ctx_, p.cp.n_threads, p.cp.n_threads_batch);
         vocab_ = llama_model_get_vocab(model_);
         try {
             tmpls_ = common_chat_templates_init(model_, "");
         } catch (const std::exception & e) {
-            err = std::string("la plantilla de chat del modelo no es válida: ") + e.what();
+            err = std::string("the model's chat template isn't valid: ") + e.what();
             return false;
         }
         lote_ = std::make_unique<common_batch>(ctx_);
@@ -418,7 +418,7 @@ class Motor {
             vp.warmup = false;
             vis_ = mtmd_init_from_file(ruta_txt(m.mmproj).c_str(), model_, vp);
             if (vis_ && !mtmd_support_vision(vis_)) { mtmd_free(vis_); vis_ = nullptr; }
-            if (!vis_) aviso_vis_ = "no se pudo cargar la visión (" + ruta_txt(m.mmproj.filename()) + ")";
+            if (!vis_) aviso_vis_ = "couldn't load vision (" + ruta_txt(m.mmproj.filename()) + ")";
         }
         if (!vis_) preparar_especulativa(p);
         // ¿Se puede borrar el final de la memoria?  (También sirve de calentamiento: decodifica 2 tokens.)
@@ -500,14 +500,14 @@ class Motor {
             if (prompt.size() + reserva <= meta) break;
             if (historial.size() <= 1) {
                 if (prompt.size() + std::min(reserva, reserva_base) <= n_ctx) break;  // un solo mensaje: piensa lo que quepa
-                r.error = fmt("el mensaje no cabe en el contexto (%zu tokens de %u); usa --contexto mayor", prompt.size(), n_ctx);
+                r.error = fmt("the message doesn't fit in the context (%zu tokens of %u); use a larger --context", prompt.size(), n_ctx);
                 return r;
             }
             recortando = true;
             quitar_primero();
         }
         olvidar = r.olvidados;
-        if (prompt.empty()) { r.error = "el mensaje está vacío"; return r; }
+        if (prompt.empty()) { r.error = "the message is empty"; return r; }
         if (std::getenv("CECE_DEPURAR"))
             std::fprintf(stderr, "[plantilla] razona=%d inicio='%s' fines=%zu gen='%s'\n", (int) params.supports_thinking,
                          params.thinking_start_tag.c_str(), params.thinking_end_tags.size(), params.generation_prompt.c_str());
@@ -841,7 +841,7 @@ class Motor {
             ctx_dft_ = m ? llama_init_from_model(m, cp) : nullptr;
             g_silenciar_llama = false;
             if (ctx_dft_ == nullptr) {
-                aviso_esp_ = "la cabeza MTP no se pudo preparar; sigo sin ella";
+                aviso_esp_ = "the MTP head couldn't be prepared; going on without it";
                 quitar_tipo(p, COMMON_SPECULATIVE_TYPE_DRAFT_MTP);
                 p.mtp = false;
             }
@@ -869,7 +869,7 @@ class Motor {
             spec_ = common_speculative_init(sp_, 1);
         } catch (const std::exception & e) {
             spec_ = nullptr;
-            aviso_esp_ = std::string("la decodificación especulativa no arrancó: ") + e.what();
+            aviso_esp_ = std::string("speculative decoding didn't start: ") + e.what();
         }
         g_silenciar_llama = false;
     }
@@ -927,7 +927,7 @@ class Motor {
                 out = common_chat_templates_apply(tmpls_.get(), in);
                 return true;
             } catch (const std::exception & e2) {
-                err = std::string("no se pudo aplicar la plantilla de chat: ") + e1.what();
+                err = std::string("couldn't apply the chat template: ") + e1.what();
                 return false;
             }
         }
@@ -993,14 +993,14 @@ class Motor {
     bool decodificar_lote(std::string & err) {
         const int rc = llama_process(ctx_, LLAMA_PROCESS_TYPE_DECODE, lote_->get());
         if (rc != 0) {
-            err = rc == 1 ? "no queda sitio en el contexto" : fmt("error al decodificar (%d)", rc);
+            err = rc == 1 ? "no room left in the context" : fmt("decoding error (%d)", rc);
             return false;
         }
         if (spec_ && !common_speculative_process(spec_, *lote_)) {
             // El borrador se queda sin datos: se sigue sin especulativa (el texto no cambia).
             common_speculative_free(spec_);
             spec_ = nullptr;
-            aviso_esp_ = "la decodificación especulativa falló y se desactivó";
+            aviso_esp_ = "speculative decoding failed and was turned off";
         }
         return true;
     }
@@ -1099,7 +1099,7 @@ class Motor {
         if (rc != 0) {
             mtmd_input_chunks_free(trozos);
             soltar();
-            r.error = "no se pudieron preparar las imágenes para el modelo";
+            r.error = "couldn't prepare the images for the model";
             return false;
         }
         // El prompt «visto» posición a posición, y dónde empieza cada trozo.
@@ -1127,7 +1127,7 @@ class Motor {
         if (n == 0 || v[n - 1] < 0) {
             mtmd_input_chunks_free(trozos);
             soltar();
-            r.error = "prompt vacío";
+            r.error = "empty prompt";
             return false;
         }
         size_t comun = 0;
@@ -1164,7 +1164,7 @@ class Motor {
             } else {
                 llama_pos nuevo = 0;
                 if (mtmd_helper_eval_chunk_single(vis_, ctx_, k, (llama_pos) a, 0, (int32_t) n_lote, false, &nuevo) != 0) {
-                    r.error = "el modelo no pudo leer la imagen";
+                    r.error = "the model couldn't read the image";
                     ok = false;
                 } else {
                     en_cache_.insert(en_cache_.end(), v.begin() + (long) a, v.begin() + (long) ini[c + 1]);
@@ -1246,7 +1246,7 @@ class Motor {
         while (r.tokens < limite && !fin) {
             if (hay_que_parar()) { r.parada = true; break; }
             const size_t n_past = en_cache_.size();
-            if (n_past + 2 >= n_ctx) { r.parada = true; r.error = "se llenó el contexto"; break; }
+            if (n_past + 2 >= n_ctx) { r.parada = true; r.error = "the context is full"; break; }
 
             const auto t_paso = std::chrono::steady_clock::now();
             if (spec_ && adaptar_ && control_.apagar_del_todo && borrador.empty()) quitar_mtp();
@@ -1302,7 +1302,7 @@ class Motor {
             common_sampler * guardado = ck_tgt ? common_sampler_clone(smpl_) : nullptr;
             const size_t n_borr = borrador.size();
             std::vector<llama_token> ids = common_sampler_sample_and_accept_n(smpl_, ctx_, borrador);
-            if (ids.empty()) { r.error = "el muestreo no devolvió nada"; if (guardado) common_sampler_free(guardado); break; }
+            if (ids.empty()) { r.error = "sampling returned nothing"; if (guardado) common_sampler_free(guardado); break; }
 
             const bool era_repeticion = repeticion;
             if (!repeticion) {
@@ -1343,7 +1343,7 @@ class Motor {
             // estado coherente (checkpoint o vacía) y, si aún quedaba por generar, se para.
             const size_t antes = en_cache_.size();
             if (recortar_memoria(antes) < antes && !fin) {
-                r.error = "no se pudo deshacer el borrador; la próxima respuesta releerá el contexto";
+                r.error = "couldn't undo the draft; the next answer will reread the context";
                 break;
             }
         }

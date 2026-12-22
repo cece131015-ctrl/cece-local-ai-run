@@ -38,7 +38,7 @@
             if (Test-Path (Join-Path $g "git.exe")) { $env:Path = "$g;$env:Path"; return }
         }
         if (Existe winget) {
-            Write-Host "⬇  Falta Git: lo instalo con winget (acepta el aviso de administrador si sale)…" -ForegroundColor Yellow
+            Write-Host "⬇  Git is missing: installing it with winget (accept the administrator prompt if it shows)…" -ForegroundColor Yellow
             Ejecutar winget install --id Git.Git -e --silent --accept-package-agreements --accept-source-agreements
             RecargarPath
             $g = Join-Path $env:ProgramFiles "Git\cmd"
@@ -48,7 +48,7 @@
         # Sin winget (o si falló): Git portátil, sin administrador
         $dir = Join-Path $herramientas "mingit"
         if (-not (Test-Path (Join-Path $dir "cmd\git.exe"))) {
-            Write-Host "⬇  Descargando Git portátil (~50 MB)…" -ForegroundColor Yellow
+            Write-Host "⬇  Downloading portable Git (~50 MB)…" -ForegroundColor Yellow
             New-Item -ItemType Directory -Force -Path $dir | Out-Null
             $zip = Join-Path $herramientas "mingit.zip"
             Invoke-WebRequest -UseBasicParsing -Uri "https://github.com/git-for-windows/git/releases/download/v2.47.1.windows.1/MinGit-2.47.1-64-bit.zip" -OutFile $zip
@@ -56,22 +56,22 @@
             Remove-Item $zip -ErrorAction SilentlyContinue
         }
         $env:Path = "$dir\cmd;$env:Path"
-        if (-not (Existe git)) { throw "No pude conseguir Git. Instálalo a mano (https://git-scm.com/download/win) y vuelve a lanzar esto." }
+        if (-not (Existe git)) { throw "Couldn't get Git. Install it by hand (https://git-scm.com/download/win) and run this again." }
     }
 
     try {
-        Write-Host "`ncece-local-ai-run · instalador" -ForegroundColor Cyan
+        Write-Host "`ncece-local-ai-run · installer" -ForegroundColor Cyan
 
         # 0) Smart App Control activado bloquea todo lo que se compila en el PC: se avisa antes de descargar nada.
         $sac = -1
         try { $sac = [int](Get-ItemPropertyValue -Path "HKLM:\SYSTEM\CurrentControlSet\Control\CI\Policy" -Name "VerifiedAndReputablePolicyState" -ErrorAction Stop) } catch {}
         if ($sac -eq 1) {
-            Write-Host "✗ Smart App Control (Control inteligente de aplicaciones) de Windows está ACTIVADO." -ForegroundColor Red
-            Write-Host "  Bloquea cualquier programa compilado en este PC (error 4551 / MSB8066), así que cece-local-ai-run no se puede"
-            Write-Host "  compilar ni abrir mientras esté activado. Esto no lo arregla ningún instalador: es una protección de Windows."
-            Write-Host "  Si decides desactivarlo: menú Inicio → busca «Control inteligente de aplicaciones» → Desactivado, y vuelve a lanzar"
-            Write-Host "  este comando. En Windows 11 recientes (24H2 compilación 26100.8116 o posterior) se puede volver a activar después;"
-            Write-Host "  en los anteriores, volver a activarlo exige restablecer Windows."
+            Write-Host "✗ Windows Smart App Control is ON." -ForegroundColor Red
+            Write-Host "  It blocks any program built on this PC (error 4551 / MSB8066), so cece-local-ai-run can't be"
+            Write-Host "  built or opened while it's on. No installer can fix this: it's a Windows protection."
+            Write-Host "  If you decide to turn it off: Start menu → search «Smart App Control» → Off, and run"
+            Write-Host "  this command again. On recent Windows 11 (24H2 build 26100.8116 or later) it can be turned on again afterwards;"
+            Write-Host "  on older ones, turning it back on needs a Windows reset."
             return
         }
 
@@ -82,18 +82,18 @@
         New-Item -ItemType Directory -Force -Path $raiz | Out-Null
         if ((Test-Path $src) -and -not (Test-Path (Join-Path $src ".git"))) { Remove-Item -Recurse -Force $src }   # descarga a medias de otra vez
         if (Test-Path (Join-Path $src ".git")) {
-            Write-Host "⬇  Actualizando el código…"
+            Write-Host "⬇  Updating the code…"
             Ejecutar git -C $src fetch --depth 1 origin $rama
-            if ($LASTEXITCODE -ne 0) { throw "No pude actualizar el código de $repo" }
+            if ($LASTEXITCODE -ne 0) { throw "Couldn't update the code from $repo" }
             Ejecutar git -C $src checkout -f FETCH_HEAD
         } else {
-            Write-Host "⬇  Descargando el código…"
+            Write-Host "⬇  Downloading the code…"
             Ejecutar git clone --depth 1 --branch $rama $repo $src
         }
-        if ($LASTEXITCODE -ne 0) { throw "No pude descargar el código de $repo" }
+        if ($LASTEXITCODE -ne 0) { throw "Couldn't download the code from $repo" }
 
         # 3) Compilar e instalar (tarda: compila el motor y llama.cpp)
-        Write-Host "Compilando (puede tardar bastantes minutos)…"
+        Write-Host "Building (it can take quite a few minutes)…"
         $a = @{}
         if ($env:CECE_BACKENDS) { $a.Backends = $env:CECE_BACKENDS }
         if ($env:CECE_NATIVO) { $a.Nativo = $true }

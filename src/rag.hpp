@@ -71,7 +71,7 @@ class Rag {
     }
 
     nlohmann::json anadir_texto(const std::string & nombre, const std::string & texto, std::string & err) {
-        if (recortar(nombre).empty() || recortar(texto).empty()) { err = "falta el nombre o el texto"; return {}; }
+        if (recortar(nombre).empty() || recortar(texto).empty()) { err = "the name or the text is missing"; return {}; }
         anadir(nombre, "", texto);
         guardar();
         return {{"ok", true}, {"trozos", trozos_.size()}};
@@ -125,7 +125,7 @@ class Rag {
         auto r = buscar(q, k);
         if (r.empty()) return "";
         std::lock_guard<std::mutex> l(mu_);
-        std::string s = "# Documentos locales\nFragmentos de los documentos del usuario relacionados con la pregunta (cítalos por su número si los usas):\n";
+        std::string s = "# Local documents\nPieces of the user's documents related to the question (cite them by number if you use them):\n";
         int n = 0;
         for (const auto & [p, i] : r) s += "\n[" + std::to_string(++n) + "] " + trozos_[i].doc + ":\n" + trozos_[i].texto + "\n";
         return s;

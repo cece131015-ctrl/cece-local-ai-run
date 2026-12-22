@@ -83,14 +83,14 @@ inline std::vector<Elemento> elementos(std::string & err, size_t max = 150) {
     static const GUID kIid = {0x30cbe57d, 0xd9d0, 0x452a, {0xab, 0x13, 0x7a, 0xc5, 0xac, 0x48, 0x25, 0xee}};
     IUIAutomation * uia = nullptr;
     if (FAILED(CoCreateInstance(kClsid, nullptr, CLSCTX_INPROC_SERVER, kIid, (void **) &uia)) || !uia) {
-        err = "UI Automation no está disponible";
+        err = "UI Automation isn't available";
         if (SUCCEEDED(ini)) CoUninitialize();
         return v;
     }
     HWND h = GetForegroundWindow();
     IUIAutomationElement * raiz = nullptr;
     if (!h || FAILED(uia->ElementFromHandle(h, &raiz)) || !raiz) {
-        err = "no hay ninguna ventana delante";
+        err = "there's no window in front";
     } else {
         // Solo los tipos que se pulsan o se rellenan, y sus propiedades de una vez (cada una por separado sería una
         // llamada a la otra app: lento con ventanas grandes, como un navegador).
@@ -212,7 +212,7 @@ function run() {
     const int rc = correr_con_tiempo({"osascript", "-l", "JavaScript", ruta_txt(f)}, fs::temp_directory_path(), 8, out, 400000);
     std::error_code ec;
     fs::remove(f, ec);
-    if (rc != 0) { err = "System Events no respondió (¿permiso de Accesibilidad?)"; return v; }
+    if (rc != 0) { err = "System Events didn't answer (Accessibility permission?)"; return v; }
     std::istringstream in(out);
     std::string l;
     while (std::getline(in, l)) {
@@ -238,7 +238,7 @@ function run() {
 }
 #else
 inline std::vector<Elemento> elementos(std::string & err, size_t = 150) {
-    err = "en Linux, la vista en texto es solo el texto de la pantalla";
+    err = "on Linux, the text view is only the text on the screen";
     return {};
 }
 #endif
@@ -343,8 +343,8 @@ foreach ($l in $r.Lines) {
                                      fs::temp_directory_path(), 30, out, 400000);
     std::error_code ec;
     fs::remove(f, ec);
-    if (contiene(out, "SIN-IDIOMA")) { err = "Windows no tiene ningún idioma de OCR instalado (Configuración → Idioma)"; return v; }
-    if (rc != 0) { err = "el OCR de Windows falló: " + cortar(recortar(out), 200); return v; }
+    if (contiene(out, "SIN-IDIOMA")) { err = "Windows has no OCR language installed (Settings → Language)"; return v; }
+    if (rc != 0) { err = "Windows OCR failed: " + cortar(recortar(out), 200); return v; }
 #elif defined(__APPLE__)
     // Vision (el OCR de macOS), desde JavaScript para la automatización: sin compilar nada.
     static const char * kJs = R"JS(
@@ -376,7 +376,7 @@ function run(argv) {
     const int rc = correr_con_tiempo({"osascript", "-l", "JavaScript", ruta_txt(f), ruta_txt(png)}, fs::temp_directory_path(), 30, out, 400000);
     std::error_code ec;
     fs::remove(f, ec);
-    if (rc != 0) { err = "el OCR de macOS falló: " + cortar(recortar(out), 200); return v; }
+    if (rc != 0) { err = "macOS OCR failed: " + cortar(recortar(out), 200); return v; }
 #else
     // tesseract (el instalador lo pone): palabras con su caja, que se juntan por líneas.  La letra de las apps es
     // pequeña para tesseract: la imagen va al doble (bilineal, en grises) si no es ya enorme, y las cajas se dividen después.
@@ -431,8 +431,8 @@ function run(argv) {
         fs::remove(entrada, ec);
     }
     if (rc_t != 0) {
-        err = contiene(tsv, "not found") || tsv.empty() ? "falta tesseract (el OCR): instálalo (apt install tesseract-ocr tesseract-ocr-spa)"
-                                                         : "tesseract falló: " + cortar(recortar(tsv), 200);
+        err = contiene(tsv, "not found") || tsv.empty() ? "tesseract (the OCR) is missing: install it (apt install tesseract-ocr tesseract-ocr-eng)"
+                                                         : "tesseract failed: " + cortar(recortar(tsv), 200);
         return v;
     }
     // level page block par line word left top width height conf text
@@ -522,7 +522,7 @@ inline std::string en_texto(int lado, bool con_ocr = true, size_t max_lineas = 8
     std::string r, err_ui, err_ocr;
     const auto els = elementos(err_ui);
     if (!els.empty()) {
-        r += "Elementos de la ventana de delante (pulsa en su centro):\n";
+        r += "Elements of the front window (click their center):\n";
         int n = 0;
         for (const auto & e : els) {
             r += "- " + e.tipo + " «" + e.nombre + "»" + (e.valor.empty() ? "" : " = «" + e.valor + "»") + (e.activo ? "" : " (desactivado)") +
@@ -543,7 +543,7 @@ inline std::string en_texto(int lado, bool con_ocr = true, size_t max_lineas = 8
                      ls.end());
         }
         if (!ls.empty()) {
-            r += "Texto en la pantalla (OCR, de arriba abajo):\n";
+            r += "Text on the screen (OCR, top to bottom):\n";
             std::vector<Linea> o = ls;
             std::stable_sort(o.begin(), o.end(), [](const Linea & a, const Linea & b) {
                 return std::abs(a.y - b.y) > 6 ? a.y < b.y : a.x < b.x;
@@ -554,10 +554,10 @@ inline std::string en_texto(int lado, bool con_ocr = true, size_t max_lineas = 8
                 if (++n >= max_lineas) { r += "…\n"; break; }
             }
         } else if (!err_ocr.empty()) {
-            r += "(sin OCR: " + err_ocr + ")\n";
+            r += "(no OCR: " + err_ocr + ")\n";
         }
     }
-    if (r.empty()) r = "(no he podido leer la pantalla" + (err_ui.empty() ? std::string() : ": " + err_ui) + ")\n";
+    if (r.empty()) r = "(I couldn't read the screen" + (err_ui.empty() ? std::string() : ": " + err_ui) + ")\n";
     return r;
 }
 

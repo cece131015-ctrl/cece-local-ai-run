@@ -215,8 +215,8 @@ Compactacion compactar_conversacion(M & motor, Chat & chat, const std::string & 
     for (const auto & m : medio) tokens_medio += tok(m);
     const int objetivo = std::clamp(tokens_medio / 5, std::min(128, sitio), std::min(sitio, std::max(256, std::min((int) ctx / 8, 2000))));
     const int max_resumen = std::min(sitio, objetivo * 3 / 2);
-    std::printf("%s🗜 Compactando la conversación%s: resumo %zu mensajes antiguos…%s\n", TENUE,
-                forzar ? "" : " (casi no cabe en el contexto)", medio.size(), RESET);
+    std::printf("%s🗜 Compacting the chat%s: summarizing %zu old messages…%s\n", TENUE,
+                forzar ? "" : " (it almost doesn't fit in the context)", medio.size(), RESET);
     std::fflush(stdout);
 
     // Los turnos en texto, sin razonamientos.  Las salidas viejas de herramientas, recortadas (la poda previa de Hermes).
@@ -279,9 +279,9 @@ Compactacion compactar_conversacion(M & motor, Chat & chat, const std::string & 
     res.tokens_antes = tokens_medio;
     res.tokens_resumen = motor.tokens_de(resumen);
     res.segundos = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
-    std::printf("%s🗜 Conversación compactada (como Hermes Agent): %d mensajes (~%d tokens) resumidos en ~%d tokens%s · "
-                "compactación nº %d · %.0f s%s\n", TENUE, res.mensajes, res.tokens_antes, res.tokens_resumen,
-                res.respaldo ? " (resumen de respaldo: el modelo no pudo resumir)" : "", chat.compactaciones, res.segundos, RESET);
+    std::printf("%s🗜 Chat compacted (like Hermes Agent): %d messages (~%d tokens) summarized in ~%d tokens%s · "
+                "compaction no. %d · %.0f s%s\n", TENUE, res.mensajes, res.tokens_antes, res.tokens_resumen,
+                res.respaldo ? " (fallback summary: the model couldn't summarize)" : "", chat.compactaciones, res.segundos, RESET);
     return res;
 }
 

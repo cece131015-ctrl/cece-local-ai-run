@@ -86,7 +86,7 @@ inline bool con_pagina(const std::string & html, const std::string & url, int an
     std::string dir = url;
     if (!html.empty()) {
         tmp = temporal(".html");
-        if (!escribir_archivo(tmp, html)) { err = "no pude escribir la página temporal"; return false; }
+        if (!escribir_archivo(tmp, html)) { err = "couldn't write the temporary page"; return false; }
         dir = url_archivo(tmp);
     }
     struct Borrar {
@@ -115,7 +115,7 @@ inline bool con_pagina(const std::string & html, const std::string & url, int an
         listo = r.is_string() && r.get<std::string>() == "complete";
         if (!listo) std::this_thread::sleep_for(std::chrono::milliseconds(50));
     }
-    if (!listo) { err = "la página no terminó de cargar"; return false; }
+    if (!listo) { err = "the page didn't finish loading"; return false; }
     pg.evaluar("document.fonts ? document.fonts.ready.then(() => true) : true", err, 10000);
     err.clear();
     return f(pg, err);
@@ -123,7 +123,7 @@ inline bool con_pagina(const std::string & html, const std::string & url, int an
 
 inline bool guardar_base64(const json & r, const fs::path & out, std::string & err) {
     if (!r.is_object() || !r.contains("data") || !r["data"].is_string()) {
-        if (err.empty()) err = "el navegador no devolvió nada";
+        if (err.empty()) err = "the browser returned nothing";
         return false;
     }
     if (!escribir_archivo(out, adjuntos::desde_base64(r["data"].get<std::string>()))) { err = "no pude escribir " + ruta_txt(out); return false; }
@@ -148,7 +148,7 @@ inline Hecho dibujar(const std::string & svg, const std::string & html_in, int a
         if (jpg) o["quality"] = 92;
         return guardar_base64(pg.llamar("Page.captureScreenshot", o, er, 30000), out, er);
     }, err);
-    if (!ok) return mal("no pude dibujar la imagen: " + err);
+    if (!ok) return mal("couldn't draw the image: " + err);
     return {"Imagen dibujada: " + ruta_txt(out) + " (" + std::to_string(ancho) + "x" + std::to_string(alto) + ", " + tam(out) + ").", ruta_txt(out)};
 }
 
@@ -165,7 +165,7 @@ inline Hecho pdf(const std::string & html_in, const fs::path & pedido) {
                                                             {"marginLeft", 0.4}, {"marginRight", 0.4}}, er, 60000),
                               out, er);
     }, err);
-    if (!ok) return mal("no pude hacer el PDF: " + err);
+    if (!ok) return mal("couldn't make the PDF: " + err);
     return {"PDF hecho: " + ruta_txt(out) + " (" + tam(out) + ").", ""};
 }
 
@@ -223,7 +223,7 @@ inline bool montar(const std::vector<std::string> & entrada, const std::string &
     const int rc = correr_con_tiempo(a, fs::temp_directory_path(), 1800, salida, 200000);
     std::error_code ec;
     if (rc != 0 || !fs::exists(out, ec)) {
-        err = rc == -1 ? "hace falta ffmpeg" : "ffmpeg falló: " + cortar(recortar(salida), 300);
+        err = rc == -1 ? "ffmpeg is needed" : "ffmpeg failed: " + cortar(recortar(salida), 300);
         return false;
     }
     return true;
@@ -231,11 +231,11 @@ inline bool montar(const std::vector<std::string> & entrada, const std::string &
 
 inline std::string falta_ffmpeg() {
 #if defined(_WIN32)
-    return "hace falta ffmpeg para los vídeos (winget install Gyan.FFmpeg)";
+    return "videos need ffmpeg (winget install Gyan.FFmpeg)";
 #elif defined(__APPLE__)
-    return "hace falta ffmpeg para los vídeos (brew install ffmpeg)";
+    return "videos need ffmpeg (brew install ffmpeg)";
 #else
-    return "hace falta ffmpeg para los vídeos (apt install ffmpeg)";
+    return "videos need ffmpeg (apt install ffmpeg)";
 #endif
 }
 
@@ -276,7 +276,7 @@ inline Hecho animacion(const std::string & html_in, double segundos, int fps, in
         }
         return true;
     }, err);
-    if (!ok) return mal("no pude grabar la animación: " + err);
+    if (!ok) return mal("couldn't record the animation: " + err);
     // (una imagen del medio para que el modelo vea cómo quedó)
     fs::path vista;
     if (!foto.empty()) {
@@ -286,16 +286,16 @@ inline Hecho animacion(const std::string & html_in, double segundos, int fps, in
         if (ec) vista.clear();
     }
     if (!montar({"-framerate", std::to_string(fps), "-i", ruta_txt(dir / "f%06d.jpg")}, audio, out, err)) return mal(err);
-    return {"Vídeo grabado: " + ruta_txt(out) + " (" + std::to_string(ancho) + "x" + std::to_string(alto) + ", " + fmt("%.1f", segundos) +
-                " s a " + std::to_string(fps) + " fps, " + std::to_string(n) + " fotogramas" + (audio.empty() ? "" : ", con audio") + ", " +
-                tam(out) + ")." + (vista.empty() ? "" : " Te enseño el fotograma del medio."),
+    return {"Video recorded: " + ruta_txt(out) + " (" + std::to_string(ancho) + "x" + std::to_string(alto) + ", " + fmt("%.1f", segundos) +
+                " s a " + std::to_string(fps) + " fps, " + std::to_string(n) + " fotogramas" + (audio.empty() ? "" : ", with audio") + ", " +
+                tam(out) + ")." + (vista.empty() ? "" : " Here's the middle frame."),
             ruta_txt(vista)};
 }
 
 // 🖼 Pase de imágenes (cada una `segundos` segundos), centradas en ancho×alto.
 inline Hecho pase(const std::vector<fs::path> & imagenes, double segundos, int ancho, int alto, const std::string & audio, const fs::path & pedido) {
     if (!hay("ffmpeg")) return mal(falta_ffmpeg());
-    if (imagenes.empty()) return mal("faltan las imágenes");
+    if (imagenes.empty()) return mal("the images are missing");
     std::error_code ec;
     for (const auto & i : imagenes)
         if (!fs::exists(i, ec)) return mal("no existe " + ruta_txt(i));
@@ -314,7 +314,7 @@ inline Hecho pase(const std::vector<fs::path> & imagenes, double segundos, int a
     };
     for (const auto & i : imagenes) t += "file " + cita(fs::absolute(i, ec).generic_string()) + "\nduration " + fmt("%.3f", segundos) + "\n";
     t += "file " + cita(fs::absolute(imagenes.back(), ec).generic_string()) + "\n";  // (el último va dos veces: así lo pide ffmpeg)
-    if (!escribir_archivo(lista, t)) return mal("no pude preparar la lista");
+    if (!escribir_archivo(lista, t)) return mal("couldn't prepare the list");
     const std::string w = std::to_string(ancho), h = std::to_string(alto);
     std::string err;
     const bool ok = montar({"-f", "concat", "-safe", "0", "-i", ruta_txt(lista), "-vf",
@@ -323,8 +323,8 @@ inline Hecho pase(const std::vector<fs::path> & imagenes, double segundos, int a
                            audio, out, err);
     fs::remove(lista, ec);
     if (!ok) return mal(err);
-    return {"Vídeo hecho: " + ruta_txt(out) + " (" + std::to_string(imagenes.size()) + " imágenes, " + fmt("%.1f", segundos) + " s cada una" +
-                (audio.empty() ? "" : ", con audio") + ", " + tam(out) + ").",
+    return {"Video made: " + ruta_txt(out) + " (" + std::to_string(imagenes.size()) + " images, " + fmt("%.1f", segundos) + " s each" +
+                (audio.empty() ? "" : ", with audio") + ", " + tam(out) + ").",
             ""};
 }
 
@@ -342,20 +342,20 @@ inline std::string url_de(const Proveedor & p) {
 inline int curl_a_archivo(const std::string & url, const std::vector<std::string> & cabeceras, const std::string & cuerpo, const fs::path & salida,
                           std::string & err) {
     CarpetaTemporal tmp;
-    if (!tmp.ok()) { err = "no pude crear una carpeta temporal"; return 0; }
-    if (!escribir_archivo(tmp.dir() / "cuerpo.json", cuerpo)) { err = "no pude escribir la petición"; return 0; }
+    if (!tmp.ok()) { err = "couldn't create a temporary folder"; return 0; }
+    if (!escribir_archivo(tmp.dir() / "cuerpo.json", cuerpo)) { err = "couldn't write the request"; return 0; }
     std::string cfg = "url = " + comillas_curl(url) + "\nrequest = \"POST\"\n";
     for (const auto & h : cabeceras) cfg += "header = " + comillas_curl(h) + "\n";
     cfg += "data-binary = \"@cuerpo.json\"\noutput = " + comillas_curl(ruta_txt(salida)) +
            "\nsilent\nshow-error\nconnect-timeout = 30\nmax-time = 900\nwrite-out = \"[[HTTP %{http_code}]]\"\n";
-    if (!escribir_archivo(tmp.dir() / "curl.cfg", cfg)) { err = "no pude preparar la petición"; return 0; }
+    if (!escribir_archivo(tmp.dir() / "curl.cfg", cfg)) { err = "couldn't prepare the request"; return 0; }
     std::error_code ec;
     fs::permissions(tmp.dir() / "curl.cfg", fs::perms::owner_read | fs::perms::owner_write, fs::perm_options::replace, ec);
     std::string out;
     const int rc = correr_con_tiempo({"curl", "-K", ruta_txt(tmp.dir() / "curl.cfg")}, tmp.dir(), 920, out, 100000);
     const size_t p = out.rfind("[[HTTP ");
     const int http = p == std::string::npos ? 0 : std::atoi(out.c_str() + p + 7);
-    if (rc == -1) err = "hace falta curl";
+    if (rc == -1) err = "curl is needed";
     else if (http == 0) err = "no pude conectar: " + cortar(recortar(out.substr(0, p == std::string::npos ? out.size() : p)), 200);
     return http;
 }
@@ -369,7 +369,7 @@ inline std::string error_api(const fs::path & f, int http) {
         const auto & e = j["error"];
         m = e.is_object() ? e.value("message", std::string()) : e.is_string() ? e.get<std::string>() : std::string();
     }
-    return "la API respondió " + std::to_string(http) + (m.empty() ? std::string() : ": " + cortar(m, 300));
+    return "the API answered " + std::to_string(http) + (m.empty() ? std::string() : ": " + cortar(m, 300));
 }
 
 // La relación de aspecto más parecida que acepta Gemini.
@@ -404,7 +404,7 @@ inline Hecho imagen_api(const std::string & prompt, int ancho, int alto, const s
         const std::string k = clave_de(*x);
         if (!k.empty()) { p = x; clave = k; break; }
     }
-    if (!p) return mal("no hay clave de OpenAI ni de Google para crear imágenes (cece claves poner openai)");
+    if (!p) return mal("there's no OpenAI or Google key to create images (cece keys set openai)");
     const fs::path resp = temporal(".json");
     struct Borrar {
         fs::path p;
@@ -443,11 +443,11 @@ inline Hecho imagen_api(const std::string & prompt, int ancho, int alto, const s
                         for (const char * k : {"inlineData", "inline_data"})
                             if (b64.empty() && part.contains(k) && part[k].is_object()) b64 = part[k].value("data", std::string());
     }
-    if (b64.empty()) return mal("la API no devolvió ninguna imagen");
+    if (b64.empty()) return mal("the API returned no image");
     const std::string datos = adjuntos::desde_base64(b64);
     const fs::path out = con_su_extension(destino(pedido, "imagen", ".png"), datos);
     if (!escribir_archivo(out, datos)) return mal("no pude escribir " + ruta_txt(out));
-    return {"Imagen creada con " + std::string(p->nombre) + " (" + mod + "): " + ruta_txt(out) + " (" + tam(out) + ").", ruta_txt(out)};
+    return {"Image created with " + std::string(p->nombre) + " (" + mod + "): " + ruta_txt(out) + " (" + tam(out) + ").", ruta_txt(out)};
 }
 
 // ------------------------------------------------------------------ Stable Diffusion local (stable-diffusion.cpp)
@@ -480,8 +480,8 @@ inline Hecho imagen_sd(const std::string & prog, const fs::path & modelo, const 
                                       "-H", std::to_string(alto & ~63 ? alto & ~63 : 512), "--steps", std::to_string(std::clamp(pasos, 1, 150))},
                                      fs::temp_directory_path(), 1800, salida, 200000);
     std::error_code ec;
-    if (rc != 0 || !fs::exists(out, ec)) return mal("Stable Diffusion falló: " + cortar(recortar(salida), 300));
-    return {"Imagen creada en tu equipo con Stable Diffusion (" + ruta_txt(modelo.filename()) + "): " + ruta_txt(out) + " (" + tam(out) + ").",
+    if (rc != 0 || !fs::exists(out, ec)) return mal("Stable Diffusion failed: " + cortar(recortar(salida), 300));
+    return {"Image created on your computer with Stable Diffusion (" + ruta_txt(modelo.filename()) + "): " + ruta_txt(out) + " (" + tam(out) + ").",
             ruta_txt(out)};
 }
 
@@ -490,7 +490,7 @@ inline Hecho imagen_sd(const std::string & prog, const fs::path & modelo, const 
 inline Hecho voz_api(const std::string & texto, const std::string & voz, const std::string & modelo, const fs::path & out) {
     const Proveedor * p = proveedor_buscar("openai");
     const std::string clave = p ? clave_de(*p) : std::string();
-    if (clave.empty()) return mal("no hay voz en el sistema ni clave de OpenAI");
+    if (clave.empty()) return mal("there's no system voice and no OpenAI key");
     const std::string e = ext_de(out);
     const std::string formato = e == ".mp3" ? "mp3" : e == ".opus" || e == ".ogg" ? "opus" : e == ".aac" ? "aac" : e == ".flac" ? "flac" : "wav";
     json c = {{"model", modelo.empty() ? "gpt-4o-mini-tts" : modelo}, {"voice", voz.empty() ? "alloy" : voz}, {"input", texto},
@@ -504,13 +504,13 @@ inline Hecho voz_api(const std::string & texto, const std::string & voz, const s
         fs::remove(out, ec);
         return mal(m);
     }
-    return {"Audio creado con OpenAI: " + ruta_txt(out) + " (" + tam(out) + ").", ""};
+    return {"Audio created with OpenAI: " + ruta_txt(out) + " (" + tam(out) + ").", ""};
 }
 
 // La voz del sistema a un WAV.  "" si fue bien; si no, por qué.
 inline std::string voz_sistema(const std::string & texto, const std::string & voz, const std::string & idioma, const fs::path & wav) {
     const fs::path txt = temporal(".txt");
-    if (!escribir_archivo(txt, texto)) return "no pude escribir el texto";
+    if (!escribir_archivo(txt, texto)) return "couldn't write the text";
     struct Borrar {
         fs::path p;
         ~Borrar() {
@@ -547,8 +547,8 @@ Write-Output ('VOZ:' + $nombre)
     const int rc = correr_con_tiempo({"powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", ruta_txt(f)}, fs::temp_directory_path(), 600, out,
                                      100000);
     fs::remove(f, ec);
-    if (contiene(out, "SIN-VOZ")) return "Windows no tiene ninguna voz instalada (Configuración → Hora e idioma → Voz)";
-    if (rc != 0 || !fs::exists(wav, ec)) return "la voz de Windows falló: " + cortar(recortar(out), 200);
+    if (contiene(out, "SIN-VOZ")) return "Windows has no voice installed (Settings → Time & language → Speech)";
+    if (rc != 0 || !fs::exists(wav, ec)) return "the Windows voice failed: " + cortar(recortar(out), 200);
     return "";
 #elif defined(__APPLE__)
     std::string v = voz;
@@ -574,19 +574,19 @@ Write-Output ('VOZ:' + $nombre)
     std::vector<std::string> a = {"say", "-o", ruta_txt(aiff), "-f", ruta_txt(txt)};
     if (!v.empty()) a.insert(a.begin() + 1, {"-v", v});
     int rc = correr_con_tiempo(a, fs::temp_directory_path(), 600, out, 100000);
-    if (rc != 0 || !fs::exists(aiff, ec)) return "say falló: " + cortar(recortar(out), 200);
+    if (rc != 0 || !fs::exists(aiff, ec)) return "say failed: " + cortar(recortar(out), 200);
     rc = correr_con_tiempo({"afconvert", "-f", "WAVE", "-d", "LEI16", ruta_txt(aiff), ruta_txt(wav)}, fs::temp_directory_path(), 120, out, 100000);
     fs::remove(aiff, ec);
-    if (rc != 0 || !fs::exists(wav, ec)) return "afconvert falló: " + cortar(recortar(out), 200);
+    if (rc != 0 || !fs::exists(wav, ec)) return "afconvert failed: " + cortar(recortar(out), 200);
     return "";
 #else
     const char * prog = hay("espeak-ng") ? "espeak-ng" : hay("espeak") ? "espeak" : nullptr;
-    if (!prog) return "no hay voz en el sistema (apt install espeak-ng)";
+    if (!prog) return "there's no system voice (apt install espeak-ng)";
     const std::string v = voz.empty() ? idioma : voz;
     int rc = correr_con_tiempo({prog, "-v", v, "-w", ruta_txt(wav), "-f", ruta_txt(txt)}, fs::temp_directory_path(), 600, out, 100000);
     if (rc != 0 || !fs::exists(wav, ec))  // (la voz pedida no existe: la de siempre)
         rc = correr_con_tiempo({prog, "-w", ruta_txt(wav), "-f", ruta_txt(txt)}, fs::temp_directory_path(), 600, out, 100000);
-    if (rc != 0 || !fs::exists(wav, ec)) return std::string(prog) + " falló: " + cortar(recortar(out), 200);
+    if (rc != 0 || !fs::exists(wav, ec)) return std::string(prog) + " failed: " + cortar(recortar(out), 200);
     return "";
 #endif
 }
@@ -594,7 +594,7 @@ Write-Output ('VOZ:' + $nombre)
 // 🔊 Voz: la del sistema (gratis, sin conexión) y, si no hay o se pide «api», la de OpenAI.
 inline Hecho audio(const std::string & texto, const std::string & voz, const std::string & idioma, const std::string & motor, const std::string & modelo,
                    const fs::path & pedido) {
-    if (recortar(texto).empty()) return mal("falta el texto");
+    if (recortar(texto).empty()) return mal("the text is missing");
     fs::path out = destino(pedido, "audio", ".wav");
     const std::string e = ext_de(out);
     if (motor == "api") return voz_api(texto, voz, modelo, out);
@@ -619,11 +619,11 @@ inline Hecho audio(const std::string & texto, const std::string & voz, const std
                 fs::copy_file(w, out, fs::copy_options::overwrite_existing, ec);
                 fs::remove(w, ec);
             }
-            return {"Audio creado con la voz del sistema: " + ruta_txt(out) + " (" + tam(out) + "; en WAV: para " + e + " hace falta ffmpeg).", ""};
+            return {"Audio created with the system voice: " + ruta_txt(out) + " (" + tam(out) + "; in WAV: for " + e + " ffmpeg is needed).", ""};
         }
         fs::remove(w, ec);
     }
-    return {"Audio creado con la voz del sistema: " + ruta_txt(out) + " (" + tam(out) + ").", ""};
+    return {"Audio created with the system voice: " + ruta_txt(out) + " (" + tam(out) + ").", ""};
 }
 
 // ------------------------------------------------------------------ la herramienta
@@ -639,23 +639,23 @@ inline Hecho hacer(const json & a, const std::function<fs::path(const std::strin
     const std::string audio_in = txt("audio").empty() ? std::string() : ruta_txt(ruta_de(txt("audio")));
     if (!audio_in.empty()) {
         std::error_code ec;
-        if (!fs::exists(ruta(audio_in), ec)) return mal("no existe el audio " + audio_in);
+        if (!fs::exists(ruta(audio_in), ec)) return mal("the audio doesn't exist: " + audio_in);
     }
     if (tipo == "imagen" || tipo == "image") {
         const std::string svg = txt("svg"), html = txt("html"), d = txt("descripcion");
         if (!svg.empty() || !html.empty() || motor == "dibujo") {
-            if (svg.empty() && html.empty()) return mal("para dibujar, pasa el dibujo en svg o html");
+            if (svg.empty() && html.empty()) return mal("to draw, pass the drawing as svg or html");
             return dibujar(svg, html, ancho, alto, a.contains("transparente") && a["transparente"].is_boolean() && a["transparente"].get<bool>(), pedido);
         }
-        if (recortar(d).empty()) return mal("falta la descripción de la imagen (o dibújala con svg/html)");
+        if (recortar(d).empty()) return mal("the image description is missing (or draw it with svg/html)");
         std::string prog;
         fs::path modelo;
         if (motor != "api" && sd_local(prog, modelo)) return imagen_sd(prog, modelo, d, ancho, alto, (int) num("pasos", 20), pedido);
-        if (motor == "local") return mal("no hay Stable Diffusion en este equipo (stable-diffusion.cpp: CECE_SD y un modelo en modelos/imagen)");
+        if (motor == "local") return mal("there's no Stable Diffusion on this computer (stable-diffusion.cpp: CECE_SD and a model in modelos/imagen)");
         Hecho h = imagen_api(d, ancho, alto, txt("proveedor"), txt("modelo"), pedido);
-        if (empieza(h.texto, "ERROR: no hay clave"))
-            h.texto = "ERROR: no hay con qué crear imágenes con IA aquí (ni Stable Diffusion local ni clave de OpenAI/Google). Dibújala tú con "
-                      "«svg» o «html» (sirve para iconos, logos, diagramas, gráficas, carteles…).";
+        if (empieza(h.texto, "ERROR: there's no key"))
+            h.texto = "ERROR: there's nothing to create AI images here (no local Stable Diffusion nor OpenAI/Google key). Draw it yourself with "
+                      "«svg» or «html» (good for icons, logos, diagrams, charts, posters…).";
         return h;
     }
     if (tipo == "audio" || tipo == "voz") return audio(txt("texto"), txt("voz"), txt("idioma"), motor, txt("modelo"), pedido);
@@ -666,14 +666,14 @@ inline Hecho hacer(const json & a, const std::function<fs::path(const std::strin
                 if (i.is_string()) v.push_back(ruta_de(i.get<std::string>()));
             return pase(v, num("segundos", 3), ancho, alto, audio_in, pedido);
         }
-        if (txt("html").empty()) return mal("para un vídeo, pasa una animación en html (CSS/JS) o una lista de imagenes");
+        if (txt("html").empty()) return mal("for a video, pass an html animation (CSS/JS) or a list of imagenes");
         return animacion(txt("html"), num("segundos", 5), (int) num("fps", 24), ancho, alto, audio_in, pedido);
     }
     if (tipo == "pdf") {
-        if (txt("html").empty()) return mal("para un PDF, pasa el documento en html");
+        if (txt("html").empty()) return mal("for a PDF, pass the document as html");
         return pdf(txt("html"), pedido);
     }
-    return mal("tipo desconocido «" + tipo + "» (imagen, audio, video o pdf)");
+    return mal("tipo desconocido «" + tipo + "» (imagen, audio, video or pdf)");
 }
 
 }  // namespace generar

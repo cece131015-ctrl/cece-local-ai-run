@@ -18,7 +18,7 @@ namespace cece::adjuntos {
 // Una captura de la pantalla entera (lado mayor `lado`), guardada como PNG.  "" y `err` si no se pudo.
 inline std::string captura(int lado, std::string & err) {
     std::string por_que;
-    if (!equipo::disponible(por_que)) { err = por_que.empty() ? "no puedo ver la pantalla en este equipo" : por_que; return ""; }
+    if (!equipo::disponible(por_que)) { err = por_que.empty() ? "I can't see the screen on this computer" : por_que; return ""; }
     equipo::Imagen im;
     if (!equipo::ver(im, lado, err)) return "";
     const auto p = equipo::png(im);
@@ -31,7 +31,7 @@ inline std::string captura(int lado, std::string & err) {
     std::sort(viejas.begin(), viejas.end());
     for (size_t i = 0; i + 40 <= viejas.size(); ++i) fs::remove(viejas[i], ec);
     const fs::path f = carpeta() / ruta("pantalla-" + ahora("%Y%m%d-%H%M%S") + "-" + id_aleatorio("", 4) + ".png");
-    if (!escribir_archivo(f, std::string(p.begin(), p.end()))) { err = "no se pudo guardar la captura"; return ""; }
+    if (!escribir_archivo(f, std::string(p.begin(), p.end()))) { err = "couldn't save the screenshot"; return ""; }
     return ruta_txt(f);
 }
 
@@ -77,17 +77,17 @@ inline Adjunto leer(const fs::path & p, size_t max_texto = 60000) {
             if (n < 400) { t += rel + (it->is_directory(ec) ? "/" : fmt("  (%s)", gb(it->is_regular_file(ec) ? it->file_size(ec) : 0).c_str())) + "\n"; ++n; }
         }
         if (total > n) t += fmt("[… y %zu más]\n", total - n);
-        a.texto = "📁 Carpeta " + ruta_txt(p) + ":\n" + t;
+        a.texto = "📁 Folder " + ruta_txt(p) + ":\n" + t;
         a.resumen = fmt("📁 %s (%zu entradas)", nombre.c_str(), total);
         a.ok = true;
         return a;
     }
     std::string d;
-    if (!leer_archivo(p, d)) { a.error = "no se puede leer: " + ruta_txt(p); return a; }
+    if (!leer_archivo(p, d)) { a.error = "can't be read: " + ruta_txt(p); return a; }
     const std::string tipo = mime(d);
     if (!tipo.empty()) {
         const std::string g = guardar_imagen(d);
-        if (g.empty()) { a.error = "no se pudo copiar la imagen"; return a; }
+        if (g.empty()) { a.error = "couldn't copy the image"; return a; }
         a.imagenes.push_back(g);
         a.resumen = "🖼 " + nombre + " (" + tipo.substr(6) + ", " + gb(d.size()) + ")";
         a.ok = true;
@@ -98,7 +98,7 @@ inline Adjunto leer(const fs::path & p, size_t max_texto = 60000) {
         std::string salida;
         const int rc = correr_con_tiempo({"pdftotext", "-layout", "-enc", "UTF-8", ruta_txt(p), "-"}, p.parent_path(), 60, salida, 4 * max_texto);
         if (rc != 0 || recortar(salida).empty()) {
-            a.error = "para leer PDF hace falta «pdftotext» (poppler: apt install poppler-utils · brew install poppler · "
+            a.error = "reading PDF needs «pdftotext» (poppler: apt install poppler-utils · brew install poppler · "
                       "winget install oschwartz10612.Poppler)";
             return a;
         }
@@ -106,12 +106,12 @@ inline Adjunto leer(const fs::path & p, size_t max_texto = 60000) {
     } else if (parece_texto(d)) {
         texto = d;
     } else {
-        a.error = nombre + " es un archivo binario: solo se pueden enseñar imágenes, texto, código y PDF";
+        a.error = nombre + " is a binary file: only images, text, code and PDF can be shown";
         return a;
     }
     const size_t bytes = texto.size();
     texto = sin_centro(texto, max_texto);
-    a.texto = "📎 Archivo " + ruta_txt(p) + (texto.size() < bytes ? fmt(" (%s; recortado por el centro)", gb(bytes).c_str()) : std::string()) +
+    a.texto = "📎 File " + ruta_txt(p) + (texto.size() < bytes ? fmt(" (%s; trimmed in the middle)", gb(bytes).c_str()) : std::string()) +
               ":\n```\n" + texto + (texto.empty() || texto.back() == '\n' ? "" : "\n") + "```";
     a.resumen = "📎 " + nombre + " (" + gb(bytes) + ")";
     a.ok = true;

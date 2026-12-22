@@ -106,7 +106,7 @@ inline InfoModelo leer_gguf(const fs::path & primero) {
     ip.ctx = nullptr;
     gguf_context * g0 = gguf_init_from_file(ruta_txt(primero).c_str(), ip);
     if (g0 == nullptr) {
-        m.error = "no es un GGUF válido o no se puede abrir";
+        m.error = "isn't a valid GGUF or can't be opened";
         return m;
     }
     const int partes = (int) std::max<int64_t>(1, gguf_entero(g0, "split.count", 1));
@@ -140,7 +140,7 @@ inline InfoModelo leer_gguf(const fs::path & primero) {
     for (size_t k = 0; k < rutas.size(); ++k) {
         gguf_context * g = k == 0 ? g0 : gguf_init_from_file(ruta_txt(rutas[k]).c_str(), ip);
         if (g == nullptr) {
-            m.error = "falta la parte " + ruta_txt(rutas[k].filename());
+            m.error = "missing part " + ruta_txt(rutas[k].filename());
             gguf_free(g0);
             return m;
         }
@@ -250,9 +250,9 @@ inline fs::path buscar_mmproj(const InfoModelo & m) {
 // ¿Sabe esta versión de llama.cpp ejecutar la arquitectura?  Carga solo el vocabulario (rápido).
 inline bool arquitectura_soportada(const InfoModelo & m, std::string & error) {
     if (arch_de_borrador(m.arch) || (m.capas_mtp > 0 && m.archivos.size() == 1 && es_acompanante(ruta_txt(m.archivos[0].filename())))) {
-        error = "«" + ruta_txt(m.archivos.at(0).filename()) + "» no es el modelo: es el borrador (" + m.arch +
-                ") que acelera a otro modelo, y solo no sirve. Vuelve a instalarlo («cece-local-ai-run instalar NOMBRE»: "
-                "ahora baja el modelo de verdad) o elige el .gguf grande.";
+        error = "«" + ruta_txt(m.archivos.at(0).filename()) + "» isn't the model: it's the draft (" + m.arch +
+                ") that speeds up another model, and alone it's useless. Install it again («cece-local-ai-run install NAME»: "
+                "now it downloads the real model) or pick the big .gguf.";
         return false;
     }
     llama_model_params p = llama_model_default_params();
@@ -271,7 +271,7 @@ inline bool arquitectura_soportada(const InfoModelo & m, std::string & error) {
             por_que = g_error_llama;
         }
         // (antes decía siempre «no reconoce la arquitectura», aunque fuera el tokenizador: Qwen4 trae uno nuevo, «qwen4»)
-        error = "llama.cpp " + std::string(CECE_LLAMA_TAG) + " no puede abrir este modelo (" + m.arch +
+        error = "llama.cpp " + std::string(CECE_LLAMA_TAG) + " can't open this model (" + m.arch +
                 (por_que.empty() ? std::string(")") : "): " + por_que);
         return false;
     }

@@ -253,9 +253,9 @@ struct Motor {
         if (puerto_pedido <= 0 && es_cece(8080)) { puerto = 8080; propio = false; return true; }
         if (puerto_pedido > 0 && es_cece(puerto_pedido)) { puerto = puerto_pedido; propio = false; return true; }
         puerto = puerto_pedido > 0 ? puerto_pedido : (puerto_libre(8080) ? 8080 : otro_puerto());
-        if (puerto <= 0) { error = "no encuentro un puerto libre en 127.0.0.1"; return false; }
+        if (puerto <= 0) { error = "I can't find a free port on 127.0.0.1"; return false; }
         const std::wstring exe = programa();
-        if (!existe(exe)) { error = "no encuentro " + estrecho(exe) + " (vuelve a ejecutar el instalador)"; return false; }
+        if (!existe(exe)) { error = "no encuentro " + estrecho(exe) + " (run the installer again)"; return false; }
         const std::wstring datos = carpeta_datos();
         crear_carpeta(datos + L"\\registros");
         registro = datos + L"\\registros\\app-motor.log";
@@ -292,7 +292,7 @@ struct Motor {
         if (log != INVALID_HANDLE_VALUE) CloseHandle(log);
         if (nul != INVALID_HANDLE_VALUE) CloseHandle(nul);
         SetEnvironmentVariableW(L"CECE_PANEL_TOKEN", nullptr);
-        if (!ok) { error = "no se pudo arrancar el motor (error " + std::to_string(GetLastError()) + ")"; pi = {}; return false; }
+        if (!ok) { error = "couldn't start the engine (error " + std::to_string(GetLastError()) + ")"; pi = {}; return false; }
         if (job) AssignProcessToJobObject(job, pi.hProcess);
         ResumeThread(pi.hThread);
         CloseHandle(pi.hThread);
@@ -301,13 +301,13 @@ struct Motor {
         // Hasta 3 minutos (la primera vez revisa el equipo y deja listos los plugins).
         for (int i = 0; i < 360 && !cancelar.load(); ++i) {
             if (!vivo()) {
-                error = "el motor se cerró al arrancar";
+                error = "the engine closed while starting";
                 return false;
             }
             if (es_cece(puerto)) return true;
             Sleep(500);
         }
-        error = cancelar.load() ? "cancelado" : "el motor no respondió en 3 minutos";
+        error = cancelar.load() ? "cancelado" : "the engine didn't answer in 3 minutes";
         return false;
     }
 
@@ -357,16 +357,16 @@ struct App {
                cuerpo + L"</div></body></html>";
     }
     void ensenar_arranque() {
-        if (web) web->NavigateToString(pagina(L"<div class='logo'>C</div><div class='g'></div><div>Arrancando el motor…</div>"
-                                              L"<div class='t'>La primera vez tarda un poco más.</div>").c_str());
+        if (web) web->NavigateToString(pagina(L"<div class='logo'>C</div><div class='g'></div><div>Starting the engine…</div>"
+                                              L"<div class='t'>The first time takes a bit longer.</div>").c_str());
     }
     void ensenar_error() {
         if (!web) return;
         const std::string cola = leer_cola(motor.registro);
-        web->NavigateToString(pagina(L"<div class='logo'>C</div><h2 style='margin:0'>El motor no arrancó</h2><div class='t'>" +
+        web->NavigateToString(pagina(L"<div class='logo'>C</div><h2 style='margin:0'>The engine didn't start</h2><div class='t'>" +
                                      html_seguro(motor.error) + L"</div>" + (cola.empty() ? L"" : L"<pre>" + html_seguro(cola) + L"</pre>") +
-                                     L"<div><button onclick=\"chrome.webview.postMessage('reiniciar')\">Reintentar</button>"
-                                     L"<button class='s' onclick=\"chrome.webview.postMessage('registro')\">Ver el registro</button></div>")
+                                     L"<div><button onclick=\"chrome.webview.postMessage('reiniciar')\">Try again</button>"
+                                     L"<button class='s' onclick=\"chrome.webview.postMessage('registro')\">See the log</button></div>")
                                   .c_str());
     }
     void ir_al_panel() {
@@ -493,9 +493,9 @@ struct App {
         // Sin WebView2 Runtime (Windows 10 muy antiguo): el panel en el navegador; la app sigue en la bandeja.
         if (entorno(L"CECE_APP_PRUEBA").empty()) {  // (en las pruebas, sin ventanas que esperen un clic)
             MessageBoxW(ventana,
-                        L"Falta «Microsoft Edge WebView2 Runtime» (viene con Windows 11 y con Edge).\n\n"
-                        L"Abro el panel en tu navegador; Cece sigue en la bandeja (junto al reloj).\n"
-                        L"Para tenerlo en su ventana: winget install Microsoft.EdgeWebView2Runtime",
+                        L"«Microsoft Edge WebView2 Runtime» is missing (it comes with Windows 11 and with Edge).\n\n"
+                        L"I'm opening the panel in your browser; Cece stays in the tray (next to the clock).\n"
+                        L"To have it in its window: winget install Microsoft.EdgeWebView2Runtime",
                         L"Cece", MB_ICONINFORMATION);
         }
         ShowWindow(ventana, SW_HIDE);
@@ -522,12 +522,12 @@ struct App {
     void menu_bandeja() {
         HMENU m = CreatePopupMenu();
         AppendMenuW(m, MF_STRING, ID_MOSTRAR, L"Abrir Cece");
-        AppendMenuW(m, MF_STRING | (listo ? 0 : MF_GRAYED), ID_NAVEGADOR, L"Abrir el panel en el navegador");
-        AppendMenuW(m, MF_STRING, ID_MODELOS, L"Carpeta de modelos");
-        AppendMenuW(m, MF_STRING, ID_REGISTRO, L"Registro del motor");
-        AppendMenuW(m, MF_STRING | (motor.propio || fallo ? 0 : MF_GRAYED), ID_REINICIAR, L"Reiniciar el motor");
+        AppendMenuW(m, MF_STRING | (listo ? 0 : MF_GRAYED), ID_NAVEGADOR, L"Open the panel in the browser");
+        AppendMenuW(m, MF_STRING, ID_MODELOS, L"Models folder");
+        AppendMenuW(m, MF_STRING, ID_REGISTRO, L"Engine log");
+        AppendMenuW(m, MF_STRING | (motor.propio || fallo ? 0 : MF_GRAYED), ID_REINICIAR, L"Restart the engine");
         AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
-        AppendMenuW(m, MF_STRING, ID_SALIR, L"Salir (para el motor)");
+        AppendMenuW(m, MF_STRING, ID_SALIR, L"Quit (stops the engine)");
         SetMenuDefaultItem(m, ID_MOSTRAR, FALSE);
         POINT p;
         GetCursorPos(&p);
@@ -614,7 +614,7 @@ struct App {
                 if (listo && motor.propio && !motor.vivo()) {
                     listo = false;
                     fallo = true;
-                    motor.error = "el motor se cerró";
+                    motor.error = "the engine closed";
                     ensenar_error();
                     if (IsIconic(ventana) || !IsWindowVisible(ventana)) mostrar();
                 }

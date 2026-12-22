@@ -161,15 +161,27 @@ class Vinculos {
     }
     bool vincular(const std::string & codigo, const std::string & nombre, std::string & token, std::string & err) {
         std::lock_guard<std::mutex> l(mu_);
-        if (codigo_.empty() || std::chrono::steady_clock::now() > hasta_) renovar_();
-        if (codigo.size() != codigo_.size() || !igual(codigo, codigo_)) {
-            if (++fallos_ >= 5) renovar_();
-            err = "código incorrecto (míralo en el panel de Cece del PC: 📱 Móvil)";
+        const auto t = std::chrono::steady_clock::now();
+        // 5 wrong codes → a new code and a pause that doubles each time (1 min, 2, 4 … up to 1 h), so nobody can
+        // try the million codes one after another.
+        if (t < pausa_hasta_) {
+            err = "too many wrong codes: wait a moment and try again";
             return false;
         }
+        if (codigo_.empty() || t > hasta_) renovar_();
+        if (codigo.size() != codigo_.size() || !igual(codigo, codigo_)) {
+            if (++fallos_ >= 5) {
+                pausa_ = std::min<int>(pausa_ ? pausa_ * 2 : 1, 60);
+                pausa_hasta_ = t + std::chrono::minutes(pausa_);
+                renovar_();
+            }
+            err = "wrong code (see it in Cece on the PC: 📱 Phone)";
+            return false;
+        }
+        pausa_ = 0;
         Dispositivo d;
         d.id = id_aleatorio("", 8);
-        d.nombre = cortar(recortar(nombre).empty() ? std::string("Móvil") : recortar(nombre), 60);
+        d.nombre = cortar(recortar(nombre).empty() ? std::string("Phone") : recortar(nombre), 60);
         d.token = id_aleatorio("", 48);
         d.creado = d.visto = ahora();
         lista_.push_back(d);
@@ -236,6 +248,8 @@ class Vinculos {
     std::string codigo_;
     std::chrono::steady_clock::time_point hasta_{};
     int fallos_ = 0;
+    int pausa_ = 0;                                    // minutes of the current pause
+    std::chrono::steady_clock::time_point pausa_hasta_{};
 };
 
 // ------------------------------------------------------------------ las apps del PC
@@ -478,9 +492,9 @@ struct Codificador {
 inline const Codificador & codificador() {
     static const Codificador c = [] {
         const std::vector<Codificador> lista = {
-            {"h264_nvenc", "NVENC (gráfica NVIDIA)", {"-preset", "p4", "-rc", "vbr", "-cq", "23"}},
-            {"h264_qsv", "Quick Sync (gráfica Intel)", {"-preset", "veryfast", "-global_quality", "25"}},
-            {"h264_amf", "AMF (gráfica AMD)", {"-quality", "speed", "-rc", "cqp", "-qp_i", "23", "-qp_p", "25"}},
+            {"h264_nvenc", "NVENC (NVIDIA graphics)", {"-preset", "p4", "-rc", "vbr", "-cq", "23"}},
+            {"h264_qsv", "Quick Sync (Intel graphics)", {"-preset", "veryfast", "-global_quality", "25"}},
+            {"h264_amf", "AMF (AMD graphics)", {"-quality", "speed", "-rc", "cqp", "-qp_i", "23", "-qp_p", "25"}},
             {"h264_videotoolbox", "VideoToolbox (Mac)", {"-b:v", "6M", "-realtime", "1"}},
             {"h264_mediacodec", "MediaCodec (Android)", {"-b:v", "6M"}}};
         std::string enc;
@@ -493,7 +507,7 @@ inline const Codificador & codificador() {
             std::string o;
             if (correr_con_tiempo(a, fs::temp_directory_path(), 30, o, 20000) == 0) return x;
         }
-        return Codificador{"libx264", "x264 (procesador)", {"-preset", "veryfast", "-crf", "23", "-tune", "zerolatency"}};
+        return Codificador{"libx264", "x264 (processor)", {"-preset", "veryfast", "-crf", "23", "-tune", "zerolatency"}};
     }();
     return c;
 }
@@ -583,7 +597,7 @@ inline std::string permitir_en_firewall(int puerto) {
 #if defined(_WIN32)
     wchar_t exe[MAX_PATH * 4];
     const DWORD n = GetModuleFileNameW(nullptr, exe, (DWORD) (sizeof exe / sizeof exe[0]));
-    if (n == 0) return "no sé dónde está el programa";
+    if (n == 0) return "I don't know where the program is";
     const std::wstring nombre = wide_de(kReglaFirewall);
     std::wstring args = L"-NoProfile -Command \"Remove-NetFirewallRule -DisplayName '" + nombre + L"' -ErrorAction SilentlyContinue; "
                         L"New-NetFirewallRule -DisplayName '" + nombre + L"' -Direction Inbound -Action Allow -Protocol TCP -LocalPort " +
@@ -595,18 +609,18 @@ inline std::string permitir_en_firewall(int puerto) {
     e.lpFile = L"powershell.exe";
     e.lpParameters = args.c_str();
     e.nShow = SW_HIDE;
-    if (!ShellExecuteExW(&e)) return GetLastError() == ERROR_CANCELLED ? "no diste permiso de administrador" : "no pude pedir permiso de administrador";
+    if (!ShellExecuteExW(&e)) return GetLastError() == ERROR_CANCELLED ? "you didn't give administrator permission" : "couldn't ask for administrator permission";
     if (e.hProcess) {
         WaitForSingleObject(e.hProcess, 120000);
         DWORD c = 1;
         GetExitCodeProcess(e.hProcess, &c);
         CloseHandle(e.hProcess);
-        if (c != 0) return "no se pudo poner la regla";
+        if (c != 0) return "couldn't add the rule";
     }
     return "";
 #else
     (void) puerto;
-    return "solo hace falta en Windows";
+    return "only needed on Windows";
 #endif
 }
 
@@ -633,7 +647,7 @@ class ServidorMovil {
         srv_.set_write_timeout(3600, 0);
         srv_.set_payload_max_length((size_t) 1 << 40);  // (subir películas)
         if (!srv_.bind_to_port("0.0.0.0", o_.puerto)) {
-            err = "no puedo escuchar en el puerto " + std::to_string(o_.puerto) + " (¿ya está en uso?)";
+            err = "I can't listen on port " + std::to_string(o_.puerto) + " (is it in use?)";
             return false;
         }
         hilo_ = std::thread([this] { srv_.listen_after_bind(); });
@@ -731,7 +745,7 @@ class ServidorMovil {
         httplib::Result x = q.method == "GET"    ? c.Get(destino, h)
                             : q.method == "POST" ? c.Post(destino, h, q.body, "application/json")
                                                  : c.Delete(destino, h);
-        if (!x) return mal(r, 502, "el servidor de Cece no responde");
+        if (!x) return mal(r, 502, "Cece's server doesn't answer");
         r.status = x->status;
         r.set_content(x->body, x->get_header_value("Content-Type").empty() ? "application/json" : x->get_header_value("Content-Type"));
     }
@@ -767,7 +781,7 @@ class ServidorMovil {
             }
             if (n.is_relative()) n = dir / n;
             n = fs::weakly_canonical(n, ec);
-            if (!fs::is_directory(n, ec)) return {{"salida", "No existe la carpeta " + ruta_txt(n)}, {"codigo", 1}, {"carpeta", ruta_txt(dir)}};
+            if (!fs::is_directory(n, ec)) return {{"salida", "The folder doesn't exist: " + ruta_txt(n)}, {"codigo", 1}, {"carpeta", ruta_txt(dir)}};
             dir = n;
             return {{"salida", ""}, {"codigo", 0}, {"carpeta", ruta_txt(dir)}};
         }
@@ -813,13 +827,13 @@ class ServidorMovil {
             if (!libre) {
                 std::string quien;
                 if (!vinculos_.valido(token_de(q), &quien)) {
-                    mal(r, 401, "este móvil no está vinculado");
+                    mal(r, 401, "this phone isn't paired");
                     return httplib::Server::HandlerResponse::Handled;
                 }
             }
             const bool subir = q.path == "/api/movil/biblioteca/subir";
             if (q.method == "POST" && !subir && !contiene(minus(q.get_header_value("Content-Type")), "json")) {
-                mal(r, 415, "Content-Type tiene que ser application/json");
+                mal(r, 415, "Content-Type has to be application/json");
                 return httplib::Server::HandlerResponse::Handled;
             }
             return httplib::Server::HandlerResponse::Unhandled;
@@ -828,7 +842,7 @@ class ServidorMovil {
         auto pagina = [](const httplib::Request &, httplib::Response & r) {
             const std::string h = archivo_panel("movil.html");
             r.set_header("Cache-Control", "no-store");
-            r.set_content(h.empty() ? "<!doctype html><p>Falta movil.html" : h, "text/html; charset=utf-8");
+            r.set_content(h.empty() ? "<!doctype html><p>movil.html is missing" : h, "text/html; charset=utf-8");
         };
         srv_.Get("/movil", pagina);
         srv_.Get("/movil/", pagina);
@@ -896,19 +910,19 @@ class ServidorMovil {
         srv_.Post("/api/movil/abrir", [](const httplib::Request & q, httplib::Response & r) {
             const json j = json::parse(q.body, nullptr, false);
             const std::string que = j.is_object() ? j.value("abrir", "") : "";
-            if (recortar(que).empty()) return mal(r, 400, "falta qué abrir");
+            if (recortar(que).empty()) return mal(r, 400, "missing what to open");
             bool vale = que.find("://") != std::string::npos;  // (una web: sí; una app: solo de la lista)
             if (!vale)
                 for (const auto & x : apps())
                     if (x.abrir == que) { vale = true; break; }
-            if (!vale) return mal(r, 404, "esa app no está en la lista");
+            if (!vale) return mal(r, 404, "that app isn't in the list");
             std::string err;
             if (!equipo::abrir(que, err)) return mal(r, 500, err);
             responder(r, {{"ok", true}});
         });
         srv_.Post("/api/movil/consola", [this](const httplib::Request & q, httplib::Response & r) {
             const json j = json::parse(q.body, nullptr, false);
-            if (!j.is_object() || recortar(j.value("orden", "")).empty()) return mal(r, 400, "falta la orden");
+            if (!j.is_object() || recortar(j.value("orden", "")).empty()) return mal(r, 400, "the command is missing");
             responder(r, consola(token_de(q), j.value("orden", ""), j.value("shell", "powershell")));
         });
         // 🎞 La biblioteca.
@@ -916,13 +930,13 @@ class ServidorMovil {
             const std::string rel = q.get_param_value("ruta");
             const fs::path d = rel.empty() ? o_.biblioteca : dentro(o_.biblioteca, rel);
             std::error_code ec;
-            if (d.empty() || !fs::is_directory(d, ec)) return mal(r, 404, "no existe esa carpeta");
+            if (d.empty() || !fs::is_directory(d, ec)) return mal(r, 404, "that folder doesn't exist");
             responder(r, {{"ruta", rel}, {"cosas", listar(d, rel)}});
         });
         srv_.Get("/movil/archivo", [this](const httplib::Request & q, httplib::Response & r) {
             const fs::path f = dentro(o_.biblioteca, q.get_param_value("ruta"));
             std::error_code ec;
-            if (f.empty() || !fs::is_regular_file(f, ec)) return mal(r, 404, "no existe");
+            if (f.empty() || !fs::is_regular_file(f, ec)) return mal(r, 404, "doesn't exist");
             if (q.has_param("descargar"))
                 r.set_header("Content-Disposition", "attachment; filename*=UTF-8''" + httplib::encode_uri_component(ruta_txt(f.filename())));
             r.set_file_content(ruta_txt(f), mime_de(f));  // (con Range: se puede saltar en los vídeos)
@@ -932,7 +946,7 @@ class ServidorMovil {
             const fs::path d = j.is_object() ? dentro(o_.biblioteca, j.value("ruta", "")) : fs::path();
             std::error_code ec;
             if (!d.empty()) fs::create_directories(d, ec);
-            if (d.empty() || !fs::is_directory(d, ec)) return mal(r, 400, "no pude crear esa carpeta");
+            if (d.empty() || !fs::is_directory(d, ec)) return mal(r, 400, "couldn't create that folder");
             responder(r, {{"ok", true}});
         });
         srv_.Post("/api/movil/biblioteca/borrar", [this](const httplib::Request & q, httplib::Response & r) {
@@ -940,7 +954,7 @@ class ServidorMovil {
             const std::string rel = j.is_object() ? j.value("ruta", "") : "";
             const fs::path p = dentro(o_.biblioteca, rel);
             std::error_code ec;
-            if (p.empty() || rel.empty() || !fs::exists(p, ec)) return mal(r, 404, "no existe");
+            if (p.empty() || rel.empty() || !fs::exists(p, ec)) return mal(r, 404, "doesn't exist");
             for (const auto & s : secciones())
                 if (rel == s) return mal(r, 400, "the library's own folders can't be deleted");
             if (es_almacenamiento_android(o_.biblioteca))
@@ -957,7 +971,7 @@ class ServidorMovil {
         srv_.Get("/api/movil/info", [this](const httplib::Request & q, httplib::Response & r) {
             const fs::path f = dentro(o_.biblioteca, q.get_param_value("ruta"));
             std::error_code ec;
-            if (f.empty() || !fs::is_regular_file(f, ec)) return mal(r, 404, "no existe");
+            if (f.empty() || !fs::is_regular_file(f, ec)) return mal(r, 404, "doesn't exist");
             json j = {{"directo", directo(f)}, {"convertir", hay_ffmpeg()}, {"tipo", tipo_de(f)}, {"subtitulos", json::array()}};
             const std::string rel = q.get_param_value("ruta");
             const std::string carpeta_rel = rel.find('/') == std::string::npos ? std::string() : rel.substr(0, rel.rfind('/') + 1);
@@ -968,7 +982,7 @@ class ServidorMovil {
                 if ((x == ".srt" || x == ".vtt") && minus(n).rfind(base, 0) == 0) {
                     std::string etiqueta = ruta_txt(e.path().stem()).substr(std::min(base.size(), ruta_txt(e.path().stem()).size()));
                     while (!etiqueta.empty() && (etiqueta[0] == '.' || etiqueta[0] == ' ' || etiqueta[0] == '-' || etiqueta[0] == '_')) etiqueta.erase(0, 1);
-                    j["subtitulos"].push_back({{"nombre", etiqueta.empty() ? std::string("Subtítulos") : etiqueta}, {"ruta", carpeta_rel + n}});
+                    j["subtitulos"].push_back({{"nombre", etiqueta.empty() ? std::string("Subtitles") : etiqueta}, {"ruta", carpeta_rel + n}});
                 }
             }
             if (hay_ffmpeg() && hay_programa("ffprobe", fs::current_path())) {
@@ -999,9 +1013,9 @@ class ServidorMovil {
         srv_.Get("/movil/ver", [this](const httplib::Request & q, httplib::Response & r) {
             const fs::path f = dentro(o_.biblioteca, q.get_param_value("ruta"));
             std::error_code ec;
-            if (f.empty() || !fs::is_regular_file(f, ec)) return mal(r, 404, "no existe");
-            if (!hay_ffmpeg()) return mal(r, 501, "para ver este formato hace falta ffmpeg en el PC");
-            if (convirtiendo_ >= 3) return mal(r, 503, "ya hay 3 vídeos convirtiéndose");
+            if (f.empty() || !fs::is_regular_file(f, ec)) return mal(r, 404, "doesn't exist");
+            if (!hay_ffmpeg()) return mal(r, 501, "to play this format the PC needs ffmpeg");
+            if (convirtiendo_ >= 3) return mal(r, 503, "3 videos are already being converted");
             const double t = std::max(0.0, std::atof(q.get_param_value("t").c_str()));
             const bool audio = tipo_de(f) == "audio";
             std::vector<std::string> a = {"ffmpeg", "-hide_banner", "-loglevel", "error", "-nostdin"};
@@ -1038,7 +1052,7 @@ class ServidorMovil {
         srv_.Get("/movil/subtitulos", [this](const httplib::Request & q, httplib::Response & r) {
             const fs::path f = dentro(o_.biblioteca, q.get_param_value("ruta"));
             std::error_code ec;
-            if (f.empty() || !fs::is_regular_file(f, ec)) return mal(r, 404, "no existe");
+            if (f.empty() || !fs::is_regular_file(f, ec)) return mal(r, 404, "doesn't exist");
             const double t = std::max(0.0, std::atof(q.get_param_value("t").c_str()));
             const std::string x = minus(ruta_txt(f.extension()));
             std::string vtt;
@@ -1047,7 +1061,7 @@ class ServidorMovil {
                 leer_archivo(f, texto);
                 vtt = x == ".srt" || t > 0 ? srt_a_vtt(texto, t) : texto;
             } else {
-                if (!hay_ffmpeg()) return mal(r, 501, "hace falta ffmpeg");
+                if (!hay_ffmpeg()) return mal(r, 501, "ffmpeg is needed");
                 std::vector<std::string> a = {"ffmpeg", "-hide_banner", "-loglevel", "error", "-nostdin"};
                 if (t > 0) a.insert(a.end(), {"-ss", fmt("%.3f", t)});
                 a.insert(a.end(), {"-i", ruta_txt(f), "-map", "0:s:" + std::to_string(std::max(0, std::atoi(q.get_param_value("pista").c_str()))), "-f", "webvtt", "-"});
@@ -1057,7 +1071,7 @@ class ServidorMovil {
                 long n;
                 while ((n = tb.leer(b, sizeof b)) > 0 && vtt.size() < (32u << 20)) vtt.append(b, (size_t) n);
             }
-            if (vtt.rfind("WEBVTT", 0) != 0) return mal(r, 404, "no hay subtítulos que leer");
+            if (vtt.rfind("WEBVTT", 0) != 0) return mal(r, 404, "there are no subtitles to read");
             r.set_content(vtt, "text/vtt; charset=utf-8");
         });
 
@@ -1065,8 +1079,8 @@ class ServidorMovil {
         srv_.Post("/api/movil/biblioteca/subir", [this](const httplib::Request & q, httplib::Response & r, const httplib::ContentReader & leer) {
             const fs::path d = q.get_param_value("ruta").empty() ? o_.biblioteca : dentro(o_.biblioteca, q.get_param_value("ruta"));
             std::error_code ec;
-            if (d.empty() || !fs::is_directory(d, ec)) return mal(r, 404, "no existe esa carpeta");
-            if (!q.is_multipart_form_data()) return mal(r, 400, "se sube con multipart/form-data");
+            if (d.empty() || !fs::is_directory(d, ec)) return mal(r, 404, "that folder doesn't exist");
+            if (!q.is_multipart_form_data()) return mal(r, 400, "upload with multipart/form-data");
             std::ofstream f;
             fs::path actual;
             std::vector<std::string> subidos;
@@ -1091,7 +1105,7 @@ class ServidorMovil {
             if (f.is_open()) f.close();
             if (!ok) {
                 if (!actual.empty()) fs::remove(actual, ec);
-                return mal(r, 400, "no pude guardar el archivo");
+                return mal(r, 400, "couldn't save the file");
             }
             responder(r, {{"ok", true}, {"subidos", subidos}});
         });

@@ -224,7 +224,7 @@ inline std::string orden_de_archivo(const std::string & archivo, const fs::path 
     const std::string ext = extension_de(archivo);
     lenguaje = nombre_lenguaje(ext);
     std::error_code ec;
-    if (!fs::exists(carpeta / ruta(archivo), ec)) { falta = "el archivo " + archivo; return ""; }
+    if (!fs::exists(carpeta / ruta(archivo), ec)) { falta = "the file " + archivo; return ""; }
     if (ext == "exe" || ext.empty()) {  // un programa ya compilado
 #ifdef _WIN32
         return "\"" + archivo + "\"";
@@ -233,7 +233,7 @@ inline std::string orden_de_archivo(const std::string & archivo, const fs::path 
 #endif
     }
     const auto cands = interpretes_de(ext);
-    if (cands.empty()) { falta = "un programa para abrir archivos ." + ext; return ""; }
+    if (cands.empty()) { falta = "a program to open files ." + ext; return ""; }
     std::string nombres;
     for (const auto & c : cands) {
         if (hay_programa(primer_token(c), carpeta)) return c + " \"" + archivo + "\"";
@@ -278,7 +278,7 @@ inline PasoPlugin resolver_paso(const nlohmann::json & p, const fs::path & carpe
         else if (a->is_array())
             for (const auto & x : *a) if (x.is_string()) archivos.push_back(x.get<std::string>());
     }
-    if (archivos.empty()) { r.falta = "«archivo» o «comando» en plugin.json"; return r; }
+    if (archivos.empty()) { r.falta = "«archivo» or «comando» in plugin.json"; return r; }
     std::string faltas;
     for (const auto & f : archivos) {
         std::string falta, leng;
@@ -313,8 +313,8 @@ inline std::vector<HerramientaPlugin> cargar_plugins(bool todas = false) {
         h.integrada = true;
         return h;
     };
-    v.push_back(integrada("leer_archivo", "Lee un archivo de texto del equipo", "ruta del archivo"));
-    v.push_back(integrada("listar_carpeta", "Lista los archivos de una carpeta", "ruta de la carpeta"));
+    v.push_back(integrada("leer_archivo", "Reads a text file from the computer", "path of the file"));
+    v.push_back(integrada("listar_carpeta", "Lists the files in a folder", "path of the folder"));
     std::error_code ec;
     // <datos>/plugins y, si existe, ./plugins (la carpeta desde la que lanzas el programa, por ejemplo el repositorio)
     std::vector<fs::path> carpetas = {carpeta_plugins()};
@@ -348,7 +348,7 @@ inline std::vector<HerramientaPlugin> cargar_plugins(bool todas = false) {
                     } else {
                         x.pasos.push_back(resolver_paso(h, dir));
                     }
-                    if (x.pasos.empty()) x.falta = "«pasos» vacío en plugin.json";
+                    if (x.pasos.empty()) x.falta = "empty «pasos» in plugin.json";
                     for (size_t i = 0; i < x.pasos.size() && x.falta.empty(); ++i)
                         if (!x.pasos[i].falta.empty())
                             x.falta = (x.pasos.size() > 1 ? "paso " + std::to_string(i + 1) + ": " : "") + x.pasos[i].falta;
@@ -368,9 +368,9 @@ inline std::vector<HerramientaPlugin> cargar_plugins(bool todas = false) {
 inline std::string plugins_bloque(const std::vector<HerramientaPlugin> & v, size_t max_letras = (size_t) -1, int * modo = nullptr) {
     if (modo) *modo = 0;
     if (v.empty()) return "";
-    const std::string cab = "Tienes herramientas. Para usar una, responde SOLO con una línea\n"
+    const std::string cab = "You have tools. To use one, answer with ONLY one line\n"
                             "<herramienta>{\"nombre\":\"NOMBRE\",\"args\":{...}}</herramienta>\n"
-                            "y espera el resultado antes de seguir. Herramientas:\n";
+                            "and wait for the result before going on. Tools:\n";
     std::string s = cab, corto = cab;
     for (const auto & h : v) {
         if (!h.falta.empty()) continue;
@@ -449,24 +449,24 @@ inline const HerramientaPlugin * plugins_buscar(const std::vector<HerramientaPlu
 
 inline std::string plugins_ejecutar(const std::vector<HerramientaPlugin> & v, const LlamadaPlugin & ll) {
     const HerramientaPlugin * h = plugins_buscar(v, ll.nombre);
-    if (!h) return "error: no existe la herramienta «" + ll.nombre + "»";
+    if (!h) return "error: there's no tool «" + ll.nombre + "»";
     if (h->integrada) {
         const std::string r = ll.args.value("ruta", "");
         std::error_code ec;
-        if (r.empty()) return "error: falta «ruta»";
+        if (r.empty()) return "error: «ruta» is missing";
         const fs::path p = ruta(r);
         if (h->nombre == "listar_carpeta") {
-            if (!fs::is_directory(p, ec)) return "error: no es una carpeta";
+            if (!fs::is_directory(p, ec)) return "error: it isn't a folder";
             std::string s;
-            for (const auto & d : fs::directory_iterator(p, ec)) s += (d.is_directory(ec) ? "[carpeta] " : "") + ruta_txt(d.path().filename()) + "\n";
+            for (const auto & d : fs::directory_iterator(p, ec)) s += (d.is_directory(ec) ? "[folder] " : "") + ruta_txt(d.path().filename()) + "\n";
             return plugins_cortar(s);
         }
-        if (!fs::is_regular_file(p, ec)) return "error: no es un archivo";
+        if (!fs::is_regular_file(p, ec)) return "error: it isn't a file";
         std::ifstream f(p, std::ios::binary);
         std::string s((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
         return plugins_cortar(s);
     }
-    if (!h->falta.empty()) return "error: para usar «" + h->nombre + "» falta instalar " + h->falta;
+    if (!h->falta.empty()) return "error: to use «" + h->nombre + "» you need to install " + h->falta;
     // Lo que verán todos los pasos.  Python lee y escribe UTF-8 (en Windows usaría la página de códigos del sistema).
     poner_variable("PYTHONUTF8", "1");
     poner_variable("PYTHONIOENCODING", "utf-8");
@@ -480,24 +480,24 @@ inline std::string plugins_ejecutar(const std::vector<HerramientaPlugin> & v, co
     std::error_code ec;
     for (size_t i = 0; i < h->pasos.size(); ++i) {
         const PasoPlugin & p = h->pasos[i];
-        const std::string que = h->pasos.size() > 1 ? fmt("el paso %zu (%s)", i + 1, p.lenguaje.c_str()) : p.lenguaje;
+        const std::string que = h->pasos.size() > 1 ? fmt("step %zu (%s)", i + 1, p.lenguaje.c_str()) : p.lenguaje;
         poner_variable("CECE_PASO", std::to_string(i + 1));
         if (!p.compilar.empty() && !p.crea.empty() && !fs::exists(h->carpeta / ruta(p.crea), ec)) {
             std::string s;
             const int rc = ejecutar_orden_plugin(h->carpeta, p.compilar, {}, s, kPluginMaxSalida);
             if (rc != 0 || !fs::exists(h->carpeta / ruta(p.crea), ec))
-                return "error al compilar " + que + ":\n" + plugins_cortar(s);
+                return "error compiling " + que + ":\n" + plugins_cortar(s);
         }
         const std::string id = fmt("cece-plugin-%llu-%u", (unsigned long long) std::chrono::steady_clock::now().time_since_epoch().count(), ++contador);
         const fs::path tmp = fs::temp_directory_path(ec) / (id + ".txt"), tmp_err = fs::temp_directory_path(ec) / (id + ".err");
-        if (!escribir_archivo(tmp, entrada)) return "error: no pude escribir la entrada de " + que;
+        if (!escribir_archivo(tmp, entrada)) return "error: couldn't write the input of " + que;
         std::string salida, errores;
         const int rc = ejecutar_orden_plugin(h->carpeta, p.comando, tmp, salida, kPluginMaxPaso, tmp_err);
         leer_archivo(tmp_err, errores);
         fs::remove(tmp, ec);
         fs::remove(tmp_err, ec);
         if (rc != 0) {
-            const std::string motivo = rc == 124 ? " (tardó más de 120 s)" : fmt(" (código %d)", rc);
+            const std::string motivo = rc == 124 ? " (took longer than 120 s)" : fmt(" (code %d)", rc);
             return "error en " + que + motivo + ":\n" + plugins_cortar(recortar(salida + "\n" + errores));
         }
         // Sin salida pero con errores (un fallo que no cambió el código de salida): se enseñan los errores.
@@ -614,17 +614,17 @@ inline bool lenguaje_disponible(const nlohmann::json & L, std::string & necesita
 inline bool crear_plugin(const std::string & nombre, const std::vector<std::string> & lenguajes, const std::string & descripcion,
                          std::vector<fs::path> & creados, std::string & err) {
     const nlohmann::json L = lenguajes_plugins();
-    if (L.empty()) { err = "este programa se compiló sin las plantillas de plugins"; return false; }
+    if (L.empty()) { err = "this program was built without the plugin templates"; return false; }
     if (nombre.empty() || nombre.size() > 40 || nombre.find_first_not_of("abcdefghijklmnopqrstuvwxyz0123456789_-") != std::string::npos) {
-        err = "el nombre solo puede llevar minúsculas, números, - y _ (hasta 40)";
+        err = "the name can only have lowercase letters, numbers, - and _ (up to 40)";
         return false;
     }
-    if (lenguajes.empty()) { err = "elige al menos un lenguaje"; return false; }
+    if (lenguajes.empty()) { err = "pick at least one language"; return false; }
     for (const auto & l : lenguajes)
         if (!L.contains(l)) {
             std::string v;
             for (const auto & [k, x] : L.items()) v += (v.empty() ? "" : ", ") + k;
-            err = "no conozco el lenguaje «" + l + "». Puedes usar: " + v;
+            err = "I don't know the language «" + l + "». You can use: " + v;
             return false;
         }
     const fs::path dir = carpeta_plugins() / nombre;
@@ -634,8 +634,8 @@ inline bool crear_plugin(const std::string & nombre, const std::vector<std::stri
     std::replace(herramienta.begin(), herramienta.end(), '-', '_');
     nlohmann::ordered_json h;
     h["nombre"] = herramienta;
-    h["descripcion"] = "Describe aquí qué hace " + herramienta + " (la IA lo lee para decidir cuándo usarla)";
-    h["parametros"] = {{"texto", "texto de entrada"}};
+    h["descripcion"] = "Describe here what this does: " + herramienta + " (the AI reads it to decide when to use it)";
+    h["parametros"] = {{"texto", "input text"}};
     nlohmann::ordered_json pasos = nlohmann::ordered_json::array();
     for (size_t i = 0; i < lenguajes.size(); ++i) {
         const nlohmann::json & x = L[lenguajes[i]];
@@ -661,7 +661,7 @@ inline bool crear_plugin(const std::string & nombre, const std::vector<std::stri
     else h["pasos"] = pasos;
     nlohmann::ordered_json pj;
     pj["nombre"] = nombre;
-    pj["descripcion"] = descripcion.empty() ? "Plugin creado con «cece-local-ai-run plugins nuevo»" : descripcion;
+    pj["descripcion"] = descripcion.empty() ? "Plugin made with «cece-local-ai-run plugins new»" : descripcion;
     pj["herramientas"] = nlohmann::ordered_json::array({h});
     if (!escribir_archivo(dir / "plugin.json", pj.dump(1) + "\n")) { err = "no pude escribir plugin.json"; return false; }
     creados.insert(creados.begin(), dir / "plugin.json");

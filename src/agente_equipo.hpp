@@ -192,7 +192,7 @@ class AgenteEquipo {
                                      (nombre == "ventanas" && a.contains("enfocar"));
             if (directo_texto() && en_pantalla && !empieza(r.texto, "ERROR") && r.texto != "PARADO" && !equipo::frenado().load() && !g_parar.load()) {
                 equipo::dormir_ms(nombre == "abrir" ? 1500 : 200);
-                r.texto += "\n(la pantalla ahora)\n" + vista::marcada(vista::en_texto(lado, true, 45, 80));
+                r.texto += "\n(the screen now)\n" + vista::marcada(vista::en_texto(lado, true, 45, 80));
             }
             if (directo() && en_pantalla && r.imagen.empty() && !empieza(r.texto, "ERROR") && r.texto != "PARADO" &&
                 !equipo::frenado().load() && !g_parar.load()) {
@@ -204,8 +204,8 @@ class AgenteEquipo {
                 if (equipo::ver(im, lado, err)) {
                     r.imagen = guardar_captura(im);
                     equipo::a_captura(mx, my);
-                    r.texto += "\n[Captura nueva tras la acción: " + std::to_string(im.ancho) + "x" + std::to_string(im.alto) +
-                               ", ratón en (" + std::to_string(mx) + ", " + std::to_string(my) + ")]";
+                    r.texto += "\n[New screenshot after the action: " + std::to_string(im.ancho) + "x" + std::to_string(im.alto) +
+                               ", mouse at (" + std::to_string(mx) + ", " + std::to_string(my) + ")]";
                 }
             }
         } catch (const std::exception & e) {
@@ -213,7 +213,7 @@ class AgenteEquipo {
         }
         if (equipo::frenado().load() || g_parar.load()) {
             r.parar = true;
-            if (equipo::frenado().load()) r.texto += "\n[PARADO: el usuario llevó el ratón a la esquina de arriba a la izquierda]";
+            if (equipo::frenado().load()) r.texto += "\n[STOPPED: the user moved the mouse to the top-left corner]";
         }
         apuntar(nombre, a, r);
         return r;
@@ -283,7 +283,7 @@ class AgenteEquipo {
         const bool toca_pantalla = n == "pantalla" || n == "raton" || n == "teclado" || n == "ventanas";
         if (toca_pantalla) {
             std::string por_que;
-            if (!equipo::disponible(por_que)) { r.texto = "ERROR: no puedo usar la pantalla: " + por_que; return r; }
+            if (!equipo::disponible(por_que)) { r.texto = "ERROR: I can't use the screen: " + por_que; return r; }
             if (!por_que.empty() && n == "pantalla") r.texto = "⚠ " + por_que + "\n";
             if (n != "pantalla" && n != "ventanas" && equipo::comprobar_freno()) { r.texto = "PARADO"; return r; }
             equipo::escala_por_defecto(lado);
@@ -299,23 +299,23 @@ class AgenteEquipo {
             }
             equipo::a_captura(mx, my);
             auto & e = equipo::estado();
-            r.texto += (ve_imagenes ? "Captura de " + std::to_string(im.ancho) + "x" + std::to_string(im.alto)
-                                    : "Pantalla de " + std::to_string(e.cap_w) + "x" + std::to_string(e.cap_h) + " (no puedes ver la imagen)") +
-                       ". Ratón en (" + std::to_string(mx) + ", " + std::to_string(my) + ").\nVentanas:\n" + lista_ventanas();
+            r.texto += (ve_imagenes ? "Screenshot of " + std::to_string(im.ancho) + "x" + std::to_string(im.alto)
+                                    : "Screen of " + std::to_string(e.cap_w) + "x" + std::to_string(e.cap_h) + " (you can't see the image)") +
+                       ". Mouse at (" + std::to_string(mx) + ", " + std::to_string(my) + ").\nVentanas:\n" + lista_ventanas();
             if (!ve_imagenes) r.texto += vista::marcada(vista::en_texto(lado));
             return r;
         }
         if (n == "leer_pantalla") {
             std::string por_que;
-            if (!equipo::disponible(por_que)) { r.texto = "ERROR: no puedo usar la pantalla: " + por_que; return r; }
+            if (!equipo::disponible(por_que)) { r.texto = "ERROR: I can't use the screen: " + por_que; return r; }
             equipo::escala_por_defecto(lado);
             const bool ocr = !(a.contains("ocr") && a["ocr"].is_boolean() && !a["ocr"].get<bool>());
             auto & e = equipo::estado();
-            r.texto = "Pantalla de " + std::to_string(e.cap_w) + "x" + std::to_string(e.cap_h) + ".\nVentanas:\n" + lista_ventanas() + vista::marcada(vista::en_texto(lado, ocr, 150));
+            r.texto = "Screen of " + std::to_string(e.cap_w) + "x" + std::to_string(e.cap_h) + ".\nVentanas:\n" + lista_ventanas() + vista::marcada(vista::en_texto(lado, ocr, 150));
             return r;
         }
         if (n == "acciones") {
-            if (!a.contains("pasos") || !a["pasos"].is_array() || a["pasos"].empty()) { r.texto = "ERROR: faltan los pasos"; return r; }
+            if (!a.contains("pasos") || !a["pasos"].is_array() || a["pasos"].empty()) { r.texto = "ERROR: the steps are missing"; return r; }
             int i = 0;
             for (const auto & paso : a["pasos"]) {
                 ++i;
@@ -325,7 +325,7 @@ class AgenteEquipo {
                 }
                 const std::string h = paso["herramienta"].get<std::string>();
                 if (h != "raton" && h != "teclado" && h != "esperar" && h != "abrir" && h != "ventanas") {
-                    r.texto += "Paso " + std::to_string(i) + ": ERROR: en «acciones» solo raton, teclado, esperar, abrir y ventanas\n";
+                    r.texto += "Paso " + std::to_string(i) + ": ERROR: in «acciones» only raton, teclado, esperar, abrir and ventanas\n";
                     break;
                 }
                 ResultadoEquipo x = hacer(h, paso);
@@ -356,7 +356,7 @@ class AgenteEquipo {
             const int x = entero("x", -1), y = entero("y", -1);
             bool ok = false;
             if (acc == "rueda") ok = equipo::rodar(x, y, entero("cantidad", 3), 0);
-            else if (x < 0 || y < 0) { r.texto = "ERROR: faltan x e y"; return r; }
+            else if (x < 0 || y < 0) { r.texto = "ERROR: x and y are missing"; return r; }
             else if (acc == "mover") ok = equipo::mover_a(x, y);
             else if (acc == "clic") ok = equipo::clic(x, y, "izquierdo", 1);
             else if (acc == "doble_clic") ok = equipo::clic(x, y, "izquierdo", 2);
@@ -364,18 +364,18 @@ class AgenteEquipo {
             else if (acc == "clic_derecho") ok = equipo::clic(x, y, "derecho", 1);
             else if (acc == "clic_medio") ok = equipo::clic(x, y, "medio", 1);
             else if (acc == "arrastrar") ok = equipo::arrastrar(x, y, entero("x2", x), entero("y2", y));
-            else { r.texto = "ERROR: acción de ratón desconocida: " + acc; return r; }
+            else { r.texto = "ERROR: unknown mouse action: " + acc; return r; }
             equipo::dormir_ms(250);  // (que la app reaccione antes de la próxima captura)
             r.texto = ok ? "Hecho: " + acc + (x >= 0 ? " en (" + std::to_string(x) + ", " + std::to_string(y) + ")" : std::string()) +
-                               (directo() ? "." : ". Haz una captura para ver el resultado.")
-                         : "ERROR: el sistema no dejó usar el ratón";
+                               (directo() ? "." : ". Take a screenshot to see the result.")
+                         : "ERROR: the system didn't allow using the mouse";
             return r;
         }
         if (n == "teclado") {
             const std::string t = texto("texto"), k = texto("teclas");
-            if (t.empty() && k.empty()) { r.texto = "ERROR: falta texto o teclas"; return r; }
+            if (t.empty() && k.empty()) { r.texto = "ERROR: text or keys are missing"; return r; }
             std::string err;
-            if (!t.empty() && !equipo::escribir(t)) { r.texto = "ERROR: el sistema no dejó escribir"; return r; }
+            if (!t.empty() && !equipo::escribir(t)) { r.texto = "ERROR: the system didn't allow typing"; return r; }
             if (!k.empty() && !equipo::teclas(k, err)) { r.texto = "ERROR: " + err; return r; }
             equipo::dormir_ms(200);
             r.texto = "Hecho" + (t.empty() ? std::string() : ": escrito «" + cortar(t, 80) + "»") + (k.empty() ? std::string() : (t.empty() ? ": " : " y ") + k) + ".";
@@ -393,7 +393,7 @@ class AgenteEquipo {
                         break;
                     }
                 }
-                if (r.texto.empty()) r.texto = "No encuentro una ventana con «" + q + "».\n";
+                if (r.texto.empty()) r.texto = "I can't find a window with «" + q + "».\n";
             }
             r.texto += "Ventanas:\n" + lista_ventanas();
             return r;
@@ -401,22 +401,22 @@ class AgenteEquipo {
         if (n == "abrir") {
             std::string err;
             const std::string q = texto("que");
-            if (q.empty()) { r.texto = "ERROR: falta qué abrir"; return r; }
+            if (q.empty()) { r.texto = "ERROR: what to open is missing"; return r; }
             const bool es_ruta = q.find("://") == std::string::npos && (q.find('/') != std::string::npos || q.find('\\') != std::string::npos);
             const std::string que = es_ruta ? ruta_txt(ruta_de(q)) : q;
-            r.texto = equipo::abrir(que, err) ? "Abriendo «" + que + (directo() ? "»." : "». Espera un poco y haz una captura para verlo.") : "ERROR: " + err;
+            r.texto = equipo::abrir(que, err) ? "Abriendo «" + que + (directo() ? "»." : "». Wait a moment and take a screenshot to see it.") : "ERROR: " + err;
             return r;
         }
         if (n == "terminal") return terminal(a);
         if (n == "leer_archivo") {
             std::string t;
             const fs::path p = ruta_de(texto("ruta"));
-            if (!leer_archivo(p, t)) { r.texto = "ERROR: no existe o no se puede leer: " + ruta_txt(p); return r; }
+            if (!leer_archivo(p, t)) { r.texto = "ERROR: it doesn't exist or can't be read: " + ruta_txt(p); return r; }
             // 👁 Una imagen: el modelo la ve (si puede).  Un PDF: su texto.
             if (!adjuntos::mime(t).empty()) {
-                if (!ve_imagenes) { r.texto = "Es una imagen (" + adjuntos::mime(t) + ", " + gb(t.size()) + "), pero este modelo no ve imágenes."; return r; }
+                if (!ve_imagenes) { r.texto = "It's an image (" + adjuntos::mime(t) + ", " + gb(t.size()) + "), but this model can't see images."; return r; }
                 r.imagen = adjuntos::guardar_imagen(t);
-                r.texto = r.imagen.empty() ? "ERROR: no se pudo leer la imagen" : "Imagen " + ruta_txt(p) + " (" + adjuntos::mime(t) + "): la tienes delante.";
+                r.texto = r.imagen.empty() ? "ERROR: couldn't read the image" : "Imagen " + ruta_txt(p) + " (" + adjuntos::mime(t) + "): you have it in front of you.";
                 return r;
             }
             if (t.size() >= 5 && t.compare(0, 5, "%PDF-") == 0) {
@@ -438,7 +438,7 @@ class AgenteEquipo {
                 }
                 t = o;
             }
-            if (t.size() > 60000) t = t.substr(0, 60000) + "\n[… recortado: usa desde y lineas para leer el resto]";
+            if (t.size() > 60000) t = t.substr(0, 60000) + "\n[… trimmed: use desde and lineas to read the rest]";
             r.texto = t.empty() ? "(vacío)" : t;
             return r;
         }
@@ -449,7 +449,7 @@ class AgenteEquipo {
             const bool b64 = a.contains("base64") && a["base64"].is_boolean() && a["base64"].get<bool>();
             const std::string c = b64 ? adjuntos::desde_base64(texto("contenido")) : texto("contenido");
             if (!b64) Engram::global().aprender(c, 64);
-            r.texto = escribir_archivo(p, c) ? "Escrito " + ruta_txt(p) + " (" + std::to_string(c.size()) + " bytes)." : "ERROR: no se pudo escribir " + ruta_txt(p);
+            r.texto = escribir_archivo(p, c) ? "Escrito " + ruta_txt(p) + " (" + std::to_string(c.size()) + " bytes)." : "ERROR: couldn't write " + ruta_txt(p);
             return r;
         }
         if (n == "archivos") return archivos(texto("accion"), ruta_de(texto("ruta")), texto("destino").empty() ? fs::path() : ruta_de(texto("destino")));
@@ -462,14 +462,14 @@ class AgenteEquipo {
         if (n == "editar_archivo") {
             const fs::path p = ruta_de(texto("ruta"));
             std::string t;
-            if (!leer_archivo(p, t)) { r.texto = "ERROR: no existe o no se puede leer: " + ruta_txt(p); return r; }
+            if (!leer_archivo(p, t)) { r.texto = "ERROR: it doesn't exist or can't be read: " + ruta_txt(p); return r; }
             const std::string b = texto("buscar"), c = texto("reemplazar");
-            if (b.empty()) { r.texto = "ERROR: falta el texto a buscar"; return r; }
+            if (b.empty()) { r.texto = "ERROR: the text to find is missing"; return r; }
             size_t veces = 0;
             for (size_t i = t.find(b); i != std::string::npos; i = t.find(b, i + b.size())) ++veces;
             const bool todas = a.contains("todas") && a["todas"].is_boolean() && a["todas"].get<bool>();
-            if (veces == 0) { r.texto = "ERROR: ese texto no está en el archivo (cópialo exacto, con sus espacios)."; return r; }
-            if (veces > 1 && !todas) { r.texto = "ERROR: ese texto sale " + std::to_string(veces) + " veces: añade más contexto o usa todas=true."; return r; }
+            if (veces == 0) { r.texto = "ERROR: that text isn't in the file (copy it exactly, with its spaces)."; return r; }
+            if (veces > 1 && !todas) { r.texto = "ERROR: that text appears " + std::to_string(veces) + " times: add more context or use todas=true."; return r; }
             std::string o;
             size_t i = 0;
             for (size_t k = t.find(b); k != std::string::npos; k = t.find(b, i)) {
@@ -479,7 +479,7 @@ class AgenteEquipo {
             }
             o += t.substr(i);
             r.texto = escribir_archivo(p, o) ? "Editado " + ruta_txt(p) + " (" + std::to_string(todas ? veces : 1) + " cambio" + (todas && veces > 1 ? "s" : "") + ")."
-                                             : "ERROR: no se pudo escribir " + ruta_txt(p);
+                                             : "ERROR: couldn't write " + ruta_txt(p);
             return r;
         }
         if (n == "listar_archivos") {
@@ -490,7 +490,7 @@ class AgenteEquipo {
                 std::error_code e2;
                 v.push_back(ruta_txt(e.path().filename()) + (e.is_directory(e2) ? "/" : " (" + std::to_string(e.file_size(e2)) + " bytes)"));
             }
-            if (ec) { r.texto = "ERROR: no puedo leer la carpeta " + ruta_txt(p); return r; }
+            if (ec) { r.texto = "ERROR: I can't read the folder " + ruta_txt(p); return r; }
             std::sort(v.begin(), v.end());
             for (size_t i = 0; i < v.size() && i < 500; ++i) r.texto += v[i] + "\n";
             if (v.size() > 500) r.texto += "… (" + std::to_string(v.size()) + " en total)\n";
@@ -500,7 +500,7 @@ class AgenteEquipo {
         if (n == "buscar_en_archivos") {
             const fs::path base = ruta_de(texto("ruta"));
             const std::string q = texto("texto");
-            if (q.empty()) { r.texto = "ERROR: falta el texto"; return r; }
+            if (q.empty()) { r.texto = "ERROR: the text is missing"; return r; }
             int hits = 0;
             std::error_code ec;
             fs::recursive_directory_iterator it(base, fs::directory_options::skip_permission_denied, ec), fin;
@@ -539,10 +539,10 @@ class AgenteEquipo {
         }
         if (n == "preguntar") {
             const std::string q = texto("pregunta");
-            r.texto = preguntar ? "Respuesta del usuario: " + preguntar(q) : "ERROR: aquí no se puede preguntar al usuario.";
+            r.texto = preguntar ? "The user's answer: " + preguntar(q) : "ERROR: the user can't be asked here.";
             return r;
         }
-        r.texto = "ERROR: no conozco la herramienta «" + n + "».";
+        r.texto = "ERROR: I don't know the tool «" + n + "».";
         return r;
     }
 
@@ -569,7 +569,7 @@ class AgenteEquipo {
         auto existe = [&](const fs::path & x) { return fs::exists(fs::symlink_status(x, ec)); };
         if (acc == "crear_carpeta") {
             fs::create_directories(p, ec);
-            r.texto = fs::is_directory(p, ec) ? "Carpeta lista: " + ruta_txt(p) : "ERROR: no pude crear " + ruta_txt(p) + ": " + ec.message();
+            r.texto = fs::is_directory(p, ec) ? "Folder ready: " + ruta_txt(p) : "ERROR: no pude crear " + ruta_txt(p) + ": " + ec.message();
             return r;
         }
         if (!existe(p)) { r.texto = "ERROR: no existe " + ruta_txt(p); return r; }
@@ -599,7 +599,7 @@ class AgenteEquipo {
         if (acc == "borrar") {
             // (no se borra del todo: va a la papelera de Cece, de donde se puede recuperar)
             if (intocable(p)) {
-                r.texto = "ERROR: no borro " + ruta_txt(p) + " (es la raíz de un disco, tu carpeta personal o la papelera)";
+                r.texto = "ERROR: no borro " + ruta_txt(p) + " (it's the root of a disk, your home folder or the trash)";
                 return r;
             }
             const fs::path pap = papelera() / (ahora("%Y%m%d-%H%M%S") + "-" + id_aleatorio("", 4));
@@ -611,12 +611,12 @@ class AgenteEquipo {
                 fs::copy(p, d, fs::copy_options::recursive | fs::copy_options::copy_symlinks, ec);
                 if (!ec) fs::remove_all(p, ec);
             }
-            r.texto = ec ? "ERROR: no pude borrar " + ruta_txt(p) + ": " + ec.message()
-                         : "Borrado " + ruta_txt(p) + " (está en la papelera de Cece por si hace falta recuperarlo: " + ruta_txt(d) + ").";
+            r.texto = ec ? "ERROR: couldn't delete " + ruta_txt(p) + ": " + ec.message()
+                         : "Borrado " + ruta_txt(p) + " (it's in Cece's trash in case it has to be recovered: " + ruta_txt(d) + ").";
             return r;
         }
         if (acc == "copiar" || acc == "mover") {
-            if (destino.empty()) { r.texto = "ERROR: falta el destino"; return r; }
+            if (destino.empty()) { r.texto = "ERROR: the destination is missing"; return r; }
             fs::path d = destino;
             if (fs::is_directory(d, ec) && !fs::is_directory(p, ec)) d /= p.filename();  // (a una carpeta: dentro, con su nombre)
             if (d.has_parent_path()) fs::create_directories(d.parent_path(), ec);
@@ -635,7 +635,7 @@ class AgenteEquipo {
                          : std::string(acc == "mover" ? "Movido " : "Copiado ") + ruta_txt(p) + " → " + ruta_txt(d) + ".";
             return r;
         }
-        r.texto = "ERROR: acción desconocida «" + acc + "» (crear_carpeta, copiar, mover, borrar, info)";
+        r.texto = "ERROR: unknown action «" + acc + "» (crear_carpeta, copiar, mover, borrar, info)";
         return r;
     }
 
@@ -661,8 +661,8 @@ class AgenteEquipo {
                 if (a2 != std::string::npos && contiene(l, "(video)")) camaras.push_back(l.substr(a1 + 1, a2 - a1 - 1));
             }
             if (camaras.empty()) {
-                r.texto = contiene(lista, "dshow") || contiene(lista, "DirectShow") ? "ERROR: no veo ninguna cámara"
-                                                                                    : "ERROR: hace falta ffmpeg para la cámara (winget install Gyan.FFmpeg)";
+                r.texto = contiene(lista, "dshow") || contiene(lista, "DirectShow") ? "ERROR: I don't see any camera"
+                                                                                    : "ERROR: the camera needs ffmpeg (winget install Gyan.FFmpeg)";
                 return r;
             }
             nombre = camaras[(size_t) std::clamp(k, 0, (int) camaras.size() - 1)];
@@ -677,18 +677,18 @@ class AgenteEquipo {
         const int rc = correr_con_tiempo(args, carpeta, 30, out, 200000);
         if (rc != 0 || !fs::exists(f, ec)) {
             r.texto = rc == -1 || contiene(minus(out), "not found") || contiene(minus(out), "no se reconoce")
-                          ? "ERROR: hace falta ffmpeg para la cámara"
+                          ? "ERROR: the camera needs ffmpeg"
 #if defined(_WIN32)
                             " (winget install Gyan.FFmpeg)"
 #elif defined(__APPLE__)
-                            " (brew install ffmpeg) y el permiso de Cámara"
+                            " (brew install ffmpeg) and the Camera permission"
 #else
                             " (apt install ffmpeg)"
 #endif
-                          : "ERROR: no pude sacar la foto: " + cortar(recortar(out), 300);
+                          : "ERROR: couldn't take the photo: " + cortar(recortar(out), 300);
             return r;
         }
-        r.texto = "Foto guardada en " + ruta_txt(f) + (ve_imagenes ? " (la tienes delante)." : " (este modelo no ve imágenes).");
+        r.texto = "Foto guardada en " + ruta_txt(f) + (ve_imagenes ? " (you have it in front of you)." : " (this model can't see images).");
         if (ve_imagenes) r.imagen = ruta_txt(f);
         return r;
     }
@@ -696,7 +696,7 @@ class AgenteEquipo {
     ResultadoEquipo terminal(const jsonv & a) {
         ResultadoEquipo r;
         const std::string orden = a.value("orden", std::string());
-        if (orden.empty()) { r.texto = "ERROR: falta la orden"; return r; }
+        if (orden.empty()) { r.texto = "ERROR: the command is missing"; return r; }
         const fs::path dir = ruta_de(a.value("carpeta", std::string()));
         const bool fondo = a.contains("segundo_plano") && a["segundo_plano"].is_boolean() && a["segundo_plano"].get<bool>();
         int segundos = 120;
@@ -723,8 +723,8 @@ class AgenteEquipo {
             const std::string sh = fs::exists("/bin/bash") ? "/bin/bash" : "/bin/sh";
             rc = correr_con_tiempo({"/bin/sh", "-c", "nohup " + sh + " -c \"$CECE_ORDEN\" > \"$CECE_LOG\" 2>&1 < /dev/null & echo $!"}, dir, 30, out);
 #endif
-            r.texto = rc == 0 ? "En marcha (pid " + recortar(out) + "). Su salida va a " + ruta_txt(log) + " (léela con leer_archivo)."
-                              : "ERROR: no se pudo lanzar (" + recortar(out) + ")";
+            r.texto = rc == 0 ? "En marcha (pid " + recortar(out) + "). Su salida va a " + ruta_txt(log) + " (read it with leer_archivo)."
+                              : "ERROR: couldn't launch it (" + recortar(out) + ")";
             return r;
         }
 #if defined(_WIN32)
@@ -737,10 +737,10 @@ class AgenteEquipo {
         const char * shell = fs::exists("/bin/bash") ? "/bin/bash" : "/bin/sh";
         rc = correr_con_tiempo({shell, "-c", "eval \"$CECE_ORDEN\""}, dir, segundos, out, 400000);
 #endif
-        if (rc == -1) { r.texto = "ERROR: no se pudo ejecutar en " + ruta_txt(dir); return r; }
+        if (rc == -1) { r.texto = "ERROR: couldn't run in " + ruta_txt(dir); return r; }
         // Lo del final es lo que importa (errores, resumen de las pruebas): si es largo, se queda el principio y el final.
         if (out.size() > 20000) out = out.substr(0, 4000) + "\n[… " + std::to_string(out.size() - 20000) + " bytes en medio …]\n" + out.substr(out.size() - 16000);
-        r.texto = "código de salida " + std::to_string(rc) + "\n" + (out.empty() ? "(sin salida)" : out);
+        r.texto = "exit code " + std::to_string(rc) + "\n" + (out.empty() ? "(no output)" : out);
         return r;
     }
 };
@@ -778,7 +778,7 @@ inline void podar_vistas(std::vector<Mensaje> & v) {
 // 📌 Recordatorio de la tarea (va al final de los resultados; solo queda el último).
 inline std::string recordar_tarea(const std::string & tarea) {
     const std::string t = recortar(tarea);
-    return t.empty() ? std::string() : "\n[Tarea] La tarea del usuario (sigue con ella; no repitas lo ya hecho): " + cortar(t, 800) + " [/Tarea]";
+    return t.empty() ? std::string() : "\n[Tarea] The user's task (go on with it; don't repeat what's done): " + cortar(t, 800) + " [/Tarea]";
 }
 
 // 🔁 Vigía de acciones: si el modelo repite la misma acción, o va y vuelve entre dos, sin que cambie nada, se le avisa
@@ -800,14 +800,14 @@ class VigiaAcciones {
         ultima_ = f;
         if (rep_ >= 8 || vaiven_ >= 8) {
             parar = true;
-            return "\n[Aviso] Has repetido lo mismo " + std::to_string(std::max(rep_, vaiven_)) + " veces sin avanzar: el agente se para.";
+            return "\n[Notice] You repeated the same thing " + std::to_string(std::max(rep_, vaiven_)) + " times without progress: the agent stops.";
         }
         if (rep_ >= 3)
-            return "\n[Aviso] Es la vez " + std::to_string(rep_) + " seguida que haces exactamente esto y no avanza. NO lo repitas: "
-                   "mira cómo está la pantalla (leer_pantalla o pantalla) y prueba otra forma (otro punto, un atajo de teclado, "
-                   "«navegador», la terminal) o pregunta al usuario.";
+            return "\n[Notice] This is time number " + std::to_string(rep_) + " in a row that you do exactly this and it doesn't progress. DON'T repeat it: "
+                   "look at the screen (leer_pantalla or pantalla) and try another way (another point, a keyboard shortcut, "
+                   "«navegador», the terminal) or ask the user.";
         if (vaiven_ >= 3)
-            return "\n[Aviso] Vas y vuelves entre las mismas dos acciones sin avanzar. Para, mira la pantalla y cambia de enfoque.";
+            return "\n[Notice] You go back and forth between the same two actions without progress. Stop, look at the screen and change your approach.";
         return "";
     }
 

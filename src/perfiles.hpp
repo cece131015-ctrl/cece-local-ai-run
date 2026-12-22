@@ -58,25 +58,25 @@ inline std::vector<PerfilEquipo> perfiles_de_serie() {
         PerfilEquipo p;
         p.id = "16-32";
         p.nombre = "16 GB VRAM + 32 GB RAM";
-        p.resumen = "gráfica de 16 GB (~900 GB/s, clase RTX 5070 Ti), 32 GB DDR5-6000, Ryzen 9 de 16 núcleos, NVMe PCIe 4";
+        p.resumen = "16 GB graphics card (~900 GB/s, RTX 5070 Ti class), 32 GB DDR5-6000, 16-core Ryzen 9, NVMe PCIe 4";
         p.vram = 16; p.gpu_gbs = 896; p.gpu_tflops = 44;
         p.ram = 32; p.ram_gbs = 96; p.cpu_gbs = 72; p.cpu_gflops = 2400;
         p.modelo = "gpt-oss-120b";
         p.obj_leer = 300; p.obj_escribir = 50;   // leer más rápido que llama.cpp (210-231 tok/s), escribir a 50
-        p.nota = "El formato original (MXFP4, 62 GB) no cabe en 16+32 GB: sale a ~12 tok/s. Con ~3 bits (44 GB) sí llega.";
+        p.nota = "The original format (MXFP4, 62 GB) doesn't fit in 16+32 GB: it gives ~12 tok/s. With ~3 bits (44 GB) it gets there.";
         v.push_back(p);
     }
     {   // RTX 5090 + 128 GB: Kimi K2.7 Code
         PerfilEquipo p;
         p.id = "5090-128";
         p.nombre = "RTX 5090 (32 GB) + 128 GB RAM";
-        p.resumen = "RTX 5090 de 32 GB (1 792 GB/s), 128 GB DDR5-6000, Ryzen 9 de 16 núcleos, NVMe PCIe 4 de 4 TB";
+        p.resumen = "32 GB RTX 5090 (1 792 GB/s), 128 GB DDR5-6000, 16-core Ryzen 9, 4 TB NVMe PCIe 4";
         p.vram = 32; p.gpu_gbs = 1792; p.gpu_tflops = 105;
         p.ram = 128; p.ram_gbs = 96; p.cpu_gbs = 160; p.cpu_gflops = 2400;
         p.ssd_gb = 4000; p.pcie_gbs = 50;
         p.modelo = "kimi-k2.7-code";
         p.obj_leer = 0; p.obj_escribir = 0;
-        p.nota = "Un billón de parámetros no cabe en 160 GB: lo que sobra se lee del SSD, y eso manda en la velocidad.";
+        p.nota = "A trillion parameters don't fit in 160 GB: the rest is read from the SSD, and that sets the speed.";
         v.push_back(p);
     }
     return v;
@@ -169,6 +169,6 @@ inline std::string cuant_recomendada(const PerfilEquipo & p, const ModeloPerfil 
     return orden.back().nombre;
 }
 
-inline std::string cuello_txt(char c) { return c == 's' ? "el SSD" : (c == 'r' ? "la RAM y la CPU" : "la gráfica"); }
+inline std::string cuello_txt(char c) { return c == 's' ? "el SSD" : (c == 'r' ? "the RAM and the CPU" : "the graphics card"); }
 
 }  // namespace cece

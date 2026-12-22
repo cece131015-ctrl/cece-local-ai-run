@@ -48,9 +48,9 @@ inline void preparar_imagenes(std::vector<Mensaje> & v, bool ve, size_t max_img 
         }
         it->imagenes = quedan;
         if (fuera > 0 && it->rol == "user")
-            it->texto += ve ? (fuera == 1 ? "\n[una imagen anterior que ya no se muestra]" : "\n[" + std::to_string(fuera) + " imágenes anteriores que ya no se muestran]")
-                            : (fuera == 1 ? "\n[adjuntó una imagen, pero este modelo no ve imágenes]"
-                                          : "\n[adjuntó " + std::to_string(fuera) + " imágenes, pero este modelo no ve imágenes]");
+            it->texto += ve ? (fuera == 1 ? "\n[an earlier image that isn't shown any more]" : "\n[" + std::to_string(fuera) + " earlier images that aren't shown any more]")
+                            : (fuera == 1 ? "\n[attached an image, but this model can't see images]"
+                                          : "\n[attached " + std::to_string(fuera) + " images, but this model can't see images]");
     }
 }
 
@@ -202,7 +202,7 @@ inline bool borrar_chat(const std::string & id) {
 
 inline void imprimir_chats(const std::vector<Chat> & lista, size_t max = 30) {
     if (lista.empty()) {
-        std::printf("   (todavía no hay chats guardados)\n");
+        std::printf("   (no saved chats yet)\n");
         return;
     }
     for (size_t i = 0; i < lista.size() && i < max; ++i) {

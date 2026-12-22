@@ -146,21 +146,21 @@ struct BibliotecaIk {
         const fs::path f = dir / "libcece_ik.so";
 #endif
         std::error_code ec;
-        if (!fs::exists(f, ec)) { b.motivo = "no está compilado (" + ruta_txt(f.filename()) + ")"; return b; }
+        if (!fs::exists(f, ec)) { b.motivo = "isn't built (" + ruta_txt(f.filename()) + ")"; return b; }
         std::string marcas;
         if (leer_archivo(dir / "cece_ik.cpu", marcas))
             for (const std::string & m : partir(marcas, '\n'))
                 if (!recortar(m).empty() && !cpu_tiene(recortar(m))) {
-                    b.motivo = "se compiló para otra CPU (esta no tiene " + recortar(m) + "): recompila con el instalador";
+                    b.motivo = "was built for another CPU (this one lacks " + recortar(m) + "): rebuild with the installer";
                     return b;
                 }
 #if defined(_WIN32)
         HMODULE h = LoadLibraryW(f.wstring().c_str());
-        if (!h) { b.motivo = "no se pudo abrir " + ruta_txt(f.filename()); return b; }
+        if (!h) { b.motivo = "couldn't open " + ruta_txt(f.filename()); return b; }
         auto sim = [h](const char * n) { return (void *) GetProcAddress(h, n); };
 #else
         void * h = dlopen(f.c_str(), RTLD_NOW | RTLD_LOCAL);
-        if (!h) { b.motivo = std::string("no se pudo abrir: ") + dlerror(); return b; }
+        if (!h) { b.motivo = std::string("couldn't open: ") + dlerror(); return b; }
         auto sim = [h](const char * n) { return dlsym(h, n); };
 #endif
         b.version_api = (int (*)()) sim("cece_ik_version_api");
@@ -173,7 +173,7 @@ struct BibliotecaIk {
         b.olvidar = (decltype(b.olvidar)) sim("cece_ik_olvidar");
         b.recurrente = (decltype(b.recurrente)) sim("cece_ik_recurrente");
         b.motivo_f = (decltype(b.motivo_f)) sim("cece_ik_motivo");
-        if (!b.version_api || b.version_api() != CECE_IK_VERSION_API) { b.motivo = "biblioteca de otra versión: recompila con el instalador"; return b; }
+        if (!b.version_api || b.version_api() != CECE_IK_VERSION_API) { b.motivo = "library from another version: rebuild with the installer"; return b; }
         if (!b.abrir || !b.cerrar || !b.leer || !b.copiar || !b.poner || !b.olvidar || !b.motivo_f || !b.commit_f || !b.recurrente) {
             b.motivo = "biblioteca incompleta";
             return b;
@@ -218,7 +218,7 @@ inline bool probar_ik_aparte(const fs::path & modelo, std::string & motivo, bool
     if (salida.find("IK-OK") != std::string::npos) return true;
     const size_t no = salida.find("IK-NO ");
     motivo = no != std::string::npos ? recortar(salida.substr(no + 6, salida.find('\n', no) - no - 6))
-                                     : "se paró al abrir este modelo (" + ultima.substr(0, 120) + ")";
+                                     : "it stopped while opening this model (" + ultima.substr(0, 120) + ")";
     return false;
 }
 

@@ -163,7 +163,7 @@ static const std::map<std::string, std::string> & alias_ordenes() {
         {"serve", "servir"}, {"integrate", "integrar"}, {"integrations", "integrar"}, {"api-keys", "claves-api"}, {"access-keys", "claves-api"},
         {"keys", "claves"}, {"install", "instalar"}, {"search", "buscar"}, {"models", "modelos"}, {"computer", "equipo"},
         {"hardware", "equipo"}, {"gpus", "graficas"}, {"drivers", "controladores"}, {"use", "usar"}, {"uninstall", "desinstalar"},
-        {"remove", "desinstalar"}, {"profile", "perfil"}, {"profiles", "perfiles"}, {"settings", "config"}, {"complete", "completar"},
+        {"remove", "desinstalar"}, {"profile", "perfil"}, {"profiles", "perfiles"}, {"settings", "config"}, {"complete", "completar"}, {"completion", "completar"},
         {"compress", "comprimir"}, {"quantize", "comprimir"}, {"update", "actualizar"}, {"analyze", "analizar"}, {"dictionary", "diccionario"},
         {"help", "ayuda"}, {"agent", "agente"}};
     return m;
@@ -231,7 +231,7 @@ static Args leer_args(const std::vector<std::string> & a) {
     if (!r.sueltos.empty()) {
         static const std::map<std::string, std::string> sub = {
             {"program", "programa"}, {"all", "todo"}, {"set", "poner"}, {"remove", "quitar"}, {"test", "probar"}, {"new", "nuevo"},
-            {"list", "lista"}, {"status", "estado"}, {"learn", "aprender"}, {"clear", "borrar"}, {"search", "buscar"}};
+            {"list", "lista"}, {"models", "modelos"}, {"status", "estado"}, {"learn", "aprender"}, {"clear", "borrar"}, {"search", "buscar"}};
         const std::string s0 = minus(r.sueltos[0]);
         const bool con_sub = r.orden == "actualizar" || r.orden == "claves" || r.orden == "plugins" || r.orden == "plugin" ||
                              r.orden == "engram" || r.orden == "diccionario";
@@ -244,64 +244,78 @@ static const PerfilEquipo * g_perfil = nullptr;  // --equipo ID
 
 static void ayuda() {
     std::printf(
-        "%s👨‍🍳 cece-local-ai-run %s%s · motor propio (nucleo) + Magnitude + ik_llama.cpp · llama.cpp %s de respaldo\n\n"
-        "  %sservir%s [modelo] [--puerto 8080] [--clave X] [--paralelo N] [--abrir]   🌐 entorno de IA local: panel web, API compatible con\n"
-        "        OpenAI y Anthropic (VS Code, OpenCode, Codex, Claude Code…), agentes, documentos y monitor.  Panel: http://127.0.0.1:8080\n"
-        "  app                         🪟 Cece con ventana: el panel sin navegador y el motor arrancado solo (Windows: cece-app.exe)\n"
-        "  %sintegrar%s [claude-code|codex|opencode|vscode] [--escribir]   conecta esas herramientas al servidor local\n"
-        "  %schat%s [modelo] [--continuar N|ultimo] [--contexto 8192] [--sistema \"...\"] [--pensar NIVEL]\n"
-        "        Conversa en la terminal. Los chats se guardan solos.\n"
+        "%s👨‍🍳 cece-local-ai-run %s%s · own engine (nucleo) + Magnitude + ik_llama.cpp · llama.cpp %s as backup\n\n"
+        "  %sserve%s [model] [--port 8080] [--key X] [--parallel N] [--open]   🌐 local AI environment: web panel, OpenAI- and\n"
+        "        Anthropic-compatible API (VS Code, OpenCode, Codex, Claude Code…), agents, documents, monitor and the phone.  Panel: http://127.0.0.1:8080\n"
+        "  app                         🪟 Cece in its own window: the panel without a browser, the engine started for you\n"
+        "  %sintegrate%s [claude-code|codex|opencode|vscode|aider] [--write] [--auto]   adds cece to those tools as an extra option\n"
+        "  api-keys [list|create NAME|revoke ID]   🔑 keys for other programs (your network, your phone) to use cece's API\n"
+        "  %schat%s [model] [--continue N|last] [--context 8192] [--system \"...\"] [--think LEVEL]\n"
+        "        Chat in the terminal. Chats are saved automatically.\n"
         "  chat openai:gpt-5.5 · anthropic:claude-sonnet-5-5 · google:gemini-3.1-pro-preview · kimi:kimi-k3 · deepseek:deepseek-v4-pro\n"
-        "        ☁️  Modelos por API key, con los mismos niveles de --pensar.  Claves: claves [poner|quitar|probar|modelos] PROVEEDOR\n"
-        "  %smodelos%s                      el catálogo (✓ = instalado)\n"
-        "  %sinstalar%s <modelo>             del catálogo, hf:usuario/repo[:CUANT], una URL o un .gguf tuyo\n"
-        "        Si el modelo no está en el catálogo, lo busca en Hugging Face y lo añade solo.\n"
-        "        Opciones: --cuant Q4_K_M · --elegir (eliges el repo) · --si (sin preguntar)\n"
-        "  %sanalizar%s <modelo|archivo.gguf> lee el GGUF, dice qué necesita y cómo lo repartiría\n"
-        "  %sbuscar%s <texto>                busca GGUF en Hugging Face\n"
-        "  %schats%s [borrar N]              tus conversaciones guardadas\n"
-        "  %sequipo%s                        GPU, RAM y CPU que ve el motor\n"
-        "  graficas                      revisa las gráficas y ofrece el controlador recomendado para IA\n"
-        "  %sbench%s [modelo] [--prompt 512] [--gen 128] [--rep 3] [--repetitivo]   mide tok/s de verdad\n"
-        "  bench [modelo] --a-la-vez 1,2,4,8   🚦 escalado: tok/s con varias conversaciones a la vez (motor propio)\n"
-        "  %sagente%s [modelo]   🤖 la IA controla tu equipo (pantalla, ratón, teclado, apps, terminal) para programar y probar\n"
-        "  engram [aprender RUTA | buscar TEXTO | borrar]   📖 diccionario de lo tuyo (chats, código, documentos) para todos los modelos\n"
-        "  %sactualizar%s [--todos]          pone al día el catálogo; --todos añade todos los DeepSeek, Qwen y Kimi con GGUF\n"
-        "  actualizar programa           pone al día cece-local-ai-run y sus herramientas (Git, CMake, Vulkan...) y recompila\n"
-        "  config [clave valor]          ajustes por defecto (contexto, motor, leer, adivino-extra, pensar...) · alias: cece\n"
-        "  completar powershell|bash     autocompletado con Tab\n"
-        "  %susar%s <modelo>                 modelo por defecto · %sdesinstalar%s <modelo>\n"
-        "  %scomprimir%s <modelo> [Q4_K_M]   cuantiza un modelo BF16/F16/F32 a menos bits (Q8_0, Q6_K, Q5_K_M, Q4_K_M, IQ4_XS, Q3_K_M...)\n"
-        "        El original se queda (--borrar-original lo quita) y el comprimido queda instalado.\n"
-        "  %splugins%s                       herramientas de la IA, en cualquier lenguaje: plugins nuevo <nombre> [--lenguajes python,javascript]\n"
-        "        · plugins probar <herramienta> [texto=hola | '{json}'] · plugins lenguajes · plugins carpeta · plugins restaurar\n\n"
-        "  Gráficas: --backend cuda|rocm|sycl|vulkan|metal · --gpu 0,1 · --cpu (sin GPU) · equipo --medir\n"
-        "  Motor: --motor auto|externo|cece|mixto|ik|magnitude|magnitude-solo|llama (auto: externo, el propio, Magnitude para Engram y lo que sabe, ik_llama.cpp para lo demás, llama.cpp de respaldo; magnitude: los tres, Magnitude para lo que no cabe e ik_llama.cpp + el propio para lo que cabe) · --externo-dir D --externo-config J · --temp 0.7 · --max 4096 · --hilos N\n"
-        "         --leer ik|cece|auto  quién lee el prompt con el motor propio (ik, lo normal: ik_llama.cpp lee todos los\n"
-        "         tokens y el propio escribe; cece: el propio; auto: el que mida más rápido en este equipo)\n"
-        "         --modo chat|agente  💬 chat (lo normal) · 🤖 agente: la IA controla tu equipo entero (pantalla, ratón,\n"
-        "         teclado, ventanas, apps, terminal y archivos) para programar y probar, sin pedir permiso (solo hace preguntas).\n"
-        "         Para pararla: Ctrl+C o el ratón a la esquina de arriba a la izquierda.  --carpeta DIR: donde trabaja\n"
-        "  Precisión: --precision normal|estricta  (estricta: el mismo texto que llama.cpp; calcula llama.cpp y K/V en 16 bits)\n"
-        "  %sperfil%s [16-32|5090-128]  equipos de referencia: qué modelo, qué cuantización y cuántos tok/s esperar\n"
-        "        --equipo ID  limita VRAM/RAM a las de ese perfil y elige su modelo y cuantización (chat, bench, analizar)\n"
-        "  Motor propio: --ram-expertos GB (cocina en RAM) · --vram GB · --gpu N|0,1|todas · --sin-adivino\n"
-        "                --expertos-gpu N · --expertos-ram N (expertos por capa en la gráfica / en la RAM; sin indicar: mitad y mitad)\n"
-        "                --adivino-extra N · --sin-perfil (no recordar los expertos más usados) · --sin-revisar (gráficas)\n"
-        "  llama.cpp: --kv auto|q8|f16 · --margen-vram 0.6 · --verbose\n"
-        "  Velocidad: --especulativa auto|mtp|ngram|no (o --sin-especulativa) · --borrador N · --lote N (prompt)\n"
-        "             (auto: lo ya escrito y, en los MoE, el borrador propio con menos expertos; ngram: solo lo ya escrito)\n"
-        "             --carga auto|mmap|ram|dio\n"
-        "  Razonar: --pensar bajo = 1024 tokens · medio = 4096 · alto = 12000 (por defecto) · extra = 20000 · max = 56000\n"
-        "           · N = esos tokens · no · xmax = sin límite + razona a fondo + repasa antes de responder (contexto 32768)\n"
-        "           · personalizado --entrada N --salida N: tokens para leer (prompt e historial) y para escribir (razonar +\n"
-        "           responder).  Cada nivel abre el chat con contexto de sobra para pensar (si la memoria da).\n"
-        "  Datos en %s (cámbialo con CECE_HOME):\n"
-        "     Modelos/       todos los modelos (también los .gguf que dejes ahí)  · CECE_MODELOS\n"
-        "     UserAndChats/  chats, recuerdos (memoria) y datos del usuario        · CECE_USUARIO\n",
+        "        ☁️  Models by API key, with the same --think levels.  Keys: keys [set|remove|test|models] PROVIDER\n"
+        "  %smodels%s                       the catalog (✓ = installed)\n"
+        "  %sinstall%s <model>              from the catalog, hf:user/repo[:QUANT], a URL or your own .gguf\n"
+        "        If the model isn't in the catalog, it's searched on Hugging Face and added.\n"
+        "        Options: --quant Q4_K_M · --choose (you pick the repo) · --yes (don't ask)\n"
+        "  %sanalyze%s <model|file.gguf>    reads the GGUF, says what it needs and how it would split it\n"
+        "  %ssearch%s <text>                searches GGUF models on Hugging Face\n"
+        "  %schats%s [delete N]             your saved chats\n"
+        "  %scomputer%s                     GPUs, RAM and CPU the engine sees\n"
+        "  gpus                          checks the graphics cards and offers the recommended driver for AI\n"
+        "  %sbench%s [model] [--prompt 512] [--gen 128] [--rep 3] [--repetitive]   measures real tok/s\n"
+        "  bench [model] --a-la-vez 1,2,4,8   🚦 scaling: tok/s with several chats at once (own engine)\n"
+        "  %sagent%s [model]   🤖 the AI controls your computer (screen, mouse, keyboard, apps, terminal) to code and test\n"
+        "  engram [learn PATH | search TEXT | clear]   📖 a dictionary of your things (chats, code, documents) for every model\n"
+        "  %supdate%s [--all]               updates the catalog; --all adds every DeepSeek, Qwen and Kimi with GGUF\n"
+        "  update program                updates cece-local-ai-run (engine, app and panel) and its tools (Git, CMake, Vulkan…)\n"
+        "  settings [key value]          default settings (context, engine, reader, think…) · also: config\n"
+        "  complete powershell|bash      Tab completion\n"
+        "  %suse%s <model>                  default model · %suninstall%s <model>\n"
+        "  %scompress%s <model> [Q4_K_M]    quantizes a BF16/F16/F32 model to fewer bits (Q8_0, Q6_K, Q5_K_M, Q4_K_M, IQ4_XS, Q3_K_M…)\n"
+        "        The original stays (--borrar-original removes it) and the compressed one is installed.\n"
+        "  %splugins%s                      AI tools in any language: plugins new <name> [--lenguajes python,javascript]\n"
+        "        · plugins test <tool> [texto=hola | '{json}'] · plugins lenguajes · plugins carpeta · plugins restaurar\n\n"
+        "  GPUs: --backend cuda|nvdriver|vulkan|metal|rocm|sycl|cpu · --gpu 0,1 · --cpu (no GPU) · computer --measure\n"
+        "  Engine: --engine auto|mixed|cece|ik|magnitude|magnitude-only|llama|external\n"
+        "         auto: the best for each model · mixed (or cece): ik_llama.cpp reads the prompt and the own engine writes ·\n"
+        "         ik: ik_llama.cpp reads and writes · magnitude: the three engines (Magnitude for what doesn't fit in VRAM+RAM,\n"
+        "         mixed for what fits) · magnitude-only: Magnitude alone · llama: llama.cpp, the backup · --temp 0.7 · --max 4096 · --threads N\n"
+        "         --reader ik|cece|auto  who reads the prompt for the own engine (ik: ik_llama.cpp, the default; cece: the own\n"
+        "         engine; auto: the faster on this computer)\n"
+        "         --mode chat|agent  💬 chat (default) · 🤖 agent: the AI controls your whole computer (screen, mouse, keyboard,\n"
+        "         windows, apps, terminal and files) to code and test, without asking (it only asks questions).\n"
+        "         To stop it: Ctrl+C or move the mouse to the top-left corner.  --carpeta DIR: where it works\n"
+        "  Precision: --precision normal|strict  (strict: K/V memory in 16 bits; the exact same text as llama.cpp only with --engine llama)\n"
+        "  %sprofile%s [16-32|5090-128]  reference computers: which model, which quantization and how many tok/s to expect\n"
+        "        --hardware-profile ID  limits VRAM/RAM to that profile and picks its model and quantization (chat, bench, analyze)\n"
+        "  Own engine: --ram-expertos GB (expert cache in RAM) · --vram GB · --gpu N|0,1|todas · --no-predictor\n"
+        "              --gpu-experts N · --ram-experts N (experts per layer on the GPU / in RAM; unset: half and half)\n"
+        "              --extra-experts N · --no-profile (don't remember the most used experts) · --no-check (graphics cards)\n"
+        "  llama.cpp: --kv auto|q8|f16 · --vram-margin 0.6 · --verbose\n"
+        "  Speed: --speculative auto|mtp|ngram|no (or --no-speculative) · --draft N · --batch N (prompt) · --load auto|mmap|ram|dio\n"
+        "  Reasoning: --think low = 1024 tokens · medium = 4096 · high = 12000 (default) · extra = 20000 · max = 56000\n"
+        "           · N = that many tokens · no · xmax = no limit + thinks deeply + reviews before answering (context 32768)\n"
+        "           · custom --input N --output N: tokens to read (prompt and history) and to write (reasoning + answer)\n"
+        "  The Spanish names of commands and options still work (servir, instalar, --motor, --pensar…).\n"
+        "  Data in %s (change it with CECE_HOME):\n"
+        "     Modelos/       every model (also the .gguf files you drop there)  · CECE_MODELOS\n"
+        "     UserAndChats/  chats, memories and user data                     · CECE_USUARIO\n",
         NEGRITA, kVersion, RESET, CECE_LLAMA_TAG, CIAN, RESET, CIAN, RESET, CIAN, RESET, CIAN, RESET, CIAN, RESET, CIAN, RESET, CIAN, RESET, CIAN,
         RESET, CIAN, RESET, CIAN, RESET, CIAN, RESET, CIAN, RESET, CIAN, RESET, CIAN, RESET, CIAN, RESET, CIAN, RESET, CIAN, RESET,
         ruta_txt(carpeta_datos()).c_str());
+}
+
+// 🇬🇧 The chat commands in English (/new, /open…) → the internal Spanish ones.
+static std::string orden_chat(const std::string & texto) {
+    static const std::map<std::string, std::string> m = {
+        {"/new", "/nuevo"}, {"/open", "/abrir"}, {"/delete", "/borrar"}, {"/system", "/sistema"}, {"/think", "/pensar"},
+        {"/quit", "/salir"}, {"/image", "/imagen"}, {"/file", "/archivo"}, {"/screen", "/pantalla"}, {"/live", "/directo"},
+        {"/attachments", "/adjuntos"}, {"/remember", "/recordar"}, {"/memory", "/memoria"}, {"/forget", "/olvidar"},
+        {"/compact", "/compactar"}, {"/help", "/ayuda"}};
+    const std::string c = minus(texto.substr(0, texto.find(' ')));
+    const auto it = m.find(c);
+    return it == m.end() ? c : it->second;
 }
 
 static bool preguntar(const std::string & q, const Args & a) {
@@ -339,50 +353,50 @@ struct Ajuste {
     const char * ayuda;
 };
 static const Ajuste kAjustes[] = {
-    {"motor", "--motor", "auto|externo|cece|mixto|ik|magnitude|magnitude-solo|llama", "motor (mixto o cece: ik_llama.cpp lee y el propio escribe; ik: ik_llama.cpp lee y escribe todo; magnitude: los tres, Magnitude para lo que no cabe en la memoria rápida y el mixto para lo que cabe; magnitude-solo: solo Magnitude; llama: llama.cpp, el de respaldo)"},
-    {"magnitude", "--magnitude", "auto|no", "🌋 Magnitude para los modelos que sabe ejecutar (los Engram y los que el propio no sabe); no: ik_llama.cpp"},
-    {"engram", "--sin-engram", "si/no", "📖 diccionario Engram: aprende de tus chats, código y documentos y propone texto a cualquier modelo"},
-    {"leer", "--leer", "ik|cece|auto", "quién lee el prompt con el motor propio (ik: ik_llama.cpp, lo normal)"},
-    {"modo", "--modo", "chat|agente", "chat: conversar; agente: la IA controla el equipo entero para programar y probar"},
-    {"vision", "--vision", "auto|si|no", "👁 auto: escribe el motor propio (aún no ve) y los demás motores ven; si: los modelos con mmproj ven siempre (los calcula otro motor, más lento)"},
-    {"precision", "--precision", "normal|estricta", "estricta: memoria K/V en 16 bits (el mismo texto exacto que llama.cpp: motor llama)"},
-    {"contexto", "--contexto", "num", "tokens de contexto del chat"},
-    {"pensar", "--pensar", "no|bajo|medio|alto|extra|max|xmax|personalizado", "cuánto razona antes de responder"},
-    {"entrada", "--entrada", "num", "pensar personalizado: tokens para leer (prompt e historial)"},
-    {"salida", "--salida", "num", "pensar personalizado: tokens para escribir (razonar + responder)"},
-    {"temp", "--temp", "num", "temperatura (0 = siempre lo más probable)"},
-    {"max", "--max", "num", "tokens máximos por respuesta (0 = sin límite)"},
-    {"hilos", "--hilos", "num", "hilos de la CPU (0 = todos)"},
-    {"sistema", "--sistema", "texto", "mensaje de sistema de los chats nuevos"},
-    {"adivino", "--sin-adivino", "si/no", "adivino de expertos (modelos MoE)"},
-    {"adivino-extra", "--adivino-extra", "num", "expertos fijos de más por token (los dudosos ya los añade el adivino)"},
-    {"expertos-gpu", "--expertos-gpu", "num", "expertos por capa en la gráfica"},
-    {"expertos-ram", "--expertos-ram", "num", "expertos por capa en la RAM"},
-    {"ram-expertos", "--ram-expertos", "num", "GB de RAM para la cocina de expertos"},
-    {"vram", "--vram", "num", "GB de VRAM que puede usar"},
-    {"gpu", "--gpu", "texto", "gráficas que usa: 0,1 o todas"},
-    {"cpu", "--cpu", "si/no", "solo la CPU (sin gráfica)"},
-    {"backend", "--backend", "texto", "cuda, vulkan, nvdriver (Linux), rocm, sycl, metal o cpu"},
-    {"movil", "--sin-movil", "si/no", "📱 el móvil por la Wi-Fi (panel → 📱 Móvil)"},
-    {"movil-puerto", "--movil-puerto", "num", "puerto del móvil (8090)"},
-    {"biblioteca", "--biblioteca", "texto", "carpeta de la biblioteca del móvil (películas, series, música…)"},
-    {"kv", "--kv", "auto|q8|f16", "memoria K/V de llama.cpp"},
-    {"especulativa", "--especulativa", "auto|mtp|ngram|no", "escritura especulativa"},
-    {"borrador", "--borrador", "num", "tokens que propone la especulativa"},
-    {"lote", "--lote", "num", "tokens por trozo al leer el prompt (0 = automático)"},
-    {"carga", "--carga", "auto|mmap|ram|dio", "cómo se carga el modelo"},
-    {"plugins", "--sin-plugins", "si/no", "herramientas (plugins) en el chat"},
-    {"memoria", "--sin-memoria", "si/no", "recuerdos entre chats"},
-    {"perfil", "--sin-perfil", "si/no", "recordar los expertos más usados de cada modelo"},
-    {"revisar", "--sin-revisar", "si/no", "revisar las gráficas al arrancar"},
-    {"color", "--sin-color", "si/no", "colores en la terminal"},
-    {"equipo", "--equipo", "texto", "perfil de equipo de referencia (ver: perfil)"},
-    {"servir-puerto", "--puerto", "num", "🌐 servir: puerto (8080)"},
-    {"servir-host", "--host", "texto", "🌐 servir: dirección (127.0.0.1; 0.0.0.0 para la red, pide clave)"},
-    {"servir-clave", "--clave", "texto", "🌐 servir: clave que deben mandar los clientes"},
-    {"servir-paralelo", "--paralelo", "num", "🌐 servir: conversaciones a la vez con el motor propio (lote continuo)"},
-    {"servir-modelos", "--modelos-a-la-vez", "num", "🌐 servir: modelos locales cargados a la vez"},
-    {"servir-cola", "--cola", "num", "🌐 servir: peticiones esperando por modelo antes de contestar «ocupado» (32)"},
+    {"motor", "--motor", "auto|externo|cece|mixto|ik|magnitude|magnitude-solo|llama", "engine (mixto or cece: ik_llama.cpp reads and the own engine writes; ik: ik_llama.cpp reads and writes everything; magnitude: the three, Magnitude for what doesn't fit in fast memory and mixed for what fits; magnitude-solo: Magnitude alone; llama: llama.cpp, the backup)"},
+    {"magnitude", "--magnitude", "auto|no", "🌋 Magnitude for the models it can run (Engram ones and those the own engine can't); no: ik_llama.cpp"},
+    {"engram", "--sin-engram", "si/no", "📖 Engram dictionary: learns from your chats, code and documents and suggests text to any model"},
+    {"leer", "--leer", "ik|cece|auto", "who reads the prompt for the own engine (ik: ik_llama.cpp, the default)"},
+    {"modo", "--modo", "chat|agente", "chat: talk; agente: the AI controls the whole computer to code and test"},
+    {"vision", "--vision", "auto|si|no", "👁 auto: the own engine writes (it can't see yet) and the other engines see; si: models with mmproj always see (another engine runs them, slower)"},
+    {"precision", "--precision", "normal|estricta", "estricta: K/V memory in 16 bits (the exact same text as llama.cpp: engine llama)"},
+    {"contexto", "--contexto", "num", "chat context tokens"},
+    {"pensar", "--pensar", "no|bajo|medio|alto|extra|max|xmax|personalizado", "how much it reasons before answering"},
+    {"entrada", "--entrada", "num", "custom thinking: tokens to read (prompt and history)"},
+    {"salida", "--salida", "num", "custom thinking: tokens to write (reasoning + answer)"},
+    {"temp", "--temp", "num", "temperature (0 = always the most likely)"},
+    {"max", "--max", "num", "max tokens per answer (0 = no limit)"},
+    {"hilos", "--hilos", "num", "CPU threads (0 = all)"},
+    {"sistema", "--sistema", "texto", "system message for new chats"},
+    {"adivino", "--sin-adivino", "si/no", "expert predictor (MoE models)"},
+    {"adivino-extra", "--adivino-extra", "num", "extra fixed experts per token (the predictor already adds the doubtful ones)"},
+    {"expertos-gpu", "--expertos-gpu", "num", "experts per layer on the GPU"},
+    {"expertos-ram", "--expertos-ram", "num", "experts per layer in RAM"},
+    {"ram-expertos", "--ram-expertos", "num", "GB of RAM for the expert cache"},
+    {"vram", "--vram", "num", "GB of VRAM it may use"},
+    {"gpu", "--gpu", "texto", "graphics cards to use: 0,1 or todas (all)"},
+    {"cpu", "--cpu", "si/no", "CPU only (no graphics card)"},
+    {"backend", "--backend", "texto", "cuda, vulkan, nvdriver (Linux), rocm, sycl, metal or cpu"},
+    {"movil", "--sin-movil", "si/no", "📱 the phone over Wi-Fi (panel → 📱 Phone)"},
+    {"movil-puerto", "--movil-puerto", "num", "phone port (8090)"},
+    {"biblioteca", "--biblioteca", "texto", "folder of the phone library (movies, series, music…)"},
+    {"kv", "--kv", "auto|q8|f16", "llama.cpp K/V memory"},
+    {"especulativa", "--especulativa", "auto|mtp|ngram|no", "speculative writing"},
+    {"borrador", "--borrador", "num", "tokens the speculative draft proposes"},
+    {"lote", "--lote", "num", "tokens per chunk when reading the prompt (0 = automatic)"},
+    {"carga", "--carga", "auto|mmap|ram|dio", "how the model is loaded"},
+    {"plugins", "--sin-plugins", "si/no", "tools (plugins) in the chat"},
+    {"memoria", "--sin-memoria", "si/no", "memories across chats"},
+    {"perfil", "--sin-perfil", "si/no", "remember each model's most used experts"},
+    {"revisar", "--sin-revisar", "si/no", "check the graphics cards at start"},
+    {"color", "--sin-color", "si/no", "colors in the terminal"},
+    {"equipo", "--equipo", "texto", "reference hardware profile (see: profile)"},
+    {"servir-puerto", "--puerto", "num", "🌐 serve: port (8080)"},
+    {"servir-host", "--host", "texto", "🌐 serve: address (127.0.0.1; 0.0.0.0 for the network, needs an API key)"},
+    {"servir-clave", "--clave", "texto", "🌐 serve: key the clients must send"},
+    {"servir-paralelo", "--paralelo", "num", "🌐 serve: chats at once with the own engine (continuous batching)"},
+    {"servir-modelos", "--modelos-a-la-vez", "num", "🌐 serve: local models loaded at once"},
+    {"servir-cola", "--cola", "num", "🌐 serve: requests waiting per model before answering «busy» (32)"},
 };
 static const Ajuste * buscar_ajuste(const std::string & c) {
     for (const Ajuste & x : kAjustes) if (c == x.clave) return &x;
@@ -395,17 +409,17 @@ static bool es_no(const std::string & v) { return v == "no" || v == "false" || v
 static std::string valor_ajuste(const Ajuste & x, const std::string & v_in, std::string & err) {
     const std::string v = recortar(x.valores == std::string("texto") ? v_in : minus(v_in));
     const std::string tipo = x.valores;
-    if (v.empty()) { err = "falta el valor"; return ""; }
+    if (v.empty()) { err = "the value is missing"; return ""; }
     if (tipo == "num") {
         char * fin = nullptr;
         std::strtod(v.c_str(), &fin);
-        if (!fin || *fin) { err = "tiene que ser un número"; return ""; }
+        if (!fin || *fin) { err = "has to be a number"; return ""; }
         return v;
     }
     if (tipo == "si/no") {
         if (es_si(v)) return "si";
         if (es_no(v)) return "no";
-        err = "tiene que ser si o no";
+        err = "has to be si (yes) or no";
         return "";
     }
     if (tipo == "texto") return v;
@@ -464,13 +478,13 @@ static int cmd_config(const Args & a) {
                     RESET, TENUE, x.ayuda, vs.c_str(), RESET);
     };
     if (q == "ver" || q == "lista" || q == "claves" || q == "list") {
-        std::printf("\n%s⚙️  Ajustes por defecto%s %s(%s)%s\n", NEGRITA, RESET, TENUE, ruta_txt(carpeta_usuario() / "config.json").c_str(), RESET);
+        std::printf("\n%s⚙️  Default settings%s %s(%s)%s\n", NEGRITA, RESET, TENUE, ruta_txt(carpeta_usuario() / "config.json").c_str(), RESET);
         const std::string m = c.value("modelo", "");
-        std::printf("  %s%-14s%s %s%-12s%s %smodelo de chat y bench sin indicar otro%s\n", CIAN, "modelo", RESET, m.empty() ? TENUE : VERDE,
+        std::printf("  %s%-14s%s %s%-12s%s %smodel for chat and bench when none is given%s\n", CIAN, "modelo", RESET, m.empty() ? TENUE : VERDE,
                     m.empty() ? "(ninguno)" : m.c_str(), RESET, TENUE, RESET);
         for (const Ajuste & x : kAjustes) mostrar(x);
-        std::printf("\n  Cambiar:  %scece-local-ai-run config contexto 16384%s   ·   quitar: %sconfig quitar contexto%s   ·   todo: %sconfig reiniciar%s\n"
-                    "  Lo que escribas en cada orden (--contexto 4096) manda sobre lo guardado.\n",
+        std::printf("\n  Change:  %scece-local-ai-run settings contexto 16384%s   ·   remove: %ssettings quitar contexto%s   ·   all: %ssettings reiniciar%s\n"
+                    "  What you type in each command (--context 4096) wins over the saved value.\n",
                     CIAN, RESET, CIAN, RESET, CIAN, RESET);
         return 0;
     }
@@ -481,22 +495,22 @@ static int cmd_config(const Args & a) {
     if (q == "reiniciar" || q == "reset") {
         c.erase("opciones");
         guardar_config(c);
-        std::printf("%s✓ Ajustes como de fábrica%s (el modelo por defecto se queda).\n", VERDE, RESET);
+        std::printf("%s✓ Factory settings%s (the default model stays).\n", VERDE, RESET);
         return 0;
     }
     if (q == "quitar" || q == "borrar" || q == "unset") {
-        if (s.size() < 2) { std::printf("Uso: cece-local-ai-run config quitar <clave>\n"); return 1; }
+        if (s.size() < 2) { std::printf("Usage: cece-local-ai-run settings quitar <key>\n"); return 1; }
         const std::string k = minus(s[1]);
         if (k == "modelo") c.erase("modelo");
-        else if (!buscar_ajuste(k)) { std::printf("%s✗ No conozco el ajuste «%s».%s Mira los que hay con: cece-local-ai-run config\n", ROJO, k.c_str(), RESET); return 1; }
+        else if (!buscar_ajuste(k)) { std::printf("%s✗ I don't know the setting «%s».%s See them with: cece-local-ai-run settings\n", ROJO, k.c_str(), RESET); return 1; }
         else op.erase(k);
         guardar_config(c);
-        std::printf("%s✓ %s vuelve a lo normal.%s\n", VERDE, k.c_str(), RESET);
+        std::printf("%s✓ %s is back to the default.%s\n", VERDE, k.c_str(), RESET);
         return 0;
     }
     // config [poner] <clave> [valor]
     size_t i = (q == "poner" || q == "set") ? 1 : 0;
-    if (s.size() <= i) { std::printf("Uso: cece-local-ai-run config <clave> <valor>\n"); return 1; }
+    if (s.size() <= i) { std::printf("Usage: cece-local-ai-run settings <key> <value>\n"); return 1; }
     std::string k = minus(s[i]);
     if (k.rfind("--", 0) == 0) k = k.substr(2);
     std::string valor;
@@ -508,21 +522,21 @@ static int cmd_config(const Args & a) {
         bool en_cat = false;
         Destino d;
         if (destino_de_texto(valor, d)) id = d.id();  // ☁️ un modelo por API
-        else if (!resolver_modelo(valor, f, id, en_cat)) { std::printf("%s✗ «%s» no está instalado.%s\n", ROJO, valor.c_str(), RESET); return 1; }
+        else if (!resolver_modelo(valor, f, id, en_cat)) { std::printf("%s✗ «%s» isn't installed.%s\n", ROJO, valor.c_str(), RESET); return 1; }
         c["modelo"] = id;
         guardar_config(c);
         std::printf("%s✓ modelo = %s%s\n", VERDE, id.c_str(), RESET);
         return 0;
     }
     const Ajuste * x = buscar_ajuste(k);
-    if (!x) { std::printf("%s✗ No conozco el ajuste «%s».%s Mira los que hay con: cece-local-ai-run config\n", ROJO, k.c_str(), RESET); return 1; }
+    if (!x) { std::printf("%s✗ I don't know the setting «%s».%s See them with: cece-local-ai-run settings\n", ROJO, k.c_str(), RESET); return 1; }
     if (valor.empty()) { mostrar(*x); return 0; }
     std::string err;
     const std::string v = valor_ajuste(*x, valor, err);
     if (v.empty()) { std::printf("%s✗ %s: %s.%s\n", ROJO, x->clave, err.c_str(), RESET); return 1; }
     op[x->clave] = v;
     guardar_config(c);
-    std::printf("%s✓ %s = %s%s %s(desde ahora, en todas las órdenes)%s\n", VERDE, x->clave, v.c_str(), RESET, TENUE, RESET);
+    std::printf("%s✓ %s = %s%s %s(from now on, in every command)%s\n", VERDE, x->clave, v.c_str(), RESET, TENUE, RESET);
     return 0;
 }
 
@@ -564,7 +578,7 @@ static int cmd_completar(const Args & a) {
             tabla += "        '" + k + "' = @(" + unir(p, ",", "'") + ")\n";
         }
         std::printf(
-            "# Autocompletado de cece-local-ai-run (y del alias cece).  Para tenerlo siempre, añade a tu perfil ($PROFILE):\n"
+            "# Tab completion for cece-local-ai-run (and the cece alias).  To keep it, add to your profile ($PROFILE):\n"
             "#   cece-local-ai-run completar powershell | Out-String | Invoke-Expression\n"
             "Register-ArgumentCompleter -Native -CommandName 'cece-local-ai-run','cece-local-ai-run.exe','cece','cece.cmd' -ScriptBlock {\n"
             "    param($palabra, $ast, $cursor)\n"
@@ -604,7 +618,7 @@ static int cmd_completar(const Args & a) {
         for (const auto & [k, v] : valores)
             if (k.rfind("--", 0) != 0) casos_clave += "                " + k + ") COMPREPLY=($(compgen -W \"" + v + "\" -- \"$cur\"));;\n";
         std::printf(
-            "# Autocompletado de cece-local-ai-run (y del alias cece).  Para tenerlo siempre, añade a ~/.bashrc:\n"
+            "# Tab completion for cece-local-ai-run (and the cece alias).  To keep it, add to ~/.bashrc:\n"
             "#   source <(cece-local-ai-run completar bash)\n"
             "%s"
             "_cece_completar() {\n"
@@ -630,7 +644,7 @@ static int cmd_completar(const Args & a) {
             unir(ordenes, " ", "").c_str(), unir(claves, " ", "").c_str(), unir(claves, " ", "").c_str(), casos_clave.c_str());
         return 0;
     }
-    std::printf("Uso: cece-local-ai-run completar powershell|bash\n");
+    std::printf("Usage: cece-local-ai-run complete powershell|bash\n");
     return 1;
 }
 
@@ -669,17 +683,17 @@ static OpcionesCece opciones_cece(const Args & a, const InfoModelo * m = nullptr
         if (a.tiene("--expertos-gpu")) en_gpu = std::clamp((int) a.num("--expertos-gpu", 0), 0, total);
         else if (a.tiene("--expertos-ram")) en_gpu = total - std::clamp((int) a.num("--expertos-ram", 0), 0, total);
         if (e && vram <= 0) {
-            if (en_gpu > 0 && (a.tiene("--expertos-gpu") || a.tiene("--expertos-ram"))) notas += " · no hay gráfica: van todos a la RAM";
+            if (en_gpu > 0 && (a.tiene("--expertos-gpu") || a.tiene("--expertos-ram"))) notas += " · no graphics card: all go to RAM";
             en_gpu = 0;
         } else if (e && en_gpu > 0 && densos + en_gpu * por_experto + margen > vram) {
             const int caben = std::clamp((int) ((vram - densos - margen) / por_experto), 0, total);
-            notas += fmt(" · en la gráfica solo caben %d", caben);
+            notas += fmt(" · only %d fit on the GPU", caben);
             en_gpu = caben;
         }
         const int en_ram = total - en_gpu;
         double bytes_ram = en_ram * por_experto;
         if (e && ram > 0 && bytes_ram > ram) {
-            notas += fmt(" · en la RAM caben %d: el resto se leerá del SSD", std::clamp((int) (ram / por_experto), 0, en_ram));
+            notas += fmt(" · %d fit in RAM: the rest will be read from the SSD", std::clamp((int) (ram / por_experto), 0, en_ram));
             bytes_ram = ram;
         }
         // Sin gráfica y con los expertos holgados en la RAM, el núcleo los lee directamente del archivo (sin cocina ni
@@ -692,10 +706,10 @@ static OpcionesCece opciones_cece(const Args & a, const InfoModelo * m = nullptr
         if (en_gpu > 0) o.vram_gb = (densos + en_gpu * por_experto + margen) / GiB;
         // Sin gráfica dedicada no se apaga la GPU del núcleo: puede usar una integrada o su propio Vulkan para lo denso.
         if (en_gpu > 0)
-            std::printf("%sExpertos por capa: %d en la gráfica (%s de VRAM con lo denso) · %d en la RAM (%s)%s%s\n", TENUE, en_gpu,
+            std::printf("%sExperts per layer: %d on the GPU (%s of VRAM with the dense part) · %d in RAM (%s)%s%s\n", TENUE, en_gpu,
                         gb((uint64_t) (o.vram_gb * GiB)).c_str(), en_ram, gb((uint64_t) bytes_ram).c_str(), notas.c_str(), RESET);
         else
-            std::printf("%sExpertos por capa: los %d en la RAM (%s)%s%s\n", TENUE, en_ram, gb((uint64_t) bytes_ram).c_str(),
+            std::printf("%sExperts per layer: all %d in RAM (%s)%s%s\n", TENUE, en_ram, gb((uint64_t) bytes_ram).c_str(),
                         notas.c_str(), RESET);
     }
     o.perfil = !a.tiene("--sin-perfil");
@@ -708,13 +722,13 @@ static OpcionesCece opciones_cece(const Args & a, const InfoModelo * m = nullptr
     const bool leer_pedido = a.tiene("--leer");
     std::string leer = minus(a.str("--leer", "ik"));
     if (leer == "llama" || leer == "llama.cpp") {
-        std::printf("%s🔀 --leer llama: en el motor mixto ya lee ik_llama.cpp (llama.cpp queda solo de respaldo).%s\n", TENUE, RESET);
+        std::printf("%s🔀 --reader llama: in the mixed engine ik_llama.cpp reads now (llama.cpp is only the backup).%s\n", TENUE, RESET);
         leer = "ik";
     }
     if (leer == "ik_llama" || leer == "ik_llama.cpp" || leer == "ik-llama" || leer == "externo" || leer == "mixto") leer = "ik";
     if (leer == "propio" || leer == "nucleo") leer = "cece";
     if (leer != "ik" && leer != "cece" && leer != "auto") {
-        std::printf("%s⚠ --leer %s no existe (ik, cece o auto): uso ik.%s\n", AMARILLO, leer.c_str(), RESET);
+        std::printf("%s⚠ --reader %s doesn't exist (ik, cece or auto): using ik.%s\n", AMARILLO, leer.c_str(), RESET);
         leer = "ik";
     }
     o.leer = leer;
@@ -741,23 +755,23 @@ static Opciones opciones_motor(const Args & a) {
 static void explicar_modelo(const InfoModelo & m, const Equipo & e) {
     std::printf("\n%s📖 Entendido:%s %s%s%s (arquitectura %s%s%s)\n", NEGRITA, RESET, NEGRITA,
                 m.nombre.empty() ? ruta_txt(m.archivos[0].filename()).c_str() : m.nombre.c_str(), RESET, CIAN, m.arch.c_str(), RESET);
-    std::printf("   %s · %.1fB parámetros", gb(m.bytes_total).c_str(), m.params_total / 1e9);
+    std::printf("   %s · %.1fB parameters", gb(m.bytes_total).c_str(), m.params_total / 1e9);
     if (m.es_moe())
-        std::printf(" · MoE: %d expertos, %d por token → ≈ %.1fB activos", m.expertos, m.expertos_usados, m.params_activos() / 1e9);
+        std::printf(" · MoE: %d experts, %d per token → ≈ %.1fB active", m.expertos, m.expertos_usados, m.params_activos() / 1e9);
     else
-        std::printf(" · denso (usa todos los pesos en cada token)");
-    std::printf("\n   cuantización principal %s · %d capas · contexto de entrenamiento %llu · %zu archivo(s)%s\n",
+        std::printf(" · dense (uses every weight for each token)");
+    std::printf("\n   main quantization %s · %d layers · training context %llu · %zu file(s)%s\n",
                 m.tipo_principal.c_str(), m.capas, (unsigned long long) m.contexto_entrenado, m.archivos.size(),
-                m.tiene_plantilla ? " · trae plantilla de chat" : "");
-    if (m.bytes_tablas) std::printf("   tabla n-grama/Engram de %s: se puede quedar en el SSD\n", gb(m.bytes_tablas).c_str());
-    if (m.capas_mtp > 0) std::printf("   ⚡ trae cabeza MTP (%d capa%s): puede adivinar varios tokens por paso\n", m.capas_mtp, m.capas_mtp == 1 ? "" : "s");
+                m.tiene_plantilla ? " · has a chat template" : "");
+    if (m.bytes_tablas) std::printf("   n-gram/Engram table of %s: it can stay on the SSD\n", gb(m.bytes_tablas).c_str());
+    if (m.capas_mtp > 0) std::printf("   ⚡ has an MTP head (%d layer%s): it can guess several tokens per step\n", m.capas_mtp, m.capas_mtp == 1 ? "" : "s");
     else if (!m.mtp_aparte.empty()) std::printf("   ⚡ cabeza MTP aparte: %s\n", ruta_txt(m.mtp_aparte.filename()).c_str());
-    if (m.recurrente) std::printf("   🔁 memoria recurrente/híbrida: guarda un checkpoint por turno para no releer el chat\n");
+    if (m.recurrente) std::printf("   🔁 recurrent/hybrid memory: keeps a checkpoint per turn so the chat isn't reread\n");
     const uint64_t rapida = (e.memoria_unificada ? 0 : e.vram_libre()) + e.ram_libre;
-    std::printf("   Necesita leer ≈ %s por token. Tu memoria rápida libre: %s → %s\n", gb(m.bytes_activos()).c_str(),
+    std::printf("   It reads ≈ %s per token. Your free fast memory: %s → %s\n", gb(m.bytes_activos()).c_str(),
                 gb(rapida).c_str(),
-                m.bytes_total - m.bytes_tablas <= rapida ? "cabe entero en memoria"
-                                                         : "no cabe entero: lo que falte vendrá del SSD");
+                m.bytes_total - m.bytes_tablas <= rapida ? "it fits entirely in memory"
+                                                         : "it doesn't fit entirely: the rest will come from the SSD");
 }
 
 // ------------------------------------------------------------------ instalar
@@ -818,10 +832,10 @@ static std::string bajar_mmproj(const std::string & repo, const std::vector<Arch
     const std::string base = mm.substr(mm.rfind('/') == std::string::npos ? 0 : mm.rfind('/') + 1);
     uint64_t bytes = 0;
     for (const auto & f : todos) if (f.ruta == mm) bytes = f.bytes;
-    std::printf("⬇️  %s %s(%s · visión: ve imágenes, archivos y la pantalla)%s\n", base.c_str(), TENUE, gb(bytes).c_str(), RESET);
+    std::printf("⬇️  %s %s(%s · vision: sees images, files and the screen)%s\n", base.c_str(), TENUE, gb(bytes).c_str(), RESET);
     std::string err;
     if (descargar(repo, mm, carpeta_local / ruta(base), err)) return ruta_txt(carpeta_local / ruta(base));
-    std::printf("   %s⚠ %s (el modelo funciona igual, sin ver imágenes; vuelve a instalarlo para reintentar)%s\n", AMARILLO, err.c_str(), RESET);
+    std::printf("   %s⚠ %s (the model works anyway, without seeing images; install it again to retry)%s\n", AMARILLO, err.c_str(), RESET);
     return "";
 }
 
@@ -837,7 +851,7 @@ static Instalado instalar(const std::string & spec_in, const Args & a, const Equ
         const InfoModelo m = leer_gguf(p);
         if (!m.ok) { std::printf("%s✗ %s%s\n", ROJO, m.error.c_str(), RESET); return res; }
         json ent = {{"id", slug(nombre_suelto(p), 48)}, {"nombre", m.nombre.empty() ? nombre_suelto(p) : m.nombre},
-                    {"tipo", m.es_moe() ? "MoE" : "denso"}, {"repo", ""}, {"buscar", ""}, {"nota", "archivo local"}};
+                    {"tipo", m.es_moe() ? "MoE" : "denso"}, {"repo", ""}, {"buscar", ""}, {"nota", "local file"}};
         if (json * x = buscar_entrada(cat, ent["id"])) ent = *x;
         ent["instalado"] = {{"cuant", m.tipo_principal}, {"archivo", ruta_txt(p)}, {"bytes", m.bytes_total}, {"fecha", ahora()}};
         bool sustituido = false;
@@ -873,15 +887,15 @@ static Instalado instalar(const std::string & spec_in, const Args & a, const Equ
     if (ent == nullptr && contiene(spec, "/")) {
         cat["modelos"].push_back({{"id", slug(spec.substr(spec.find('/') + 1), 48)}, {"nombre", spec.substr(spec.find('/') + 1)},
                                   {"tipo", "?"}, {"repo", spec}, {"alternativas", json::array()}, {"buscar", spec.substr(spec.find('/') + 1)},
-                                  {"nota", "añadido a mano"}, {"autodescubierto", true}, {"descubierto", ahora()}});
+                                  {"nota", "added by hand"}, {"autodescubierto", true}, {"descubierto", ahora()}});
         ent = &cat["modelos"].back();
     }
     if (ent == nullptr) {
         // 🔎 No está en el catálogo: se busca en Hugging Face y el catálogo se actualiza solo.
-        std::printf("🔎 %s no está en el catálogo: lo busco en Hugging Face…\n", spec.c_str());
+        std::printf("🔎 %s isn't in the catalog: searching Hugging Face…\n", spec.c_str());
         const auto encontrados = hf_buscar(spec, err);
         if (encontrados.empty()) {
-            std::printf("%s✗ No encontré GGUF para «%s»%s%s\n", ROJO, spec.c_str(), err.empty() ? "" : (": " + err).c_str(), RESET);
+            std::printf("%s✗ I found no GGUF for «%s»%s%s\n", ROJO, spec.c_str(), err.empty() ? "" : (": " + err).c_str(), RESET);
             return res;
         }
         size_t elegido = 0;
@@ -898,11 +912,11 @@ static Instalado instalar(const std::string & spec_in, const Args & a, const Equ
         for (size_t i = 0; i < encontrados.size() && alt.size() < 3; ++i)
             if (i != elegido) alt.push_back(encontrados[i].id);
         cat["modelos"].push_back({{"id", slug(spec, 48)}, {"nombre", spec}, {"tipo", "?"}, {"repo", encontrados[elegido].id},
-                                  {"alternativas", alt}, {"buscar", spec}, {"nota", "añadido automáticamente desde Hugging Face"},
+                                  {"alternativas", alt}, {"buscar", spec}, {"nota", "added automatically from Hugging Face"},
                                   {"autodescubierto", true}, {"descubierto", ahora()}});
         ent = &cat["modelos"].back();
         guardar_catalogo(cat);
-        std::printf("📒 Catálogo actualizado: %s%s%s → %s\n", NEGRITA, spec.c_str(), RESET, encontrados[elegido].id.c_str());
+        std::printf("📒 Catalog updated: %s%s%s → %s\n", NEGRITA, spec.c_str(), RESET, encontrados[elegido].id.c_str());
     }
 
     // 🩹 Instalaciones rotas de antes: se instaló un archivo que no es el modelo (el borrador DFlash de un repo, por
@@ -917,8 +931,8 @@ static Instalado instalar(const std::string & spec_in, const Args & a, const Equ
             roto = cabecera_mtp(f, arq, capas, solo) && (arch_de_borrador(arq) || solo);
         }
         if (roto) {
-            std::printf("%s🩹 La instalación de %s estaba mal: solo se bajó «%s», que no es el modelo (es un archivo que lo "
-                        "acompaña). La rehago.%s\n", AMARILLO, ent->value("nombre", spec).c_str(), ruta_txt(f.filename()).c_str(), RESET);
+            std::printf("%s🩹 The installation of %s was wrong: only «%s» was downloaded, which isn't the model (it's a file that "
+                        "comes with it). Redoing it.%s\n", AMARILLO, ent->value("nombre", spec).c_str(), ruta_txt(f.filename()).c_str(), RESET);
             // Fuera lo que se bajó entonces (solo si está en la carpeta de modelos y no es un modelo).
             const fs::path base = fs::weakly_canonical(carpeta_modelos(), ec);
             for (const char * k : {"archivo", "mtp"}) {
@@ -932,7 +946,7 @@ static Instalado instalar(const std::string & spec_in, const Args & a, const Equ
             ent->erase("cuantizaciones");
             guardar_catalogo(cat);
             ent = buscar_entrada(cat, spec);
-            if (ent == nullptr) { std::printf("%s✗ No encuentro «%s» en el catálogo%s\n", ROJO, spec.c_str(), RESET); return res; }
+            if (ent == nullptr) { std::printf("%s✗ I can't find «%s» in the catalog%s\n", ROJO, spec.c_str(), RESET); return res; }
         }
     }
 
@@ -962,9 +976,9 @@ static Instalado instalar(const std::string & spec_in, const Args & a, const Equ
                 if (ent == nullptr) { res = {true, "", arch}; return res; }
             }
         }
-        std::printf("%s✓ %s ya está instalado%s (%s%s). Chatea con: %scece-local-ai-run chat %s%s\n", VERDE,
+        std::printf("%s✓ %s is already installed%s (%s%s). Chat with: %scece-local-ai-run chat %s%s\n", VERDE,
                     ent->value("nombre", spec).c_str(), RESET, (*ent)["instalado"].value("cuant", "").c_str(),
-                    buscar_mmproj(leer_gguf(arch)).empty() ? "" : " · 👁 ve imágenes", CIAN, ent->value("id", "").c_str(), RESET);
+                    buscar_mmproj(leer_gguf(arch)).empty() ? "" : " · 👁 sees images", CIAN, ent->value("id", "").c_str(), RESET);
         res = {true, ent->value("id", ""), arch};
         return res;
     }
@@ -979,7 +993,7 @@ static Instalado instalar(const std::string & spec_in, const Args & a, const Equ
     for (const auto & r : repos) {
         cuants = archivos_de_repo(r, err, &todos);
         if (!cuants.empty()) { repo = r; break; }
-        std::printf("%s   %s no responde o no tiene GGUF; pruebo otra fuente…%s\n", TENUE, r.c_str(), RESET);
+        std::printf("%s   %s doesn't answer or has no GGUF; trying another source…%s\n", TENUE, r.c_str(), RESET);
     }
     if (cuants.empty()) {
         const std::string q = ent->value("buscar", "").empty() ? ent->value("nombre", spec) : ent->value("buscar", "");
@@ -989,7 +1003,7 @@ static Instalado instalar(const std::string & spec_in, const Args & a, const Equ
         }
     }
     if (cuants.empty()) {
-        std::printf("%s✗ No encontré archivos GGUF para %s%s%s\n", ROJO, ent->value("nombre", spec).c_str(),
+        std::printf("%s✗ I found no GGUF files for %s%s%s\n", ROJO, ent->value("nombre", spec).c_str(),
                     err.empty() ? "" : (" (" + err + ")").c_str(), RESET);
         return res;
     }
@@ -1015,12 +1029,12 @@ static Instalado instalar(const std::string & spec_in, const Args & a, const Equ
     std::printf("   %s%s%s\n", desde_ssd ? AMARILLO : TENUE, motivo.c_str(), RESET);
     auto base_de = [](const std::string & f) { return f.substr(f.rfind('/') == std::string::npos ? 0 : f.rfind('/') + 1); };
     const fs::path primero = dir / c->nombre / ruta(base_de(c->archivos[0]));
-    if (!fs::exists(primero, ec) && !preguntar(fmt("¿Descargar %s en %s?", gb(c->bytes).c_str(), ruta_txt(dir).c_str()), a))
+    if (!fs::exists(primero, ec) && !preguntar(fmt("Download %s to %s?", gb(c->bytes).c_str(), ruta_txt(dir).c_str()), a))
         return res;
     for (size_t i = 0; i < c->archivos.size(); ++i) {
         const std::string & f = c->archivos[i];
         const std::string base = base_de(f);
-        if (c->archivos.size() > 1) std::printf("⬇️  parte %zu de %zu: %s\n", i + 1, c->archivos.size(), base.c_str());
+        if (c->archivos.size() > 1) std::printf("⬇️  part %zu of %zu: %s\n", i + 1, c->archivos.size(), base.c_str());
         else std::printf("⬇️  %s\n", base.c_str());
         if (!descargar(repo, f, dir / c->nombre / ruta(base), err)) {
             std::printf("%s✗ %s%s\n", ROJO, err.c_str(), RESET);
@@ -1031,9 +1045,9 @@ static Instalado instalar(const std::string & spec_in, const Args & a, const Equ
     std::string mtp_local;
     if (const std::string mtp = elegir_mtp(todos, c->archivos[0]); !mtp.empty() && !a.tiene("--sin-mtp")) {
         const std::string base = base_de(mtp);
-        std::printf("⬇️  %s %s(cabeza MTP: decodificación especulativa)%s\n", base.c_str(), TENUE, RESET);
+        std::printf("⬇️  %s %s(MTP head: speculative decoding)%s\n", base.c_str(), TENUE, RESET);
         if (descargar(repo, mtp, dir / c->nombre / ruta(base), err)) mtp_local = ruta_txt(dir / c->nombre / ruta(base));
-        else std::printf("   %s⚠ %s (el modelo funciona igual, sin la cabeza MTP)%s\n", AMARILLO, err.c_str(), RESET);
+        else std::printf("   %s⚠ %s (the model works anyway, without the MTP head)%s\n", AMARILLO, err.c_str(), RESET);
     }
 
     // 👁 El proyector de imágenes, si el repo lo publica: así el modelo ve imágenes, archivos y la pantalla.
@@ -1046,7 +1060,7 @@ static Instalado instalar(const std::string & spec_in, const Args & a, const Equ
     std::string e_arch;
     const bool soportada = arquitectura_soportada(m, e_arch);
     if (!soportada && !arch_de_borrador(m.arch) && ik_servidor_disponible())
-        std::printf("   %s🔀 %s → lo ejecutará ik_llama.cpp.%s\n", TENUE, e_arch.c_str(), RESET);
+        std::printf("   %s🔀 %s → ik_llama.cpp will run it.%s\n", TENUE, e_arch.c_str(), RESET);
     else if (!soportada)
         std::printf("   %s⚠ %s%s\n", AMARILLO, e_arch.c_str(), RESET);
 
@@ -1072,9 +1086,9 @@ static Instalado instalar(const std::string & spec_in, const Args & a, const Equ
         imprimir_plan(m, e, p);
     }
     if (!m.mmproj.empty())
-        std::printf("%s👁 Con visión:%s en el chat, %s/imagen RUTA%s, %s/archivo RUTA%s, %s/pantalla%s o %s/directo%s; en el modo agente ve la pantalla solo.\n",
+        std::printf("%s👁 With vision:%s in the chat, %s/imagen PATH%s, %s/archivo PATH%s, %s/pantalla%s or %s/directo%s; in agent mode it sees the screen by itself.\n",
                     NEGRITA, RESET, CIAN, RESET, CIAN, RESET, CIAN, RESET, CIAN, RESET);
-    std::printf("\n%s✓ Instalado.%s Chatea con: %scece-local-ai-run chat %s%s\n", VERDE, RESET, CIAN, id.c_str(), RESET);
+    std::printf("\n%s✓ Installed.%s Chat with: %scece-local-ai-run chat %s%s\n", VERDE, RESET, CIAN, id.c_str(), RESET);
     res = {true, id, primero};
     return res;
 }
@@ -1179,22 +1193,22 @@ static void mostrar_historial(const Chat & c, size_t ultimos = 6) {
     if (desde > 0) std::printf("%s   … %zu mensajes anteriores%s\n", TENUE, desde, RESET);
     for (size_t i = desde; i < c.mensajes.size(); ++i) {
         const auto & m = c.mensajes[i];
-        if (m.rol == "user") std::printf("%stú ›%s %s\n", VERDE, RESET, m.texto.c_str());
-        else std::printf("%sIA ›%s %s\n", MAGENTA, RESET, m.texto.c_str());
+        if (m.rol == "user") std::printf("%syou ›%s %s\n", VERDE, RESET, m.texto.c_str());
+        else std::printf("%sAI ›%s %s\n", MAGENTA, RESET, m.texto.c_str());
     }
 }
 
 static void ayuda_chat() {
-    std::printf("%s  /nuevo · /chats · /abrir N · /borrar N · /sistema TEXTO · /pensar NIVEL · /temp X · /plan · /salir\n"
-                "  👁 /imagen RUTA [pregunta] · /archivo RUTA (texto, código, PDF o carpeta) · /pantalla [pregunta] · /directo\n"
-                "     (una captura nueva con cada mensaje) · /adjuntos [quitar] · o arrastra un archivo a la terminal\n"
-                "  💭 /pensar bajo (1024) · medio (4096) · alto (12000) · extra (20000) · max (56000) · xmax · no · N\n"
-                "     · personalizado ENTRADA SALIDA (tokens para leer y para escribir)\n"
-                "  🔌 /plugins (herramientas que la IA puede usar; --sin-plugins las quita)\n"
-                "  🧠 /recordar TEXTO · /memoria · /olvidar N|todo  (o escribe «recuerda que…» / «olvida que…»)\n"
-                "  🗜 /compactar: resume ya lo antiguo (se hace solo cuando la conversación casi no cabe en el contexto)\n"
-                "  Termina una línea con \\ para escribir varias líneas. Ctrl+C corta una respuesta; sin respuesta en\n"
-                "  marcha, sale guardando el chat y su contexto.%s\n",
+    std::printf("%s  /new · /chats · /open N · /delete N · /system TEXT · /think LEVEL · /temp X · /plan · /quit   (also in Spanish: /nuevo, /salir…)\n"
+                "  👁 /image PATH [question] · /file PATH (text, code, PDF or folder) · /screen [question] · /live\n"
+                "     (a fresh screenshot with each message) · /attachments [quitar] · or drag a file into the terminal\n"
+                "  💭 /think low (1024) · medium (4096) · high (12000) · extra (20000) · max (56000) · xmax · no · N\n"
+                "     · custom INPUT OUTPUT (tokens to read and to write)\n"
+                "  🔌 /plugins (tools the AI can use; --no-plugins removes them)\n"
+                "  🧠 /remember TEXT · /memory · /forget N|todo  (or type «remember that…» / «forget that…»)\n"
+                "  🗜 /compact: summarize the old part now (it happens by itself when the chat almost doesn't fit in the context)\n"
+                "  End a line with \\ to write several lines. Ctrl+C stops an answer; with no answer running,\n"
+                "  it quits saving the chat and its context.%s\n",
                 TENUE, RESET);
 }
 
@@ -1284,12 +1298,12 @@ template <class M> static void recuperar_contexto(M & motor, const Chat & chat) 
         const size_t n = motor.cargar_estado_ram(it->second.datos);
         ram.erase(it);  // ya lo tiene el motor: no hace falta tenerlo dos veces
         if (n > 0) {
-            std::printf("%s⚡ Contexto recuperado de la RAM: %zu tokens que no hay que volver a leer.%s\n", TENUE, n, RESET);
+            std::printf("%s⚡ Context resumed from RAM: %zu tokens that don't need rereading.%s\n", TENUE, n, RESET);
             return;
         }
     }
     const size_t n = motor.cargar_estado(r);
-    if (n > 0) std::printf("%s⚡ Contexto recuperado: %zu tokens que no hay que volver a leer.%s\n", TENUE, n, RESET);
+    if (n > 0) std::printf("%s⚡ Context resumed: %zu tokens that don't need rereading.%s\n", TENUE, n, RESET);
 }
 
 template <class M>
@@ -1305,7 +1319,7 @@ static NivelPensar nivel_pensar(const Args & a, bool avisar) {
     if (a.tiene("--pensar")) {
         const std::string n = minus(a.str("--pensar"));
         if (NivelPensar::valido(n)) nivel.nombre = n;
-        else if (avisar) std::printf("%s⚠ --pensar acepta %s; uso «alto»%s\n", AMARILLO, NivelPensar::kNiveles, RESET);
+        else if (avisar) std::printf("%s⚠ --think accepts %s; using «alto» (high)%s\n", AMARILLO, NivelPensar::kNiveles, RESET);
     }
     nivel.entrada = (int) std::max(0.0, a.num("--entrada", 0));
     nivel.salida = (int) std::max(0.0, a.num("--salida", 0));
@@ -1313,8 +1327,8 @@ static NivelPensar nivel_pensar(const Args & a, bool avisar) {
     if (!a.tiene("--pensar") && (nivel.entrada > 0 || nivel.salida > 0)) nivel.nombre = "personalizado";
     if (nivel.personalizado() && (nivel.entrada <= 0 || nivel.salida <= 0)) {
         if (avisar)
-            std::printf("%s⚠ --pensar personalizado necesita --entrada N y --salida N (tokens para leer y para escribir); uso "
-                        "4096 y 12000%s\n", AMARILLO, RESET);
+            std::printf("%s⚠ --think custom needs --input N and --output N (tokens to read and to write); using "
+                        "4096 and 12000%s\n", AMARILLO, RESET);
         if (nivel.entrada <= 0) nivel.entrada = 4096;
         if (nivel.salida <= 0) nivel.salida = 12000;
     }
@@ -1343,11 +1357,11 @@ static bool usar_motor_externo(const Args & a, const InfoModelo & m) {
     if (agente_con_vision(a, m)) return false;
     std::string por_que;
     if (!motor_externo_sabe(m)) {
-        if (q == "externo") std::printf("%s⚠ El motor externo no sabe ejecutar «%s»: sigo con otro motor.%s\n", AMARILLO, m.arch.c_str(), RESET);
+        if (q == "externo") std::printf("%s⚠ The external engine can't run «%s»: going on with another engine.%s\n", AMARILLO, m.arch.c_str(), RESET);
         return false;
     }
     if (!externo_disponible(opciones_externo(a), &por_que)) {
-        if (q == "externo") std::printf("%s⚠ Motor externo: %s → sigo con otro motor.%s\n", AMARILLO, por_que.c_str(), RESET);
+        if (q == "externo") std::printf("%s⚠ External engine: %s → going on with another engine.%s\n", AMARILLO, por_que.c_str(), RESET);
         return false;
     }
     return true;
@@ -1357,15 +1371,15 @@ static bool usar_motor_externo(const Args & a, const InfoModelo & m) {
 static void contar_lector(const MotorCece & motor) {
     if (!motor.aviso_lectura().empty()) std::printf("   %s⚠ %s%s\n", AMARILLO, motor.aviso_lectura().c_str(), RESET);
     if (motor.modo_lectura() == "ik")
-        std::printf("   %s🔀 Motor mixto: %s lee todos los tokens del prompt y el motor propio escribe todos los de la respuesta%s%s%s%s\n",
+        std::printf("   %s🔀 Mixed engine: %s reads every prompt token and the own engine writes every answer token%s%s%s%s\n",
                     TENUE, motor.nombre_lector(), motor.nota_lectura().empty() ? "" : " (", motor.nota_lectura().c_str(),
                     motor.nota_lectura().empty() ? "" : ")", RESET);
     else if (motor.modo_lectura() == "cece" && !motor.nota_lectura().empty())
-        std::printf("   %s🔀 Lee y escribe el motor propio (%s)%s\n", TENUE, motor.nota_lectura().c_str(), RESET);
+        std::printf("   %s🔀 The own engine reads and writes (%s)%s\n", TENUE, motor.nota_lectura().c_str(), RESET);
     else if (motor.modo_lectura() == "auto")
-        std::printf("   %s🔀 Lectura del prompt: la hace el más rápido (%s o el propio); escribe el propio%s\n", TENUE, motor.nombre_lector(), RESET);
+        std::printf("   %s🔀 Prompt reading: the faster one (%s or the own engine); the own engine writes%s\n", TENUE, motor.nombre_lector(), RESET);
     else if (motor.lectura_ya_medida())
-        std::printf("   %s🔀 Lectura del prompt: el motor propio (medido en este equipo: %.0f tok/s frente a %.0f de %s)%s\n", TENUE,
+        std::printf("   %s🔀 Prompt reading: the own engine (measured on this computer: %.0f tok/s against %.0f for %s)%s\n", TENUE,
                     motor.velocidad_lectura_cece(), motor.velocidad_lectura_llama(), motor.nombre_lector(), RESET);
 }
 
@@ -1374,10 +1388,10 @@ static void avisar_precision(const Args & a) {
     if (!a.tiene("--precision")) return;
     const std::string v = minus(a.str("--precision"));
     if (v == "estricta")
-        std::printf("%s🎯 Precisión estricta: la memoria K/V en 16 bits%s (el mismo texto exacto que llama.cpp: --motor llama)%s\n", TENUE,
-                    minus(a.str("--kv", "auto")) == "q8" ? " · --kv q8 no se usa" : "", RESET);
+        std::printf("%s🎯 Strict precision: K/V memory in 16 bits%s (the exact same text as llama.cpp: --engine llama)%s\n", TENUE,
+                    minus(a.str("--kv", "auto")) == "q8" ? " · --kv q8 isn't used" : "", RESET);
     else if (v != "normal")
-        std::printf("%s⚠ --precision %s no existe (normal o estricta): uso normal.%s\n", AMARILLO, v.c_str(), RESET);
+        std::printf("%s⚠ --precision %s doesn't exist (normal or strict): using normal.%s\n", AMARILLO, v.c_str(), RESET);
 }
 
 // ⚡ ¿Lo ejecuta ik_llama.cpp entero (su servidor)?  --motor ik lo pide; en auto, va con lo que el motor propio aún no
@@ -1387,7 +1401,7 @@ static bool usar_motor_ik(const Args & a, const InfoModelo & m, bool avisar = tr
     if (q != "auto" && q != "ik" && q != "ik_llama.cpp" && q != "ik_llama") return false;
     std::string por_que;
     if (!ik_servidor_disponible(&por_que)) {
-        if (q != "auto" && avisar) std::printf("%s⚠ ik_llama.cpp: %s → sigo con otro motor.%s\n", AMARILLO, por_que.c_str(), RESET);
+        if (q != "auto" && avisar) std::printf("%s⚠ ik_llama.cpp: %s → going on with another engine.%s\n", AMARILLO, por_que.c_str(), RESET);
         return false;
     }
     if (q != "auto") return true;
@@ -1423,12 +1437,12 @@ static bool usar_motor_magnitude(const Args & a, const InfoModelo & m, bool avis
     if (minus(a.str("--magnitude", "auto")) == "no") return false;
     std::string por_que;
     if (!magnitude_disponible(&por_que)) {
-        if (q != "auto" && avisar) std::printf("%s⚠ Magnitude: %s → sigo con otro motor.%s\n", AMARILLO, por_que.c_str(), RESET);
+        if (q != "auto" && avisar) std::printf("%s⚠ Magnitude: %s → going on with another engine.%s\n", AMARILLO, por_que.c_str(), RESET);
         return false;
     }
     if (!magnitude_sabe(m.arch)) {
         if (q != "auto" && avisar)
-            std::printf("%s⚠ Magnitude aún no sabe ejecutar «%s» → sigo con otro motor.%s\n", AMARILLO, m.arch.c_str(), RESET);
+            std::printf("%s⚠ Magnitude can't run «%s» yet → going on with another engine.%s\n", AMARILLO, m.arch.c_str(), RESET);
         return false;
     }
     if (magnitude_solo(a)) return true;
@@ -1476,8 +1490,8 @@ static Plan planificar_para(const Args & a, const InfoModelo & m, const Equipo &
 // Quién lo ejecuta si no es el motor propio (para los avisos).
 static const char * nombre_motor_local(const Args & a, const InfoModelo & m) {
     if (magnitude_disponible() && magnitude_sabe(m.arch) && minus(a.str("--magnitude", "auto")) != "no")
-        return "Magnitude (gráfica + RAM + SSD)";
-    return ik_servidor_disponible() ? "ik_llama.cpp (lee y escribe)" : "llama.cpp";
+        return "Magnitude (GPU + RAM + SSD)";
+    return ik_servidor_disponible() ? "ik_llama.cpp (reads and writes)" : "llama.cpp";
 }
 
 // --motor cece | llama | auto (auto: el propio si sabe ejecutar esa arquitectura).
@@ -1485,32 +1499,32 @@ static bool usar_motor_cece(const Args & a, const InfoModelo & m) {
     const std::string q = a.tiene("--motor") ? minus(a.str("--motor")) : "auto";
     if (q == "llama" || q == "llama.cpp" || q == "ik" || q == "ik_llama.cpp" || q == "ik_llama" || magnitude_solo(a)) return false;
     if (pide_magnitude(a) && usar_motor_magnitude(a, m, false)) {
-        std::printf("%s🌋 Modo Magnitude: %s → lo ejecuta Magnitude (gráfica + RAM + SSD).%s\n", TENUE,
-                    m.engram ? "trae tabla Engram" : !motor_cece_sabe(m) ? "el motor propio aún no sabe ejecutarlo"
-                                                    : agente_con_vision(a, m) ? "con visión" : "no cabe en la memoria rápida",
+        std::printf("%s🌋 Magnitude mode: %s → Magnitude runs it (GPU + RAM + SSD).%s\n", TENUE,
+                    m.engram ? "trae tabla Engram" : !motor_cece_sabe(m) ? "the own engine can't run it yet"
+                                                    : agente_con_vision(a, m) ? "con visión" : "it doesn't fit in fast memory",
                     RESET);
         return false;
     }
     if (q == "auto" && m.engram && motor_cece_sabe(m) && usar_motor_magnitude(a, m, false)) {
-        std::printf("%s📖 Trae tabla Engram (%s): lo ejecuta Magnitude, que la deja en el SSD y la lee como un diccionario.%s\n", TENUE,
+        std::printf("%s📖 It has an Engram table (%s): Magnitude runs it, keeping the table on the SSD and reading it like a dictionary.%s\n", TENUE,
                     gb(m.bytes_tablas).c_str(), RESET);
         return false;
     }
     if (agente_con_vision(a, m)) {
-        std::printf("%s👁 Con visión (%s, vision si): calcula %s, que ve imágenes y la pantalla (vision auto: escribe el motor propio, sin ver).%s\n",
+        std::printf("%s👁 With vision (%s, vision si): %s computes it, which sees images and the screen (vision auto: the own engine writes, without seeing).%s\n",
                     TENUE, ruta_txt(m.mmproj.filename()).c_str(), nombre_motor_local(a, m), RESET);
         return false;
     }
     const bool sabe = motor_cece_sabe(m);
     if (sabe && !m.mmproj.empty() && !a.tiene("--sin-vision") && minus(a.str("--vision", "auto")) == "auto")
-        std::printf("%s👁 Trae visión (%s), pero escribe el motor propio, que aún no ve imágenes (cece config vision si: ver, más lento).%s\n",
+        std::printf("%s👁 It has vision (%s), but the own engine writes and can't see images yet (cece settings vision si: see, slower).%s\n",
                     TENUE, ruta_txt(m.mmproj.filename()).c_str(), RESET);
     if (pide_magnitude(a) && sabe)
-        std::printf("%s🌋 Modo Magnitude: cabe en la memoria rápida → ik_llama.cpp lee el prompt y el motor propio escribe.%s\n", TENUE, RESET);
+        std::printf("%s🌋 Magnitude mode: it fits in fast memory → ik_llama.cpp reads the prompt and the own engine writes.%s\n", TENUE, RESET);
     if ((q == "cece" || q == "mixto" || pide_magnitude(a)) && !sabe)
-        std::printf("%s⚠ El motor propio aún no sabe ejecutar «%s»: uso %s.%s\n", AMARILLO, m.arch.c_str(), nombre_motor_local(a, m), RESET);
+        std::printf("%s⚠ The own engine can't run «%s» yet: using %s.%s\n", AMARILLO, m.arch.c_str(), nombre_motor_local(a, m), RESET);
     else if (q == "auto" && !sabe)
-        std::printf("%s🔀 El motor propio aún no sabe ejecutar «%s»: lo ejecuta %s.%s\n", TENUE, m.arch.c_str(), nombre_motor_local(a, m), RESET);
+        std::printf("%s🔀 The own engine can't run «%s» yet: %s runs it.%s\n", TENUE, m.arch.c_str(), nombre_motor_local(a, m), RESET);
     return sabe;
 }
 
@@ -1523,13 +1537,13 @@ static bool abrible(Args & a, const InfoModelo & m, std::string & err) {
     if (q == "llama" || q == "llama.cpp") return false;
     if (pide_magnitude(a) || (q == "auto" && magnitude_disponible() && magnitude_sabe(m.arch) && minus(a.str("--magnitude", "auto")) != "no")) {
         if (!magnitude_disponible() || !magnitude_sabe(m.arch)) return false;
-        std::printf("%s🔀 %s → lo ejecuta Magnitude%s.%s\n", TENUE, err.c_str(), ik_servidor_disponible() ? " (o ik_llama.cpp si no puede)" : "", RESET);
+        std::printf("%s🔀 %s → Magnitude runs it%s.%s\n", TENUE, err.c_str(), ik_servidor_disponible() ? " (or ik_llama.cpp if it can't)" : "", RESET);
         a.v["--motor"] = "magnitude-solo";
         err.clear();
         return true;
     }
     if (!ik_servidor_disponible()) return false;
-    std::printf("%s🔀 %s → lo ejecuta ik_llama.cpp.%s\n", TENUE, err.c_str(), RESET);
+    std::printf("%s🔀 %s → ik_llama.cpp runs it.%s\n", TENUE, err.c_str(), RESET);
     a.v["--motor"] = "ik";
     err.clear();
     return true;
@@ -1538,27 +1552,27 @@ static bool abrible(Args & a, const InfoModelo & m, std::string & err) {
 // ⚡ Carga con ik_llama.cpp.  false: no pudo (y dice por qué); sigue llama.cpp.
 static bool cargar_ik(MotorIk & motor, const Args & a, const InfoModelo & m, const Equipo & e, const Plan & plan) {
     std::string err;
-    std::printf("\n%s⚡ ik_llama.cpp:%s arrancando su servidor en este equipo (lee y escribe todo el modelo)…\n", NEGRITA, RESET);
+    std::printf("\n%s⚡ ik_llama.cpp:%s starting its server on this computer (it reads and writes the whole model)…\n", NEGRITA, RESET);
     if (motor.cargar(m, plan, e, err, opciones_ik(a))) {
         std::printf("   %s%s%s\n", TENUE, motor.descripcion().c_str(), RESET);
         if (!motor.aviso_gpu().empty()) std::printf("   %s💡 %s%s\n", AMARILLO, motor.aviso_gpu().c_str(), RESET);
         if (a.tiene("--temp")) { motor.muestreo.temp = (float) a.num("--temp", 0.7); motor.muestreo.temp_usuario = true; motor.rehacer_muestreo(); }
         return true;
     }
-    std::printf("%s⚠ %s → sigo con llama.cpp%s\n", AMARILLO, err.c_str(), RESET);
+    std::printf("%s⚠ %s → going on with llama.cpp%s\n", AMARILLO, err.c_str(), RESET);
     return false;
 }
 
 // 🌋 Carga con Magnitude.  false: no pudo (y dice por qué); sigue ik_llama.cpp o llama.cpp.
 static bool cargar_magnitude(MotorMagnitude & motor, const Args & a, const InfoModelo & m, const Equipo & e, const Plan & plan) {
     std::string err;
-    std::printf("\n%s🌋 Magnitude:%s arrancando su servidor en este equipo (reparte el modelo entre gráfica, RAM y SSD)…\n", NEGRITA, RESET);
+    std::printf("\n%s🌋 Magnitude:%s starting its server on this computer (it splits the model across GPU, RAM and SSD)…\n", NEGRITA, RESET);
     if (motor.cargar(m, plan, e, err, opciones_magnitude(a))) {
         std::printf("   %s%s%s\n", TENUE, motor.descripcion().c_str(), RESET);
         if (a.tiene("--temp")) { motor.muestreo.temp = (float) a.num("--temp", 0.7); motor.muestreo.temp_usuario = true; motor.rehacer_muestreo(); }
         return true;
     }
-    std::printf("%s⚠ %s → sigo con %s%s\n", AMARILLO, err.c_str(), ik_servidor_disponible() ? "ik_llama.cpp" : "llama.cpp", RESET);
+    std::printf("%s⚠ %s → going on with %s%s\n", AMARILLO, err.c_str(), ik_servidor_disponible() ? "ik_llama.cpp" : "llama.cpp", RESET);
     return false;
 }
 
@@ -1578,17 +1592,17 @@ static int cmd_chat(Args a, const Equipo & e) {
         std::string cid;
         if (!resolver_chat(a.str("--continuar"), cid) ||
             !cargar_chat(cid, chat)) {
-            std::printf("%s✗ No encuentro ese chat. Mira la lista con: cece-local-ai-run chats%s\n", ROJO, RESET);
+            std::printf("%s✗ I can't find that chat. See the list with: cece-local-ai-run chats%s\n", ROJO, RESET);
             return 1;
         }
     }
     const std::string nombre = !pedido.empty() ? pedido : chat.modelo;
     if (!resolver_modelo(nombre, archivo, id, en_catalogo)) {
         if (nombre.empty()) {
-            std::printf("No hay ningún modelo instalado. Prueba: %scece-local-ai-run instalar qwen3.8-27b%s\n", CIAN, RESET);
+            std::printf("No model is installed. Try: %scece-local-ai-run install qwen3.8-27b%s\n", CIAN, RESET);
             return 1;
         }
-        std::printf("«%s» no está instalado todavía.\n", nombre.c_str());
+        std::printf("«%s» isn't installed yet.\n", nombre.c_str());
         const Instalado ins = instalar(nombre, a, e);
         if (!ins.ok) return 1;
         archivo = ins.archivo;
@@ -1621,18 +1635,18 @@ static int cmd_chat(Args a, const Equipo & e) {
     if (usar_motor_externo(a, m)) {
         MotorExterno motor;
         std::string err;
-        std::printf("\n%s🔌 Motor externo:%s arrancando su servidor y cargando el modelo (tarda minutos)…\n", NEGRITA, RESET);
+        std::printf("\n%s🔌 External engine:%s starting its server and loading the model (takes minutes)…\n", NEGRITA, RESET);
         if (motor.cargar(m, plan, err, opciones_externo(a))) {
             std::printf("   %s%s%s\n", TENUE, motor.descripcion().c_str(), RESET);
             if (a.tiene("--temp")) { motor.muestreo.temp = (float) a.num("--temp", 0.7); motor.muestreo.temp_usuario = true; }
             return conversar(motor, a, m, e, plan, chat, id);
         }
-        std::printf("%s⚠ %s → sigo con otro motor%s\n", AMARILLO, err.c_str(), RESET);
+        std::printf("%s⚠ %s → going on with another engine%s\n", AMARILLO, err.c_str(), RESET);
     }
     if (usar_motor_cece(a, m)) {
         MotorCece motor;
         std::string err;
-        std::printf("\n%s🧠 Motor propio de cece (nucleo):%s cargando…\n", NEGRITA, RESET);
+        std::printf("\n%s🧠 cece's own engine (nucleo):%s loading…\n", NEGRITA, RESET);
         if (motor.cargar(m, plan, err, opciones_cece(a, &m, &e))) {
             std::printf("   %s%s%s\n", TENUE, motor.descripcion().c_str(), RESET);
             if (!motor.aviso_especulativa().empty()) std::printf("   %s⚠ %s%s\n", AMARILLO, motor.aviso_especulativa().c_str(), RESET);
@@ -1643,7 +1657,7 @@ static int cmd_chat(Args a, const Equipo & e) {
             return conversar(motor, a, m, e, plan, chat, id);
         }
         // Cualquier modelo: si el motor propio no puede con este, siguen Magnitude, ik_llama.cpp y llama.cpp.
-        std::printf("%s⚠ %s → sigo con %s%s\n", AMARILLO, err.c_str(), nombre_motor_local(a, m), RESET);
+        std::printf("%s⚠ %s → going on with %s%s\n", AMARILLO, err.c_str(), nombre_motor_local(a, m), RESET);
         if (magnitude_disponible() && magnitude_sabe(m.arch)) {
             MotorMagnitude mm;
             if (cargar_magnitude(mm, a, m, e, plan)) return conversar(mm, a, m, e, plan, chat, id);
@@ -1689,7 +1703,7 @@ static int chat_remoto(const Args & a) {
     if (a.tiene("--proveedor")) {
         d.prov = proveedor_buscar(a.str("--proveedor"));
         if (!d.prov) {
-            std::printf("%s✗ No conozco el proveedor «%s».%s Hay: openai, anthropic, google, kimi y deepseek.\n", ROJO, a.str("--proveedor").c_str(), RESET);
+            std::printf("%s✗ I don't know the provider «%s».%s There are: openai, anthropic, google, kimi and deepseek.\n", ROJO, a.str("--proveedor").c_str(), RESET);
             return 1;
         }
         Destino x;
@@ -1707,14 +1721,14 @@ static int chat_remoto(const Args & a) {
     std::string origen;
     const std::string clave = clave_de(*d.prov, &origen);
     if (clave.empty()) {
-        std::printf("%s✗ Falta la API key de %s.%s Ponla con: %scece-local-ai-run claves poner %s%s  (o la variable %s)\n", ROJO,
+        std::printf("%s✗ The %s API key is missing.%s Set it with: %scece-local-ai-run keys set %s%s  (or the variable %s)\n", ROJO,
                     d.prov->nombre, RESET, CIAN, d.prov->id, RESET, d.prov->clave1);
         return 1;
     }
     MotorRemoto motor;
     motor.configurar(d, clave, a.str("--url"), (uint32_t) std::max(0.0, a.num("--contexto", 0)));
     if (a.tiene("--temp")) { motor.muestreo.temp = (float) a.num("--temp", 0.7); motor.muestreo.temp_usuario = true; motor.rehacer_muestreo(); }
-    std::printf("\n%s☁️  %s%s por API · %s%s%s %s(clave de %s: %s)%s\n", NEGRITA, d.prov->nombre, RESET, CIAN, d.modelo.c_str(), RESET,
+    std::printf("\n%s☁️  %s%s by API · %s%s%s %s(%s key: %s)%s\n", NEGRITA, d.prov->nombre, RESET, CIAN, d.modelo.c_str(), RESET,
                 TENUE, origen.c_str(), enmascarar(clave).c_str(), RESET);
     InfoModelo m;
     m.ok = true;
@@ -1752,9 +1766,9 @@ static int cmd_claves(const Args & a) {
     size_t n = 0;
     const Proveedor * t = proveedores(n);
     auto proveedor_de = [&](size_t i) -> const Proveedor * {
-        if (s.size() <= i) { std::printf("Falta el proveedor: openai, anthropic, google, kimi o deepseek.\n"); return nullptr; }
+        if (s.size() <= i) { std::printf("The provider is missing: openai, anthropic, google, kimi or deepseek.\n"); return nullptr; }
         const Proveedor * p = proveedor_buscar(s[i]);
-        if (!p) std::printf("%s✗ No conozco el proveedor «%s».%s Hay: openai, anthropic, google, kimi y deepseek.\n", ROJO, s[i].c_str(), RESET);
+        if (!p) std::printf("%s✗ I don't know the provider «%s».%s There are: openai, anthropic, google, kimi and deepseek.\n", ROJO, s[i].c_str(), RESET);
         return p;
     };
     if (q == "ver" || q == "lista" || q == "list") {
@@ -1765,11 +1779,11 @@ static int cmd_claves(const Args & a) {
             std::printf("  %s %s%-10s%s %-17s %s%s%s\n", k.empty() ? " " : "✓", CIAN, t[i].id, RESET, t[i].nombre,
                         k.empty() ? TENUE : VERDE, k.empty() ? ("sin clave (" + std::string(t[i].clave1) + ")").c_str()
                                                          : (enmascarar(k) + " · " + origen).c_str(), RESET);
-            std::printf("    %smodelo de siempre: %s · chat %s:%s%s\n", TENUE, t[i].modelo, t[i].id, t[i].modelo, RESET);
+            std::printf("    %sdefault model: %s · chat %s:%s%s\n", TENUE, t[i].modelo, t[i].id, t[i].modelo, RESET);
         }
-        std::printf("\n  Poner:  %scece-local-ai-run claves poner openai%s (te la pide sin que se vea)   ·   quitar: %sclaves quitar openai%s\n"
-                    "  Probar: %sclaves probar openai%s   ·   ver sus modelos: %sclaves modelos openai%s\n"
-                    "  Usar:   %scece-local-ai-run chat openai:gpt-5.5 --pensar medio%s  (mismos niveles: bajo, medio, alto, extra, max, xmax, personalizado)\n",
+        std::printf("\n  Set:   %scece-local-ai-run keys set openai%s (asks for it without showing it)   ·   remove: %skeys remove openai%s\n"
+                    "  Test:  %skeys test openai%s   ·   see its models: %skeys models openai%s\n"
+                    "  Use:   %scece-local-ai-run chat openai:gpt-5.5 --think medium%s  (same levels: low, medium, high, extra, max, xmax, custom)\n",
                     CIAN, RESET, CIAN, RESET, CIAN, RESET, CIAN, RESET, CIAN, RESET);
         return 0;
     }
@@ -1779,19 +1793,19 @@ static int cmd_claves(const Args & a) {
         std::string k;
         for (size_t j = 2; j < s.size(); ++j) k += s[j];
         if (k.empty()) {
-            std::printf("Pega la API key de %s (no se ve al escribir) y pulsa Enter: ", p->nombre);
+            std::printf("Paste the %s API key (it isn't shown while typing) and press Enter: ", p->nombre);
             std::fflush(stdout);
             if (!leer_linea_oculta(k)) return 1;
         }
         k = recortar(k);
-        if (k.empty() || k.find_first_of(" \t\r\n\"") != std::string::npos) { std::printf("%s✗ Esa clave no vale (vacía o con espacios).%s\n", ROJO, RESET); return 1; }
+        if (k.empty() || k.find_first_of(" \t\r\n\"") != std::string::npos) { std::printf("%s✗ That key isn't valid (empty or with spaces).%s\n", ROJO, RESET); return 1; }
         json j = leer_claves();
         j[p->id] = k;
-        if (!escribir_claves(j)) { std::printf("%s✗ No pude guardar la clave.%s\n", ROJO, RESET); return 1; }
-        std::printf("%s✓ Clave de %s guardada%s (%s) en %s, solo para tu usuario.\n", VERDE, p->nombre, RESET, enmascarar(k).c_str(),
+        if (!escribir_claves(j)) { std::printf("%s✗ I couldn't save the key.%s\n", ROJO, RESET); return 1; }
+        std::printf("%s✓ %s key saved%s (%s) in %s, for your user only.\n", VERDE, p->nombre, RESET, enmascarar(k).c_str(),
                     ruta_txt(ruta_claves()).c_str());
         if (!recortar(entorno(p->clave1)).empty() || (*p->clave2 && !recortar(entorno(p->clave2)).empty()))
-            std::printf("%s⚠ Tienes la variable de entorno puesta: manda sobre la guardada.%s\n", AMARILLO, RESET);
+            std::printf("%s⚠ The environment variable is set: it wins over the saved key.%s\n", AMARILLO, RESET);
         return 0;
     }
     if (q == "quitar" || q == "borrar" || q == "unset") {
@@ -1800,7 +1814,7 @@ static int cmd_claves(const Args & a) {
         json j = leer_claves();
         j.erase(p->id);
         escribir_claves(j);
-        std::printf("%s✓ Clave de %s quitada.%s\n", VERDE, p->nombre, RESET);
+        std::printf("%s✓ %s key removed.%s\n", VERDE, p->nombre, RESET);
         return 0;
     }
     if (q == "probar" || q == "modelos" || q == "test") {
@@ -1808,22 +1822,22 @@ static int cmd_claves(const Args & a) {
         if (!p) return 1;
         std::string origen;
         const std::string k = clave_de(*p, &origen);
-        if (k.empty()) { std::printf("%s✗ No hay clave de %s.%s Ponla con: cece-local-ai-run claves poner %s\n", ROJO, p->nombre, RESET, p->id); return 1; }
+        if (k.empty()) { std::printf("%s✗ There's no %s key.%s Set it with: cece-local-ai-run keys set %s\n", ROJO, p->nombre, RESET, p->id); return 1; }
         MotorRemoto m;
         m.configurar({p, p->modelo}, k, a.str("--url"), 0);
         std::vector<std::string> ids;
         std::string err;
         if (!m.listar_modelos(ids, err)) { std::printf("%s✗ %s%s\n", ROJO, err.c_str(), RESET); return 1; }
         if (q == "modelos") {
-            std::printf("\n%s☁️  Modelos de %s%s %s(%zu)%s\n", NEGRITA, p->nombre, RESET, TENUE, ids.size(), RESET);
+            std::printf("\n%s☁️  %s models%s %s(%zu)%s\n", NEGRITA, p->nombre, RESET, TENUE, ids.size(), RESET);
             for (const auto & x : ids) std::printf("  %s%s:%s%s\n", CIAN, p->id, x.c_str(), RESET);
         } else {
-            std::printf("%s✓ La clave de %s vale%s (%s) · ve %zu modelos%s\n", VERDE, p->nombre, RESET, origen.c_str(), ids.size(),
+            std::printf("%s✓ The %s key works%s (%s) · it sees %zu models%s\n", VERDE, p->nombre, RESET, origen.c_str(), ids.size(),
                         std::find(ids.begin(), ids.end(), p->modelo) != ids.end() ? (std::string(", también ") + p->modelo).c_str() : "");
         }
         return 0;
     }
-    std::printf("Uso: cece-local-ai-run claves [poner|quitar|probar|modelos] <openai|anthropic|google|kimi|deepseek>\n");
+    std::printf("Usage: cece-local-ai-run keys [set|remove|test|models] <openai|anthropic|google|kimi|deepseek>\n");
     return 1;
 }
 
@@ -1846,25 +1860,25 @@ static int conversar(M & motor, const Args & a, const InfoModelo & m, const Equi
         const uint32_t alcanzable = maximo > 0 ? (uint32_t) std::min<uint64_t>(hace_falta, maximo) : hace_falta;
         const std::string reabrir = nivel.personalizado() ? fmt("--entrada %d --salida %d", nivel.entrada, nivel.salida)
                                                           : "--pensar " + nivel.nombre;
-        const std::string por_que = hay + 512 >= alcanzable ? fmt("el modelo admite como mucho %llu", (unsigned long long) maximo)
-                                    : alcanzable <= ctx_pedido ? std::string("la memoria libre no da para más")
-                                    : fmt("el chat se abrió con %u; ábrelo con %s para tener hasta %u, si la memoria da", hay,
+        const std::string por_que = hay + 512 >= alcanzable ? fmt("the model accepts at most %llu", (unsigned long long) maximo)
+                                    : alcanzable <= ctx_pedido ? std::string("free memory doesn't allow more")
+                                    : fmt("the chat was opened with %u; open it with %s to get up to %u, if memory allows", hay,
                                           reabrir.c_str(), alcanzable);
         if (nivel.personalizado()) {
             const double f = (double) hay / (double) (nivel.entrada + nivel.salida);
             nivel.entrada = std::max(256, (int) (nivel.entrada * f));
             nivel.salida = std::max(256, (int) hay - nivel.entrada);
             if (max_pedido <= 0) max_tokens = nivel.salida;
-            std::printf("%s  ⚠ personalizado: caben %u tokens (%s); queda en %d de entrada y %d de salida (razona hasta %d).%s\n",
+            std::printf("%s  ⚠ custom: %u tokens fit (%s); it stays at %d input and %d output (reasons up to %d).%s\n",
                         AMARILLO, hay, por_que.c_str(), nivel.entrada, nivel.salida, nivel.presupuesto(), RESET);
         } else {
-            std::printf("%s  ⚠ %s necesita unos %u tokens de contexto y hay %u (%s): pensará hasta donde quepa.%s\n", AMARILLO,
+            std::printf("%s  ⚠ %s needs about %u context tokens and there are %u (%s): it will think as far as it fits.%s\n", AMARILLO,
                         nivel.nombre.c_str(), hace_falta, hay, por_que.c_str(), RESET);
         }
     };    // 🧠 Memoria a largo plazo: común a todos los modelos y chats (--sin-memoria la desactiva en esta sesión).
     const bool con_memoria = !a.tiene("--sin-memoria");
     std::vector<DatoMemoria> memoria = con_memoria ? cargar_memoria() : std::vector<DatoMemoria>{};
-    std::printf("\n%s💬 %s%s · contexto %u · 💭 %s: %s · %s/ayuda%s para los comandos\n", NEGRITA,
+    std::printf("\n%s💬 %s%s · context %u · 💭 %s: %s · %s/help%s for the commands\n", NEGRITA,
                 m.nombre.empty() ? ruta_txt(m.archivos.at(0).filename()).c_str() : m.nombre.c_str(),
                 RESET, motor.contexto(), nivel.nombre.c_str(), nivel.explicar().c_str(), CIAN, RESET);
     avisar_contexto();
@@ -1874,7 +1888,7 @@ static int conversar(M & motor, const Args & a, const InfoModelo & m, const Equi
     std::string modo = minus(a.str("--modo", "chat"));
     if (modo == "agent" || modo == "agentes" || modo == "tarea" || modo == "equipo" || modo == "ordenador") modo = "agente";
     if (modo != "chat" && modo != "agente") {
-        std::printf("%s⚠ --modo %s no existe (chat o agente): uso chat.%s\n", AMARILLO, modo.c_str(), RESET);
+        std::printf("%s⚠ --mode %s doesn't exist (chat or agent): using chat.%s\n", AMARILLO, modo.c_str(), RESET);
         modo = "chat";
     }
     const bool agente = modo == "agente";
@@ -1884,7 +1898,7 @@ static int conversar(M & motor, const Args & a, const InfoModelo & m, const Equi
         ag.ve_imagenes = motor.ve_imagenes();
         if (a.tiene("--carpeta")) ag.carpeta = fs::absolute(ruta(a.str("--carpeta")));
         ag.preguntar = [&](const std::string & q) {
-            std::printf("\n%s❓ %s%s\n%stú ›%s ", AMARILLO, q.c_str(), RESET, VERDE, RESET);
+            std::printf("\n%s❓ %s%s\n%syou ›%s ", AMARILLO, q.c_str(), RESET, VERDE, RESET);
             std::fflush(stdout);
             std::string resp;
             g_esperando = true;
@@ -1894,29 +1908,29 @@ static int conversar(M & motor, const Args & a, const InfoModelo & m, const Equi
         };
         std::string por_que;
         const bool pantalla = equipo::disponible(por_que);
-        std::printf("%s🤖 Modo agente:%s controla todo el equipo (pantalla, ratón, teclado, ventanas, apps, terminal y archivos) sin pedir "
-                    "permiso; solo te hará preguntas.\n%s   🛑 Para pararlo: Ctrl+C, o lleva el ratón a la esquina de arriba a la "
-                    "izquierda · 📝 todo queda en %s · 📁 trabaja en %s%s\n",
+        std::printf("%s🤖 Agent mode:%s it controls the whole computer (screen, mouse, keyboard, windows, apps, terminal and files) without asking "
+                    "for permission; it will only ask you questions.\n%s   🛑 To stop it: Ctrl+C, or move the mouse to the top-left "
+                    "corner · 📝 everything is logged in %s · 📁 it works in %s%s\n",
                     NEGRITA, RESET, TENUE, ruta_txt(carpeta_usuario() / "agente").c_str(), ruta_txt(ag.carpeta).c_str(), RESET);
         if (!pantalla || !por_que.empty())
-            std::printf("%s   ⚠ %s%s%s\n", AMARILLO, por_que.c_str(), pantalla ? "" : " (la terminal y los archivos sí funcionan)", RESET);
+            std::printf("%s   ⚠ %s%s%s\n", AMARILLO, por_que.c_str(), pantalla ? "" : " (the terminal and the files do work)", RESET);
         if constexpr (std::is_same_v<M, Motor>)
             if (!motor.aviso_vision().empty()) std::printf("%s   ⚠ %s%s\n", AMARILLO, motor.aviso_vision().c_str(), RESET);
-        if (ag.ve_imagenes) std::printf("%s   👁 Ve la pantalla en directo: una captura nueva tras cada clic, tecla o app que abre.%s\n", TENUE, RESET);
+        if (ag.ve_imagenes) std::printf("%s   👁 It sees the screen live: a fresh screenshot after each click, key or app it opens.%s\n", TENUE, RESET);
         else
-            std::printf("%s   👁 Este modelo no ve imágenes: en vez de capturas recibe las ventanas y sus posiciones (para que vea: "
-                        "«cece-local-ai-run instalar qwen3.5-9b», que se baja con su archivo de visión, o uno de OpenAI, Anthropic o Google por API).%s\n",
+            std::printf("%s   👁 This model can't see images: instead of screenshots it gets the windows and their positions (for one that sees: "
+                        "«cece-local-ai-run install qwen3.5-9b», which comes with its vision file, or one from OpenAI, Anthropic or Google by API).%s\n",
                         TENUE, RESET);
     } else if (motor.ve_imagenes()) {
-        std::printf("%s👁 Ve imágenes: /imagen RUTA · /archivo RUTA · /pantalla · /directo (o arrastra un archivo aquí)%s\n", TENUE, RESET);
+        std::printf("%s👁 It sees images: /image PATH · /file PATH · /screen · /live (or drag a file here)%s\n", TENUE, RESET);
     }
     // 📎 Lo que se adjunta al próximo mensaje (imágenes y archivos) y el modo «en directo» (una captura con cada mensaje).
     std::vector<std::string> pend_img;
     std::string pend_txt;
     bool en_directo = false;
     auto no_ve = [&]() {
-        std::printf("%s👁 Este modelo no ve imágenes. Uno que sí: «cece-local-ai-run instalar qwen3.5-9b» (se baja con su archivo de "
-                    "visión) o uno por API (openai:, anthropic:, google:).%s\n", AMARILLO, RESET);
+        std::printf("%s👁 This model can't see images. One that does: «cece-local-ai-run install qwen3.5-9b» (it comes with its vision "
+                    "file) or one by API (openai:, anthropic:, google:).%s\n", AMARILLO, RESET);
     };
     // Adjunta lo que hay en `arg` (una ruta, entre comillas si tiene espacios, y quizá una pregunta detrás).  Devuelve
     // false si no se pudo; en `resto`, la pregunta que venía detrás.
@@ -1924,7 +1938,7 @@ static int conversar(M & motor, const Args & a, const InfoModelo & m, const Equi
         resto.clear();
         std::string camino = recortar(arg);
         if (camino.empty()) {
-            std::printf("%sUsa %s RUTA [pregunta] (con comillas si la ruta tiene espacios).%s\n", AMARILLO, solo_imagen ? "/imagen" : "/archivo", RESET);
+            std::printf("%sUse %s PATH [question] (in quotes if the path has spaces).%s\n", AMARILLO, solo_imagen ? "/imagen" : "/archivo", RESET);
             return false;
         }
         std::error_code ec;
@@ -1939,13 +1953,13 @@ static int conversar(M & motor, const Args & a, const InfoModelo & m, const Equi
         if (!camino.empty() && camino[0] == '~') camino = ruta_txt(AgenteEquipo::casa()) + camino.substr(1);
         const adjuntos::Adjunto x = adjuntos::leer(ruta(camino));
         if (!x.ok) { std::printf("%s✗ %s%s\n", ROJO, x.error.c_str(), RESET); return false; }
-        if (solo_imagen && x.imagenes.empty()) { std::printf("%s✗ No es una imagen (PNG, JPG, GIF, BMP o WebP).%s\n", ROJO, RESET); return false; }
+        if (solo_imagen && x.imagenes.empty()) { std::printf("%s✗ It isn't an image (PNG, JPG, GIF, BMP or WebP).%s\n", ROJO, RESET); return false; }
         if (!x.imagenes.empty()) {
             if (!motor.ve_imagenes()) { no_ve(); return false; }
             std::string d;
             if constexpr (std::is_same_v<M, Motor>)
                 if (leer_archivo(ruta(x.imagenes[0]), d) && !adjuntos::legible_en_local(adjuntos::mime(d))) {
-                    std::printf("%s✗ El motor local no lee WebP: conviértela a PNG o JPG.%s\n", ROJO, RESET);
+                    std::printf("%s✗ The local engine can't read WebP: convert it to PNG or JPG.%s\n", ROJO, RESET);
                     return false;
                 }
             pend_img.insert(pend_img.end(), x.imagenes.begin(), x.imagenes.end());
@@ -1997,19 +2011,19 @@ static int conversar(M & motor, const Args & a, const InfoModelo & m, const Equi
         return b.empty() ? s0 : (s0.empty() ? b : s0 + "\n\n" + b);
     };
     if (!plugins.empty() && modo_plugins == 2)
-        std::printf("%s⚠ Los plugins no caben en el contexto de este modelo (%u tokens): el chat va sin ellos (usa --contexto mayor).%s\n",
+        std::printf("%s⚠ The plugins don't fit in this model's context (%u tokens): the chat goes without them (use a larger --context).%s\n",
                     AMARILLO, motor.contexto(), RESET);
     else if (!plugins.empty())
-        std::printf("%s🔌 Plugins: %zu herramienta%s%s (/plugins para verlas)%s\n", TENUE, plugins.size(), plugins.size() == 1 ? "" : "s",
-                    modo_plugins == 1 ? ", resumidas para que quepan en el contexto" : "", RESET);
-    if (!memoria.empty()) std::printf("%s🧠 Memoria: %zu dato%s (/memoria para verlos)%s\n", TENUE, memoria.size(), memoria.size() == 1 ? "" : "s", RESET);
+        std::printf("%s🔌 Plugins: %zu tool%s%s (/plugins to see them)%s\n", TENUE, plugins.size(), plugins.size() == 1 ? "" : "s",
+                    modo_plugins == 1 ? ", summarized to fit in the context" : "", RESET);
+    if (!memoria.empty()) std::printf("%s🧠 Memory: %zu fact%s (/memoria to see them)%s\n", TENUE, memoria.size(), memoria.size() == 1 ? "" : "s", RESET);
     if (!chat.mensajes.empty()) {
         mostrar_historial(chat);
         recuperar_contexto(motor, chat);
     }
 
     for (;;) {
-        std::printf("\n%stú ›%s ", VERDE, RESET);
+        std::printf("\n%syou ›%s ", VERDE, RESET);
         std::fflush(stdout);
         std::string linea, texto;
         bool fin = false;
@@ -2029,43 +2043,43 @@ static int conversar(M & motor, const Args & a, const InfoModelo & m, const Equi
         // 📎 Imágenes, archivos y la pantalla.
         if (const std::string soltada = ruta_soltada(texto); !soltada.empty()) {
             std::string resto;
-            if (adjuntar("\"" + soltada + "\"", false, resto)) std::printf("%s   Escribe tu pregunta (va con lo adjuntado).%s\n", TENUE, RESET);
+            if (adjuntar("\"" + soltada + "\"", false, resto)) std::printf("%s   Type your question (it goes with the attachments).%s\n", TENUE, RESET);
             continue;
         }
         if (texto[0] == '/') {
-            const std::string cmd = minus(texto.substr(0, texto.find(' ')));
+            const std::string cmd = orden_chat(texto);
             const std::string arg = texto.find(' ') == std::string::npos ? "" : recortar(texto.substr(texto.find(' ') + 1));
             if (cmd == "/imagen" || cmd == "/img" || cmd == "/archivo" || cmd == "/pantalla" || cmd == "/captura") {
                 std::string resto;
                 if (cmd == "/pantalla" || cmd == "/captura") {
                     if (!capturar_pantalla()) continue;
-                    std::printf("%s✓ 🖥 Captura de la pantalla adjuntada.%s\n", VERDE, RESET);
+                    std::printf("%s✓ 🖥 Screenshot attached.%s\n", VERDE, RESET);
                     resto = arg;
                 } else if (!adjuntar(arg, cmd != "/archivo", resto)) {
                     continue;
                 }
-                if (resto.empty()) { std::printf("%s   Escribe tu pregunta (va con lo adjuntado).%s\n", TENUE, RESET); continue; }
+                if (resto.empty()) { std::printf("%s   Type your question (it goes with the attachments).%s\n", TENUE, RESET); continue; }
                 texto = resto;
             } else if (cmd == "/directo") {
                 const std::string q = minus(arg);
                 const bool quiero = q.empty() ? !en_directo : (q == "si" || q == "sí" || q == "on" || q == "1");
                 if (quiero && !motor.ve_imagenes()) { no_ve(); continue; }
                 std::string por_que;
-                if (quiero && !equipo::disponible(por_que)) { std::printf("%s✗ No puedo ver la pantalla: %s%s\n", ROJO, por_que.c_str(), RESET); continue; }
+                if (quiero && !equipo::disponible(por_que)) { std::printf("%s✗ I can't see the screen: %s%s\n", ROJO, por_que.c_str(), RESET); continue; }
                 en_directo = quiero;
-                std::printf("%s✓ En directo %s%s\n", VERDE, en_directo ? "activado: cada mensaje lleva una captura nueva de la pantalla." : "desactivado.", RESET);
+                std::printf("%s✓ En directo %s%s\n", VERDE, en_directo ? "on: each message carries a fresh screenshot." : "desactivado.", RESET);
                 continue;
             } else if (cmd == "/adjuntos") {
-                if (pend_img.empty() && pend_txt.empty()) std::printf("%sNo hay nada adjuntado para el próximo mensaje.%s\n", TENUE, RESET);
+                if (pend_img.empty() && pend_txt.empty()) std::printf("%sNothing is attached for the next message.%s\n", TENUE, RESET);
                 else if (minus(arg) == "quitar" || minus(arg) == "borrar") { pend_img.clear(); pend_txt.clear(); std::printf("%s✓ Quitados.%s\n", VERDE, RESET); }
-                else std::printf("%s📎 %zu imagen%s%s para el próximo mensaje (/adjuntos quitar para quitarlos).%s\n", TENUE, pend_img.size(),
-                                 pend_img.size() == 1 ? "" : "es", pend_txt.empty() ? "" : " y texto de archivos", RESET);
+                else std::printf("%s📎 %zu image%s%s for the next message (/adjuntos quitar to remove them).%s\n", TENUE, pend_img.size(),
+                                 pend_img.size() == 1 ? "" : "es", pend_txt.empty() ? "" : " and text from files", RESET);
                 continue;
             }
         }
 
         if (texto[0] == '/') {
-            const std::string cmd = minus(texto.substr(0, texto.find(' ')));
+            const std::string cmd = orden_chat(texto);
             const std::string arg = texto.find(' ') == std::string::npos ? "" : recortar(texto.substr(texto.find(' ') + 1));
             if (cmd == "/salir" || cmd == "/exit" || cmd == "/q") break;
             else if (cmd == "/ayuda" || cmd == "/help") ayuda_chat();
@@ -2077,19 +2091,19 @@ static int conversar(M & motor, const Args & a, const InfoModelo & m, const Equi
                 std::printf("%s✓ Chat nuevo.%s\n", VERDE, RESET);
             }
             else if (cmd == "/recordar") {
-                if (!con_memoria) std::printf("%sLa memoria está desactivada (--sin-memoria).%s\n", AMARILLO, RESET);
-                else if (memoria_anadir(memoria, arg) && guardar_memoria(memoria)) std::printf("%s🧠 Anotado (%zu en la memoria).%s\n", VERDE, memoria.size(), RESET);
-                else std::printf("%sUsa /recordar TEXTO (si ya estaba apuntado no se repite).%s\n", AMARILLO, RESET);
+                if (!con_memoria) std::printf("%sMemory is off (--no-memory).%s\n", AMARILLO, RESET);
+                else if (memoria_anadir(memoria, arg) && guardar_memoria(memoria)) std::printf("%s🧠 Noted (%zu in memory).%s\n", VERDE, memoria.size(), RESET);
+                else std::printf("%sUse /recordar TEXT (if it was already noted it isn't repeated).%s\n", AMARILLO, RESET);
             }
             else if (cmd == "/plugins") {
                 for (const auto & h : plugins)
                     std::printf("  %s🔌 %s%s (%s · %s) %s%s %s\n", CIAN, h.nombre.c_str(), RESET, h.plugin.c_str(), h.lenguajes().c_str(), TENUE,
                                 h.parametros.dump().c_str(), (RESET + h.descripcion).c_str());
-                std::printf("%sTus plugins van en %s · crea uno con «cece-local-ai-run plugins nuevo NOMBRE» · los que no se pueden usar: «cece-local-ai-run plugins»%s\n",
+                std::printf("%sYour plugins live in %s · create one with «cece-local-ai-run plugins new NAME» · the ones that can't be used: «cece-local-ai-run plugins»%s\n",
                             TENUE, ruta_txt(carpeta_plugins()).c_str(), RESET);
             }
             else if (cmd == "/memoria") {
-                if (memoria.empty()) std::printf("%sLa memoria está vacía. Usa /recordar TEXTO o escribe «recuerda que…».%s\n", TENUE, RESET);
+                if (memoria.empty()) std::printf("%sMemory is empty. Use /recordar TEXT or type «remember that…».%s\n", TENUE, RESET);
                 for (size_t i = 0; i < memoria.size(); ++i)
                     std::printf("%s%2zu%s  %s  %s(%s)%s\n", CIAN, i + 1, RESET, memoria[i].texto.c_str(), TENUE, memoria[i].fecha.c_str(), RESET);
             }
@@ -2099,21 +2113,21 @@ static int conversar(M & motor, const Args & a, const InfoModelo & m, const Equi
                 if (q == "todo" || q == "todos") {
                     memoria.clear();
                     guardar_memoria(memoria);
-                    std::printf("%s✓ Memoria vacía.%s\n", VERDE, RESET);
+                    std::printf("%s✓ Memory cleared.%s\n", VERDE, RESET);
                 } else if (n >= 1 && (size_t) n <= memoria.size()) {
                     memoria.erase(memoria.begin() + (n - 1));
                     guardar_memoria(memoria);
-                    std::printf("%s✓ Olvidado (%zu en la memoria).%s\n", VERDE, memoria.size(), RESET);
+                    std::printf("%s✓ Forgotten (%zu in memory).%s\n", VERDE, memoria.size(), RESET);
                 } else if (memoria_quitar_texto(memoria, arg) > 0) {
                     guardar_memoria(memoria);
-                    std::printf("%s✓ Olvidado (%zu en la memoria).%s\n", VERDE, memoria.size(), RESET);
-                } else std::printf("%sUsa /olvidar N, /olvidar TEXTO o /olvidar todo (mira la lista con /memoria).%s\n", AMARILLO, RESET);
+                    std::printf("%s✓ Forgotten (%zu in memory).%s\n", VERDE, memoria.size(), RESET);
+                } else std::printf("%sUse /olvidar N, /olvidar TEXT or /olvidar todo (see the list with /memoria).%s\n", AMARILLO, RESET);
             }
             else if (cmd == "/chats") imprimir_chats(listar_chats());
             else if (cmd == "/compactar") {  // 🗜 resumir ya lo antiguo (como /compress de Hermes Agent)
                 const Compactacion c = compactar_conversacion(motor, chat, sistema_actual(), nivel, max_tokens, true);
                 if (c.hecha) guardar_chat(chat);
-                else std::printf("%sNo hay nada que compactar todavía (hacen falta más mensajes antiguos).%s\n", TENUE, RESET);
+                else std::printf("%sNothing to compact yet (more old messages are needed).%s\n", TENUE, RESET);
             }
             else if (cmd == "/abrir") {
                 std::string cid;
@@ -2126,15 +2140,15 @@ static int conversar(M & motor, const Args & a, const InfoModelo & m, const Equi
                     std::printf("%s✓ Abierto: %s%s\n", VERDE, chat.titulo.c_str(), RESET);
                     mostrar_historial(chat);
                     recuperar_contexto(motor, chat);
-                } else std::printf("%s✗ No encuentro ese chat (/chats para ver la lista)%s\n", ROJO, RESET);
+                } else std::printf("%s✗ I can't find that chat (/chats to see the list)%s\n", ROJO, RESET);
             } else if (cmd == "/borrar") {
                 std::string cid;
                 if (resolver_chat(arg, cid) && borrar_chat(cid)) {
                     borrar_contextos(cid);
                     std::printf("%s✓ Borrado.%s\n", VERDE, RESET);
                     if (cid == chat.id) { chat = Chat{}; chat.modelo = id; }
-                } else std::printf("%s✗ No encuentro ese chat%s\n", ROJO, RESET);
-            } else if (cmd == "/sistema") { chat.sistema = arg; std::printf("%s✓ Instrucciones de sistema puestas.%s\n", VERDE, RESET); }
+                } else std::printf("%s✗ I can't find that chat%s\n", ROJO, RESET);
+            } else if (cmd == "/sistema") { chat.sistema = arg; std::printf("%s✓ System instructions set.%s\n", VERDE, RESET); }
             else if (cmd == "/pensar") {
                 // /pensar NIVEL · /pensar personalizado ENTRADA SALIDA · /pensar N
                 std::istringstream ss(arg);
@@ -2149,16 +2163,16 @@ static int conversar(M & motor, const Args & a, const InfoModelo & m, const Equi
                     if (nuevo.personalizado()) {
                         ss >> nuevo.entrada >> nuevo.salida;
                         if (nuevo.entrada <= 0 || nuevo.salida <= 0) {
-                            std::printf("%sUsa /pensar personalizado ENTRADA SALIDA (por ejemplo: /pensar personalizado 8000 "
+                            std::printf("%sUse /pensar personalizado INPUT OUTPUT (for example: /pensar personalizado 8000 "
                                         "16000).%s\n", AMARILLO, RESET);
                             continue;
                         }
                     }
                     nivel = nuevo;
                     max_tokens = max_pedido > 0 ? max_pedido : nivel.max_salida();
-                    std::printf("%s✓ Razonamiento %s: %s.%s\n", VERDE, n.c_str(), nivel.explicar().c_str(), RESET);
+                    std::printf("%s✓ Reasoning %s: %s.%s\n", VERDE, n.c_str(), nivel.explicar().c_str(), RESET);
                     avisar_contexto();
-                } else std::printf("%sUsa /pensar %s (ahora: %s).%s\n", AMARILLO, NivelPensar::kNiveles, nivel.nombre.c_str(), RESET);
+                } else std::printf("%sUse /pensar %s (now: %s).%s\n", AMARILLO, NivelPensar::kNiveles, nivel.nombre.c_str(), RESET);
             }
             else if (cmd == "/temp") { motor.muestreo.temp = (float) std::atof(arg.c_str()); motor.muestreo.temp_usuario = true; motor.rehacer_muestreo(); std::printf("%s✓ temperatura %.2f%s\n", VERDE, motor.muestreo.temp, RESET); }
             else if (cmd == "/plan") {
@@ -2168,11 +2182,11 @@ static int conversar(M & motor, const Args & a, const InfoModelo & m, const Equi
             else if (cmd == "/cocina") {
                 if constexpr (std::is_same_v<M, MotorCece>) {
                     const std::string st = motor.estadisticas();
-                    const char * nada = !motor.tiene_expertos() ? "Este modelo no tiene expertos (no usa la cocina)."
-                                        : "Los expertos caben en la RAM: se leen directamente, sin cocina (actívala con --ram-expertos GB).";
+                    const char * nada = !motor.tiene_expertos() ? "This model has no experts (it doesn't use the expert cache)."
+                                        : "The experts fit in RAM: they're read directly, without the cache (turn it on with --ram-expertos GB).";
                     std::printf("%s%s%s\n", TENUE, st.empty() || !motor.usa_cocina() ? (st.empty() ? nada : (std::string(nada) + " · " + st).c_str()) : st.c_str(), RESET);
-                } else if constexpr (std::is_same_v<M, MotorRemoto>) std::printf("%sCon un modelo por API todo lo calcula su servidor.%s\n", TENUE, RESET);
-                else std::printf("%sLa cocina de expertos es del motor propio (--motor cece).%s\n", AMARILLO, RESET);
+                } else if constexpr (std::is_same_v<M, MotorRemoto>) std::printf("%sWith a model by API, its server computes everything.%s\n", TENUE, RESET);
+                else std::printf("%sThe expert cache belongs to the own engine (--engine cece).%s\n", AMARILLO, RESET);
             }
             else std::printf("%sComando desconocido.%s\n", AMARILLO, RESET), ayuda_chat();
             continue;
@@ -2182,9 +2196,9 @@ static int conversar(M & motor, const Args & a, const InfoModelo & m, const Equi
             std::string dato;
             const int que = memoria_pedida(texto, dato);
             if (que > 0 && memoria_anadir(memoria, dato) && guardar_memoria(memoria))
-                std::printf("%s🧠 Anotado (%zu en la memoria).%s\n", VERDE, memoria.size(), RESET);
+                std::printf("%s🧠 Noted (%zu in memory).%s\n", VERDE, memoria.size(), RESET);
             else if (que < 0 && memoria_quitar_texto(memoria, dato) > 0 && guardar_memoria(memoria))
-                std::printf("%s🧠 Olvidado (%zu en la memoria).%s\n", VERDE, memoria.size(), RESET);
+                std::printf("%s🧠 Forgotten (%zu in memory).%s\n", VERDE, memoria.size(), RESET);
         }
         if (en_directo && !capturar_pantalla()) en_directo = false;
         Mensaje u;
@@ -2195,7 +2209,7 @@ static int conversar(M & motor, const Args & a, const InfoModelo & m, const Equi
         pend_img.clear();
         pend_txt.clear();
         chat.mensajes.push_back(u);
-        std::printf("%sIA ›%s ", MAGENTA, RESET);
+        std::printf("%sAI ›%s ", MAGENTA, RESET);
         std::fflush(stdout);
         // 🗜 Si la conversación casi no cabe, se compacta (resumen de lo antiguo) antes de responder.
         compactar_conversacion(motor, chat, sistema_actual(), nivel, max_tokens, false);
@@ -2218,21 +2232,21 @@ static int conversar(M & motor, const Args & a, const InfoModelo & m, const Equi
         Engram::global().aprender(r.texto);
         const bool guardado = guardar_chat(chat);
         std::string extra;
-        if (r.propuestos > 0) extra += fmt(" · ⚡ %d/%d adivinados", r.aceptados, r.propuestos);
+        if (r.propuestos > 0) extra += fmt(" · ⚡ %d/%d guessed", r.aceptados, r.propuestos);
         if (r.razon_recortada)
-            extra += fmt(" · 💭 razonamiento cerrado a los %d tokens (nivel %s; /pensar extra, max o xmax para pensar más)",
+            extra += fmt(" · 💭 reasoning closed at %d tokens (level %s; /pensar extra, max or xmax to think more)",
                          nivel.presupuesto(), nivel.nombre.c_str());
         if (r.razon_sin_sitio)
-            extra += fmt(" · 💭 razonamiento cerrado tras %d tokens: se acababa el contexto (%u); para que piense más, abre el "
-                         "chat con --contexto mayor", r.tokens_razon, motor.contexto());
+            extra += fmt(" · 💭 reasoning closed after %d tokens: the context was running out (%u); to let it think more, open the "
+                         "chat with a larger --context", r.tokens_razon, motor.contexto());
         if (nivel.xmax() && r.tokens_razon > 0)
             extra += fmt(" · 🧠 xmax: %d tokens pensando%s", r.tokens_razon, r.repasos ? fmt(", %d repaso%s", r.repasos, r.repasos == 1 ? "" : "s").c_str() : "");
-        if (g_verbose) extra += fmt(" · prompt: %d leídos a %.0f tok/s%s, %d reutilizados", r.leidos, r.lectura_tok_s,
+        if (g_verbose) extra += fmt(" · prompt: %d read at %.0f tok/s%s, %d reused", r.leidos, r.lectura_tok_s,
                                     r.lector != "cece" && !r.lector.empty() ? (" (por " + r.lector + ")").c_str() : "", r.reutilizados);
         std::printf("%s   %.1f tok/s · %d tokens%s%s%s%s%s%s\n", TENUE, r.tok_s, r.tokens, extra.c_str(), r.parada ? " · cortada" : "",
-                    r.olvidados > olvidados_antes ? fmt(" · se olvidaron %d mensajes antiguos (no caben en el contexto)", r.olvidados).c_str() : "",
-                    !r.error.empty() ? (" · " + r.error).c_str() : "", guardado ? " · guardado" : " · ⚠ no se pudo guardar", RESET);
-        if (r.bucle) std::printf("%s   🔁 cortado: repetía lo mismo una y otra vez (queda una sola copia)%s\n", AMARILLO, RESET);
+                    r.olvidados > olvidados_antes ? fmt(" · %d old messages were forgotten (they don't fit in the context)", r.olvidados).c_str() : "",
+                    !r.error.empty() ? (" · " + r.error).c_str() : "", guardado ? " · saved" : " · ⚠ couldn't save", RESET);
+        if (r.bucle) std::printf("%s   🔁 stopped: it kept repeating the same thing (one copy is kept)%s\n", AMARILLO, RESET);
         // 🤖 Modo agente: mientras pida herramientas, se ejecutan (sin preguntar) y sigue con lo que salió.  Sin límite
         // de pasos (lo paran Ctrl+C, el ratón en la esquina o el vigía si repite lo mismo sin avanzar).
         VigiaAcciones vigia_acc;
@@ -2264,7 +2278,7 @@ static int conversar(M & motor, const Args & a, const InfoModelo & m, const Equi
             bool vigia_para = false;
             const std::string aviso = vigia_acc.revisar(hechas, vigia_para);
             resultados += aviso;
-            if (bucle_antes) resultados += "\n[Aviso] Tu último mensaje se cortó porque repetías lo mismo una y otra vez. Sigue con el siguiente paso.";
+            if (bucle_antes) resultados += "\n[Notice] Your last message was cut because you kept repeating the same thing. Go on with the next step.";
             if (!aviso.empty()) std::printf("%s   🔁 %s%s\n", AMARILLO, cortar(recortar(aviso), 160).c_str(), RESET);
             if (ronda >= 3) resultados += recordar_tarea(tarea);  // 📌 que no se le olvide la tarea
             // Solo la última captura va al modelo (las anteriores se quedan en el disco; las imágenes adjuntas siguen).
@@ -2280,11 +2294,11 @@ static int conversar(M & motor, const Args & a, const InfoModelo & m, const Equi
             if (parar) {
                 equipo::frenado() = false;
                 g_parar = false;
-                std::printf("%s🛑 Agente parado.%s Escribe para seguir o darle otra tarea.\n", AMARILLO, RESET);
+                std::printf("%s🛑 Agent stopped.%s Type to go on or to give it another task.\n", AMARILLO, RESET);
                 guardar_chat(chat);
                 break;
             }
-            std::printf("%sIA ›%s ", MAGENTA, RESET);
+            std::printf("%sAI ›%s ", MAGENTA, RESET);
             std::fflush(stdout);
             compactar_conversacion(motor, chat, sistema_actual(), nivel, max_tokens, false);
             const Respuesta r2 = motor.responder(vista_con_imagenes(chat, motor.ve_imagenes()), sistema_con_resumen(sistema_actual(), chat), nivel, max_tokens, chat.olvidados);
@@ -2300,7 +2314,7 @@ static int conversar(M & motor, const Args & a, const InfoModelo & m, const Equi
             Engram::global().aprender(r2.texto);
             guardar_chat(chat);
             std::printf("%s   %.1f tok/s · %d tokens%s%s%s\n", TENUE, r2.tok_s, r2.tokens, r2.parada ? " · cortada" : "",
-                        r2.bucle ? " · 🔁 cortado: repetía lo mismo" : "", RESET);
+                        r2.bucle ? " · 🔁 stopped: it kept repeating itself" : "", RESET);
             bucle_antes = r2.bucle;
             if (r2.parada) { std::printf("%s🛑 Agente parado.%s\n", AMARILLO, RESET); break; }
         }
@@ -2308,16 +2322,16 @@ static int conversar(M & motor, const Args & a, const InfoModelo & m, const Equi
         for (int ronda = 0; !plugins.empty() && ronda < 5; ++ronda) {
             LlamadaPlugin ll;
             if (!plugins_buscar_llamada(chat.mensajes.back().texto, ll)) break;
-            std::printf("\n%s🔌 La IA quiere usar %s%s%s con %s\n", AMARILLO, NEGRITA, ll.nombre.c_str(), RESET, ll.args.dump().c_str());
+            std::printf("\n%s🔌 The AI wants to use %s%s%s with %s\n", AMARILLO, NEGRITA, ll.nombre.c_str(), RESET, ll.args.dump().c_str());
             std::string res;
             if (!plugins_todo) {
-                std::printf("   ¿Ejecutarla? [s/N/t = sí a todas en esta sesión] ");
+                std::printf("   Run it? [s(yes)/N/t = yes to all in this session] ");
                 std::fflush(stdout);
                 std::string rr;
                 leer_linea(rr);
                 rr = minus(recortar(rr));
                 if (rr == "t") plugins_todo = true;
-                else if (rr != "s" && rr != "si" && rr != "sí") res = "El usuario no permitió ejecutar la herramienta.";
+                else if (rr != "s" && rr != "si" && rr != "sí") res = "The user didn't allow running the tool.";
             }
             if (res.empty()) res = plugins_ejecutar(plugins, ll);
             std::printf("%s   → %s%s\n", TENUE, res.substr(0, 300).c_str(), RESET);
@@ -2326,7 +2340,7 @@ static int conversar(M & motor, const Args & a, const InfoModelo & m, const Equi
             rm.texto = "[resultado de " + ll.nombre + "]\n" + res;
             rm.hora = ahora();
             chat.mensajes.push_back(rm);
-            std::printf("%sIA ›%s ", MAGENTA, RESET);
+            std::printf("%sAI ›%s ", MAGENTA, RESET);
             std::fflush(stdout);
             compactar_conversacion(motor, chat, sistema_actual(), nivel, max_tokens, false);
             const Respuesta r2 = motor.responder(vista_con_imagenes(chat, motor.ve_imagenes()), sistema_con_resumen(sistema_actual(), chat), nivel, max_tokens, chat.olvidados);
@@ -2344,7 +2358,7 @@ static int conversar(M & motor, const Args & a, const InfoModelo & m, const Equi
     }
     guardar_chat(chat);
     if (!chat.mensajes.empty()) {
-        std::printf("\n%s💾 Chat guardado: %s%s\n", TENUE, chat.titulo.c_str(), RESET);
+        std::printf("\n%s💾 Chat saved: %s%s\n", TENUE, chat.titulo.c_str(), RESET);
     }
     guardar_contextos_al_cerrar(motor, chat);
     return 0;
@@ -2355,42 +2369,42 @@ static int cmd_modelos() {
     json cat = cargar_catalogo();
     if (adoptar_de_carpetas(cat)) guardar_catalogo(cat);
     const std::string def = cargar_config().value("modelo", "");
-    std::printf("\n%s📚 Catálogo%s %s(%s)%s\n", NEGRITA, RESET, TENUE, ruta_txt(ruta_catalogo()).c_str(), RESET);
+    std::printf("\n%s📚 Catalog%s %s(%s)%s\n", NEGRITA, RESET, TENUE, ruta_txt(ruta_catalogo()).c_str(), RESET);
     for (const auto & m : cat["modelos"]) {
         const bool inst = m.contains("instalado");
         std::printf(" %s %s%-22s%s %-30s %s\n", inst ? "✓" : " ", inst ? VERDE : CIAN, m.value("id", "").c_str(), RESET,
                     m.value("nombre", "").c_str(), m.value("tipo", "").c_str());
         if (inst)
             std::printf("   %s%s · %s%s%s\n", TENUE, m["instalado"].value("cuant", "").c_str(),
-                        gb(m["instalado"].value("bytes", 0ULL)).c_str(), m.value("id", "") == def ? " · por defecto" : "", RESET);
+                        gb(m["instalado"].value("bytes", 0ULL)).c_str(), m.value("id", "") == def ? " · default" : "", RESET);
         else if (!m.value("nota", "").empty())
             std::printf("   %s%s%s\n", TENUE, m.value("nota", "").c_str(), RESET);
     }
     const auto sueltos = modelos_sueltos(cat);
     if (!sueltos.empty()) {
-        std::printf("\n%s📁 En la carpeta Modelos%s %s(%s)%s\n", NEGRITA, RESET, TENUE, ruta_txt(carpeta_modelos()).c_str(), RESET);
+        std::printf("\n%s📁 In the Modelos folder%s %s(%s)%s\n", NEGRITA, RESET, TENUE, ruta_txt(carpeta_modelos()).c_str(), RESET);
         for (const auto & p : sueltos) {
             const InfoModelo info = leer_gguf(p);  // de un modelo partido, todas las partes
             std::error_code ec;
             std::printf(" %s✓ %-40s%s %s%s%s\n", VERDE, nombre_suelto(p).c_str(), RESET, TENUE,
                         gb(info.ok ? info.bytes_total : fs::file_size(p, ec)).c_str(), RESET);
         }
-        std::printf("   %sSe usan por su nombre:%s cece-local-ai-run chat <nombre>\n", TENUE, RESET);
+        std::printf("   %sUse them by name:%s cece-local-ai-run chat <name>\n", TENUE, RESET);
     }
-    std::printf("\n   Cualquier otro: %scece-local-ai-run instalar <nombre>%s (lo busca y lo añade solo)\n", CIAN, RESET);
+    std::printf("\n   Any other: %scece-local-ai-run install <name>%s (it searches and adds it)\n", CIAN, RESET);
     return 0;
 }
 
 static int cmd_buscar(const Args & a) {
-    if (a.sueltos.empty()) { std::printf("Uso: cece-local-ai-run buscar <texto>\n"); return 1; }
+    if (a.sueltos.empty()) { std::printf("Usage: cece-local-ai-run search <text>\n"); return 1; }
     std::string q;
     for (const auto & s : a.sueltos) q += (q.empty() ? "" : " ") + s;
     std::string err;
     const auto r = hf_buscar(q, err, 40);
-    if (r.empty()) { std::printf("%s✗ Nada para «%s»%s%s\n", ROJO, q.c_str(), err.empty() ? "" : (": " + err).c_str(), RESET); return 1; }
+    if (r.empty()) { std::printf("%s✗ Nothing for «%s»%s%s\n", ROJO, q.c_str(), err.empty() ? "" : (": " + err).c_str(), RESET); return 1; }
     for (size_t i = 0; i < r.size() && i < 12; ++i)
         std::printf("  %s%2zu%s %s %s· %lld descargas%s\n", CIAN, i + 1, RESET, r[i].id.c_str(), TENUE, r[i].descargas, RESET);
-    std::printf("\n  Instala uno con: %scece-local-ai-run instalar hf:%s%s\n", CIAN, r[0].id.c_str(), RESET);
+    std::printf("\n  Install one with: %scece-local-ai-run install hf:%s%s\n", CIAN, r[0].id.c_str(), RESET);
     return 0;
 }
 
@@ -2401,11 +2415,11 @@ static int cmd_analizar(const Args & a, const Equipo & e) {
     const std::string n = a.sueltos.empty() ? "" : a.sueltos[0];
     Destino d;
     if (destino_de_texto(n.empty() ? cargar_config().value("modelo", "") : n, d)) {
-        std::printf("%s✗ bench mide tu equipo; con %s por API la velocidad es la de su servidor.%s\n", ROJO, d.prov->nombre, RESET);
+        std::printf("%s✗ bench measures your computer; with %s by API the speed is its server's.%s\n", ROJO, d.prov->nombre, RESET);
         return 1;
     }
     if (!resolver_modelo(n, archivo, id, en_cat)) {
-        std::printf("%s✗ %s%s\n", ROJO, n.empty() ? "Indica un modelo o un archivo .gguf" : ("«" + n + "» no está instalado (instálalo o pasa la ruta del .gguf)").c_str(), RESET);
+        std::printf("%s✗ %s%s\n", ROJO, n.empty() ? "Name a model or a .gguf file" : ("«" + n + "» isn't installed (install it or pass the path of the .gguf)").c_str(), RESET);
         return 1;
     }
     const InfoModelo m = leer_gguf(archivo);
@@ -2414,7 +2428,7 @@ static int cmd_analizar(const Args & a, const Equipo & e) {
     std::string err;
     if (!arquitectura_soportada(m, err)) {
         if (!arch_de_borrador(m.arch) && ik_servidor_disponible()) {
-            std::printf("   %s🔀 %s → lo ejecuta ik_llama.cpp, que reparte él solo la gráfica y la RAM (--fit).%s\n", TENUE, err.c_str(), RESET);
+            std::printf("   %s🔀 %s → ik_llama.cpp runs it, splitting the GPU and RAM by itself (--fit).%s\n", TENUE, err.c_str(), RESET);
             return 0;
         }
         std::printf("   %s⚠ %s%s\n", AMARILLO, err.c_str(), RESET);
@@ -2544,7 +2558,7 @@ static int probar_navegador_aqui(const Args & a) {
     paso("js", {{"accion", "js"}, {"codigo", "document.getElementById('saludo').textContent"}}, {"Hola, Mundo"});
     paso("teclas", {{"accion", "teclas"}, {"teclas", "tab"}}, {"Pulsado tab"});
     paso("pestañas", {{"accion", "pestanas"}}, {"Página de prueba"});
-    paso("captura (sin ver: texto)", {{"accion", "captura"}}, {"no ve imágenes", "Página de prueba"});
+    paso("captura (sin ver: texto)", {{"accion", "captura"}}, {"can't see images", "Página de prueba"});
     paso("pulsar un número que no está", {{"accion", "pulsar"}, {"n", 999}}, {});
     // --png ARCHIVO: una captura de la página (para probar el OCR con texto de verdad)
     const std::string png = a.str("--png", "");
@@ -2651,13 +2665,13 @@ static int probar_bucles_aqui() {
         nota = va.revisar({{"raton", clic2}}, parar);                // (2 píxeles al lado: el mismo clic)
         const bool aviso_pronto = nota.empty();
         nota = va.revisar({{"raton", clic}}, parar);
-        ver("acciones: aviso a la 3.ª vez seguida", aviso_pronto && contiene(nota, "[Aviso]") && !parar);
+        ver("acciones: aviso a la 3.ª vez seguida", aviso_pronto && contiene(nota, "[Notice]") && !parar);
         for (int i = 0; i < 5 && !parar; ++i) nota = va.revisar({{"raton", clic}}, parar);
         ver("acciones: se para a la 8.ª", parar && va.repetidas() == 8);
         VigiaAcciones vb;
         const jsonv a1 = {{"texto", "hola"}}, a2 = {{"teclas", "ctrl+z"}};
         for (int i = 0; i < 6; ++i) nota = vb.revisar({{"teclado", i % 2 ? a2 : a1}}, parar);
-        ver("acciones: ir y volver entre dos se avisa", contiene(nota, "Vas y vuelves"));
+        ver("acciones: ir y volver entre dos se avisa", contiene(nota, "go back and forth"));
     }
     std::printf("%s\n", fallos ? "BUCLES MAL" : "BUCLES BIEN");
     return fallos ? 1 : 0;
@@ -2777,11 +2791,11 @@ static int cmd_bench(Args a, const Equipo & e) {
     const std::string n = a.sueltos.empty() ? "" : a.sueltos[0];
     Destino d;
     if (destino_de_texto(n.empty() ? cargar_config().value("modelo", "") : n, d)) {
-        std::printf("%s✗ bench mide tu equipo; con %s por API la velocidad es la de su servidor.%s\n", ROJO, d.prov->nombre, RESET);
+        std::printf("%s✗ bench measures your computer; with %s by API the speed is its server's.%s\n", ROJO, d.prov->nombre, RESET);
         return 1;
     }
     if (!resolver_modelo(n, archivo, id, en_cat)) {
-        std::printf("%s✗ %s%s\n", ROJO, n.empty() ? "Indica un modelo o un archivo .gguf" : ("«" + n + "» no está instalado").c_str(), RESET);
+        std::printf("%s✗ %s%s\n", ROJO, n.empty() ? "Name a model or a .gguf file" : ("«" + n + "» no está instalado").c_str(), RESET);
         return 1;
     }
     const InfoModelo m = leer_gguf(archivo);
@@ -2799,7 +2813,7 @@ static int cmd_bench(Args a, const Equipo & e) {
     if (usar_motor_cece(a, m)) {
         MotorCece motor;
         if (motor.cargar(m, plan, err, opciones_cece(a, &m, &e))) {
-            std::printf("\n%s🧠 Motor propio:%s %s\n", NEGRITA, RESET, motor.descripcion().c_str());
+            std::printf("\n%s🧠 Own engine:%s %s\n", NEGRITA, RESET, motor.descripcion().c_str());
             if (!motor.aviso_memoria().empty()) std::printf("   %s⚠ %s%s\n", AMARILLO, motor.aviso_memoria().c_str(), RESET);
             contar_lector(motor);
             if (a.tiene("--a-la-vez")) return medir_a_la_vez(motor, a, e, id.empty() ? ruta_txt(archivo.stem()) : id, n_prompt, n_gen);
@@ -2807,7 +2821,7 @@ static int cmd_bench(Args a, const Equipo & e) {
             if (!motor.estadisticas().empty()) std::printf("   %s%s%s\n", TENUE, motor.estadisticas().c_str(), RESET);
             return r;
         }
-        std::printf("%s⚠ %s → sigo con llama.cpp%s\n", AMARILLO, err.c_str(), RESET);
+        std::printf("%s⚠ %s → going on with llama.cpp%s\n", AMARILLO, err.c_str(), RESET);
         err.clear();
     } else {
         bool probar_ik = usar_motor_ik(a, m);
@@ -2855,7 +2869,7 @@ static int medir_a_la_vez(MotorCece & motor, const Args & a, const Equipo & e, c
     motor.muestreo.ignorar_fin = true;
     motor.rehacer_muestreo();
     std::string aviso;
-    if (ns.back() >= 2 && !motor.activar_lote(ns.back(), aviso)) { std::printf("%s✗ este modelo no admite el lote continuo%s\n", ROJO, RESET); return 1; }
+    if (ns.back() >= 2 && !motor.activar_lote(ns.back(), aviso)) { std::printf("%s✗ this model doesn't support continuous batching%s\n", ROJO, RESET); return 1; }
     if (!aviso.empty()) std::printf("   %s⚠ %s%s\n", AMARILLO, aviso.c_str(), RESET);
     // Un texto de unos n_prompt tokens, distinto desde el principio en cada conversación (así no se comparte nada).
     auto prompt = [&](int i) {
@@ -2864,8 +2878,8 @@ static int medir_a_la_vez(MotorCece & motor, const Args & a, const Equipo & e, c
         for (int k = 0; motor.tokens_de(t) < n_prompt; ++k) t += std::string(kPal[(k * 7 + i * 3) % 10]) + " ";
         return t;
     };
-    std::printf("\n%s🚦 Escalado%s · prompt ≈%d tokens · genera %d por conversación\n", NEGRITA, RESET, n_prompt, n_gen);
-    std::printf("   %-10s %14s %18s %14s %12s\n", "a la vez", "total tok/s", "por conversación", "1.er token", "x de 1");
+    std::printf("\n%s🚦 Scaling%s · prompt ≈%d tokens · generates %d per chat\n", NEGRITA, RESET, n_prompt, n_gen);
+    std::printf("   %-10s %14s %18s %14s %12s\n", "a la vez", "total tok/s", "per chat", "1.er token", "x de 1");
     nlohmann::json filas = nlohmann::json::object();
     double base = 0;
     g_callado = true;
@@ -2911,7 +2925,7 @@ static int medir_a_la_vez(MotorCece & motor, const Args & a, const Equipo & e, c
     }
     g_callado = false;
     const auto lo = motor.estadisticas_lote();
-    if (lo.pasos) std::printf("   %slote: %.2f conversaciones por paso de media · %d como mucho%s\n", TENUE, lo.juntos_medio(), lo.max_juntos, RESET);
+    if (lo.pasos) std::printf("   %sbatch: %.2f chats per step on average · %d at most%s\n", TENUE, lo.juntos_medio(), lo.max_juntos, RESET);
     // Al perfil del equipo.
     const fs::path f = carpeta_usuario() / "rendimiento.json";
     std::string t;
@@ -2932,9 +2946,9 @@ template <class M> static int medir_con(M & motor, const Args & a, int n_prompt,
     motor.muestreo.semilla = 42;
     motor.muestreo.ignorar_fin = true;
     motor.rehacer_muestreo();
-    std::printf("\n%s⏱️  Banco%s · prompt %d tokens · genera %d · %d repeticiones · especulativa %s\n", NEGRITA, RESET, n_prompt,
-                n_gen, reps, motor.especulativa() ? "sí" : "no");
-    std::printf("   %-4s %14s %14s %14s %18s %10s\n", "rep", "lectura tok/s", "genera tok/s", "adivinados", "huella", "lee");
+    std::printf("\n%s⏱️  Bench%s · prompt %d tokens · generates %d · %d runs · speculative %s\n", NEGRITA, RESET, n_prompt,
+                n_gen, reps, motor.especulativa() ? "yes" : "no");
+    std::printf("   %-4s %14s %14s %14s %18s %10s\n", "rep", "read tok/s", "write tok/s", "guessed", "fingerprint", "reader");
     double sl = 0, sg = 0;
     int ok = 0;
     for (int i = 0; i < reps && !g_parar.load(); ++i) {
@@ -2948,13 +2962,13 @@ template <class M> static int medir_con(M & motor, const Args & a, int n_prompt,
         sg += r.tok_s;
         ++ok;
     }
-    if (ok > 0) std::printf("   %smedia%s %13.1f %14.1f\n", NEGRITA, RESET, sl / ok, sg / ok);
+    if (ok > 0) std::printf("   %smean%s %13.1f %14.1f\n", NEGRITA, RESET, sl / ok, sg / ok);
     return 0;
 }
 
 // 🔎 Gráficas y controladores: qué hay, si Vulkan las ve y, si falta algo, ofrecer el controlador recomendado.
 static int cmd_graficas() {
-    std::printf("\n%s🔎 Gráficas y controladores%s\n", NEGRITA, RESET);
+    std::printf("\n%s🔎 Graphics cards and drivers%s\n", NEGRITA, RESET);
     std::string err;
     const auto vk = nucleo::listar_gpus_vulkan(&err);
     if (vk.empty()) std::printf("  Vulkan: %s\n", err.c_str());
@@ -2963,7 +2977,7 @@ static int cmd_graficas() {
                     g.discreta ? "dedicada" : g.integrada ? "integrada" : g.software ? "software (CPU)" : "otra", g.vram / 1073741824.0,
                     g.driver.c_str(), g.info_driver.c_str());
     const auto est = revisar_graficas();
-    if (est.empty()) std::printf("  El sistema no informa de ninguna gráfica dedicada o integrada.\n");
+    if (est.empty()) std::printf("  The system reports no dedicated or integrated graphics card.\n");
     ofrecer_controladores(est, true);
     json c = cargar_config();
     c.erase("graficas_ok");
@@ -2983,7 +2997,7 @@ static void revisar_al_arrancar() {
     bool problemas = false;
     for (const auto & x : est) problemas |= !x.problema.empty();
     if (problemas) {
-        std::printf("\n%s🔎 Gráficas%s\n", NEGRITA, RESET);
+        std::printf("\n%s🔎 Graphics cards%s\n", NEGRITA, RESET);
         ofrecer_controladores(est, false);
     } else {
         c["graficas_ok"] = firma;
@@ -2995,7 +3009,7 @@ static void revisar_al_arrancar() {
 static std::string tamano_gb(double g) { return g >= 100 ? fmt("%.0f GB", g) : fmt("%.1f GB", g); }
 
 static void imprimir_estimacion(const PerfilEquipo & p, const ModeloPerfil & m, const char * cuant, const Estimacion & e) {
-    std::printf("   %s con %s: ≈ %.0f tok/s escribir · ≈ %.0f tok/s leer el prompt", m.nombre.c_str(), cuant, e.escribir, e.leer);
+    std::printf("   %s with %s: ≈ %.0f tok/s writing · ≈ %.0f tok/s reading the prompt", m.nombre.c_str(), cuant, e.escribir, e.leer);
     if (p.obj_escribir > 0 || p.obj_leer > 0)
         std::printf("  %s(objetivo %.0f / %.0f)%s", cumple_objetivo(p, e) ? VERDE : AMARILLO, p.obj_escribir, p.obj_leer, RESET);
     std::printf("\n");
@@ -3006,7 +3020,7 @@ static int cmd_plugins(const Args & a) {
     const std::string sub = a.sueltos.empty() ? "lista" : minus(a.sueltos[0]);
     if (sub == "lista" || sub == "ver" || sub == "todos") {
         const auto v = cargar_plugins(true);
-        std::printf("\n%s🔌 Plugins de la IA%s %s(%s)%s\n", NEGRITA, RESET, TENUE, ruta_txt(carpeta_plugins()).c_str(), RESET);
+        std::printf("\n%s🔌 AI plugins%s %s(%s)%s\n", NEGRITA, RESET, TENUE, ruta_txt(carpeta_plugins()).c_str(), RESET);
         std::string ultimo;
         int no = 0;
         for (const auto & h : v) {
@@ -3015,24 +3029,24 @@ static int cmd_plugins(const Args & a) {
                 std::printf("   %s✓ %-16s%s %s%s%s · %s\n", VERDE, h.nombre.c_str(), RESET, TENUE, h.lenguajes().c_str(), RESET, h.descripcion.c_str());
             else {
                 ++no;
-                std::printf("   %s✗ %-16s%s %s%s%s · falta %s\n", AMARILLO, h.nombre.c_str(), RESET, TENUE, h.lenguajes().c_str(), RESET, h.falta.c_str());
+                std::printf("   %s✗ %-16s%s %s%s%s · missing %s\n", AMARILLO, h.nombre.c_str(), RESET, TENUE, h.lenguajes().c_str(), RESET, h.falta.c_str());
             }
         }
-        std::printf("\n   %d herramientas listas%s. Crea la tuya: %scece-local-ai-run plugins nuevo NOMBRE --lenguajes python,javascript%s\n",
-                    (int) v.size() - no, no ? fmt(", %d sin su lenguaje instalado", no).c_str() : "", CIAN, RESET);
-        std::printf("   o en la web: %shttps://cece131015-ctrl.github.io/cece-local-ai-run/plugins.html%s\n", CIAN, RESET);
+        std::printf("\n   %d tools ready%s. Make yours: %scece-local-ai-run plugins new NAME --lenguajes python,javascript%s\n",
+                    (int) v.size() - no, no ? fmt(", %d without their language installed", no).c_str() : "", CIAN, RESET);
+        std::printf("   or on the web: %shttps://cece131015-ctrl.github.io/cece-local-ai-run/plugins.html%s\n", CIAN, RESET);
         return 0;
     }
     if (sub == "lenguajes") {
         const nlohmann::json L = lenguajes_plugins();
-        std::printf("\n%s🧩 Lenguajes para plugins%s (se pueden mezclar en una cadena de pasos)\n\n", NEGRITA, RESET);
+        std::printf("\n%s🧩 Languages for plugins%s (they can be mixed in a chain of steps)\n\n", NEGRITA, RESET);
         for (const auto & [k, x] : L.items()) {
             std::string necesita;
             const bool ok = lenguaje_disponible(x, necesita);
             std::printf("   %s%s %-11s%s %-20s %s%s%s\n", ok ? VERDE : TENUE, ok ? "✓" : "·", k.c_str(), RESET, x.value("nombre", "").c_str(), TENUE,
                         ok ? ("con " + necesita).c_str() : ("falta " + (necesita.empty() ? std::string("Windows") : necesita)).c_str(), RESET);
         }
-        std::printf("\n   Cualquier otro también vale: pon su orden en «comando» del plugin.json.\n");
+        std::printf("\n   Any other works too: put its command in «comando» in plugin.json.\n");
         return 0;
     }
     if (sub == "carpeta") {
@@ -3043,13 +3057,13 @@ static int cmd_plugins(const Args & a) {
     }
     if (sub == "restaurar") {
         const int n = instalar_plugins_de_serie(true);
-        std::printf("%s✓ Plugins de serie como nuevos%s (%d archivo%s escrito%s).\n", VERDE, RESET, n, n == 1 ? "" : "s", n == 1 ? "" : "s");
+        std::printf("%s✓ Built-in plugins reset%s (%d file%s written%s).\n", VERDE, RESET, n, n == 1 ? "" : "s", n == 1 ? "" : "s");
         return 0;
     }
     if (sub == "nuevo" || sub == "crear") {
         if (a.sueltos.size() < 2) {
-            std::printf("Uso: cece-local-ai-run plugins nuevo <nombre> [--lenguajes python,javascript,...] [--descripcion \"...\"]\n"
-                        "     (mira los lenguajes con: cece-local-ai-run plugins lenguajes)\n");
+            std::printf("Usage: cece-local-ai-run plugins new <name> [--lenguajes python,javascript,...] [--descripcion \"...\"]\n"
+                        "     (see the languages with: cece-local-ai-run plugins lenguajes)\n");
             return 1;
         }
         std::vector<std::string> ls;
@@ -3072,14 +3086,14 @@ static int cmd_plugins(const Args & a) {
         for (const auto & f : creados) std::printf("   %s\n", ruta_txt(f.filename()).c_str());
         std::string herramienta = minus(a.sueltos[1]);
         std::replace(herramienta.begin(), herramienta.end(), '-', '_');
-        std::printf("\n   1. Edita los archivos (y la descripción en plugin.json: la IA la lee para decidir cuándo usarlo).\n"
-                    "   2. Pruébalo:  %scece-local-ai-run plugins probar %s texto=hola%s\n"
-                    "   3. En el chat la IA ya lo tiene (te pregunta antes de usarlo).\n",
+        std::printf("\n   1. Edit the files (and the description in plugin.json: the AI reads it to decide when to use it).\n"
+                    "   2. Test it:  %scece-local-ai-run plugins test %s texto=hola%s\n"
+                    "   3. In the chat the AI already has it (it asks you before using it).\n",
                     CIAN, herramienta.c_str(), RESET);
         return 0;
     }
     if (sub == "probar" || sub == "ejecutar") {
-        if (a.sueltos.size() < 2) { std::printf("Uso: cece-local-ai-run plugins probar <herramienta> [clave=valor ...] ['{\"json\":1}']\n"); return 1; }
+        if (a.sueltos.size() < 2) { std::printf("Usage: cece-local-ai-run plugins test <tool> [key=value ...] ['{\"json\":1}']\n"); return 1; }
         const auto v = cargar_plugins(true);
         LlamadaPlugin ll;
         ll.nombre = a.sueltos[1];
@@ -3098,20 +3112,20 @@ static int cmd_plugins(const Args & a) {
             else ll.args[k] = val;
         }
         const HerramientaPlugin * h = plugins_buscar(v, ll.nombre);
-        if (!h) { std::printf("%s✗ No existe la herramienta «%s».%s Mira las que hay con: cece-local-ai-run plugins\n", ROJO, ll.nombre.c_str(), RESET); return 1; }
+        if (!h) { std::printf("%s✗ There's no tool «%s».%s See them with: cece-local-ai-run plugins\n", ROJO, ll.nombre.c_str(), RESET); return 1; }
         std::printf("%s▶ %s %s (%s)%s\n", TENUE, h->nombre.c_str(), ll.args.dump().c_str(), h->lenguajes().c_str(), RESET);
         const std::string r = plugins_ejecutar(v, ll);
         std::printf("%s\n", r.c_str());
         return empieza(r, "error") ? 1 : 0;
     }
-    std::printf("Uso: cece-local-ai-run plugins [lista | nuevo NOMBRE | probar HERRAMIENTA | lenguajes | carpeta | restaurar]\n");
+    std::printf("Usage: cece-local-ai-run plugins [list | new NAME | test TOOL | lenguajes | carpeta | restaurar]\n");
     return 1;
 }
 
 static int cmd_perfil(const Args & a) {
     const std::vector<PerfilEquipo> todos = perfiles_de_serie();
     if (a.sueltos.empty()) {
-        std::printf("\n%s🎯 Perfiles de equipo%s %s(estimaciones; usa «perfil ID» para el detalle y --equipo ID para usarlo)%s\n", NEGRITA, RESET, TENUE, RESET);
+        std::printf("\n%s🎯 Hardware profiles%s %s(estimates; use «profile ID» for the detail and --hardware-profile ID to use it)%s\n", NEGRITA, RESET, TENUE, RESET);
         for (const auto & p : todos) {
             const ModeloPerfil * m = modelo_perfil(p.modelo);
             if (!m) continue;
@@ -3125,7 +3139,7 @@ static int cmd_perfil(const Args & a) {
     }
     const PerfilEquipo * p = buscar_perfil(a.sueltos[0]);
     if (!p) {
-        std::printf("%s✗ No conozco el perfil «%s».%s Perfiles:", ROJO, a.sueltos[0].c_str(), RESET);
+        std::printf("%s✗ I don't know the profile «%s».%s Profiles:", ROJO, a.sueltos[0].c_str(), RESET);
         for (const auto & x : todos) std::printf(" %s", x.id.c_str());
         std::printf("\n");
         return 1;
@@ -3133,9 +3147,9 @@ static int cmd_perfil(const Args & a) {
     const ModeloPerfil * m = modelo_perfil(p->modelo);
     if (!m) return 1;
     std::printf("\n%s🎯 Perfil %s%s · %s\n   %s%s%s\n", NEGRITA, p->id.c_str(), RESET, p->nombre.c_str(), TENUE, p->resumen.c_str(), RESET);
-    std::printf("   Modelo: %s%s%s (%.0fB parámetros, %.1fB activos por token) · contexto %d\n", NEGRITA, m->nombre.c_str(), RESET, m->total, m->activos, p->contexto);
+    std::printf("   Model: %s%s%s (%.0fB parameters, %.1fB active per token) · context %d\n", NEGRITA, m->nombre.c_str(), RESET, m->total, m->activos, p->contexto);
     if (p->obj_escribir > 0 || p->obj_leer > 0)
-        std::printf("   Objetivo: escribir %.0f tok/s · leer el prompt %.0f tok/s\n", p->obj_escribir, p->obj_leer);
+        std::printf("   Goal: write %.0f tok/s · read the prompt %.0f tok/s\n", p->obj_escribir, p->obj_leer);
     std::printf("\n   %-8s %8s %9s %8s %8s %10s %9s\n", "cuant", "tamaño", "gráfica", "RAM", "SSD", "escribir", "leer");
     const std::string reco = cuant_recomendada(*p, *m);
     for (const auto & c : cuants_perfil()) {
@@ -3150,8 +3164,8 @@ static int cmd_perfil(const Args & a) {
     cuant_recomendada(*p, *m, &er);
     std::printf("\n");
     if (p->obj_escribir > 0 || p->obj_leer > 0) {
-        if (cumple_objetivo(*p, er)) std::printf("   %s✓ El objetivo se alcanza con %s%s (la de más calidad que lo cumple).\n", VERDE, reco.c_str(), RESET);
-        else std::printf("   %s✗ Ninguna cuantización alcanza el objetivo con este equipo.%s\n", ROJO, RESET);
+        if (cumple_objetivo(*p, er)) std::printf("   %s✓ The goal is reached with %s%s (the best quality one that does).\n", VERDE, reco.c_str(), RESET);
+        else std::printf("   %s✗ No quantization reaches the goal on this computer.%s\n", ROJO, RESET);
         // ¿cuánta RAM haría falta con el formato original de calidad?
         const double calidad = std::string(m->id) == "gpt-oss-120b" ? 4.25 : 4.85;
         if (!cumple_objetivo(*p, estimar_perfil(*p, *m, calidad, p->contexto))) {
@@ -3159,25 +3173,25 @@ static int cmd_perfil(const Args & a) {
                 PerfilEquipo q = *p;
                 q.ram = ram;
                 if (cumple_objetivo(q, estimar_perfil(q, *m, calidad, p->contexto))) {
-                    std::printf("   Con el formato de más calidad (%.2f bits) haría falta ≈ %.0f GB de RAM (o una gráfica más grande).\n", calidad, ram);
+                    std::printf("   With the best quality format (%.2f bits) it would need ≈ %.0f GB of RAM (or a bigger graphics card).\n", calidad, ram);
                     break;
                 }
             }
         }
     } else {
-        std::printf("   Cuántos tok/s esperar con %s%s%s: ≈ %.1f escribir · ≈ %.0f leer. Cuello de botella: %s.\n", NEGRITA, reco.c_str(), RESET, er.escribir, er.leer, cuello_txt(er.cuello).c_str());
+        std::printf("   tok/s to expect with %s%s%s: ≈ %.1f writing · ≈ %.0f reading. Bottleneck: %s.\n", NEGRITA, reco.c_str(), RESET, er.escribir, er.leer, cuello_txt(er.cuello).c_str());
     }
     if (a.tiene("--prompt")) {   // plan de trozos para un prompt de N tokens
         const int64_t n = (int64_t) a.num("--prompt", 4096), cap = a.tiene("--lote") ? (int64_t) a.num("--lote", 2048) : 2048;
         const auto pc = prefill::one_card_chunks(n, cap, true, 512);
         const auto lista = prefill::chunk_list(n, pc.first, pc.second);
-        std::printf("   Plan: prompt de %lld tokens → %zu trozos (trozo %lld%s):", (long long) n, lista.size(), (long long) pc.first,
-                    pc.second ? fmt(", primero de %lld", (long long) pc.second).c_str() : "");
+        std::printf("   Plan: prompt of %lld tokens → %zu chunks (chunk %lld%s):", (long long) n, lista.size(), (long long) pc.first,
+                    pc.second ? fmt(", the first of %lld", (long long) pc.second).c_str() : "");
         for (size_t i = 0; i < lista.size() && i < 12; ++i) std::printf(" %lld", (long long) lista[i]);
         std::printf("%s\n", lista.size() > 12 ? " …" : "");
     }
     if (!p->nota.empty()) std::printf("   %s%s%s\n", TENUE, p->nota.c_str(), RESET);
-    std::printf("   %sSon estimaciones (±30 %%), no mediciones: dependen de tu gráfica, tu RAM y tu SSD reales.%s\n\n", TENUE, RESET);
+    std::printf("   %sThese are estimates (±30 %%), not measurements: they depend on your real GPU, RAM and SSD.%s\n\n", TENUE, RESET);
     return 0;
 }
 
@@ -3210,8 +3224,8 @@ static void anunciar_perfil() {
 }
 
 static int cmd_equipo(const Equipo & e) {
-    std::printf("\n%s🖥️  Equipo%s\n", NEGRITA, RESET);
-    if (e.vistas.empty()) std::printf("  🍳 GPU: ninguna visible\n");
+    std::printf("\n%s🖥️  Computer%s\n", NEGRITA, RESET);
+    if (e.vistas.empty()) std::printf("  🍳 GPU: none visible\n");
     for (size_t i = 0; i < e.vistas.size(); ++i) {
         const Gpu & g = e.vistas[i];
         const bool usada = std::any_of(e.gpus.begin(), e.gpus.end(), [&](const Gpu & x) { return x.dev == g.dev; });
@@ -3219,30 +3233,30 @@ static int cmd_equipo(const Equipo & e) {
         for (const auto & b : g.otros_backends) otros += (otros.empty() ? "" : ", ") + b;
         std::printf("  🍳 GPU %zu: %s%s%s · %s\n", i, NEGRITA, g.descripcion.c_str(), RESET, g.familia.c_str());
         std::printf("     %s · %s%s · %s%s",
-                    g.integrada ? "comparte la RAM" : (gb(g.libre) + " libres de " + gb(g.total)).c_str(),
-                    g.backend.c_str(), otros.empty() ? "" : (" (también la ve " + otros + ")").c_str(),
-                    fmt("memoria ≈ %.0f GB/s", g.ancho_banda).c_str(), g.enlace > 0 ? fmt(" · conexión RAM→GPU %.1f GB/s", g.enlace).c_str() : "");
+                    g.integrada ? "shares the RAM" : (gb(g.libre) + " libres de " + gb(g.total)).c_str(),
+                    g.backend.c_str(), otros.empty() ? "" : (" (also seen by " + otros + ")").c_str(),
+                    fmt("memory ≈ %.0f GB/s", g.ancho_banda).c_str(), g.enlace > 0 ? fmt(" · RAM→GPU link %.1f GB/s", g.enlace).c_str() : "");
         std::printf(" · %s%s%s\n", usada ? VERDE : TENUE, usada ? "se usa" : "no se usa", RESET);
         if (g.fabricante == Fabricante::NVIDIA && minus(g.backend) == "vulkan")
-            std::printf("     %s💡 Va por Vulkan; compilado con CUDA iría más rápido (instalar: cuda).%s\n", TENUE, RESET);
+            std::printf("     %s💡 It runs on Vulkan; built with CUDA it would be faster (install: cuda).%s\n", TENUE, RESET);
     }
-    std::printf("  🧑‍🍳 RAM: %s libres de %s%s%s\n", gb(e.ram_libre).c_str(), gb(e.ram_total).c_str(),
-                e.ram_gbs > 0 ? fmt(" · lee a %.0f GB/s", e.ram_gbs).c_str() : "", e.memoria_unificada ? " · memoria unificada" : "");
-    std::printf("  🏃 CPU: %s · %d núcleos / %d hilos\n", e.cpu.c_str(), e.nucleos, e.hilos);
+    std::printf("  🧑‍🍳 RAM: %s free of %s%s%s\n", gb(e.ram_libre).c_str(), gb(e.ram_total).c_str(),
+                e.ram_gbs > 0 ? fmt(" · reads at %.0f GB/s", e.ram_gbs).c_str() : "", e.memoria_unificada ? " · unified memory" : "");
+    std::printf("  🏃 CPU: %s · %d cores / %d threads\n", e.cpu.c_str(), e.nucleos, e.hilos);
     std::printf("  🥫 SSD: %s libres en %s\n", gb(disco_libre(carpeta_modelos())).c_str(), ruta_txt(carpeta_modelos()).c_str());
     std::string bk;
     for (const auto & b : e.backends) bk += (bk.empty() ? "" : ", ") + b;
     std::printf("  ⚙️  Backends cargados: %s · llama.cpp %s\n", bk.c_str(), CECE_LLAMA_TAG);
 #if defined(__linux__)
     if (const std::string d = driver_nvidia(); !d.empty())
-        std::printf("  🧩 Driver de NVIDIA: %s%s\n", d == "nvdriver" ? "nvdriver (nvidia_rs, en Rust)" : "el de NVIDIA",
-                    d == "nvdriver" ? "" : " · para usar nvdriver: instálalo aparte y «cece config backend nvdriver»");
+        std::printf("  🧩 NVIDIA driver: %s%s\n", d == "nvdriver" ? "nvdriver (nvidia_rs, en Rust)" : "el de NVIDIA",
+                    d == "nvdriver" ? "" : " · to use nvdriver: install it (./instalar.sh nvdriver) and «cece settings backend nvdriver»");
 #endif
     const bool hay_gpu_bk = std::any_of(e.backends.begin(), e.backends.end(), [](const std::string & b) { return b != "CPU" && b != "BLAS" && b != "RPC"; });
     if (!hay_gpu_bk)
-        std::printf("  %s⚠ Este programa se compiló sin backends de GPU. Vuelve a instalar con Vulkan (sirve para NVIDIA, AMD e Intel) o CUDA.%s\n", AMARILLO, RESET);
+        std::printf("  %s⚠ This program was built without GPU backends. Install again with Vulkan (for NVIDIA, AMD and Intel) or CUDA.%s\n", AMARILLO, RESET);
     if (g_verbose) std::printf("  %s%s%s\n", TENUE, llama_print_system_info(), RESET);
-    std::printf("\n  Elegir: %s--backend vulkan%s (o cuda, rocm, sycl, metal) · %s--gpu 0,1%s · %s--cpu%s · volver a medir: %sequipo --medir%s\n",
+    std::printf("\n  Choose: %s--backend vulkan%s (or cuda, nvdriver, rocm, sycl, metal) · %s--gpu 0,1%s · %s--cpu%s · measure again: %scomputer --measure%s\n",
                 CIAN, RESET, CIAN, RESET, CIAN, RESET, CIAN, RESET);
     return 0;
 }
@@ -3281,7 +3295,7 @@ static int anadir_familia(json & cat, const std::string & familia, const std::ve
             if (m.value("id", "") == id || minus(m.value("repo", "")) == minus(r.id)) { existe = true; break; }
         if (existe) continue;
         cat["modelos"].push_back({{"id", id}, {"nombre", nombre}, {"tipo", "(familia " + familia + ")"}, {"repo", r.id},
-                                  {"alternativas", json::array()}, {"buscar", nombre}, {"nota", "Añadido por «actualizar --todos»."}});
+                                  {"alternativas", json::array()}, {"buscar", nombre}, {"nota", "Added by «update --all»."}});
         ++nuevos;
     }
     return nuevos;
@@ -3293,11 +3307,11 @@ static int descubrir_familias(json & cat) {
         std::string err;
         const auto repos = hf_buscar(fam, err, 200);
         if (repos.empty()) {
-            std::printf("  %s·%s %-9s %sHugging Face no respondió (%s)%s\n", AMARILLO, RESET, fam, TENUE, err.c_str(), RESET);
+            std::printf("  %s·%s %-9s %sHugging Face didn't answer (%s)%s\n", AMARILLO, RESET, fam, TENUE, err.c_str(), RESET);
             continue;
         }
         const int n = anadir_familia(cat, fam, repos);
-        std::printf("  %s✓%s %-9s %d modelo%s nuevo%s\n", VERDE, RESET, fam, n, n == 1 ? "" : "s", n == 1 ? "" : "s");
+        std::printf("  %s✓%s %-9s %d new model%s%s\n", VERDE, RESET, fam, n, n == 1 ? "" : "s", n == 1 ? "" : "s");
         total += n;
     }
     return total;
@@ -3330,24 +3344,24 @@ static bool lanzar_actualizacion(std::string & err) {
 
 static int actualizar_programa(const Args & a) {
     static const char * kRaiz = "https://raw.githubusercontent.com/cece131015-ctrl/cece-local-ai-run/main/";
-    std::printf("\n%s🔄 Actualizar cece-local-ai-run%s (versión %s)\n", NEGRITA, RESET, kVersion);
-    std::printf("   Trae el código nuevo, pone al día las herramientas (Git, CMake, Vulkan, compilador) y recompila.\n"
-                "   Tarda unos minutos; tus modelos, chats y ajustes no se tocan.\n");
-    if (!preguntar("¿Actualizar ahora?", a)) return 0;
+    std::printf("\n%s🔄 Update cece-local-ai-run%s (version %s)\n", NEGRITA, RESET, kVersion);
+    std::printf("   Brings the new code (engine, app and panel), updates the tools (Git, CMake, Vulkan, compiler) and rebuilds.\n"
+                "   It takes a few minutes; your models, chats and settings aren't touched.\n");
+    if (!preguntar("Update now?", a)) return 0;
 #if defined(_WIN32)
     const std::string ps = "Wait-Process -Id " + std::to_string((unsigned long) GetCurrentProcessId()) +
-                           " -ErrorAction SilentlyContinue; irm " + std::string(kRaiz) + "instalar-web.ps1 | iex; Read-Host 'Pulsa Enter para cerrar'";
-    const std::string orden = "start \"cece-local-ai-run - actualizar\" powershell -NoProfile -ExecutionPolicy Bypass -Command \"" + ps + "\"";
+                           " -ErrorAction SilentlyContinue; irm " + std::string(kRaiz) + "instalar-web.ps1 | iex; Read-Host 'Press Enter to close'";
+    const std::string orden = "start \"cece-local-ai-run - update\" powershell -NoProfile -ExecutionPolicy Bypass -Command \"" + ps + "\"";
     if (ejecutar_orden(orden) != 0) {
         std::printf("%s✗ No pude abrir PowerShell.%s Hazlo a mano: irm %sinstalar-web.ps1 | iex\n", ROJO, RESET, kRaiz);
         return 1;
     }
-    std::printf("%s✓ Se abrió una ventana que lo actualiza todo.%s Esta se cierra para poder reemplazar el programa.\n", VERDE, RESET);
+    std::printf("%s✓ A window opened that updates everything.%s This one closes so the program can be replaced.\n", VERDE, RESET);
     return 0;
 #else
     const std::string orden = "curl -fsSL " + std::string(kRaiz) + "instalar-web.sh | bash";
     const int rc = ejecutar_orden(orden);
-    if (rc != 0) std::printf("%s✗ La actualización no terminó (código %d).%s A mano: %s\n", ROJO, rc, RESET, orden.c_str());
+    if (rc != 0) std::printf("%s✗ The update didn't finish (code %d).%s By hand: %s\n", ROJO, rc, RESET, orden.c_str());
     return rc == 0 ? 0 : 1;
 #endif
 }
@@ -3357,7 +3371,7 @@ static int cmd_actualizar(const Args & a) {
         const std::string q = minus(a.sueltos[0]);
         if (q == "programa" || q == "todo" || q == "cece" || q == "app") return actualizar_programa(a);
         if (q != "catalogo" && q != "catálogo") {
-            std::printf("Uso: cece-local-ai-run actualizar [catalogo|programa] [--todos]\n");
+            std::printf("Usage: cece-local-ai-run update [catalogo|program] [--all]\n");
             return 1;
         }
     }
@@ -3370,13 +3384,13 @@ static int cmd_actualizar(const Args & a) {
             int nuevos = 0;
             for (const auto & r : remoto["modelos"])
                 if (r.contains("id") && buscar_entrada(cat, r["id"]) == nullptr) { cat["modelos"].push_back(r); ++nuevos; }
-            std::printf("🌐 Catálogo remoto: %d modelos nuevos\n", nuevos);
-        } else std::printf("%s⚠ Catálogo remoto: %s%s\n", AMARILLO, err.c_str(), RESET);
+            std::printf("🌐 Remote catalog: %d new models\n", nuevos);
+        } else std::printf("%s⚠ Remote catalog: %s%s\n", AMARILLO, err.c_str(), RESET);
     }
     if (a.tiene("--todos")) {
-        std::printf("%s🔎 Buscando todos los modelos de DeepSeek, Qwen y Kimi con GGUF…%s\n", NEGRITA, RESET);
+        std::printf("%s🔎 Looking for every DeepSeek, Qwen and Kimi model with GGUF…%s\n", NEGRITA, RESET);
         const int n = descubrir_familias(cat);
-        std::printf("   %d modelos nuevos en el catálogo.\n", n);
+        std::printf("   %d new models in the catalog.\n", n);
     }
     for (auto & m : cat["modelos"]) {
         std::string repo = m.value("repo", "");
@@ -3388,7 +3402,7 @@ static int cmd_actualizar(const Args & a) {
                 if (!cs.empty()) { repo = f.id; break; }
             }
         if (cs.empty()) {
-            std::printf("  %s·%s %-22s %ssin GGUF todavía%s\n", AMARILLO, RESET, m.value("id", "").c_str(), TENUE, RESET);
+            std::printf("  %s·%s %-22s %sno GGUF yet%s\n", AMARILLO, RESET, m.value("id", "").c_str(), TENUE, RESET);
             continue;
         }
         const bool cambio = repo != m.value("repo", "");
@@ -3402,7 +3416,7 @@ static int cmd_actualizar(const Args & a) {
     }
     cat["actualizado"] = ahora();
     guardar_catalogo(cat);
-    std::printf("%s✓ Catálogo al día.%s\n", VERDE, RESET);
+    std::printf("%s✓ Catalog up to date.%s\n", VERDE, RESET);
     return 0;
 }
 
@@ -3415,18 +3429,18 @@ struct TipoComprimir {
     const char * nota;
 };
 static const TipoComprimir kTiposComprimir[] = {
-    {"Q8_0", LLAMA_FTYPE_MOSTLY_Q8_0, 8.5, "casi igual que el original"},
-    {"Q6_K", LLAMA_FTYPE_MOSTLY_Q6_K, 6.56, "muy cerca del original"},
+    {"Q8_0", LLAMA_FTYPE_MOSTLY_Q8_0, 8.5, "almost the same as the original"},
+    {"Q6_K", LLAMA_FTYPE_MOSTLY_Q6_K, 6.56, "very close to the original"},
     {"Q5_K_M", LLAMA_FTYPE_MOSTLY_Q5_K_M, 5.69, "muy buena calidad"},
     {"Q5_K_S", LLAMA_FTYPE_MOSTLY_Q5_K_S, 5.54, ""},
-    {"Q4_K_M", LLAMA_FTYPE_MOSTLY_Q4_K_M, 4.89, "el equilibrio recomendado"},
+    {"Q4_K_M", LLAMA_FTYPE_MOSTLY_Q4_K_M, 4.89, "the recommended balance"},
     {"Q4_K_S", LLAMA_FTYPE_MOSTLY_Q4_K_S, 4.58, ""},
-    {"IQ4_XS", LLAMA_FTYPE_MOSTLY_IQ4_XS, 4.25, "algo más pequeño que Q4_K_S"},
+    {"IQ4_XS", LLAMA_FTYPE_MOSTLY_IQ4_XS, 4.25, "a bit smaller than Q4_K_S"},
     {"IQ4_NL", LLAMA_FTYPE_MOSTLY_IQ4_NL, 4.5, ""},
-    {"MXFP4_MOE", LLAMA_FTYPE_MOSTLY_MXFP4_MOE, 4.25, "expertos en MXFP4 (modelos MoE)"},
+    {"MXFP4_MOE", LLAMA_FTYPE_MOSTLY_MXFP4_MOE, 4.25, "experts in MXFP4 (MoE models)"},
     {"Q4_0", LLAMA_FTYPE_MOSTLY_Q4_0, 4.5, ""},
     {"Q3_K_L", LLAMA_FTYPE_MOSTLY_Q3_K_L, 4.27, ""},
-    {"Q3_K_M", LLAMA_FTYPE_MOSTLY_Q3_K_M, 3.91, "pierde algo de calidad"},
+    {"Q3_K_M", LLAMA_FTYPE_MOSTLY_Q3_K_M, 3.91, "loses some quality"},
     {"Q3_K_S", LLAMA_FTYPE_MOSTLY_Q3_K_S, 3.5, ""},
     {"Q2_K", LLAMA_FTYPE_MOSTLY_Q2_K, 3.35, "pierde bastante calidad"},
     {"F16", LLAMA_FTYPE_MOSTLY_F16, 16, ""},
@@ -3477,8 +3491,8 @@ static std::string ruta_para_llama_escribir(const fs::path & p) {
 static std::atomic<int> g_comp_hecho{0}, g_comp_total{0};
 static int cmd_comprimir(const Args & a) {
     if (a.sueltos.empty()) {
-        std::printf("Uso: cece-local-ai-run comprimir <modelo|archivo.gguf> [CUANT] [--hilos N] [--borrar-original] [--si]\n"
-                    "     CUANT (por defecto Q4_K_M):");
+        std::printf("Usage: cece-local-ai-run compress <model|file.gguf> [QUANT] [--threads N] [--borrar-original] [--yes]\n"
+                    "     QUANT (default Q4_K_M):");
         for (const auto & x : kTiposComprimir) std::printf(" %s", x.nombre);
         std::printf("\n");
         return 1;
@@ -3491,16 +3505,16 @@ static int cmd_comprimir(const Args & a) {
     const TipoComprimir * tipo = nullptr;
     for (const auto & x : kTiposComprimir) if (minus(x.nombre) == minus(cuant)) tipo = &x;
     if (tipo == nullptr) {
-        std::printf("%s✗ No sé comprimir a «%s».%s Elige:", ROJO, cuant.c_str(), RESET);
+        std::printf("%s✗ I can't compress to «%s».%s Choose:", ROJO, cuant.c_str(), RESET);
         for (const auto & x : kTiposComprimir) std::printf(" %s", x.nombre);
-        std::printf("\n   (IQ1/IQ2 necesitan una matriz de importancia: descárgalos ya hechos con «instalar».)\n");
+        std::printf("\n   (IQ1/IQ2 need an importance matrix: download them ready-made with «install».)\n");
         return 1;
     }
     fs::path origen;
     std::string id;
     bool en_cat = false;
     if (!resolver_modelo(spec, origen, id, en_cat)) {
-        std::printf("%s✗ «%s» no está instalado ni es un .gguf que exista.%s\n", ROJO, spec.c_str(), RESET);
+        std::printf("%s✗ «%s» isn't installed nor an existing .gguf.%s\n", ROJO, spec.c_str(), RESET);
         return 1;
     }
     if (en_cat) {  // del modelo del catálogo se comprime la copia más precisa que haya (la original, si está)
@@ -3516,7 +3530,7 @@ static int cmd_comprimir(const Args & a) {
     if (!m.ok) { std::printf("%s✗ %s%s\n", ROJO, m.error.c_str(), RESET); return 1; }
     const double bits_orig = bits_de_tipo(m.tipo_principal);
     if (bits_orig <= tipo->bpw + 0.05) {
-        std::printf("%s✗ El modelo ya está en %s (%.1f bits por peso): comprimirlo a %s no lo hace más pequeño.%s\n", ROJO,
+        std::printf("%s✗ The model is already in %s (%.1f bits per weight): compressing it to %s doesn't make it smaller.%s\n", ROJO,
                     m.tipo_principal.c_str(), bits_orig, tipo->nombre, RESET);
         return 1;
     }
@@ -3540,21 +3554,21 @@ static int cmd_comprimir(const Args & a) {
     const uint64_t libre = disco_libre(dir);
     std::printf("🗜️  %s%s%s · %s → %s%s%s\n", NEGRITA, m.nombre.empty() ? id.c_str() : m.nombre.c_str(), RESET, m.tipo_principal.c_str(),
                 CIAN, tipo->nombre, RESET);
-    std::printf("   %s ahora · unos %s comprimido · %s libres en el disco\n", gb(m.bytes_total).c_str(), gb(estimado).c_str(), gb(libre).c_str());
+    std::printf("   %s now · about %s compressed · %s free on the disk\n", gb(m.bytes_total).c_str(), gb(estimado).c_str(), gb(libre).c_str());
     std::printf("   %sDestino: %s%s\n", TENUE, ruta_txt(destino).c_str(), RESET);
     if (libre < estimado + estimado / 50 + (1ULL << 30)) {
-        std::printf("%s✗ No cabe: hacen falta unos %s libres.%s\n", ROJO, gb(estimado + estimado / 50 + (1ULL << 30)).c_str(), RESET);
+        std::printf("%s✗ It doesn't fit: about %s free are needed.%s\n", ROJO, gb(estimado + estimado / 50 + (1ULL << 30)).c_str(), RESET);
         return 1;
     }
-    if (fs::exists(destino, ec) && !preguntar("Ya existe ese archivo. ¿Rehacerlo?", a)) return 0;
-    if (!preguntar(fmt("¿Comprimir a %s?", tipo->nombre), a)) return 0;
+    if (fs::exists(destino, ec) && !preguntar("That file already exists. Redo it?", a)) return 0;
+    if (!preguntar(fmt("Compress to %s?", tipo->nombre), a)) return 0;
 
     llama_model_quantize_params qp = llama_model_quantize_default_params();
     qp.ftype = tipo->ftype;
     qp.nthread = (int) a.num("--hilos", 0);
     qp.allow_requantize = bits_orig < 16;  // de 8 bits a menos (se avisa: pierde algo más que desde BF16)
     if (qp.allow_requantize)
-        std::printf("%s⚠️  El original ya está comprimido (%s): desde BF16 saldría algo mejor.%s\n", AMARILLO, m.tipo_principal.c_str(), RESET);
+        std::printf("%s⚠️  The original is already compressed (%s): from BF16 it would come out a bit better.%s\n", AMARILLO, m.tipo_principal.c_str(), RESET);
     g_comp_hecho = 0;
     g_comp_total = 0;
     llama_log_set([](ggml_log_level nivel, const char * texto, void *) {
@@ -3577,7 +3591,7 @@ static int cmd_comprimir(const Args & a) {
     std::printf("\n");
     if (rc != 0 || !fs::exists(parcial, ec)) {
         fs::remove(parcial, ec);
-        std::printf("%s✗ No se pudo comprimir (código %u). Vuelve a probar con --verbose para ver el motivo.%s\n", ROJO, rc, RESET);
+        std::printf("%s✗ Couldn't compress (code %u). Try again with --verbose to see why.%s\n", ROJO, rc, RESET);
         return 1;
     }
     fs::remove(destino, ec);
@@ -3592,7 +3606,7 @@ static int cmd_comprimir(const Args & a) {
     json * ent = buscar_entrada(cat, id);
     if (ent == nullptr) {
         cat["modelos"].push_back({{"id", id}, {"nombre", m.nombre.empty() ? base : m.nombre}, {"tipo", m.es_moe() ? "MoE" : "denso"},
-                                  {"repo", ""}, {"buscar", ""}, {"nota", "comprimido con cece-local-ai-run"}});
+                                  {"repo", ""}, {"buscar", ""}, {"nota", "compressed with cece-local-ai-run"}});
         ent = &cat["modelos"].back();
     }
     (*ent)["instalado"] = {{"cuant", tipo->nombre}, {"archivo", ruta_txt(destino)}, {"bytes", nuevo.bytes_total}, {"fecha", ahora()},
@@ -3619,26 +3633,26 @@ static int cmd_comprimir(const Args & a) {
             }
         if (liberado) {
             fs::remove(origen.parent_path(), ec);  // su carpeta, si quedó vacía (si no, no se borra)
-            std::printf("   🧹 Original borrado: %s libres de nuevo.\n", gb(liberado).c_str());
+            std::printf("   🧹 Original deleted: %s free again.\n", gb(liberado).c_str());
             (*ent)["instalado"].erase("original");
             guardar_catalogo(cat);
         }
-        else std::printf("   %sEl original está fuera de la carpeta Modelos: no lo borro.%s\n", TENUE, RESET);
-    } else std::printf("   %sEl original sigue en %s (bórralo con --borrar-original si ya no lo quieres).%s\n", TENUE,
+        else std::printf("   %sThe original is outside the Modelos folder: I don't delete it.%s\n", TENUE, RESET);
+    } else std::printf("   %sThe original is still in %s (delete it with --borrar-original if you don't want it).%s\n", TENUE,
                        ruta_txt(origen.parent_path()).c_str(), RESET);
-    std::printf("   Pruébalo: %scece-local-ai-run chat %s%s\n", CIAN, id.c_str(), RESET);
+    std::printf("   Try it: %scece-local-ai-run chat %s%s\n", CIAN, id.c_str(), RESET);
     return 0;
 }
 
 static int cmd_desinstalar(const Args & a) {
-    if (a.sueltos.empty()) { std::printf("Uso: cece-local-ai-run desinstalar <modelo>\n"); return 1; }
+    if (a.sueltos.empty()) { std::printf("Usage: cece-local-ai-run uninstall <model>\n"); return 1; }
     json cat = cargar_catalogo();
     json * m = buscar_entrada(cat, a.sueltos[0]);
-    if (m == nullptr || !m->contains("instalado")) { std::printf("%s✗ No está instalado.%s\n", ROJO, RESET); return 1; }
+    if (m == nullptr || !m->contains("instalado")) { std::printf("%s✗ It isn't installed.%s\n", ROJO, RESET); return 1; }
     const fs::path dir = carpeta_modelos() / m->value("id", "");
     std::error_code ec;
     const bool es_nuestro = fs::exists(dir, ec) && contiene(ruta_txt(ruta((*m)["instalado"].value("archivo", ""))), ruta_txt(dir));
-    if (!preguntar(fmt("¿Borrar %s%s?", m->value("nombre", "").c_str(), es_nuestro ? (" (" + ruta_txt(dir) + ")").c_str() : " del catálogo (tu archivo no se toca)"), a)) return 0;
+    if (!preguntar(fmt("Delete %s%s?", m->value("nombre", "").c_str(), es_nuestro ? (" (" + ruta_txt(dir) + ")").c_str() : " from the catalog (your file isn't touched)"), a)) return 0;
     if (es_nuestro) fs::remove_all(dir, ec);
     m->erase("instalado");
     guardar_catalogo(cat);
@@ -3684,7 +3698,7 @@ static int cmd_claves_api(const Args & a) {
         std::printf("%s✓ New API key «%s» (id %s).%s Copy it now, it won't be shown again:\n\n   %s%s%s\n\n", VERDE, n.nombre.c_str(), n.id.c_str(),
                     RESET, NEGRITA, n.clave.c_str(), RESET);
         std::printf("%sUse it as «Authorization: Bearer KEY» (OpenAI) or «x-api-key: KEY» (Anthropic).  To reach cece from other devices,\n"
-                    "start it with --host 0.0.0.0 (cece-local-ai-run config host 0.0.0.0).%s\n", TENUE, RESET);
+                    "start it with --host 0.0.0.0 (cece-local-ai-run settings servir-host 0.0.0.0).%s\n", TENUE, RESET);
         return 0;
     }
     if (q == "revoke" || q == "delete" || q == "remove" || q == "borrar" || q == "quitar" || q == "revocar") {
@@ -3772,11 +3786,11 @@ static int cmd_engram(const Args & a) {
     Engram & en = Engram::global();
     const std::string que = a.sueltos.empty() ? "estado" : minus(a.sueltos[0]);
     if (!en.activo() && que != "borrar") {
-        std::printf("%s📖 El diccionario Engram está apagado (cece config engram si para encenderlo).%s\n", AMARILLO, RESET);
+        std::printf("%s📖 The Engram dictionary is off (cece settings engram si to turn it on).%s\n", AMARILLO, RESET);
         return que == "estado" ? 0 : 1;
     }
     if (que == "aprender" || que == "anadir" || que == "añadir" || que == "leer") {
-        if (a.sueltos.size() < 2) { std::printf("Uso: cece engram aprender <archivo o carpeta>…\n"); return 1; }
+        if (a.sueltos.size() < 2) { std::printf("Usage: cece engram learn <file or folder>…\n"); return 1; }
         size_t archivos = 0, nuevos = 0;
         for (size_t i = 1; i < a.sueltos.size(); ++i) {
             const fs::path p = ruta(a.sueltos[i]);
@@ -3802,33 +3816,33 @@ static int cmd_engram(const Args & a) {
                 std::printf("%s⚠ No existe: %s%s\n", AMARILLO, a.sueltos[i].c_str(), RESET);
             }
         }
-        std::printf("%s✓ 📖 %zu archivo%s nuevo%s en el diccionario%s (%zu mirados; los binarios y los ya aprendidos se saltan).\n", VERDE,
-                    nuevos, nuevos == 1 ? "" : "s", nuevos == 1 ? "" : "s", RESET, archivos);
+        std::printf("%s✓ 📖 %zu new file%s%s in the dictionary%s (%zu looked at; binaries and those already learned are skipped).\n", VERDE,
+                    nuevos, nuevos == 1 ? "" : "s", "", RESET, archivos);
         return 0;
     }
     if (que == "buscar" || que == "continuar") {
         std::string t;
         for (size_t i = 1; i < a.sueltos.size(); ++i) t += (i > 1 ? " " : "") + a.sueltos[i];
-        if (t.empty()) { std::printf("Uso: cece engram buscar \"texto\"\n"); return 1; }
+        if (t.empty()) { std::printf("Usage: cece engram search \"text\"\n"); return 1; }
         const std::string c = en.continuar(t, 200);
-        if (c.empty()) { std::printf("%s(nada: el diccionario no sabe qué viene después)%s\n", TENUE, RESET); return 1; }
+        if (c.empty()) { std::printf("%s(nothing: the dictionary doesn't know what comes next)%s\n", TENUE, RESET); return 1; }
         std::printf("%s%s%s%s%s%s\n", TENUE, t.c_str(), RESET, VERDE, c.c_str(), RESET);
         return 0;
     }
     if (que == "borrar" || que == "vaciar") {
         en.borrar();
-        std::printf("%s✓ Diccionario Engram vacío.%s\n", VERDE, RESET);
+        std::printf("%s✓ Engram dictionary cleared.%s\n", VERDE, RESET);
         return 0;
     }
     const Engram::Estado e = en.estado();
     std::printf("\n%s📖 Diccionario Engram%s %s(%s)%s\n", NEGRITA, RESET, TENUE, e.carpeta.c_str(), RESET);
-    std::printf("   %s de %s · %llu textos aprendidos · %llu claves\n", gb(e.bytes).c_str(), gb(e.tope).c_str(),
+    std::printf("   %s of %s · %llu texts learned · %llu keys\n", gb(e.bytes).c_str(), gb(e.tope).c_str(),
                 (unsigned long long) e.entradas, (unsigned long long) e.claves);
-    std::printf("   Aprende de tus chats, del código y los documentos que lee o escribe el agente y de los que le das (RAG),\n"
-                "   y propone ese texto a cualquier modelo mientras escribe: el modelo lo comprueba (lo que escribe no cambia).\n");
-    std::printf("\n   %scece engram aprender <carpeta>%s   enseñarle tu código o tus documentos\n", CIAN, RESET);
-    std::printf("   %scece engram buscar \"texto\"%s     qué propondría después de ese texto\n", CIAN, RESET);
-    std::printf("   %scece engram borrar%s               vaciarlo  ·  %scece config engram no%s  apagarlo\n", CIAN, RESET, CIAN, RESET);
+    std::printf("   It learns from your chats, from the code and documents the agent reads or writes and from those you give it (RAG),\n"
+                "   and suggests that text to any model while it writes: the model checks it (what it writes doesn't change).\n");
+    std::printf("\n   %scece engram learn <folder>%s    teach it your code or your documents\n", CIAN, RESET);
+    std::printf("   %scece engram search \"text\"%s     what it would suggest after that text\n", CIAN, RESET);
+    std::printf("   %scece engram clear%s                empty it  ·  %scece settings engram no%s  turn it off\n", CIAN, RESET, CIAN, RESET);
     return 0;
 }
 
@@ -3864,7 +3878,7 @@ int main(int argc, char ** argv) {
         bool conocida = false;
         for (const char * o : kOrdenes) conocida |= a.orden == o;
         if (!conocida) {
-            std::printf("%s✗ No conozco la orden «%s».%s Mira las que hay con: %scece-local-ai-run ayuda%s\n", ROJO, a.orden.c_str(), RESET,
+            std::printf("%s✗ I don't know the command «%s».%s See them with: %scece-local-ai-run help%s\n", ROJO, a.orden.c_str(), RESET,
                         CIAN, RESET);
             return 1;
         }
@@ -3913,7 +3927,7 @@ int main(int argc, char ** argv) {
     if (a.tiene("--equipo")) {
         g_perfil = buscar_perfil(a.str("--equipo"));
         if (!g_perfil) {
-            std::printf("%s✗ No conozco el perfil «%s».%s Mira los que hay con: cece-local-ai-run perfil\n", ROJO, a.str("--equipo").c_str(), RESET);
+            std::printf("%s✗ I don't know the profile «%s».%s See them with: cece-local-ai-run profile\n", ROJO, a.str("--equipo").c_str(), RESET);
             return 1;
         }
         // Sin modelo ni cuantización pedidos, los del perfil.

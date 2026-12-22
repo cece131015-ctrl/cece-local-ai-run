@@ -509,14 +509,14 @@ inline std::vector<TuboCurl> & tubos_curl() {
 inline FILE * abrir_curl(const std::string & metodo, const std::string & url, const std::vector<std::string> & cabeceras,
                          const std::string * cuerpo, std::string & err) {
     auto tmp = std::make_unique<CarpetaTemporal>();
-    if (!tmp->ok()) { err = "no pude crear una carpeta temporal"; return nullptr; }
-    if (cuerpo && !escribir_archivo(tmp->dir() / "cuerpo.json", *cuerpo)) { err = "no pude escribir la petición"; return nullptr; }
+    if (!tmp->ok()) { err = "couldn't create a temporary folder"; return nullptr; }
+    if (cuerpo && !escribir_archivo(tmp->dir() / "cuerpo.json", *cuerpo)) { err = "couldn't write the request"; return nullptr; }
     std::string cfg = "url = " + comillas_curl(url) + "\nrequest = " + comillas_curl(metodo) + "\n";
     for (const auto & h : cabeceras) cfg += "header = " + comillas_curl(h) + "\n";
     if (cuerpo) cfg += "data-binary = \"@cuerpo.json\"\n";
     cfg += "silent\nshow-error\nno-buffer\nconnect-timeout = 30\nspeed-time = 900\nspeed-limit = 1\n"
            "write-out = \"\\n[[HTTP %{http_code}]]\\n\"\n";
-    if (!escribir_archivo(tmp->dir() / "curl.cfg", cfg)) { err = "no pude preparar la petición"; return nullptr; }
+    if (!escribir_archivo(tmp->dir() / "curl.cfg", cfg)) { err = "couldn't prepare the request"; return nullptr; }
     std::error_code ec;
     fs::permissions(tmp->dir() / "curl.cfg", fs::perms::owner_read | fs::perms::owner_write, fs::perm_options::replace, ec);
     const std::string dir = ruta_txt(tmp->dir());
@@ -528,7 +528,7 @@ inline FILE * abrir_curl(const std::string & metodo, const std::string & url, co
     const std::string orden = "cd '" + dq + "' && curl -K curl.cfg 2>&1";
 #endif
     FILE * f = abrir_proceso(orden, "r");
-    if (!f) { err = "no pude ejecutar curl (¿está instalado?)"; return nullptr; }
+    if (!f) { err = "couldn't run curl (is it installed?)"; return nullptr; }
     tubos_curl().push_back({f, std::move(tmp)});
     return f;
 }
@@ -651,7 +651,7 @@ class MotorRemoto {
                 }
         }
         r.olvidados = olvidados;
-        if (q.mensajes.empty()) { r.error = "no hay nada que enviar"; return r; }
+        if (q.mensajes.empty()) { r.error = "there's nothing to send"; return r; }
 
         g_parar = false;
         g_generando = true;
@@ -678,20 +678,20 @@ class MotorRemoto {
         const bool truncada = s.fin == "length" || s.fin == "max_tokens" || s.fin == "MAX_TOKENS";
         if (s.error.empty() && !s.parada && (s.cortada_por_presupuesto || (truncada && texto.empty()))) {
             if (en_razon) { std::printf("%s", RESET); en_razon = false; }
-            std::printf("\n%s   ✂ razonamiento cerrado (%s): respondo con lo pensado%s\n\n", TENUE,
+            std::printf("\n%s   ✂ reasoning closed (%s): answering with what was thought%s\n\n", TENUE,
                         s.cortada_por_presupuesto ? ("nivel " + nivel.nombre + ", " + std::to_string(nivel.presupuesto()) + " tokens").c_str()
-                                                  : "se acabó el tope de tokens", RESET);
+                                                  : "the token limit ran out", RESET);
             Peticion c = q;
             c.ret = Retoques{};
             c.ret.cierre = true;
             c.tope = std::min(maximo, std::max(1024, reserva));
             c.tope_del_usuario = false;
-            std::string nota = "[Nota del sistema] Tu razonamiento privado se cortó al llegar al límite de pensamiento. ";
+            std::string nota = "[System note] Your private reasoning was cut when it reached the thinking limit. ";
             if (!razon.empty()) {
                 const std::string cola = razon.size() > 24000 ? razon.substr(razon.size() - 24000) : razon;
-                nota += "Esto es lo que habías pensado hasta ahora:\n<razonamiento>\n" + cola + "\n</razonamiento>\n";
+                nota += "This is what you had thought so far:\n<reasoning>\n" + cola + "\n</razonamiento>\n";
             }
-            nota += "Termina ya: responde al usuario con lo mejor que tengas, sin seguir razonando.";
+            nota += "Finish now: answer the user with the best you have, without reasoning further.";
             c.sistema = q.sistema.empty() ? nota : q.sistema + "\n\n" + nota;
             Salida s2 = pedir(c, nivel, emitir, /*cierre=*/true);
             texto += s2.texto;
@@ -701,7 +701,7 @@ class MotorRemoto {
             s.parada = s2.parada;
             r.razon_recortada = s.cortada_por_presupuesto;
         } else if (s.error.empty() && !s.parada && truncada && !(q.tope_del_usuario && es_motor_local(d_.prov->id))) {
-            s.error = fmt("la respuesta llegó al tope de %d tokens (sube --max o el nivel)", q.tope);
+            s.error = fmt("the answer reached the limit of %d tokens (raise --max or the level)", q.tope);
         }
         if (en_razon) std::printf("%s", RESET);
         g_generando = false;
@@ -720,8 +720,8 @@ class MotorRemoto {
         if (d_.prov && es_motor_local(d_.prov->id)) {
             // (en tu equipo: el chat ya dice la velocidad)
         } else if (s.error.empty() && !s.parada && (tok_in >= 0 || tok_out >= 0) && !g_callado)
-            std::printf("\n%s   ☁ %s · %s%s%s%s%s\n", TENUE, d_.modelo.c_str(), tok_in >= 0 ? (std::to_string(tok_in) + " tokens de entrada").c_str() : "",
-                        tok_in >= 0 && tok_out >= 0 ? " · " : "", tok_out >= 0 ? (std::to_string(tok_out) + " de salida").c_str() : "",
+            std::printf("\n%s   ☁ %s · %s%s%s%s%s\n", TENUE, d_.modelo.c_str(), tok_in >= 0 ? (std::to_string(tok_in) + " input tokens").c_str() : "",
+                        tok_in >= 0 && tok_out >= 0 ? " · " : "", tok_out >= 0 ? (std::to_string(tok_out) + " output").c_str() : "",
                         tok_razon > 0 ? (" (" + std::to_string(tok_razon) + " razonando)").c_str() : "", RESET);
         tras_vigia(vigia.v, r);
         return r;
@@ -742,9 +742,9 @@ class MotorRemoto {
         }
         cerrar_curl(f);
         if (http != 200) {
-            err = http == 0 ? "no pude conectar con " + std::string(d_.prov->nombre) + (cuerpo.empty() ? "" : ": " + recortar(cuerpo).substr(0, 300))
-                            : std::string(d_.prov->nombre) + " respondió " + std::to_string(http) + ": " + mensaje_de_error(cuerpo);
-            if (http == 401 || http == 403) err += " · la clave no vale";
+            err = http == 0 ? "couldn't connect to " + std::string(d_.prov->nombre) + (cuerpo.empty() ? "" : ": " + recortar(cuerpo).substr(0, 300))
+                            : std::string(d_.prov->nombre) + " answered " + std::to_string(http) + ": " + mensaje_de_error(cuerpo);
+            if (http == 401 || http == 403) err += " · the key isn't valid";
             return false;
         }
         try {
@@ -758,7 +758,7 @@ class MotorRemoto {
                     if (!id.empty()) ids.push_back(id);
                 }
         } catch (...) {
-            err = "respuesta que no entiendo";
+            err = "an answer I don't understand";
             return false;
         }
         std::sort(ids.begin(), ids.end());
@@ -767,7 +767,7 @@ class MotorRemoto {
 
     Respuesta medir(int, int, bool) {
         Respuesta r;
-        r.error = "bench no tiene sentido con un proveedor remoto: la velocidad es la de su servidor";
+        r.error = "bench makes no sense with a remote provider: the speed is its server's";
         return r;
     }
 
@@ -831,7 +831,7 @@ class MotorRemoto {
         const std::string nombre = d_.prov->nombre;
         if (contiene(m, "stream_options") && !r.sin_stream_opts) {
             r.sin_stream_opts = true;
-            return nombre + " no admite stream_options: lo quito";
+            return nombre + " doesn't support stream_options: removing it";
         }
         if (contiene_alguno(m, {"effort", "reasoning"}) && !r.sin_esfuerzo && !contiene(m, "thinking.type")) {
             if (contiene(m, "thinking") && contiene(m, "adaptive") && r.forzar_modo != 2 && d_.prov->forma == FormaApi::Anthropic) {
@@ -840,26 +840,26 @@ class MotorRemoto {
                 const std::string antes = esfuerzo_para(*d_.prov, q, q.modelo);
                 ++r.bajar;
                 const std::string ahora = esfuerzo_para(*d_.prov, q, q.modelo);
-                if (ahora.empty()) { r.sin_esfuerzo = true; return nombre + " no admite el esfuerzo «" + antes + "» con este modelo: lo quito"; }
-                return nombre + " no admite el esfuerzo «" + antes + "» con este modelo: pruebo «" + ahora + "»";
+                if (ahora.empty()) { r.sin_esfuerzo = true; return nombre + " doesn't support the effort «" + antes + "» with this model: removing it"; }
+                return nombre + " doesn't support the effort «" + antes + "» with this model: trying «" + ahora + "»";
             }
         }
         if (contiene(m, "thinking") || contiene(m, "budget_tokens") || contiene(m, "adaptive")) {
             if (d_.prov->forma == FormaApi::Anthropic) {
                 const bool manual = r.forzar_modo == 1 || (r.forzar_modo == 0 && anthropic_manual(q.modelo));
-                if (manual && contiene(m, "adaptive") && r.forzar_modo != 2) { r.forzar_modo = 2; return "este modelo pide thinking adaptativo: lo cambio"; }
-                if (!manual && contiene_alguno(m, {"budget_tokens", "enabled"}) && r.forzar_modo != 1) { r.forzar_modo = 1; return "este modelo pide thinking con presupuesto: lo cambio"; }
+                if (manual && contiene(m, "adaptive") && r.forzar_modo != 2) { r.forzar_modo = 2; return "this model wants adaptive thinking: switching"; }
+                if (!manual && contiene_alguno(m, {"budget_tokens", "enabled"}) && r.forzar_modo != 1) { r.forzar_modo = 1; return "this model wants thinking with a budget: switching"; }
             }
-            if (!r.sin_thinking) { r.sin_thinking = true; return nombre + " no admite el parámetro thinking con este modelo: lo quito"; }
+            if (!r.sin_thinking) { r.sin_thinking = true; return nombre + " doesn't support the thinking parameter with this model: removing it"; }
         }
         if (contiene_alguno(m, {"thinkingconfig", "thinking_level", "thinkinglevel", "thinkingbudget", "thinking_budget"}) && !r.sin_nivel_google) {
             r.sin_nivel_google = true;
-            return "este modelo de Google no admite thinkingConfig: lo quito";
+            return "this Google model doesn't support thinkingConfig: removing it";
         }
-        if (contiene(m, "temperature") && !r.sin_temp) { r.sin_temp = true; return "este modelo no admite temperature: la quito"; }
+        if (contiene(m, "temperature") && !r.sin_temp) { r.sin_temp = true; return "this model doesn't support temperature: removing it"; }
         if (contiene_alguno(m, {"max_tokens", "max_completion_tokens", "maxoutputtokens", "output tokens", "max output"}) && q.tope / r.dividir_tope > 4096) {
             r.dividir_tope *= 2;
-            return "el tope de tokens es demasiado alto para este modelo: lo bajo a " + std::to_string(q.tope / r.dividir_tope);
+            return "the token limit is too high for this model: lowering it to " + std::to_string(q.tope / r.dividir_tope);
         }
         return "";
     }
@@ -914,14 +914,14 @@ class MotorRemoto {
         if (s.http != 200 && s.error.empty()) {
             const std::string cuerpo = ajeno.empty() ? "" : ajeno;
             std::string msg = mensaje_de_error(cuerpo);
-            if (s.http == 0 && cuerpo.empty()) msg = "no pude conectar con " + std::string(d_.prov->nombre) + " (¿hay internet y está curl instalado?)";
+            if (s.http == 0 && cuerpo.empty()) msg = "couldn't connect to " + std::string(d_.prov->nombre) + " (is there internet and is curl installed?)";
             else if (s.http == 0) msg = recortar(cuerpo).substr(0, 300);
-            if (s.http == 401 || s.http == 403) msg += " · revisa la clave: cece-local-ai-run claves poner " + std::string(d_.prov->id);
-            else if (s.http == 429) msg += " · límite de uso o sin saldo en tu cuenta";
-            s.error = (s.http ? std::string(d_.prov->nombre) + " respondió " + std::to_string(s.http) + ": " : std::string()) + msg;
+            if (s.http == 401 || s.http == 403) msg += " · check the key: cece-local-ai-run keys set " + std::string(d_.prov->id);
+            else if (s.http == 429) msg += " · usage limit or no credit in your account";
+            s.error = (s.http ? std::string(d_.prov->nombre) + " answered " + std::to_string(s.http) + ": " : std::string()) + msg;
         }
         if (s.http == 200 && s.texto.empty() && s.razon.empty() && s.error.empty() && s.tok_out <= 0 && s.fin.empty() && !s.hubo_datos)
-            s.error = std::string(d_.prov->nombre) + " no devolvió nada";
+            s.error = std::string(d_.prov->nombre) + " returned nothing";
     }
 
     // Un trozo de la respuesta en continuo, según la API.

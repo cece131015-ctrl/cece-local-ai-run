@@ -20,78 +20,78 @@ inline json catalogo_de_serie() {
     return json::parse(R"JSON([
   {"id": "qwen3.8-27b", "nombre": "Qwen3.8 27B", "tipo": "denso 27B",
    "repo": "unsloth/Qwen3.8-27B-GGUF", "alternativas": ["bartowski/Qwen3.8-27B-GGUF"], "buscar": "Qwen3.8-27B",
-   "nota": "Programación y uso general. Con 8 GB de VRAM y 16 GB de RAM entra a unos 3 bits."},
-  {"id": "qwen3.5-9b", "nombre": "Qwen3.5 9B", "tipo": "denso 9B · 👁 visión", "vision": true,
+   "nota": "Coding and general use. With 8 GB of VRAM and 16 GB of RAM it fits at about 3 bits."},
+  {"id": "qwen3.5-9b", "nombre": "Qwen3.5 9B", "tipo": "dense 9B · 👁 vision", "vision": true,
    "repo": "unsloth/Qwen3.5-9B-GGUF", "alternativas": ["bartowski/Qwen_Qwen3.5-9B-GGUF"], "buscar": "Qwen3.5-9B",
-   "nota": "Ve imágenes, archivos y la pantalla (modo agente). Va bien con 8 GB de VRAM o 16 GB de RAM."},
-  {"id": "qwen3.5-4b", "nombre": "Qwen3.5 4B", "tipo": "denso 4B · 👁 visión", "vision": true,
+   "nota": "Sees images, files and the screen (agent mode). Runs well with 8 GB of VRAM or 16 GB of RAM."},
+  {"id": "qwen3.5-4b", "nombre": "Qwen3.5 4B", "tipo": "dense 4B · 👁 vision", "vision": true,
    "repo": "unsloth/Qwen3.5-4B-GGUF", "alternativas": ["bartowski/Qwen_Qwen3.5-4B-GGUF"], "buscar": "Qwen3.5-4B",
-   "nota": "Pequeño y con visión: para equipos modestos o para probar el modo agente."},
-  {"id": "gemma-4-12b", "nombre": "Gemma 4 12B", "tipo": "denso 12B · 👁 visión", "vision": true,
+   "nota": "Small and with vision: for modest computers or to try agent mode."},
+  {"id": "gemma-4-12b", "nombre": "Gemma 4 12B", "tipo": "dense 12B · 👁 vision", "vision": true,
    "repo": "unsloth/gemma-4-12b-it-GGUF", "alternativas": ["ggml-org/gemma-4-12b-it-GGUF"], "buscar": "gemma-4-12b-it",
-   "nota": "De Google, ve imágenes. Con 12 GB de VRAM entra a 4-5 bits."},
-  {"id": "qwen3-vl-8b", "nombre": "Qwen3-VL 8B", "tipo": "denso 8B · 👁 visión", "vision": true,
+   "nota": "From Google, sees images. With 12 GB of VRAM it fits at 4-5 bits."},
+  {"id": "qwen3-vl-8b", "nombre": "Qwen3-VL 8B", "tipo": "dense 8B · 👁 vision", "vision": true,
    "repo": "Qwen/Qwen3-VL-8B-Instruct-GGUF", "alternativas": ["unsloth/Qwen3-VL-8B-Instruct-GGUF"], "buscar": "Qwen3-VL-8B-Instruct",
-   "nota": "Especialista en visión: lee capturas, documentos e interfaces."},
+   "nota": "Vision specialist: reads screenshots, documents and interfaces."},
   {"id": "qwen3.8-flash-next", "nombre": "Qwen3.8 Flash Next", "tipo": "MoE 125B (6B activos) + tabla n-grama 51B",
    "repo": "ISTA-DASLab/Qwen3.8-Flash-Next-GSQ-RCO-GGUF", "alternativas": ["unsloth/Qwen3.8-Flash-Next-GGUF"],
    "buscar": "Qwen3.8-Flash-Next",
-   "nota": "Expertos en RAM/SSD, los más usados en la GPU y la tabla n-grama leída del SSD."},
+   "nota": "Experts in RAM/SSD, the most used on the GPU and the n-gram table read from the SSD."},
   {"id": "deepseek-v4.1-flash", "nombre": "DeepSeek V4.1 Flash", "tipo": "MoE 552B + Engram 196B",
    "repo": "unsloth/DeepSeek-V4.1-Flash-1017-GGUF", "alternativas": [], "buscar": "DeepSeek-V4.1-Flash",
-   "nota": "El GGUF más pequeño ronda 250 GB: con poca RAM casi todo se lee del SSD (muy lento)."},
+   "nota": "The smallest GGUF is about 250 GB: with little RAM almost everything is read from the SSD (very slow)."},
   {"id": "kimi-k3.1-pro", "nombre": "Kimi K3.1 Pro", "tipo": "MoE clase 3T",
    "repo": "", "alternativas": [], "buscar": "Kimi-K3.1-Pro",
-   "nota": "Clase 3 billones de parámetros: los GGUF más pequeños pasan de 300 GB."},
+   "nota": "3-trillion-parameter class: the smallest GGUFs are over 300 GB."},
   {"id": "kimi-k3", "nombre": "Kimi K3", "tipo": "MoE 2,8T",
    "repo": "unsloth/Kimi-K3-GGUF", "alternativas": ["DevQuasar/moonshotai.Kimi-K3-GGUF", "hudabey/Kimi-K3-GGUF"], "buscar": "Kimi-K3",
-   "nota": "Igual que K3.1: enorme, pensado para mucha RAM o mucho SSD y paciencia."},
+   "nota": "Like K3.1: huge, meant for lots of RAM or SSD and patience."},
   {"id": "gpt-oss-120b", "nombre": "gpt-oss 120B", "tipo": "MoE 117B (5,1B activos)",
    "repo": "ggml-org/gpt-oss-120b-GGUF", "alternativas": ["unsloth/gpt-oss-120b-GGUF", "bartowski/openai_gpt-oss-120b-GGUF"],
    "buscar": "gpt-oss-120b",
-   "nota": "Formato original MXFP4 de 62 GB: con 16 GB de VRAM + 32 GB de RAM no cabe y va a ~12 tok/s; a ~3 bits sí (cece-local-ai-run perfil 16-32)."},
+   "nota": "Original 62 GB MXFP4 format: with 16 GB of VRAM + 32 GB of RAM it doesn't fit and runs at ~12 tok/s; at ~3 bits it does (cece-local-ai-run profile 16-32)."},
   {"id": "kimi-k2.7-code", "nombre": "Kimi K2.7 Code", "tipo": "MoE 1T (32B activos)",
    "repo": "", "alternativas": [], "buscar": "Kimi-K2.7-Code",
-   "nota": "Un billón de parámetros: con una RTX 5090 y 128 GB de RAM lo que sobra se lee del SSD (cece-local-ai-run perfil 5090-128)."},
-  {"id": "qwen4-35b-a3b", "nombre": "Qwen4 35B-A3B", "tipo": "MoE 35B (3B activos), contexto 1M, visión",
+   "nota": "A trillion parameters: with an RTX 5090 and 128 GB of RAM the rest is read from the SSD (cece-local-ai-run profile 5090-128)."},
+  {"id": "qwen4-35b-a3b", "nombre": "Qwen4 35B-A3B", "tipo": "MoE 35B (3B active), 1M context, vision",
    "repo": "unsloth/Qwen4-35B-A3B-GGUF", "alternativas": ["ggml-org/Qwen4-35B-A3B-GGUF"], "buscar": "Qwen4-35B-A3B",
-   "nota": "Sale el 4-dic-2026. Con MTP opcional. Desde ~21 GB (la cuantización más baja) hasta 62 GB (8 bits)."},
+   "nota": "Out on Dec 4, 2026. Optional MTP. From ~21 GB (the lowest quantization) to 62 GB (8 bits)."},
   {"id": "qwen3.5-35b-a3b", "nombre": "Qwen3.5 35B-A3B", "tipo": "MoE 35B (3B activos)",
    "repo": "", "alternativas": [], "buscar": "Qwen3.5-35B-A3B",
-   "nota": "Familia Qwen3.5: también 27B, 122B-A10B y 397B-A17B (usa «buscar Qwen3.5»)."},
+   "nota": "Qwen3.5 family: also 27B, 122B-A10B and 397B-A17B (use «search Qwen3.5»)."},
   {"id": "qwen3.5-122b-a10b", "nombre": "Qwen3.5 122B-A10B", "tipo": "MoE 122B (10B activos)",
    "repo": "", "alternativas": [], "buscar": "Qwen3.5-122B-A10B",
-   "nota": "Expertos en RAM, los más usados en la GPU."},
+   "nota": "Experts in RAM, the most used on the GPU."},
   {"id": "qwen3.5-397b-a17b", "nombre": "Qwen3.5 397B-A17B", "tipo": "MoE 397B (17B activos)",
    "repo": "", "alternativas": [], "buscar": "Qwen3.5-397B-A17B",
-   "nota": "Muy grande: necesita mucha RAM o SSD."},
+   "nota": "Very big: needs lots of RAM or SSD."},
   {"id": "deepseek-v4-pro", "nombre": "DeepSeek V4 Pro", "tipo": "MoE 1,6T",
    "repo": "unsloth/DeepSeek-V4-Pro-0813-GGUF", "alternativas": ["batiai/DeepSeek-V4-Pro-GGUF", "teamblobfish/DeepSeek-V4-Pro-GGUF"], "buscar": "DeepSeek-V4-Pro",
-   "nota": "1,6 billones de parámetros (mayo 2026): los GGUF más pequeños pasan de varios cientos de GB. Alguna cuantización de terceros pide un llama.cpp propio."},
+   "nota": "1.6 trillion parameters (May 2026): the smallest GGUFs are several hundred GB. Some third-party quantizations need their own llama.cpp."},
   {"id": "deepseek-v4.1-pro", "nombre": "DeepSeek V4.1 Pro", "tipo": "MoE clase 1,6T",
    "repo": "", "alternativas": [], "buscar": "DeepSeek-V4.1-Pro",
-   "nota": "No he encontrado todavía un GGUF publicado: se busca en Hugging Face al instalar."},
+   "nota": "No published GGUF found yet: it's searched on Hugging Face when installing."},
   {"id": "deepseek-v4-flash", "nombre": "DeepSeek V4 Flash", "tipo": "MoE",
    "repo": "", "alternativas": [], "buscar": "DeepSeek-V4-Flash",
-   "nota": "Anterior al V4.1 Flash."},
+   "nota": "Before V4.1 Flash."},
   {"id": "deepseek-v3.2", "nombre": "DeepSeek V3.2", "tipo": "MoE 671B",
    "repo": "", "alternativas": [], "buscar": "DeepSeek-V3.2",
-   "nota": "Se busca en Hugging Face al instalar."},
+   "nota": "Searched on Hugging Face when installing."},
   {"id": "deepseek-r1", "nombre": "DeepSeek R1", "tipo": "MoE 671B, razonamiento",
    "repo": "unsloth/DeepSeek-R1-GGUF", "alternativas": [], "buscar": "DeepSeek-R1",
-   "nota": "Clásico de razonamiento; también hay destilados pequeños (buscar DeepSeek-R1-Distill)."},
+   "nota": "A reasoning classic; there are small distilled ones too (search DeepSeek-R1-Distill)."},
   {"id": "kimi-k2.6", "nombre": "Kimi K2.6", "tipo": "MoE 1T (32B activos)",
    "repo": "", "alternativas": [], "buscar": "Kimi-K2.6",
-   "nota": "Se busca en Hugging Face al instalar."},
+   "nota": "Searched on Hugging Face when installing."},
   {"id": "kimi-k2.5", "nombre": "Kimi K2.5", "tipo": "MoE 1T (32B activos)",
    "repo": "", "alternativas": [], "buscar": "Kimi-K2.5",
-   "nota": "Se busca en Hugging Face al instalar."},
+   "nota": "Searched on Hugging Face when installing."},
   {"id": "kimi-k2", "nombre": "Kimi K2", "tipo": "MoE 1T (32B activos)",
    "repo": "unsloth/Kimi-K2-Instruct-GGUF", "alternativas": [], "buscar": "Kimi-K2",
-   "nota": "El primero de la serie K2."},
+   "nota": "The first of the K2 series."},
   {"id": "qwen3.6-35b-a3b", "nombre": "Qwen3.6 35B-A3B", "tipo": "MoE 35B (3B activos)",
    "repo": "unsloth/Qwen3.6-35B-A3B-GGUF", "alternativas": [], "buscar": "Qwen3.6-35B-A3B",
-   "nota": "MoE pequeño: el que mejor corre en equipos modestos."}
+   "nota": "Small MoE: the one that runs best on modest computers."}
 ])JSON");
 }
 
@@ -233,13 +233,13 @@ inline bool hf_json(const std::string & url, json & out, std::string & err) {
     const bool leido = leer_archivo(tmp, txt);
     fs::remove(tmp, ec);
     if (rc != 0 || !leido) {
-        err = rc == -1 ? "no encuentro `curl` (hace falta para descargar)" : fmt("Hugging Face no respondió (curl %d)", rc);
+        err = rc == -1 ? "I can't find `curl` (it's needed to download)" : fmt("Hugging Face didn't answer (curl %d)", rc);
         return false;
     }
     try {
         out = json::parse(txt);
     } catch (const std::exception & e) {
-        err = std::string("respuesta inválida: ") + e.what();
+        err = std::string("invalid answer: ") + e.what();
         return false;
     }
     return true;
@@ -287,7 +287,7 @@ inline bool hf_archivos(const std::string & repo, std::vector<ArchivoRepo> & out
     json j;
     if (!hf_json(hf_base() + "/api/models/" + url_codificar(repo, true) + "?blobs=true", j, err)) return false;
     if (!j.contains("siblings")) {
-        err = "el repo no tiene archivos";
+        err = "the repo has no files";
         return false;
     }
     for (const auto & s : j["siblings"]) {
@@ -369,15 +369,15 @@ inline std::vector<Cuant> agrupar_cuant(const std::vector<ArchivoRepo> & archivo
 inline const Cuant * elegir_cuant(const std::vector<Cuant> & cs, const Equipo & e, uint64_t disco, const std::string & pedida,
                                   bool & desde_ssd, std::string & motivo) {
     desde_ssd = false;
-    if (cs.empty()) { motivo = "no hay archivos GGUF"; return nullptr; }
+    if (cs.empty()) { motivo = "there are no GGUF files"; return nullptr; }
     if (!pedida.empty()) {
         const std::string p = minus(pedida);
         for (const auto & c : cs)
             if (minus(c.nombre) == p || minus(c.nombre) == "ud-" + p) {
-                motivo = "la que pediste";
+                motivo = "the one you asked for";
                 return &c;
             }
-        motivo = "no existe la cuantización " + pedida;
+        motivo = "there's no quantization " + pedida;
         return nullptr;
     }
     const double ram = (double) e.ram_libre * 0.85;
@@ -389,16 +389,16 @@ inline const Cuant * elegir_cuant(const std::vector<Cuant> & cs, const Equipo & 
         if ((double) c.bytes <= rapida) mejor = &c;  // van ordenadas de menor a mayor
     }
     if (mejor) {
-        motivo = fmt("la mayor que cabe en tu memoria rápida (%s)", gb((uint64_t) std::max(0.0, rapida)).c_str());
+        motivo = fmt("the biggest that fits in your fast memory (%s)", gb((uint64_t) std::max(0.0, rapida)).c_str());
         return mejor;
     }
     for (const auto & c : cs)
         if ((double) c.bytes * 1.03 <= (double) disco && bits_cuant(c.nombre) <= 8.6) {
             desde_ssd = true;
-            motivo = "ninguna cabe en VRAM + RAM: la más pequeña, y lo que falte se leerá del SSD";
+            motivo = "none fits in VRAM + RAM: the smallest, and the rest will be read from the SSD";
             return &c;
         }
-    motivo = fmt("no hay espacio en disco (quedan %s)", gb(disco).c_str());
+    motivo = fmt("no disk space (%s left)", gb(disco).c_str());
     return nullptr;
 }
 
@@ -415,11 +415,11 @@ inline bool descargar(const std::string & repo, const std::string & archivo, con
     a.push_back(hf_base() + "/" + url_codificar(repo, true) + "/resolve/main/" + url_codificar(archivo, true) + "?download=true");
     const int rc = ejecutar(a);
     if (rc != 0) {
-        err = rc == -1 ? "no encuentro `curl`" : fmt("la descarga falló (curl %d); vuelve a ejecutar para continuarla", rc);
+        err = rc == -1 ? "no encuentro `curl`" : fmt("the download failed (curl %d); run it again to resume", rc);
         return false;
     }
     fs::rename(parte, destino, ec);
-    if (ec) { err = "no se pudo renombrar " + ruta_txt(parte); return false; }
+    if (ec) { err = "couldn't rename " + ruta_txt(parte); return false; }
     return true;
 }
 
@@ -432,11 +432,11 @@ inline bool descargar_url(const std::string & url, const fs::path & destino, std
     std::vector<std::string> a = {"curl", "-L", "--fail", "-#", "-C", "-", "--retry", "5", "--retry-delay", "3", "-o", ruta_txt(parte), url};
     const int rc = ejecutar(a);
     if (rc != 0) {
-        err = rc == -1 ? "no encuentro `curl`" : fmt("la descarga falló (curl %d); vuelve a ejecutar para continuarla", rc);
+        err = rc == -1 ? "no encuentro `curl`" : fmt("the download failed (curl %d); run it again to resume", rc);
         return false;
     }
     fs::rename(parte, destino, ec);
-    if (ec) { err = "no se pudo renombrar " + ruta_txt(parte); return false; }
+    if (ec) { err = "couldn't rename " + ruta_txt(parte); return false; }
     return true;
 }
 

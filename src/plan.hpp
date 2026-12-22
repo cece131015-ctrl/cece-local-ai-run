@@ -94,7 +94,7 @@ inline bool g_sin_medir_llama = false;
 inline Medida medir_una(const InfoModelo & m, const llama_model_params & mp, const llama_context_params & cp, uint64_t margen) {
     Medida r;
     if (g_sin_medir_llama) {
-        r.error = "lo ejecuta el motor propio";
+        r.error = "the own engine runs it";
         return r;
     }
     g_silenciar_llama = true;
@@ -225,7 +225,7 @@ inline Plan planificar(const InfoModelo & m, const Equipo & e, const Opciones & 
 
     if (e.gpus.empty() || o.forzar_cpu) {
         p.mp.n_gpu_layers = 0;
-        p.modo = "solo CPU";
+        p.modo = "CPU only";
         Medida md;
         if (kv == "auto") {  // ¿cabe el KV en 16 bits con holgura?  Entonces va más rápido así.
             p.cp.type_k = p.cp.type_v = GGML_TYPE_F16;
@@ -243,7 +243,7 @@ inline Plan planificar(const InfoModelo & m, const Equipo & e, const Opciones & 
             md = medir(m, p.mp, p.cp, 0);
         }
         p.ok = md.ok;
-        if (!md.ok) p.avisos.push_back("no se pudo medir: " + md.error);
+        if (!md.ok) p.avisos.push_back("couldn't measure: " + md.error);
         p.ram_pesos = md.host_pesos;
         p.ram_kv = md.host_kv;
     } else {
@@ -264,7 +264,7 @@ inline Plan planificar(const InfoModelo & m, const Equipo & e, const Opciones & 
                 // si no lo duplicaría en la RAM) y va a la velocidad del SSD.
                 if (!p.mapeado && carga == "auto")
                     p.mp.load_mode = (double) a_cargar > (double) e.ram_total * 0.5 ? LLAMA_LOAD_MODE_DIRECT_IO : LLAMA_LOAD_MODE_NONE;
-                p.modo = "Tronco en GPU, expertos en RAM, caché de expertos en VRAM";
+                p.modo = "Trunk on the GPU, experts in RAM, expert cache in VRAM";
                 // 📖 Leer el prompt: la caché de expertos solo trabaja con lotes de hasta 32 tokens; con más, llama.cpp
                 // sube a la GPU los expertos de cada capa en cada pasada.  Con lotes de 2048 tokens en vez de 512 eso
                 // pasa 4 veces menos (llama.cpp recomienda -ub 2048 para MoE con expertos en la RAM).  Se usa si el
@@ -307,7 +307,7 @@ inline Plan planificar(const InfoModelo & m, const Equipo & e, const Opciones & 
         // Denso, o el tronco del MoE no cabe: llama.cpp ajusta capas y expertos a la VRAM (--fit).  (No si lo ejecuta el
         // motor propio, que reparte a su manera.)
         if (!hecho && g_sin_medir_llama) {
-            p.modo = "lo reparte el motor propio";
+            p.modo = "the own engine splits it";
         } else if (!hecho) {
             p.overrides.assign(llama_max_tensor_buft_overrides(), {nullptr, nullptr});
             p.reparto.assign(llama_max_devices(), 0.0f);
@@ -327,10 +327,10 @@ inline Plan planificar(const InfoModelo & m, const Equipo & e, const Opciones & 
             }
             g_silenciar_llama = false;
             if (st == COMMON_PARAMS_FIT_STATUS_ERROR) {
-                p.avisos.push_back("llama.cpp no pudo leer el modelo para repartirlo");
+                p.avisos.push_back("llama.cpp couldn't read the model to split it");
                 p.mp.n_gpu_layers = 0;
             } else if (st == COMMON_PARAMS_FIT_STATUS_FAILURE) {
-                p.avisos.push_back("ni siquiera una capa cabe en la GPU: se usará la CPU");
+                p.avisos.push_back("not even one layer fits on the GPU: the CPU will be used");
                 p.mp.n_gpu_layers = 0;
             }
             // Recorta la lista a lo que fit rellenó (termina en pattern == nullptr).
@@ -341,7 +341,7 @@ inline Plan planificar(const InfoModelo & m, const Equipo & e, const Opciones & 
             p.mp.tensor_split = p.reparto.data();
             const Medida md = medir(m, p.mp, p.cp, margen);
             p.ok = md.ok;
-            if (!md.ok) p.avisos.push_back("no se pudo medir: " + md.error);
+            if (!md.ok) p.avisos.push_back("couldn't measure: " + md.error);
             p.gpu_pesos = md.gpu_pesos;
             p.gpu_kv = md.gpu_kv;
             p.gpu_calculo = md.gpu_calculo;
@@ -349,9 +349,9 @@ inline Plan planificar(const InfoModelo & m, const Equipo & e, const Opciones & 
             p.ram_pesos = md.host_pesos;
             p.ram_kv = md.host_kv;
             p.expertos_en_ram = m.es_moe() && n > 0;
-            if (p.mp.n_gpu_layers == 0) p.modo = "solo CPU";
-            else if (n == 0 && md.host_pesos < (uint64_t) 2e9) p.modo = "todo en la GPU";
-            else p.modo = m.es_moe() ? "expertos repartidos entre GPU y RAM" : "capas repartidas entre GPU y RAM";
+            if (p.mp.n_gpu_layers == 0) p.modo = "CPU only";
+            else if (n == 0 && md.host_pesos < (uint64_t) 2e9) p.modo = "all on the GPU";
+            else p.modo = m.es_moe() ? "experts split between GPU and RAM" : "layers split between GPU and RAM";
             if (m.es_moe() && p.expertos_en_ram && !e.memoria_unificada) {
                 const uint64_t sobra = md.gpu_libre > md.gpu_usado + margen ? md.gpu_libre - md.gpu_usado - margen : 0;
                 if (sobra >= (256ull << 20)) {
@@ -405,48 +405,48 @@ inline Plan planificar(const InfoModelo & m, const Equipo & e, const Opciones & 
     p.tok_s = t > 0 ? 0.6 / t : 0;
 
     if (p.desde_ssd > 0)
-        p.avisos.push_back(fmt("%s del modelo no caben en la RAM y se leerán del SSD en cada token: irá lento.",
+        p.avisos.push_back(fmt("%s of the model don't fit in RAM and will be read from the SSD on every token: it will be slow.",
                                gb(p.desde_ssd).c_str()));
     return p;
 }
 
 inline void imprimir_plan(const InfoModelo & m, const Equipo & e, const Plan & p) {
-    std::printf("\n%s👨‍🍳 Plan de cocina%s · %s\n", NEGRITA, RESET, p.modo.c_str());
+    std::printf("\n%s👨‍🍳 Kitchen plan%s · %s\n", NEGRITA, RESET, p.modo.c_str());
     if (!e.gpus.empty() && p.mp.n_gpu_layers != 0) {
         std::string gpus;
         for (const auto & g : e.gpus) gpus += (gpus.empty() ? "" : " + ") + g.descripcion + " (" + g.backend + ")";
-        std::printf("%s🍳 Cocinero  (GPU)%s %s: pesos %s · KV %s · cálculo %s%s\n", NEGRITA, RESET, gpus.c_str(),
+        std::printf("%s🍳 Cook      (GPU)%s %s: weights %s · KV %s · compute %s%s\n", NEGRITA, RESET, gpus.c_str(),
                     gb(p.gpu_pesos).c_str(), gb(p.gpu_kv).c_str(), gb(p.gpu_calculo).c_str(),
-                    p.gpu_cache ? fmt(" · %scaché de expertos %s%s", CIAN, gb(p.gpu_cache).c_str(), RESET).c_str() : "");
+                    p.gpu_cache ? fmt(" · %sexpert cache %s%s", CIAN, gb(p.gpu_cache).c_str(), RESET).c_str() : "");
     } else {
-        std::printf("%s🍳 Cocinero  (GPU)%s %s\n", NEGRITA, RESET,
-                    e.gpus.empty() ? "no hay GPU que pueda usar: cocina la CPU" : "no cabe ni una capa: cocina la CPU");
+        std::printf("%s🍳 Cook      (GPU)%s %s\n", NEGRITA, RESET,
+                    e.gpus.empty() ? "no GPU it can use: the CPU cooks" : "not even one layer fits: the CPU cooks");
     }
-    std::printf("%s🧑‍🍳 Ayudante (RAM)%s %s%s en RAM%s (libres ahora %s%s)\n", NEGRITA, RESET,
-                p.expertos_en_ram ? "expertos, pesos y búferes: " : "pesos y búferes: ", gb(p.ram_pesos + p.ram_kv).c_str(),
+    std::printf("%s🧑‍🍳 Helper    (RAM)%s %s%s in RAM%s (free now %s%s)\n", NEGRITA, RESET,
+                p.expertos_en_ram ? "experts, weights and buffers: " : "weights and buffers: ", gb(p.ram_pesos + p.ram_kv).c_str(),
                 p.mapeado ? " (mapeado)" : "", gb(e.ram_libre).c_str(),
-                e.ram_gbs > 0 ? fmt(", lee a %.0f GB/s", e.ram_gbs).c_str() : "");
-    std::printf("%s🏃 Pasaplatos (CPU)%s %s · %d hilos%s\n", NEGRITA, RESET, e.cpu.c_str(), p.cp.n_threads,
+                e.ram_gbs > 0 ? fmt(", reads at %.0f GB/s", e.ram_gbs).c_str() : "");
+    std::printf("%s🏃 Runner    (CPU)%s %s · %d threads%s\n", NEGRITA, RESET, e.cpu.c_str(), p.cp.n_threads,
                 p.cp.moe_cache_cpu_share > 0
-                    ? fmt(" · calcula el %.0f%% de los expertos que faltan (conexión con la GPU: %.0f GB/s)",
+                    ? fmt(" · computes %.0f%% of the missing experts (link to the GPU: %.0f GB/s)",
                           p.cp.moe_cache_cpu_share * 100, e.enlace_min()).c_str()
                     : "");
-    std::printf("%s🥫 Despensa (SSD)%s %s%s\n", NEGRITA, RESET,
-                p.desde_ssd ? fmt("%s%s se leen del SSD según se usan%s", AMARILLO, gb(p.desde_ssd).c_str(), RESET).c_str()
-                            : "todo cabe en memoria; el SSD solo se usa al cargar",
-                m.bytes_tablas ? fmt(" · tabla n-grama/Engram de %s leída por filas", gb(m.bytes_tablas).c_str()).c_str() : "");
-    std::printf("%s⏱️  Estimación:%s ≈ %.1f tok/s (aproximada) · contexto %u tokens%s%s\n", NEGRITA, RESET, p.tok_s,
+    std::printf("%s🥫 Pantry    (SSD)%s %s%s\n", NEGRITA, RESET,
+                p.desde_ssd ? fmt("%s%s are read from the SSD as they're used%s", AMARILLO, gb(p.desde_ssd).c_str(), RESET).c_str()
+                            : "everything fits in memory; the SSD is only used when loading",
+                m.bytes_tablas ? fmt(" · n-gram/Engram table of %s read by rows", gb(m.bytes_tablas).c_str()).c_str() : "");
+    std::printf("%s⏱️  Estimate:%s ≈ %.1f tok/s (approximate) · context %u tokens%s%s\n", NEGRITA, RESET, p.tok_s,
                 p.cp.n_ctx, p.cp.type_k == GGML_TYPE_Q8_0 ? " (KV en 8 bits)" : "",
-                p.cp.n_ubatch > 512 ? fmt(" · lee el prompt de %u en %u", p.cp.n_ubatch, p.cp.n_ubatch).c_str() : "");
+                p.cp.n_ubatch > 512 ? fmt(" · reads the prompt %u at a time out of %u", p.cp.n_ubatch, p.cp.n_ubatch).c_str() : "");
     if (!p.tipos_esp.empty()) {
         std::string q;
         for (auto t : p.tipos_esp) {
             if (!q.empty()) q += " + ";
             if (t == COMMON_SPECULATIVE_TYPE_DRAFT_MTP)
-                q += fmt("cabeza MTP %s(%d tokens por paso)", p.mtp_archivo.empty() ? "del modelo " : "aparte ", p.borrador);
-            else q += "n-gramas (repite lo ya escrito)";
+                q += fmt("MTP head %s(%d tokens per step)", p.mtp_archivo.empty() ? "of the model " : "aparte ", p.borrador);
+            else q += "n-grams (repeats what's already written)";
         }
-        std::printf("%s⚡ Especulativa:%s %s\n", NEGRITA, RESET, q.c_str());
+        std::printf("%s⚡ Speculative:%s %s\n", NEGRITA, RESET, q.c_str());
     }
     for (const auto & a : p.avisos) std::printf("   %s⚠ %s%s\n", AMARILLO, a.c_str(), RESET);
 }

@@ -19,8 +19,8 @@ actualizar=1
 apt_al_dia=0
 [[ -n "${CECE_SIN_ACTUALIZAR:-}${CI:-}${GITHUB_ACTIONS:-}" ]] && actualizar=0
 
-falta() { echo "✗ Falta $1. $2"; exit 1; }
-pregunta() { read -r -p "$1 [S/n] " r || true; [[ -z "$r" || "$r" =~ ^[sSyY] ]]; }
+falta() { echo "✗ Missing $1. $2"; exit 1; }
+pregunta() { read -r -p "$1 [Y/n] " r || true; [[ -z "$r" || "$r" =~ ^[sSyY] ]]; }
 tengo() { command -v "$1" >/dev/null 2>&1; }
 SUDO=""
 [[ "$(id -u)" -ne 0 ]] && SUDO="sudo"
@@ -84,10 +84,10 @@ paquetes_de() {
 sistema_instalar() {
   local gestor p cmd
   local paquetes=()
-  if [[ -n "$SUDO" ]] && ! tengo sudo; then echo "  No tengo permisos de administrador (falta sudo)."; return 1; fi
-  gestor="$(gestor_paquetes)" || { echo "  No reconozco el gestor de paquetes de este sistema."; return 1; }
+  if [[ -n "$SUDO" ]] && ! tengo sudo; then echo "  No administrator rights (sudo is missing)."; return 1; fi
+  gestor="$(gestor_paquetes)" || { echo "  I don't know this system's package manager."; return 1; }
   read -r -a paquetes <<< "$(paquetes_de "$gestor" "$@" | tr '\n' ' ')"
-  echo "⬇  Instalo con $gestor: ${paquetes[*]}"
+  echo "⬇  Installing with $gestor: ${paquetes[*]}"
   case "$gestor" in
     apt-get) $SUDO apt-get update || true; cmd="apt-get install -y" ;;
     dnf)     cmd="dnf install -y" ;;
@@ -98,7 +98,7 @@ sistema_instalar() {
   esac
   for p in "${paquetes[@]}"; do
     # shellcheck disable=SC2086
-    $SUDO $cmd "$p" || echo "  (no pude instalar $p)"
+    $SUDO $cmd "$p" || echo "  (couldn't install $p)"
   done
   return 0
 }
@@ -116,7 +116,7 @@ sistema_actualizar() {
       brew list --versions "$p" >/dev/null 2>&1 && hay+=("$p")
     done
     [[ ${#hay[@]} -gt 0 ]] || return 0
-    echo "🔄 Poniendo al día con Homebrew: ${hay[*]}"
+    echo "🔄 Updating with Homebrew: ${hay[*]}"
     brew upgrade "${hay[@]}" >/dev/null 2>&1 || true
     return 0
   fi
@@ -132,14 +132,14 @@ sistema_actualizar() {
     esac
   done
   [[ ${#hay[@]} -gt 0 ]] || return 0
-  echo "🔄 Poniendo al día: ${hay[*]} (puede pedir tu contraseña)"
+  echo "🔄 Updating: ${hay[*]} (it may ask for your password)"
   case "$gestor" in
-    apt-get) { { [[ $apt_al_dia == 1 ]] || $SUDO apt-get update -qq; } && apt_al_dia=1 && $SUDO apt-get install -y -qq --only-upgrade "${hay[@]}"; } >/dev/null 2>&1 || echo "  (no pude ponerlos al día ahora)" ;;
-    pkg)     pkg upgrade -y "${hay[@]}" >/dev/null 2>&1 || echo "  (no pude ponerlos al día ahora)" ;;
-    dnf)     $SUDO dnf upgrade -y -q "${hay[@]}" >/dev/null 2>&1 || echo "  (no pude ponerlos al día ahora)" ;;
-    zypper)  $SUDO zypper --non-interactive -q update "${hay[@]}" >/dev/null 2>&1 || echo "  (no pude ponerlos al día ahora)" ;;
-    apk)     $SUDO apk add -q -u "${hay[@]}" >/dev/null 2>&1 || echo "  (no pude ponerlos al día ahora)" ;;
-    pacman)  echo "  (Arch: para ponerlos al día, actualiza el sistema entero con «sudo pacman -Syu»)" ;;
+    apt-get) { { [[ $apt_al_dia == 1 ]] || $SUDO apt-get update -qq; } && apt_al_dia=1 && $SUDO apt-get install -y -qq --only-upgrade "${hay[@]}"; } >/dev/null 2>&1 || echo "  (couldn't update them now)" ;;
+    pkg)     pkg upgrade -y "${hay[@]}" >/dev/null 2>&1 || echo "  (couldn't update them now)" ;;
+    dnf)     $SUDO dnf upgrade -y -q "${hay[@]}" >/dev/null 2>&1 || echo "  (couldn't update them now)" ;;
+    zypper)  $SUDO zypper --non-interactive -q update "${hay[@]}" >/dev/null 2>&1 || echo "  (couldn't update them now)" ;;
+    apk)     $SUDO apk add -q -u "${hay[@]}" >/dev/null 2>&1 || echo "  (couldn't update them now)" ;;
+    pacman)  echo "  (Arch: to update them, update the whole system with «sudo pacman -Syu»)" ;;
   esac
   return 0
 }
@@ -149,17 +149,17 @@ sistema_actualizar() {
 actualizar_codigo() {
   [[ $actualizar == 1 && -z "${CECE_CODIGO_AL_DIA:-}" && -d .git ]] && tengo git || return 0
   git rev-parse --abbrev-ref --symbolic-full-name "@{u}" >/dev/null 2>&1 || return 0
-  if [[ -n "$(git status --porcelain --untracked-files=no)" ]]; then echo "  (tienes cambios en el código: no lo actualizo)"; return 0; fi
+  if [[ -n "$(git status --porcelain --untracked-files=no)" ]]; then echo "  (you have changes in the code: not updating it)"; return 0; fi
   local antes
   antes="$(cksum < "$yo")"
-  echo "🔄 Trayendo lo último de cece-local-ai-run…"
-  git pull --ff-only -q || { echo "  (no pude actualizar el código: sigo con el que hay)"; return 0; }
+  echo "🔄 Getting the latest cece-local-ai-run…"
+  git pull --ff-only -q || { echo "  (couldn't update the code: keeping the current one)"; return 0; }
   export CECE_CODIGO_AL_DIA=1
   if [[ "$(cksum < "$yo")" != "$antes" ]]; then
-    echo "✓ Código actualizado: sigo con el instalador nuevo."
+    echo "✓ Code updated: going on with the new installer."
     exec bash "$yo" "$@"
   fi
-  echo "✓ Código al día."
+  echo "✓ Code up to date."
 }
 
 # 🤖 Modo agente en Linux: el ratón y el teclado van por X11 con libXtst (casi todos los escritorios ya la traen) y el
@@ -167,22 +167,22 @@ actualizar_codigo() {
 agente_linux() {
   [[ "$(uname)" == Linux && $termux == 0 && -n "${DISPLAY:-}${WAYLAND_DISPLAY:-}" ]] || return 0
   if ! { ldconfig -p 2>/dev/null || /sbin/ldconfig -p 2>/dev/null || true; } | grep -q 'libXtst\.so\.6'; then
-    echo "🤖 Para el modo agente (ratón y teclado) instalo libXtst…"
+    echo "🤖 For agent mode (mouse and keyboard) installing libXtst…"
     sistema_instalar xtst || true
   fi
   # 👓 Leer la pantalla en texto (OCR) para los modelos que no ven imágenes: tesseract.
   if ! tengo tesseract; then
-    echo "👓 Para que el agente lea la pantalla en texto (OCR) instalo tesseract…"
+    echo "👓 So the agent can read the screen as text (OCR), installing tesseract…"
     sistema_instalar ocr || true
   fi
   # 🔊 Voz para el audio que crea el agente: espeak-ng.
   if ! tengo espeak-ng && ! tengo espeak; then
-    echo "🔊 Para que el agente cree audio con voz instalo espeak-ng…"
+    echo "🔊 So the agent can make spoken audio, installing espeak-ng…"
     sistema_instalar espeak-ng || true
   fi
   if [[ -n "${WAYLAND_DISPLAY:-}" ]] && ! { tengo ydotool && { tengo grim || tengo spectacle || tengo gnome-screenshot; }; }; then
-    echo "  (Wayland: para que el modo agente controle todas las apps, instala ydotool —y arranca ydotoold— y grim, spectacle o"
-    echo "   gnome-screenshot; sin ellos solo maneja las apps de X11)"
+    echo "  (Wayland: for agent mode to control every app, install ydotool —and start ydotoold— and grim, spectacle or"
+    echo "   gnome-screenshot; without them it only handles X11 apps)"
   fi
 }
 
@@ -191,9 +191,9 @@ agente_linux() {
 multimedia() {
   [[ -z "${CI:-}" && -z "${CECE_SIN_FFMPEG:-}" ]] || return 0
   tengo ffmpeg && return 0
-  echo "🎬 Para los vídeos del agente y las películas en el móvil instalo ffmpeg…"
+  echo "🎬 For agent videos and movies on the phone, installing ffmpeg…"
   if [[ "$(uname)" == Darwin ]]; then
-    if tengo brew; then brew install ffmpeg || true; else echo "  (sin Homebrew: instala ffmpeg a mano, brew install ffmpeg)"; fi
+    if tengo brew; then brew install ffmpeg || true; else echo "  (no Homebrew: install ffmpeg by hand, brew install ffmpeg)"; fi
   else
     sistema_instalar ffmpeg || true
   fi
@@ -204,28 +204,28 @@ multimedia() {
 # en pruebas: se pregunta antes (CECE_NVDRIVER=si para no preguntar).  Se quita con su uninstall.sh y vuelve el de NVIDIA.
 NVDRIVER_COMMIT=b2e8705dceb4ff489a4bc79c0743a66586c1ed0c
 instalar_nvdriver() {
-  [[ "$(uname)" == Linux ]] || { echo "  (nvdriver solo existe en Linux)"; return 0; }
-  [[ -d /sys/module/nvidia_rs ]] && { echo "✓ nvdriver ya está cargado"; return 0; }
-  if ! cat /sys/bus/pci/devices/*/vendor 2>/dev/null | grep -q 0x10de; then echo "  (no veo ninguna NVIDIA: no instalo nvdriver)"; return 0; fi
+  [[ "$(uname)" == Linux ]] || { echo "  (nvdriver only exists on Linux)"; return 0; }
+  [[ -d /sys/module/nvidia_rs ]] && { echo "✓ nvdriver is already loaded"; return 0; }
+  if ! cat /sys/bus/pci/devices/*/vendor 2>/dev/null | grep -q 0x10de; then echo "  (no NVIDIA found: not installing nvdriver)"; return 0; fi
   local dir="$datos/herramientas/nvdriver" r=""
-  echo "🦀 nvdriver cambia el driver del núcleo de tu NVIDIA por uno en Rust (todavía en pruebas en muchas tarjetas)."
-  echo "   Si algo va mal, se vuelve al de NVIDIA con:  sudo \"$dir/uninstall.sh\"  (y reiniciar)"
+  echo "🦀 nvdriver swaps your NVIDIA kernel driver for one written in Rust (still experimental on many cards)."
+  echo "   If something goes wrong, go back to NVIDIA's with:  sudo \"$dir/uninstall.sh\"  (and restart)"
   if [[ "${CECE_NVDRIVER:-}" != si ]]; then
-    if [[ -t 0 ]]; then read -r -p "   ¿Instalarlo ahora? [s/N] " r; [[ $r =~ ^[sSyY] ]] || { echo "   No lo instalo: Cece sigue con el driver de NVIDIA."; return 0; }
-    else echo "   (sin terminal no pregunto: CECE_NVDRIVER=si ./instalar.sh nvdriver para instalarlo)"; return 0; fi
+    if [[ -t 0 ]]; then read -r -p "   Install it now? [y/N] " r; [[ $r =~ ^[sSyY] ]] || { echo "   Not installing it: Cece keeps the NVIDIA driver."; return 0; }
+    else echo "   (no terminal, so no question: CECE_NVDRIVER=si ./instalar.sh nvdriver installs it)"; return 0; fi
   fi
   [[ -x "$HOME/.cargo/bin/rustup" ]] && export PATH="$HOME/.cargo/bin:$PATH"
-  tengo rustup || { echo "   ⚠ nvdriver necesita rustup (https://rustup.rs): no lo instalo."; return 0; }
+  tengo rustup || { echo "   ⚠ nvdriver needs rustup (https://rustup.rs): not installing it."; return 0; }
   sistema_instalar cabeceras || true
   mkdir -p "$dir"
   if [[ ! -d "$dir/.git" ]]; then git -C "$dir" init -q; git -C "$dir" remote add origin https://github.com/nvdriver/nvdriver.git; fi
   if ! { git -C "$dir" fetch -q --depth 1 origin "$NVDRIVER_COMMIT" && git -C "$dir" checkout -q FETCH_HEAD; }; then
-    echo "   ⚠ No pude bajar nvdriver: Cece sigue con el driver de NVIDIA."; return 0
+    echo "   ⚠ Couldn't download nvdriver: Cece keeps the NVIDIA driver."; return 0
   fi
   if (cd "$dir" && ./install.sh); then
-    echo "✓ nvdriver instalado (si la imagen hace cosas raras: sudo \"$dir/uninstall.sh\" y reinicia)"
+    echo "✓ nvdriver installed (if the display acts up: sudo \"$dir/uninstall.sh\" and restart)"
   else
-    echo "   ⚠ nvdriver no se instaló (mira lo de arriba): Cece sigue con el driver de NVIDIA."
+    echo "   ⚠ nvdriver wasn't installed (see above): Cece keeps the NVIDIA driver."
   fi
 }
 
@@ -234,7 +234,7 @@ instalar_nvdriver() {
 app_linux() {
   [[ "$(uname)" == Linux && $termux == 0 && -n "${DISPLAY:-}${WAYLAND_DISPLAY:-}${CI:-}" && -z "${CECE_SIN_APP:-}" ]] || return 0
   if ! { tengo pkg-config && { pkg-config --exists webkit2gtk-4.1 || pkg-config --exists webkit2gtk-4.0; }; }; then
-    echo "🪟 Para la app con ventana (Cece) instalo GTK y WebKitGTK (sus paquetes de desarrollo)…"
+    echo "🪟 For the windowed app (Cece) installing GTK and WebKitGTK (their development packages)…"
     sistema_instalar webkit || true
   fi
 }
@@ -242,10 +242,10 @@ app_linux() {
 # Lo básico: compilador, make, git y curl.  Si falta algo se instala solo.
 if [[ "$(uname)" == "Darwin" ]]; then
   if ! xcode-select -p >/dev/null 2>&1; then
-    echo "⬇  Faltan las herramientas de línea de comandos de Xcode (compilador y git): se abre su instalador. Acéptalo y espera…"
+    echo "⬇  The Xcode command line tools (compiler and git) are missing: their installer opens. Accept it and wait…"
     xcode-select --install >/dev/null 2>&1 || true
     for _ in $(seq 1 720); do xcode-select -p >/dev/null 2>&1 && break; sleep 5; done
-    xcode-select -p >/dev/null 2>&1 || falta "las herramientas de Xcode" "Termina su instalación y vuelve a lanzar esto."
+    xcode-select -p >/dev/null 2>&1 || falta "the Xcode tools" "Finish their install and run this again."
   fi
 else
   faltan=()
@@ -253,16 +253,16 @@ else
   tengo git  || faltan+=(git)
   { tengo c++ && tengo make; } || faltan+=(compilador)
   if [[ ${#faltan[@]} -gt 0 ]]; then
-    echo "🔧 Faltan: ${faltan[*]}"
+    echo "🔧 Missing: ${faltan[*]}"
     sistema_instalar "${faltan[@]}" || true
   fi
 fi
 actualizar_codigo "$@"
 sistema_actualizar git curl compilador
-tengo curl || falta curl  "Hace falta para descargar CMake y los modelos (sudo apt install curl)."
-tengo git  || falta git   "Instálalo (brew install git / sudo apt install git)."
-tengo c++  || falta "un compilador de C++" "Mac: xcode-select --install · Linux: sudo apt install build-essential"
-tengo make || tengo ninja || falta make "Instálalo (sudo apt install build-essential)."
+tengo curl || falta curl  "It's needed to download CMake and the models (sudo apt install curl)."
+tengo git  || falta git   "Install it (brew install git / sudo apt install git)."
+tengo c++  || falta "a C++ compiler" "Mac: xcode-select --install · Linux: sudo apt install build-essential"
+tengo make || tengo ninja || falta make "Install it (sudo apt install build-essential)."
 
 # CMake: el proyecto pide 3.18 o más nuevo.  Si no hay uno válido se descarga uno portátil (sin administrador) a
 # ~/.cece-local-ai/herramientas y, como último recurso, se instala con el gestor de paquetes.
@@ -274,7 +274,7 @@ cmake_ok() {
 }
 conseguir_cmake() {
   if cmake_ok; then
-    echo "✓ CMake ya instalado: se usa ese."
+    echo "✓ CMake already installed: using it."
     case "$(command -v cmake)" in */herramientas/*) ;; *) sistema_actualizar cmake ;; esac
     return 0
   fi
@@ -287,16 +287,16 @@ conseguir_cmake() {
   esac
   if [[ -n "$url" ]]; then
     if [[ ! -x "$dir/$bin/cmake" ]]; then
-      echo "⬇  No hay un CMake válido (hace falta 3.18 o más nuevo): descargo uno portátil (~40 MB)…"
+      echo "⬇  No usable CMake (3.18 or newer is needed): downloading a portable one (~40 MB)…"
       mkdir -p "$dir"
-      curl -fL "https://github.com/Kitware/CMake/releases/download/v$v/$url" | tar -xz -C "$dir" || echo "  (no pude descargarlo)"
+      curl -fL "https://github.com/Kitware/CMake/releases/download/v$v/$url" | tar -xz -C "$dir" || echo "  (couldn't download it)"
     fi
     if [[ -x "$dir/$bin/cmake" ]]; then
       PATH="$dir/$bin:$PATH"; export PATH
-      if cmake_ok; then echo "✓ CMake portátil listo."; return 0; fi
+      if cmake_ok; then echo "✓ Portable CMake ready."; return 0; fi
     fi
   fi
-  echo "⬇  Pruebo a instalar CMake con el gestor de paquetes…"
+  echo "⬇  Trying to install CMake with the package manager…"
   if [[ "$(uname)" == "Darwin" ]]; then
     if tengo brew; then brew install cmake || true; fi
   else
@@ -304,7 +304,7 @@ conseguir_cmake() {
   fi
   cmake_ok
 }
-conseguir_cmake || falta "CMake 3.18 o más nuevo" "Instálalo (brew install cmake / sudo apt install cmake / https://cmake.org/download)."
+conseguir_cmake || falta "CMake 3.18 or newer" "Install it (brew install cmake / sudo apt install cmake / https://cmake.org/download)."
 agente_linux
 multimedia
 app_linux
@@ -332,9 +332,9 @@ else
     if command -v hipconfig >/dev/null; then lista+=(hip); fi
     if ! hay_vulkan && [[ -n "$gpus" ]]; then
       echo "🖥️  $gpus"
-      echo "⬇  Vulkan hace funcionar NVIDIA, AMD e Intel: instalo sus paquetes de desarrollo (puede pedir tu contraseña)…"
+      echo "⬇  Vulkan runs NVIDIA, AMD and Intel: installing its development packages (it may ask for your password)…"
       sistema_instalar vulkan || true
-      hay_vulkan || echo "⚠ Sin Vulkan (faltan las cabeceras o glslc en esta distribución): sigo sin él."
+      hay_vulkan || echo "⚠ No Vulkan (this distribution lacks the headers or glslc): going on without it."
     fi
     if hay_vulkan; then lista+=(vulkan); sistema_actualizar vulkan; fi
     if command -v icpx >/dev/null; then lista+=(sycl); fi
@@ -350,7 +350,7 @@ else
               HIPCXX="$(hipconfig -l)/clang"; HIP_PATH="$(hipconfig -R)"; export HIPCXX HIP_PATH; flags+=(-DGGML_HIP=ON) ;;
       sycl)   sycl_aparte=1 ;;
       cpu|"") ;;
-      *) echo "Backend desconocido: $b (usa cuda, vulkan, nvdriver, hip, sycl, metal o cpu)"; exit 1 ;;
+      *) echo "Unknown backend: $b (use cuda, vulkan, nvdriver, hip, sycl, metal or cpu)"; exit 1 ;;
     esac
   done
 fi
@@ -359,7 +359,7 @@ if [[ $nativo == 1 || $termux == 1 ]]; then flags+=(-DCECE_UNIVERSAL=OFF -DGGML_
 # Backends de GPU pedidos o detectados (sin contar "cpu", que siempre va)
 con_gpu=""
 for b in ${lista[@]+"${lista[@]}"}; do [[ -z "$b" || "$b" == cpu ]] || con_gpu+="$b "; done
-[[ -n "$con_gpu" ]] || echo "⚠ Sin backend de GPU: el motor solo usará la CPU."
+[[ -n "$con_gpu" ]] || echo "⚠ No GPU backend: the engine will only use the CPU."
 
 # 🦀 Rust (opcional): los turnos de la gráfica y la RAM van en Rust si hay cargo; si no, en C++ (hacen lo mismo).
 [[ -x "$HOME/.cargo/bin/cargo" ]] && export PATH="$HOME/.cargo/bin:$PATH"
@@ -367,10 +367,10 @@ if command -v cargo >/dev/null 2>&1; then
   [[ $actualizar == 1 ]] && command -v rustup >/dev/null 2>&1 && { rustup update stable >/dev/null 2>&1 || true; }
   echo "✓ Rust: $(cargo --version)"
 else
-  echo "  (sin Rust: los turnos de la gráfica y la RAM van en C++; para Rust instala rustup desde https://rustup.rs y vuelve a lanzar esto)"
+  echo "  (no Rust: the GPU/RAM scheduling runs in C++; for Rust install rustup from https://rustup.rs and run this again)"
 fi
 
-echo "👨‍🍳 Compilando cece-local-ai-run (${con_gpu}cpu). La primera vez descarga llama.cpp y tarda bastante…"
+echo "👨‍🍳 Building cece-local-ai-run (${con_gpu}cpu). The first time it downloads the sources and takes a while…"
 cmake -S . -B build "${flags[@]}"
 nucleos="$(getconf _NPROCESSORS_ONLN 2>/dev/null || sysctl -n hw.ncpu 2>/dev/null || echo 4)"
 [[ $termux == 1 && $nucleos -gt 2 ]] && nucleos=2   # (un móvil se queda sin memoria compilando con más a la vez)
@@ -378,49 +378,49 @@ cmake --build build --config Release -j "$nucleos"
 
 # 🔀 Lector ik_llama.cpp: lee el prompt más rápido en la CPU y el motor propio escribe.  Biblioteca aparte: si no se puede
 # compilar, el programa lee con llama.cpp como antes.
-echo "👨‍🍳 Compilando el lector ik_llama.cpp (lee el prompt; la primera vez descarga ik_llama.cpp y tarda)…"
+echo "👨‍🍳 Building the ik_llama.cpp reader (it reads the prompt; the first time it downloads ik_llama.cpp and takes a while)…"
 if cmake --build build --config Release --target cece-ik -j "$nucleos" > build/lector-ik.log 2>&1; then
-  echo "✓ Lector ik_llama.cpp listo"
+  echo "✓ ik_llama.cpp reader ready"
 else
   # (si no compila en este equipo, el programa lee con llama.cpp o con el motor propio: no es un error)
-  echo "⚠ No se pudo compilar el lector ik_llama.cpp: el prompt lo leerá llama.cpp (detalles en build/lector-ik.log)"
+  echo "⚠ The ik_llama.cpp reader couldn't be built: the own engine reads the prompt (details in build/lector-ik.log)"
   grep -E "error[: ]" build/lector-ik.log | head -n 25 || true
 fi
 
 # ⚡ ik_llama.cpp entero (su servidor): ejecuta los modelos que el motor propio aún no sabe, en vez de llama.cpp.
-echo "👨‍🍳 Compilando ik_llama.cpp entero (motor de los modelos que el propio aún no sabe ejecutar; tarda)…"
+echo "👨‍🍳 Building the full ik_llama.cpp (the engine for the models the own engine can't run yet; it takes a while)…"
 if cmake --build build --config Release --target cece-ik-servidor -j "$nucleos" > build/ik-servidor.log 2>&1; then
-  echo "✓ ik_llama.cpp entero listo (cece-ik-servidor)"
+  echo "✓ Full ik_llama.cpp ready (cece-ik-servidor)"
 else
-  echo "⚠ No se pudo compilar ik_llama.cpp entero: esos modelos los ejecutará llama.cpp (detalles en build/ik-servidor.log)"
+  echo "⚠ The full ik_llama.cpp couldn't be built: llama.cpp (the backup) runs those models (details in build/ik-servidor.log)"
   grep -E "error[: ]" build/ik-servidor.log | head -n 25 || true
 fi
 
 # 🌋 Magnitude (github.com/magnitudedev/magnitude, Apache 2.0): su motor en Rust.  Reparte el modelo entre la gráfica,
 # la RAM y el SSD, deja la tabla Engram de Qwen4 y DeepSeek V4.1 en el SSD y usa la gráfica (CUDA, Vulkan o Metal).
 if [[ -n "${CECE_SIN_MAGNITUDE:-}" ]]; then
-  echo "  (CECE_SIN_MAGNITUDE: sin Magnitude)"
+  echo "  (CECE_SIN_MAGNITUDE: no Magnitude)"
 elif command -v cargo >/dev/null 2>&1; then
-  echo "🌋 Compilando Magnitude (reparte el modelo entre gráfica, RAM y SSD; la primera vez tarda)…"
+  echo "🌋 Building Magnitude (it splits the model across GPU, RAM and SSD; the first time takes a while)…"
   if cmake --build build --config Release --target cece-magnitude > build/magnitude.log 2>&1; then
-    echo "✓ Magnitude listo (cece-magnitude)"
+    echo "✓ Magnitude ready (cece-magnitude)"
   else
-    echo "⚠ No se pudo compilar Magnitude: esos modelos los ejecutará ik_llama.cpp (detalles en build/magnitude.log)"
+    echo "⚠ Magnitude couldn't be built: ik_llama.cpp runs those models (details in build/magnitude.log)"
     grep -E "error[: ]|Magnitude:" build/magnitude.log | head -n 25 || true
   fi
 else
-  echo "  (sin Rust no hay Magnitude: los modelos que él ejecutaría los ejecuta ik_llama.cpp; instala rustup desde https://rustup.rs)"
+  echo "  (without Rust there's no Magnitude: ik_llama.cpp runs the models it would run; install rustup from https://rustup.rs)"
 fi
 
 # 🪟 Cece, la app con ventana: GTK + WebKitGTK en Linux, Cocoa + WKWebView en macOS.
 if [[ -z "${CECE_SIN_APP:-}" ]]; then
-  echo "🪟 Compilando la app (Cece)…"
+  echo "🪟 Building the app (Cece)…"
   if cmake --build build --config Release --target cece-app > build/app.log 2>&1; then
-    echo "✓ App lista (cece-app)"
+    echo "✓ App ready (cece-app)"
   elif grep -qE "No rule to make target|unknown target|No such target" build/app.log; then
-    echo "  (sin GTK/WebKitGTK no hay app con ventana: «cece app» abre el panel en el navegador)"
+    echo "  (without GTK/WebKitGTK there's no windowed app: «cece app» opens the panel in the browser)"
   else
-    echo "⚠ No se pudo compilar la app: «cece app» abrirá el panel en el navegador (detalles en build/app.log)"
+    echo "⚠ The app couldn't be built: «cece app» opens the panel in the browser (details in build/app.log)"
     grep -E "error[: ]" build/app.log | head -n 25 || true
   fi
 fi
@@ -433,9 +433,9 @@ if [[ $sycl_aparte == 1 && $nativo == 0 ]]; then
   if cmake -S "$ggml" -B build-sycl -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER=icx -DCMAKE_CXX_COMPILER=icpx \
        -DBUILD_SHARED_LIBS=ON -DGGML_BACKEND_DL=ON -DGGML_NATIVE=OFF -DGGML_CPU=OFF -DGGML_SYCL=ON &&
      cmake --build build-sycl --target ggml-sycl -j "$nucleos"; then
-    cp build-sycl/bin/libggml-sycl.so build/bin/ && echo "✓ libggml-sycl.so añadido"
+    cp build-sycl/bin/libggml-sycl.so build/bin/ && echo "✓ libggml-sycl.so added"
   else
-    echo "⚠ No se pudo compilar SYCL; Intel Arc seguirá funcionando por Vulkan."
+    echo "⚠ SYCL couldn't be built; Intel Arc keeps working through Vulkan."
   fi
 fi
 
@@ -459,9 +459,9 @@ ln -sf "$destino/cece-local-ai-run" "${HOME}/.local/bin/cece-local-ai-run"
 # Alias corto: «cece» hace lo mismo (si ya hay otro programa llamado cece, no se pisa).
 otro="$(command -v cece 2>/dev/null || true)"
 if [[ -z "$otro" || "$otro" == "${HOME}/.local/bin/cece" ]]; then
-  ln -sf "$destino/cece-local-ai-run" "${HOME}/.local/bin/cece" && echo "✓ Alias corto: cece (igual que cece-local-ai-run)"
+  ln -sf "$destino/cece-local-ai-run" "${HOME}/.local/bin/cece" && echo "✓ Short alias: cece (same as cece-local-ai-run)"
 else
-  echo "  (ya hay otro «cece» en $otro: el alias corto no se crea)"
+  echo "  (there's already another «cece» in $otro: the short alias isn't made)"
 fi
 # 🪟 La app: «Cece» en el menú de aplicaciones (Linux) o en ~/Applications (macOS).
 if [[ -x "$destino/cece-app" ]]; then
@@ -498,7 +498,7 @@ PLIST
       iconutil -c icns "$set_iconos" -o "$app/Contents/Resources/cece.icns" >/dev/null 2>&1 || true
     fi
     codesign --force --sign - "$app" >/dev/null 2>&1 || true
-    echo "✓ App: Cece en ~/Applications (ábrela desde Launchpad o Spotlight)"
+    echo "✓ App: Cece in ~/Applications (open it from Launchpad or Spotlight)"
   else
     apps="${XDG_DATA_HOME:-$HOME/.local/share}/applications"
     mkdir -p "$apps"
@@ -514,7 +514,7 @@ Categories=Development;Utility;
 StartupWMClass=cece-app
 DESKTOP
     tengo update-desktop-database && update-desktop-database "$apps" >/dev/null 2>&1 || true
-    echo "✓ App: «Cece» en el menú de aplicaciones"
+    echo "✓ App: «Cece» in the applications menu"
   fi
 fi
 # Plugins para las IAs y carpeta de modelos (todos los modelos se guardan ahí)
@@ -524,20 +524,20 @@ mkdir -p "$datos"
 if [ -d "$datos/modelos" ] && [ ! -e "$datos/Modelos" ]; then mv "$datos/modelos" "$datos/Modelos"; fi
 mkdir -p "$datos/Modelos" "$datos/UserAndChats"
 # Los plugins de serie van dentro del programa: se instalan solos al abrirlo (sin pisar los que hayas cambiado).
-echo "✓ Instalado en $destino (enlace en ~/.local/bin/cece-local-ai-run) · plugins: $datos/plugins · modelos: $datos/Modelos · usuario y chats: $datos/UserAndChats"
+echo "✓ Installed in $destino (link in ~/.local/bin/cece-local-ai-run) · plugins: $datos/plugins · models: $datos/Modelos · user and chats: $datos/UserAndChats"
 case ":$PATH:" in
   *":${HOME}/.local/bin:"*) ;;
-  *) echo "  Añade esto a tu ~/.zshrc o ~/.bashrc:  export PATH=\"\$HOME/.local/bin:\$PATH\"" ;;
+  *) echo "  Add this to your ~/.zshrc or ~/.bashrc:  export PATH=\"\$HOME/.local/bin:\$PATH\"" ;;
 esac
 # 🦀 nvdriver: Cece usa CUDA sobre él y, si se acepta, se instala el driver (mientras no esté cargado, el de NVIDIA).
 if [[ $nvdriver_pedido == 1 ]]; then
   "$destino/cece-local-ai-run" config backend nvdriver >/dev/null 2>&1 || true
-  echo "🦀 Cece usará la gráfica con CUDA sobre nvdriver."
+  echo "🦀 Cece will use the GPU with CUDA on top of nvdriver."
   instalar_nvdriver
 fi
 # 📲 Cece para Android: la app del móvil (versión «android-latest» de GitHub), para dársela al móvil desde Cece → 📱 Móvil.
 if [[ $termux == 0 ]] && curl -fsSL -o "$destino/cece.apk.nuevo" https://github.com/cece131015-ctrl/cece-local-ai-run/releases/download/android-latest/cece.apk 2>/dev/null; then
-  mv -f "$destino/cece.apk.nuevo" "$destino/cece.apk" && echo "✓ App de Android lista para el móvil (Cece → 📱 Móvil)"
+  mv -f "$destino/cece.apk.nuevo" "$destino/cece.apk" && echo "✓ Android app ready for the phone (Cece → 📱 Phone)"
 else
   rm -f "$destino/cece.apk.nuevo"
 fi
@@ -547,19 +547,19 @@ fi
 # el código), con la IA, la consola y, si quieres, SSH.  Arranca solo al encender el móvil con la app Termux:Boot.
 termux_servidor() {
   [[ $termux == 1 ]] || return 0
-  echo "📱 El móvil como servidor de Cece (biblioteca, IA y consola por la Wi-Fi)"
+  echo "📱 The phone as a Cece server (library, AI and console over Wi-Fi)"
   if [[ ! -d "$HOME/storage/shared" ]] && tengo termux-setup-storage; then
-    echo "   Dale permiso a Termux para ver tus archivos (sale un aviso de Android)…"
+    echo "   Give Termux permission to see your files (Android shows a prompt)…"
     termux-setup-storage || true
     sleep 3
   fi
   if [[ -d "$HOME/storage/shared" ]]; then
-    "$destino/cece-local-ai-run" config biblioteca "$HOME/storage/shared" >/dev/null 2>&1 && echo "✓ Biblioteca: el almacenamiento del móvil (Movies, Music, DCIM, Download…)"
+    "$destino/cece-local-ai-run" config biblioteca "$HOME/storage/shared" >/dev/null 2>&1 && echo "✓ Library: the phone's storage (Movies, Music, DCIM, Download…)"
   fi
   tengo ffmpeg || sistema_instalar ffmpeg || true
-  if ! tengo sshd && pregunta "   ¿Encender también SSH (entrar a la consola del móvil desde el PC, puerto 8022; te pedirá una contraseña)?"; then
+  if ! tengo sshd && pregunta "   Also turn on SSH (open the phone's console from the PC, port 8022; it will ask for a password)?"; then
     sistema_instalar openssh || true
-    if tengo sshd; then echo "   Pon una contraseña con «passwd» y entra con: ssh -p 8022 $(whoami)@IP-DEL-MÓVIL"; fi
+    if tengo sshd; then echo "   Set a password with «passwd» and log in with: ssh -p 8022 $(whoami)@PHONE-IP"; fi
   fi
   mkdir -p "$HOME/.termux/boot"
   cat > "$HOME/.termux/boot/cece-servidor" <<BOOT
@@ -570,8 +570,8 @@ command -v sshd >/dev/null 2>&1 && sshd
 exec "$destino/cece-local-ai-run" serve --sin-revisar > "$HOME/.cece-servidor.log" 2>&1
 BOOT
   chmod 700 "$HOME/.termux/boot/cece-servidor"
-  echo "✓ Arranque solo: ~/.termux/boot/cece-servidor (instala la app Termux:Boot y ábrela una vez)"
-  echo "   Ahora a mano: cece serve   ·   desde otro equipo: abre la dirección del móvil (puerto 8090) y escribe el código"
+  echo "✓ Starts by itself: ~/.termux/boot/cece-servidor (install the Termux:Boot app and open it once)"
+  echo "   By hand now: cece serve   ·   from another device: open the phone's address (port 8090) and type the code"
 }
 termux_servidor
 
@@ -589,10 +589,10 @@ if [[ $app_abierta == 1 ]]; then
   elif [[ -x "$destino/cece-app" ]]; then
     nohup "$destino/cece-app" >/dev/null 2>&1 &
   fi
-  echo "✓ La app se ha vuelto a abrir, ya actualizada (motor, app y panel)"
+  echo "✓ The app opened again, now updated (engine, app and panel)"
 fi
 "$destino/cece-local-ai-run" equipo || true
 echo
-echo "  Siguiente:  cece-local-ai-run instalar qwen3.6-35b-a3b   y luego   cece-local-ai-run chat"
-echo "  Ajustes:    cece-local-ai-run config   ·   autocompletar con Tab:  source <(cece-local-ai-run completar bash)"
-echo "  Poner todo al día más adelante:  cece-local-ai-run actualizar programa   (o vuelve a lanzar este instalador)"
+echo "  Next:  cece-local-ai-run install qwen3.6-35b-a3b   and then   cece-local-ai-run chat"
+echo "  Settings:    cece-local-ai-run config   ·   Tab completion:  source <(cece-local-ai-run completion bash)"
+echo "  Update everything later:  cece-local-ai-run update program   (or run this installer again)"

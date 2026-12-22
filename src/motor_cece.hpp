@@ -72,7 +72,7 @@ class MotorCece {
             // Perfil de expertos de este modelo (#477): qué expertos usa más, para tenerlos listos la próxima vez.
             if (oc.perfil) o.perfil = carpeta_datos() / "perfiles" / ruta(ruta_txt(m.archivos.at(0).stem()) + ".perfil");
             ch_ = std::make_unique<nucleo::Charla>(m.archivos.at(0), o);
-            if (!ch_->aviso_gpu().empty()) aviso_ = "gráfica: " + ch_->aviso_gpu() + " (sigo en la CPU)";
+            if (!ch_->aviso_gpu().empty()) aviso_ = "GPU: " + ch_->aviso_gpu() + " (going on with the CPU)";
             preparar_lector(m, p, oc);
             muestreo_de_familia(muestreo, m.arch);  // 🔁 (Qwen: presence_penalty 1.5 contra los bucles)
             rehacer_muestreo();
@@ -87,7 +87,7 @@ class MotorCece {
             }
             return true;
         } catch (const std::exception & e) {
-            err = std::string("motor propio: ") + e.what();
+            err = std::string("own engine: ") + e.what();
             return false;
         }
     }
@@ -117,7 +117,7 @@ class MotorCece {
         const uint64_t cabe = libre / 3 / por_token / (uint64_t) huecos;
         if ((uint64_t) ctx > cabe) {
             ctx = (int) std::max<uint64_t>(1024, cabe / 256 * 256);
-            aviso = fmt("con %d conversaciones a la vez, cada una tiene %d tokens de contexto (no caben más en la RAM)", huecos, ctx);
+            aviso = fmt("with %d chats at once, each has %d context tokens (no more fit in RAM)", huecos, ctx);
         }
         lote_ = std::make_unique<nucleo::LoteCharla>(*ch_, huecos, ctx);
         return true;
@@ -253,7 +253,7 @@ class MotorCece {
         const std::string adiv = ch_->resumen_adivino();
         if (!adiv.empty()) r += (r.empty() ? "" : " · ") + adiv;
         for (const auto & c : ch_->cocineros())
-            r += fmt("%sgráfica %s: %llu envíos, %.0f ms calculando, %.1f MB subidos", r.empty() ? "" : " · ", c->gpu().nombre.c_str(),
+            r += fmt("%sGPU %s: %llu sends, %.0f ms computing, %.1f MB uploaded", r.empty() ? "" : " · ", c->gpu().nombre.c_str(),
                      (unsigned long long) c->est.envios, c->est.ms_esperando, c->est.bytes_subidos / 1048576.0);
         return r;
     }
@@ -298,9 +298,9 @@ class MotorCece {
     // En una línea: quién lee y quién escribe (para el registro de «servir» y la app).
     std::string resumen_lectura() const {
         if (lector_ && (modo_leer_ == "ik" || modo_leer_ == "auto"))
-            return std::string(" · 🔀 lee ") + lector_->nombre() + (modo_leer_ == "auto" ? " (o el propio, el más rápido)" : "") +
-                   ", escribe el motor propio";
-        return " · lee y escribe el motor propio" + (nota_leer_.empty() ? std::string() : " (" + nota_leer_ + ")");
+            return std::string(" · 🔀 lee ") + lector_->nombre() + (modo_leer_ == "auto" ? " (or the own engine, the faster)" : "") +
+                   ", the own engine writes";
+        return " · the own engine reads and writes" + (nota_leer_.empty() ? std::string() : " (" + nota_leer_ + ")");
     }
 
   private:
@@ -375,7 +375,7 @@ class MotorCece {
             try {
                 const auto j = nlohmann::ordered_json::parse(t);
                 if (j.value("firma", "") == firma_ik(m)) {
-                    if (!j.value("ok", false)) { motivo = j.value("motivo", "no vale con este modelo"); return false; }
+                    if (!j.value("ok", false)) { motivo = j.value("motivo", "doesn't work with this model"); return false; }
                     ik_ya_validado_ = true;
                     return true;
                 }
@@ -383,7 +383,7 @@ class MotorCece {
         }
         ik_ya_validado_ = false;
         if (std::getenv("CECE_SIN_PRUEBA_IK")) return true;
-        std::printf("   %s🔀 Probando ik_llama.cpp con este modelo (solo la primera vez)…%s\n", TENUE, RESET);
+        std::printf("   %s🔀 Testing ik_llama.cpp with this model (only the first time)…%s\n", TENUE, RESET);
         std::fflush(stdout);
         if (!probar_ik_aparte(m.archivos.at(0), motivo, reordenar)) { apuntar_ik(m, false, motivo, 0); return false; }
         return true;
@@ -432,7 +432,7 @@ class MotorCece {
                              il < a.ssm.size() ? rel(a.ssm[il], b.ssm[il], a.ssm[il].size()) : 0.0);
         }
         const bool ok = dif < 0.15;  // (cuantizados: unas centésimas; si algo no casa, del orden de 1)
-        if (!ok) motivo = fmt("no deja la misma memoria que el motor propio con este modelo (diferencia %.0f %%)", dif * 100);
+        if (!ok) motivo = fmt("it doesn't leave the same memory as the own engine with this model (difference %.0f %%)", dif * 100);
         apuntar_ik(m, ok, ok ? "" : motivo, dif);
         if (std::getenv("CECE_DEPURAR")) std::fprintf(stderr, "[lector] ik_llama.cpp frente al propio: diferencia %.4f\n", dif);
         return ok;
@@ -473,7 +473,7 @@ class MotorCece {
         std::string no_ik;
         if (!probar_ik) no_ik = "";
         else if (!bik.ok) no_ik = bik.motivo;
-        else if (!lector_ik_sabe(m.arch)) no_ik = "aún no pasa la memoria de " + m.arch + " entre motores";
+        else if (!lector_ik_sabe(m.arch)) no_ik = "can't pass the memory yet for " + m.arch + " entre motores";
         else if (!ik_comprobado(m, no_ik, reordenar)) {
             // (no_ik dice por qué: ya se probó antes con este modelo)
         } else {
@@ -488,7 +488,7 @@ class MotorCece {
         // 2) Si ik_llama.cpp no puede, lee el propio (se dice por qué).  llama.cpp ya no lee en el motor mixto.
         if (!lector_) {
             const std::string por_que = no_ik.empty() ? std::string() : "ik_llama.cpp: " + no_ik;
-            if (oc.leer_pedido && !por_que.empty()) aviso_leer_ = "--leer " + oc.leer + ": " + por_que + "; lee el motor propio";
+            if (oc.leer_pedido && !por_que.empty()) aviso_leer_ = "--leer " + oc.leer + ": " + por_que + "; the own engine reads";
             else nota_leer_ = por_que;
             return;
         }
@@ -511,7 +511,7 @@ class MotorCece {
             }
             if (lector_->leer(pr, desde, hasta, st)) { fallos_lector_ = 0; return true; }
             // No pudo (formato inesperado, sin sitio...): lee el propio; tras 3 fallos seguidos se deja de intentar.
-            aviso_leer_ = std::string(lector_->nombre()) + " no pudo leer el prompt (" + lector_->motivo() + "): lee el motor propio";
+            aviso_leer_ = std::string(lector_->nombre()) + " couldn't read the prompt (" + lector_->motivo() + "): the own engine reads";
             if (std::getenv("CECE_DEPURAR")) std::fprintf(stderr, "[lector] %s\n", aviso_leer_.c_str());
             if (++fallos_lector_ >= 3) modo_leer_ = "cece";
             return false;

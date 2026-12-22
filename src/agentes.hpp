@@ -165,7 +165,7 @@ inline int correr_con_tiempo(const std::vector<std::string> & args, const fs::pa
     CloseHandle(pi.hProcess);
     CloseHandle(lee);
     if (job) CloseHandle(job);
-    if (tiempo) salida += "\n[cortado: pasó de " + std::to_string(segundos) + " s]";
+    if (tiempo) salida += "\n[cut: it was over " + std::to_string(segundos) + " s]";
     return tiempo ? 124 : (int) codigo;
 #else
     int tubo[2];
@@ -210,7 +210,7 @@ inline int correr_con_tiempo(const std::vector<std::string> & args, const fs::pa
     close(tubo[0]);
     int st = 0;
     while (waitpid(pid, &st, 0) < 0 && errno == EINTR) {}
-    if (tiempo) salida += "\n[cortado: pasó de " + std::to_string(segundos) + " s]";
+    if (tiempo) salida += "\n[cut: it was over " + std::to_string(segundos) + " s]";
     return tiempo ? 124 : (WIFEXITED(st) ? WEXITSTATUS(st) : 128);
 #endif
 }
@@ -219,7 +219,7 @@ inline std::string herramienta_local(const std::string & nombre, const jsonv & a
     try {
         if (nombre == "ejecutar_codigo") {
             const std::string len = minus(a.value("lenguaje", "python")), cod = a.value("codigo", "");
-            if (cod.empty()) return "ERROR: falta el código.";
+            if (cod.empty()) return "ERROR: the code is missing.";
             const fs::path dir = carpeta_espacio();
             std::string ext, prog;
             std::vector<std::string> args;
@@ -237,7 +237,7 @@ inline std::string herramienta_local(const std::string & nombre, const jsonv & a
             // PowerShell de Windows lee los .ps1 sin BOM como ANSI y escribe en la página de códigos de la consola:
             // con BOM y salida en UTF-8, los acentos van bien.
             if (ext == ".ps1") fuente = "\xEF\xBB\xBF[Console]::OutputEncoding=[Text.Encoding]::UTF8\n" + cod;
-            if (!escribir_archivo(f, fuente)) return "ERROR: no pude escribir el código";
+            if (!escribir_archivo(f, fuente)) return "ERROR: couldn't write the code";
             if (prog == "powershell" || prog == "pwsh") args = {prog, "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", ruta_txt(f)};
             else args = {prog, ruta_txt(f)};
             std::string out;
@@ -245,30 +245,30 @@ inline std::string herramienta_local(const std::string & nombre, const jsonv & a
             if (rc == -1 && prog == "pwsh") rc = correr_con_tiempo({"powershell", "-NoProfile", "-File", ruta_txt(f)}, dir, 60, out);
             std::error_code ec;
             fs::remove(f, ec);
-            if (rc == -1) return "ERROR: no encuentro «" + prog + "» en este equipo.";
-            return "código de salida " + std::to_string(rc) + "\n" + (out.empty() ? "(sin salida)" : out);
+            if (rc == -1) return "ERROR: no encuentro «" + prog + "» on this computer.";
+            return "exit code " + std::to_string(rc) + "\n" + (out.empty() ? "(no output)" : out);
         }
         if (nombre == "leer_archivo") {
             fs::path p;
-            if (!ruta_en_espacio(a.value("ruta", ""), p)) return "ERROR: esa ruta está fuera de la carpeta de trabajo.";
+            if (!ruta_en_espacio(a.value("ruta", ""), p)) return "ERROR: that path is outside the work folder.";
             std::string t;
-            if (!leer_archivo(p, t)) return "ERROR: no existe o no se puede leer.";
+            if (!leer_archivo(p, t)) return "ERROR: it doesn't exist or can't be read.";
             Engram::global().aprender(t, 64);  // 📖
             if (t.size() > 60000) t = t.substr(0, 60000) + "\n[… recortado]";
             return t;
         }
         if (nombre == "escribir_archivo") {
             fs::path p;
-            if (!ruta_en_espacio(a.value("ruta", ""), p) || a.value("ruta", "").empty()) return "ERROR: esa ruta está fuera de la carpeta de trabajo.";
+            if (!ruta_en_espacio(a.value("ruta", ""), p) || a.value("ruta", "").empty()) return "ERROR: that path is outside the work folder.";
             std::error_code ec;
             fs::create_directories(p.parent_path(), ec);
             const std::string c = a.value("contenido", "");
             Engram::global().aprender(c, 64);
-            return escribir_archivo(p, c) ? "Escrito: " + a.value("ruta", "") + " (" + std::to_string(c.size()) + " bytes)" : "ERROR: no se pudo escribir.";
+            return escribir_archivo(p, c) ? "Escrito: " + a.value("ruta", "") + " (" + std::to_string(c.size()) + " bytes)" : "ERROR: couldn't write it.";
         }
         if (nombre == "listar_archivos") {
             fs::path p;
-            if (!ruta_en_espacio(a.value("ruta", ""), p)) return "ERROR: esa ruta está fuera de la carpeta de trabajo.";
+            if (!ruta_en_espacio(a.value("ruta", ""), p)) return "ERROR: that path is outside the work folder.";
             std::error_code ec;
             std::string r;
             int n = 0;
@@ -277,13 +277,13 @@ inline std::string herramienta_local(const std::string & nombre, const jsonv & a
                 std::error_code e2;
                 r += ruta_txt(e.path().filename()) + (e.is_directory(e2) ? "/" : " (" + std::to_string(e.file_size(e2)) + " bytes)") + "\n";
             }
-            return r.empty() ? "(vacía)" : r;
+            return r.empty() ? "(empty)" : r;
         }
         if (nombre == "buscar_en_archivos") {
             fs::path p;
-            if (!ruta_en_espacio(a.value("ruta", ""), p)) return "ERROR: esa ruta está fuera de la carpeta de trabajo.";
+            if (!ruta_en_espacio(a.value("ruta", ""), p)) return "ERROR: that path is outside the work folder.";
             const std::string q = a.value("texto", "");
-            if (q.empty()) return "ERROR: falta el texto.";
+            if (q.empty()) return "ERROR: the text is missing.";
             std::string r;
             int hits = 0;
             std::error_code ec;
@@ -312,15 +312,15 @@ inline std::string herramienta_local(const std::string & nombre, const jsonv & a
     } catch (const std::exception & e) {
         return std::string("ERROR: ") + e.what();
     }
-    return "ERROR: no conozco la herramienta «" + nombre + "».";
+    return "ERROR: I don't know the tool «" + nombre + "».";
 }
 
 inline jsonv herramientas_json() {
     jsonv r = jsonv::array();
     for (const auto & h : herramientas_programa())
         r.push_back({{"nombre", h.nombre}, {"descripcion", h.descripcion}, {"permiso", h.permiso}});
-    r.push_back({{"nombre", "plugin_*"}, {"descripcion", "los plugins instalados (cece-local-ai-run plugins)"}, {"permiso", true}});
-    r.push_back({{"nombre", "equipo"}, {"descripcion", "🤖 controla el equipo entero (pantalla, ratón, teclado, ventanas, apps, terminal y archivos en cualquier carpeta), sin pedir permiso; solo pregunta"}, {"permiso", false}});
+    r.push_back({{"nombre", "plugin_*"}, {"descripcion", "the installed plugins (cece-local-ai-run plugins)"}, {"permiso", true}});
+    r.push_back({{"nombre", "equipo"}, {"descripcion", "🤖 controls the whole computer (screen, mouse, keyboard, windows, apps, terminal and files in any folder), without asking; it only asks questions"}, {"permiso", false}});
     r.push_back({{"espacio", ruta_txt(carpeta_espacio())}});
     return r;
 }
@@ -464,10 +464,10 @@ class Agentes {
     }
 
     bool guardar_json(const jsonv & j, std::string & err) {
-        if (!j.is_object() || !j.contains("agentes") || !j["agentes"].is_array()) { err = "falta la lista «agentes»"; return false; }
+        if (!j.is_object() || !j.contains("agentes") || !j["agentes"].is_array()) { err = "the «agentes» list is missing"; return false; }
         for (const auto & a : j["agentes"])
             if (!a.is_object() || a.value("nombre", "").empty() || !std::regex_match(a.value("nombre", ""), std::regex("[A-Za-z0-9_\\-áéíóúñÁÉÍÓÚÑ]{1,40}"))) {
-                err = "cada agente necesita un nombre (letras, números, - y _)";
+                err = "each agent needs a name (letters, numbers, - and _)";
                 return false;
             }
         jsonv x = j;

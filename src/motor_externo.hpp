@@ -42,11 +42,11 @@ inline OpcionesExterno opciones_externo_entorno() {
 inline bool externo_disponible(const OpcionesExterno & o, std::string * por_que = nullptr) {
     std::error_code ec;
     if (o.dir.empty() || !fs::exists(ruta(o.dir) / "terminal" / "serve" / "server.py", ec)) {
-        if (por_que) *por_que = "no encuentro el motor externo (CECE_EXTERNO_DIR o --externo-dir apuntando a su carpeta)";
+        if (por_que) *por_que = "I can't find the external engine (CECE_EXTERNO_DIR or --external-dir pointing to its folder)";
         return false;
     }
     if (o.config.empty() || !fs::exists(ruta(o.config), ec)) {
-        if (por_que) *por_que = "falta el .json de configuración que escribe su ./setup.sh (CECE_EXTERNO_CONFIG o --externo-config)";
+        if (por_que) *por_que = "the configuration .json its ./setup.sh writes is missing (CECE_EXTERNO_CONFIG or --external-config)";
         return false;
     }
     return true;
@@ -63,7 +63,7 @@ class MotorExterno {
     int tokens_de(const std::string & t) const { return (int) (t.size() + 3) / 4; }
     bool especulativa() const { return false; }
     const std::string & aviso_especulativa() const { return aviso_; }
-    std::string descripcion() const { return "Motor externo en 127.0.0.1:" + std::to_string(o_.puerto); }
+    std::string descripcion() const { return "External engine at 127.0.0.1:" + std::to_string(o_.puerto); }
     void rehacer_muestreo() {}
     bool tiene_expertos() const { return false; }
     bool usa_cocina() const { return false; }
@@ -88,7 +88,7 @@ class MotorExterno {
             "cd '" + o_.dir + "' && (nohup python3 terminal/serve/server.py --engine strata --config '" + o_.config + "' --port " +
             std::to_string(o_.puerto) + " > /dev/null 2>&1 & echo $! > /tmp/cece-externo.pid)";
 #endif
-        if (ejecutar_orden(cmd) != 0) { err = "no pude arrancar el servidor del motor externo"; return false; }
+        if (ejecutar_orden(cmd) != 0) { err = "couldn't start the external engine's server"; return false; }
         arrancado_ = true;
         const auto t0 = std::chrono::steady_clock::now();
         while (std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count() < o_.espera_s) {
@@ -97,7 +97,7 @@ class MotorExterno {
             std::this_thread::sleep_for(std::chrono::seconds(2));
         }
         parar();
-        err = "El motor externo no respondió a tiempo (¿falta memoria, CUDA o el modelo del config?)";
+        err = "The external engine didn't answer in time (missing memory, CUDA or the model in the config?)";
         return false;
     }
 
@@ -133,11 +133,11 @@ class MotorExterno {
         const std::string cuerpo = "{\"messages\":[" + msgs + "]," + num + "}";
         const fs::path peticion = fs::temp_directory_path() / "cece-externo-peticion.json";
         const std::string ruta = ruta_txt(peticion);
-        if (!escribir_archivo(peticion, cuerpo)) { r.error = "no pude escribir la petición"; return r; }
+        if (!escribir_archivo(peticion, cuerpo)) { r.error = "couldn't write the request"; return r; }
         const std::string cmd = "curl -sN -H \"Content-Type: application/json\" --data-binary @\"" + ruta + "\" http://127.0.0.1:" +
                                 std::to_string(o_.puerto) + "/v1/chat/completions";
         FILE * p = abrir_proceso(cmd, "r");
-        if (!p) { r.error = "no pude hablar con el motor externo (¿está curl instalado?)"; return r; }
+        if (!p) { r.error = "couldn't talk to the external engine (is curl installed?)"; return r; }
         (void) nivel;
         g_parar = false;
         g_generando = true;
@@ -161,13 +161,13 @@ class MotorExterno {
         g_generando = false;
         r.segundos = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
         r.tok_s = r.segundos > 0 ? r.tokens / r.segundos : 0;
-        if (r.texto.empty() && !r.parada) r.error = "El motor externo no devolvió texto";
+        if (r.texto.empty() && !r.parada) r.error = "The external engine returned no text";
         return r;
     }
 
     Respuesta medir(int, int, bool) {
         Respuesta r;
-        r.error = "bench con el motor externo: usa su propia herramienta de medida (terminal/), aquí no está conectado";
+        r.error = "bench with the external engine: use its own measuring tool (terminal/), it isn't wired here";
         return r;
     }
 

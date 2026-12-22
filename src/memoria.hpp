@@ -65,8 +65,8 @@ inline size_t memoria_quitar_texto(std::vector<DatoMemoria> & v, const std::stri
 inline std::string memoria_bloque(const std::vector<DatoMemoria> & v) {
     if (v.empty()) return "";
     std::string s =
-        "Memoria a largo plazo: esto es lo que el usuario te ha pedido recordar. Úsalo cuando venga al caso, "
-        "sin repetirlo si no es relevante:\n";
+        "Long-term memory: this is what the user asked you to remember. Use it when it's relevant, "
+        "without repeating it when it isn't:\n";
     for (const auto & d : v) s += "- " + d.texto + "\n";
     return s;
 }
@@ -87,6 +87,9 @@ inline int memoria_pedida(const std::string & texto, std::string & dato) {
         {"recuerda que ", 1},     {"recuerda: ", 1},          {"no olvides que ", 1},    {"acuerdate de que ", 1},
         {"acuérdate de que ", 1}, {"ten en cuenta que ", 1},  {"apunta que ", 1},         {"olvida que ", -1},
         {"olvídate de que ", -1}, {"olvidate de que ", -1},
+        // (in English too)
+        {"remember that ", 1},    {"remember: ", 1},          {"don't forget that ", 1}, {"keep in mind that ", 1},
+        {"note that ", 1},        {"forget that ", -1},
     };
     for (const auto & fr : frases) {
         if (empieza(t, fr.f)) {

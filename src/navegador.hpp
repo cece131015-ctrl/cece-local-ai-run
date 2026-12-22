@@ -147,14 +147,14 @@ inline std::string http(int puerto, const std::string & metodo, const std::strin
 class Ws {
   public:
     bool conectar(int puerto, const std::string & ruta, std::string & err) {
-        if (!t_.abrir(puerto, 5000)) { err = "no conecto con el navegador"; return false; }
+        if (!t_.abrir(puerto, 5000)) { err = "I can't connect to the browser"; return false; }
         std::mt19937 rng(std::random_device{}());
         unsigned char k[16];
         for (auto & c : k) c = (unsigned char) (rng() & 0xff);
         const std::string clave = base64(std::string((const char *) k, 16));
         if (!t_.enviar("GET " + ruta + " HTTP/1.1\r\nHost: 127.0.0.1:" + std::to_string(puerto) +
                        "\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: " + clave + "\r\nSec-WebSocket-Version: 13\r\n\r\n")) {
-            err = "el navegador cerró la conexión";
+            err = "the browser closed the connection";
             return false;
         }
         std::string r;
@@ -167,7 +167,7 @@ class Ws {
         }
         const size_t f = r.find("\r\n\r\n");
         if (f == std::string::npos || r.find(" 101") == std::string::npos) {
-            err = "el navegador no aceptó la conexión: " + cortar(r.substr(0, r.find('\r')), 120);
+            err = "the browser didn't accept the connection: " + cortar(r.substr(0, r.find('\r')), 120);
             return false;
         }
         buf_ = r.substr(f + 4);
@@ -274,20 +274,20 @@ class Pagina {
     bool conectar(int puerto, const std::string & ws_url, std::string & err) {
         // ws://127.0.0.1:PUERTO/devtools/page/ID → la ruta
         const size_t p = ws_url.find("/devtools/");
-        if (p == std::string::npos) { err = "dirección de la pestaña rara: " + ws_url; return false; }
+        if (p == std::string::npos) { err = "odd tab address: " + ws_url; return false; }
         return ws_.conectar(puerto, ws_url.substr(p), err);
     }
     // Una orden de CDP; el «result» (o null con err).
     json llamar(const std::string & metodo, const json & params, std::string & err, int ms = 20000) {
         const int id = ++id_;
         json q = {{"id", id}, {"method", metodo}, {"params", params}};
-        if (!ws_.enviar(q.dump(-1, ' ', false, json::error_handler_t::replace))) { err = "el navegador se cerró"; return nullptr; }
+        if (!ws_.enviar(q.dump(-1, ' ', false, json::error_handler_t::replace))) { err = "the browser closed"; return nullptr; }
         std::string m;
         const auto fin = std::chrono::steady_clock::now() + std::chrono::milliseconds(ms);
         while (true) {
             const auto queda = std::chrono::duration_cast<std::chrono::milliseconds>(fin - std::chrono::steady_clock::now()).count();
-            if (queda <= 0) { err = "el navegador no respondió a " + metodo; return nullptr; }
-            if (!ws_.recibir(m, (int) queda)) { err = "el navegador no respondió a " + metodo; return nullptr; }
+            if (queda <= 0) { err = "the browser didn't answer " + metodo; return nullptr; }
+            if (!ws_.recibir(m, (int) queda)) { err = "the browser didn't answer " + metodo; return nullptr; }
             json r = json::parse(m, nullptr, false);
             if (r.is_discarded() || !r.contains("id") || r["id"] != id) continue;  // (eventos y otras respuestas)
             if (r.contains("error")) { err = r["error"].value("message", std::string("error")); return nullptr; }
@@ -301,7 +301,7 @@ class Pagina {
         if (r.contains("exceptionDetails")) {
             const auto & ex = r["exceptionDetails"];
             err = ex.contains("exception") && ex["exception"].contains("description") ? ex["exception"]["description"].get<std::string>()
-                                                                                       : ex.value("text", std::string("error de JavaScript"));
+                                                                                       : ex.value("text", std::string("JavaScript error"));
             return nullptr;
         }
         return r.contains("result") && r["result"].contains("value") ? r["result"]["value"] : json();
@@ -422,7 +422,7 @@ class Navegador {
         if (p > 0 && vivo(p)) { puerto_ = p; return true; }
         const fs::path exe = buscar_navegador();
         if (exe.empty()) {
-            err = "no encuentro Chrome, Edge, Chromium ni Brave (instala uno, o CECE_NAVEGADOR=ruta)";
+            err = "I can't find Chrome, Edge, Chromium or Brave (install one, or CECE_NAVEGADOR=path)";
             return false;
         }
         fs::remove(dir / "DevToolsActivePort", ec);
@@ -444,7 +444,7 @@ class Navegador {
                 return true;
             }
         }
-        err = ruta_txt(exe.filename()) + " no abrió su puerto de control a tiempo";
+        err = ruta_txt(exe.filename()) + " didn't open its control port in time";
         return false;
     }
 
@@ -478,7 +478,7 @@ class Navegador {
         std::string r = http(puerto_, "PUT", "/json/new?" + url, &c);
         if (c != 200) r = http(puerto_, "GET", "/json/new?" + url, &c);  // (los Chrome de antes)
         const json t = json::parse(r, nullptr, false);
-        if (!t.is_object() || !t.contains("id")) { err = "no pude abrir otra pestaña"; return false; }
+        if (!t.is_object() || !t.contains("id")) { err = "couldn't open another tab"; return false; }
         p = {t.value("id", ""), t.value("title", ""), t.value("url", ""), t.value("webSocketDebuggerUrl", "")};
         actual_ = p.id;
         return true;
@@ -628,13 +628,13 @@ class Herramienta {
             nv.actual(act, err);
             for (const auto & t : nv.pestanas())
                 r.texto += "[" + std::to_string(++i) + "] " + (t.id == act.id ? "▶ " : "") + cortar(t.titulo, 60) + " — " + cortar(t.url, 100) + "\n";
-            if (r.texto.empty()) r.texto = "(no hay pestañas)";
+            if (r.texto.empty()) r.texto = "(no tabs)";
             return r;
         }
         if (acc == "pestana" || acc == "pestaña" || acc == "cerrar_pestana" || acc == "cerrar_pestaña") {
             const auto v = nv.pestanas();
             const int n = entero("n", 0);
-            if (n < 1 || n > (int) v.size()) { r.texto = "ERROR: no hay una pestaña " + std::to_string(n) + " (mira «pestanas»)"; return r; }
+            if (n < 1 || n > (int) v.size()) { r.texto = "ERROR: there's no tab " + std::to_string(n) + " (see «pestanas»)"; return r; }
             if (acc.rfind("cerrar", 0) == 0) { nv.cerrar(v[n - 1]); r.texto = "Cerrada."; return r; }
             nv.elegir(v[n - 1]);
         }
@@ -650,12 +650,12 @@ class Herramienta {
         std::string pre;  // lo que se hizo (va antes de la página)
         if (acc == "abrir") {
             const std::string u = normalizar(url_q);
-            if (u.empty()) { r.texto = "ERROR: falta url"; return r; }
+            if (u.empty()) { r.texto = "ERROR: url is missing"; return r; }
             if (!a.value("nueva", false)) {
                 json res = pg.llamar("Page.navigate", {{"url", u}}, err, 30000);
                 if (res.is_null()) { r.texto = "ERROR: " + err; return r; }
                 if (res.contains("errorText") && !res["errorText"].get<std::string>().empty()) {
-                    r.texto = "ERROR: no se pudo abrir " + u + ": " + res["errorText"].get<std::string>();
+                    r.texto = "ERROR: couldn't open " + u + ": " + res["errorText"].get<std::string>();
                     return r;
                 }
             }
@@ -664,10 +664,10 @@ class Herramienta {
         } else if (acc == "pulsar" || acc == "clic" || acc == "escribir" || acc == "rellenar") {
             const int n = entero("n", 0);
             const std::string q = texto("elemento");
-            if (n <= 0 && q.empty()) { r.texto = "ERROR: di qué elemento: n (su número en «leer») o elemento (su texto)"; return r; }
+            if (n <= 0 && q.empty()) { r.texto = "ERROR: say which element: n (its number in «leer») or elemento (its text)"; return r; }
             json e = pg.evaluar(js_buscar(n, q), err);
             if (e.is_null() || !e.is_object()) {
-                r.texto = "ERROR: no encuentro " + (n > 0 ? "el elemento [" + std::to_string(n) + "] (vuelve a «leer»: la página cambió)" : "«" + q + "»") +
+                r.texto = "ERROR: I can't find " + (n > 0 ? "element [" + std::to_string(n) + "] (use «leer» again: the page changed)" : "«" + q + "»") +
                           (err.empty() ? "" : " (" + err + ")");
                 return r;
             }
@@ -716,7 +716,7 @@ class Herramienta {
                 letra = {"", kk.c_str(), cc.c_str(), std::toupper((unsigned char) k[0]), mods ? "" : kk.c_str()};
                 t = &letra;
             }
-            if (!t) { r.texto = "ERROR: no conozco la tecla «" + k + "» (enter, tab, escape, backspace, flechas, pagedown, ctrl+a…)"; return r; }
+            if (!t) { r.texto = "ERROR: I don't know the key «" + k + "» (enter, tab, escape, backspace, flechas, pagedown, ctrl+a…)"; return r; }
             pulsar_tecla(pg, *t, mods, err);
             std::this_thread::sleep_for(std::chrono::milliseconds(300));
             esperar_carga(pg);
@@ -733,9 +733,9 @@ class Herramienta {
             pre = "Hecho: " + acc + ".\n";
         } else if (acc == "js" || acc == "javascript") {
             const std::string c = texto("codigo");
-            if (c.empty()) { r.texto = "ERROR: falta codigo"; return r; }
+            if (c.empty()) { r.texto = "ERROR: codigo is missing"; return r; }
             json v = pg.evaluar(c, err);
-            if (!err.empty()) { r.texto = "ERROR de JavaScript: " + err; return r; }
+            if (!err.empty()) { r.texto = "JavaScript ERROR: " + err; return r; }
             r.texto = "Resultado: " + cortar(v.dump(-1, ' ', false, json::error_handler_t::replace), 20000);
             return r;
         } else if (acc == "esperar") {
@@ -749,19 +749,20 @@ class Herramienta {
                 else std::this_thread::sleep_for(std::chrono::milliseconds(300));
             }
             if (q.empty()) std::this_thread::sleep_for(std::chrono::seconds(s));
-            pre = visto ? (q.empty() ? "Esperado.\n" : "Ya sale «" + texto("texto") + "».\n") : "En " + std::to_string(s) + " s no salió «" + texto("texto") + "».\n";
+            pre = visto ? (q.empty() ? "Waited.\n" : "«" + texto("texto") + "» is there now.\n")
+                        : "«" + texto("texto") + "» didn't appear in " + std::to_string(s) + " s.\n";
         } else if (acc == "captura") {
             json c = pg.llamar("Page.captureScreenshot", {{"format", "png"}}, err, 30000);
             if (c.is_null() || !c.contains("data")) { r.texto = "ERROR: " + err; return r; }
             const std::string png = adjuntos::desde_base64(c["data"].get<std::string>());
             if (ve_imagenes && guardar_png) {
                 r.imagen = guardar_png(png);
-                r.texto = "Captura de la página (la tienes delante).\n";
+                r.texto = "Screenshot of the page (you have it in front of you).\n";
                 return r;
             }
-            pre = "(este modelo no ve imágenes: te paso la página en texto)\n";
+            pre = "(this model can't see images: here's the page as text)\n";
         } else if (acc != "leer" && acc != "pestana" && acc != "pestaña") {
-            r.texto = "ERROR: acción desconocida «" + acc + "» (abrir, leer, pulsar, escribir, teclas, bajar, subir, atras, recargar, esperar, "
+            r.texto = "ERROR: unknown action «" + acc + "» (abrir, leer, pulsar, escribir, teclas, bajar, subir, atras, recargar, esperar, "
                       "captura, js, pestanas, pestana, cerrar_pestana)";
             return r;
         }
@@ -822,18 +823,18 @@ class Herramienta {
     static std::string leer(Pagina & pg, size_t max_texto) {
         std::string err;
         json v = pg.evaluar(kLeerJs, err);
-        if (!v.is_object()) return "(no pude leer la página: " + err + ")";
+        if (!v.is_object()) return "(couldn't read the page: " + err + ")";
         // (entre [Página] y [/Página]: el agente deja al modelo solo la última vista de la página)
         std::string r = "[Página]\nPágina: «" + v.value("titulo", std::string()) + "» — " + v.value("url", std::string()) + "\n";
         if (v.contains("elementos") && !v["elementos"].empty()) {
-            r += "Elementos (pulsar/escribir con n):\n";
+            r += "Elements (click/type with n):\n";
             for (const auto & e : v["elementos"]) r += "  " + e.get<std::string>() + "\n";
         }
         std::string t = v.value("texto", std::string());
-        if (t.size() > max_texto) t = t.substr(0, max_texto) + "\n[… más texto: bajar, o js para leerlo]";
+        if (t.size() > max_texto) t = t.substr(0, max_texto) + "\n[… more text: bajar, or js to read it]";
         r += "Texto:\n" + (t.empty() ? std::string("(vacía)") : t) + "\n";
         const int abajo = v.value("abajo", 0);
-        if (abajo > 50) r += "(hay más página abajo: accion bajar)\n";
+        if (abajo > 50) r += "(there's more page below: accion bajar)\n";
         return r + "[/Página]\n";
     }
 };

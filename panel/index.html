@@ -247,6 +247,8 @@ details.razon div{white-space:pre-wrap;font-size:12.5px;border-left:2px solid va
 
 <script>
 const TOKEN = "__CECE_TOKEN__";
+if (!TOKEN) { const aviso = () => document.body.insertAdjacentHTML("afterbegin", '<div style="padding:12px 16px;background:var(--mal,#b33);color:#fff;font-weight:600">🔒 The panel only works on the PC that runs cece. On a phone, open the Phone page (port 8090) and pair it.</div>');
+  document.body ? aviso() : addEventListener("DOMContentLoaded", aviso); }
 const $ = s => document.querySelector(s);
 const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
 const gb = b => b >= 1e9 ? (b/1073741824).toFixed(1)+" GB" : (b/1048576).toFixed(0)+" MB";

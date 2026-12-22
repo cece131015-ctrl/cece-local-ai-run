@@ -132,10 +132,10 @@ def probar_agente(env):
         registro = list((pathlib.Path(env["CECE_HOME"]) / "UserAndChats" / "agente").glob("registro-*.txt"))
         s += "\nregistro: " + (registro[0].read_text(encoding="utf-8") if registro else "(no está)")
         comprobar("agente: controla el equipo sin pedir permiso (terminal, archivos, ratón, teclado, preguntar)", c, s, 0,
-                  ["Modo agente", "Ctrl+C", "esquina", "terminado", "Respuesta del usuario: azul", "archivo: adiós mundo",
+                  ["Agent mode", "Ctrl+C", "corner", "terminado", "The user's answer: azul", "archivo: adiós mundo",
                    "hola-agente-42", "teclado", "Paso 1 (raton)", "leer_pantalla"], ["¿Ejecutarla?"])
         if xvfb:
-            comprobar("agente: ve la pantalla (captura PNG enviada al modelo con visión)", c, s, 0, ["imagenes=1", "Captura de 1280x720"])
+            comprobar("agente: ve la pantalla (captura PNG enviada al modelo con visión)", c, s, 0, ["imagenes=1", "Screenshot of 1280x720"])
     finally:
         if xvfb:
             xvfb.terminate()
@@ -285,7 +285,7 @@ def probar_movil(env, ia_clave):
                 listo = True
                 break
             time.sleep(0.5)
-        comprobar("móvil: servir arranca con el móvil", 0 if listo else 1, "".join(registro), 0, ["Móvil", f":{puertos[1]}/movil"])
+        comprobar("móvil: servir arranca con el móvil", 0 if listo else 1, "".join(registro), 0, ["Phone", f":{puertos[1]}/movil"])
         if not listo:
             return
         c, html, _ = pedir(pc + "/")
@@ -456,7 +456,7 @@ def probar_carga(modelo, env):
                 listo = True
                 break
             time.sleep(0.5)
-        comprobar("carga: arranca", 0 if listo else 1, "".join(registro), 0, ["sirviendo"])
+        comprobar("carga: arranca", 0 if listo else 1, "".join(registro), 0, ["serving"])
         if not listo:
             return
         # Calentar (carga el modelo) antes de medir.
@@ -516,7 +516,7 @@ def probar_carga(modelo, env):
         h.join(30)
         time.sleep(0.2)
         # (en Windows el aviso solo llega si hay consola; sin ella no es un fallo del programa)
-        comprobar("carga: parada ordenada con Ctrl+C", rc, "".join(registro[-12:]), 0, ["Parando", "Parado"], opcional=windows)
+        comprobar("carga: parada ordenada con Ctrl+C", rc, "".join(registro[-12:]), 0, ["Stopping", "Parado"], opcional=windows)
     finally:
         if proc.poll() is None:
             proc.kill()
@@ -560,7 +560,7 @@ def probar_servidor(modelo, env, ia_clave):
                 listo = True
                 break
             time.sleep(0.5)
-        comprobar("servir: arranca", 0 if listo else 1, "".join(registro), 0, ["sirviendo", "/v1"])
+        comprobar("servir: arranca", 0 if listo else 1, "".join(registro), 0, ["serving", "/v1"])
         if not listo:
             return
         c, j = pedir("/v1/models")
@@ -654,7 +654,7 @@ def probar_servidor(modelo, env, ia_clave):
         f = pathlib.Path(ia_falsa.CARPETA_AGENTE) / "sub" / "agente-prueba.txt"
         todo = json.dumps(eventos, ensure_ascii=False) + "\narchivo: " + (f.read_text(encoding="utf-8") if f.is_file() else "(no está)")
         comprobar("servir: operador controla el equipo sin pedir permiso (terminal, archivos, preguntar)", 0, todo, 0,
-                  ["hola-agente-42", "Editado", '"pregunta"', "Respuesta del usuario: azul", "terminado", "archivo: adiós mundo"],
+                  ["hola-agente-42", "Editado", '"pregunta"', "The user's answer: azul", "terminado", "archivo: adiós mundo"],
                   ['"permiso"'])
         # 📚 documentos y 🧠 memoria
         c, j = pedir("/api/documentos", {"nombre": "notas", "texto": "El gato Pepito vive en Albacete y le gustan las sardinas."}, cab=tok)
@@ -771,11 +771,12 @@ def main():
 
     # ------------------------------------------------------------------ órdenes básicas
     p("versión", ["--version"], ["cece-local-ai-run 4."])
-    p("ayuda", ["ayuda"], ["plugins nuevo", "Modelos/", "UserAndChats/", "actualizar programa", "config", "--leer", "--modo chat|agente"])
-    p("orden desconocida", ["orden-rara"], ["No conozco la orden"], rc=1)
+    p("ayuda", ["ayuda"], ["plugins new", "Modelos/", "UserAndChats/", "update program", "settings", "--reader", "--mode chat|agent"])
+    p("help (English)", ["help"], ["serve", "integrate", "api-keys", "--engine"])
+    p("orden desconocida", ["orden-rara"], ["I don't know the command"], rc=1)
     p("perfil 16-32", ["perfil", "16-32", "--prompt", "4096"], ["recomendada"])
     p("perfil 5090-128", ["perfil", "5090-128"], ["Kimi"])
-    p("catálogo", ["modelos"], ["qwen3.6-35b-a3b", "Cualquier otro"])
+    p("catálogo", ["modelos"], ["qwen3.6-35b-a3b", "Any other"])
     p("chats (vacío)", ["chats"], ["Chats guardados"])
     p("equipo", ["equipo"], ["CPU", "RAM"], timeout=900)
     c = nombres_en(datos)
@@ -786,21 +787,21 @@ def main():
     p("config: poner si/no", ["config", "adivino", "NO"], ["adivino = no"])
     p("config: poner con «poner»", ["config", "poner", "motor", "mixto"], ["motor = mixto"])
     p("config: valor que no vale", ["config", "pensar", "mucho"], ["vale no,bajo,medio,alto,extra,max,xmax,personalizado"], rc=1)
-    p("config: número que no vale", ["config", "hilos", "muchos"], ["número"], rc=1)
+    p("config: número que no vale", ["config", "hilos", "muchos"], ["number"], rc=1)
     p("config: precisión estricta", ["config", "precision", "estricta"], ["precision = estricta"])
     p("config: precisión que no vale", ["config", "precision", "exacta"], ["normal,estricta"], rc=1)
-    p("config: quitar precisión", ["config", "quitar", "precision"], ["vuelve a lo normal"])
-    p("config: clave que no existe", ["config", "nada", "1"], ["No conozco el ajuste"], rc=1)
-    p("config: ver", ["config"], ["Ajustes por defecto", "contexto", "2048", "mixto", "config.json"])
+    p("config: quitar precisión", ["config", "quitar", "precision"], ["is back to the default"])
+    p("config: clave que no existe", ["config", "nada", "1"], ["I don't know the setting"], rc=1)
+    p("config: ver", ["config"], ["Default settings", "contexto", "2048", "mixto", "config.json"])
     p("config: ver una", ["config", "contexto"], ["2048"])
-    p("config: quitar", ["config", "quitar", "adivino"], ["vuelve a lo normal"])
+    p("config: quitar", ["config", "quitar", "adivino"], ["is back to the default"])
     cfg = datos / "UserAndChats" / "config.json"
     try:
         op = json.loads(cfg.read_text(encoding="utf-8")).get("opciones", {})
     except Exception as e:
         op = {"error": str(e)}
     comprobar("config: guardado en UserAndChats/config.json", 0, json.dumps(op), 0, ['"contexto": "2048"', '"motor": "mixto"'], no_espera=["adivino"])
-    p("config: reiniciar", ["config", "reiniciar"], ["de fábrica"])
+    p("config: reiniciar", ["config", "reiniciar"], ["Factory settings"])
     rc, s = prog(["completar", "bash"])
     comprobar("completar bash", rc, s, 0, ["complete -F _cece_completar", "contexto", "mixto"])
     if not WIN and shutil.which("bash"):
@@ -819,8 +820,8 @@ def main():
                  f"(TabExpansion2 -inputScript 'cece-local-ai-run config mo' -cursorColumn 27).CompletionMatches | ForEach-Object {{ $_.CompletionText }}")
         rc2, s2 = correr([cmd, "-NoProfile", "-Command", orden], timeout=120)
         comprobar(f"completar powershell: funciona ({nombre})", rc2, s2, 0, ["modelo", "motor"], opcional=True)
-    p("actualizar: orden mal escrita", ["actualizar", "xyz"], ["Uso"], rc=1)
-    p("actualizar programa (responde que no)", ["actualizar", "programa"], ["Actualizar cece-local-ai-run", "Actualizar ahora"], entrada="n\n",
+    p("actualizar: orden mal escrita", ["actualizar", "xyz"], ["Usage"], rc=1)
+    p("actualizar programa (responde que no)", ["actualizar", "programa"], ["Update cece-local-ai-run", "Update now"], entrada="n\n",
       no_espera=["Se abrió", "Descargando"])
     if not a.programa:  # instalado por el instalador: el alias corto
         alias = pathlib.Path(PROGRAMA).parent / "cece.exe" if WIN else pathlib.Path.home() / ".local/bin/cece"
@@ -844,10 +845,10 @@ def main():
         return s
 
     api("claves: sin ninguna", ["claves"], ["openai", "anthropic", "google", "kimi", "deepseek", "sin clave"])
-    api("chat por API sin clave", ["chat", "openai:gpt-5.5"], ["Falta la API key", "claves poner openai"], rc=1)
+    api("chat por API sin clave", ["chat", "openai:gpt-5.5"], ["API key is missing", "keys set openai"], rc=1)
     for prov in ("openai", "anthropic", "google", "kimi", "deepseek"):
-        api(f"claves: poner {prov} (oculta)", ["claves", "poner", prov], ["guardada"], entrada=CLAVE + "\n", no_espera=[CLAVE])
-    api("claves: probar", ["claves", "probar", "openai"], ["La clave de OpenAI vale", "2 modelos"])
+        api(f"claves: poner {prov} (oculta)", ["claves", "poner", prov], ["key saved"], entrada=CLAVE + "\n", no_espera=[CLAVE])
+    api("claves: probar", ["claves", "probar", "openai"], ["The OpenAI key works", "sees 2 models"])
     api("claves: modelos de Google", ["claves", "modelos", "google"], ["google:gemini-3.1-pro-preview", "google:gemini-2.5-flash"])
     probar_equipo(ENV)
     probar_agente(env_api)
@@ -870,24 +871,24 @@ def main():
         ("deepseek:deepseek-v4-pro", "alto", "esfuerzo=high thinking=enabled"), ("deepseek:deepseek-v4-pro", "no", "thinking=disabled"),
     ]
     for modelo, nivel, eco in niveles:
-        api(f"API {modelo} --pensar {nivel}", ["chat", modelo, "--pensar", nivel], [eco, "guardado"])
+        api(f"API {modelo} --pensar {nivel}", ["chat", modelo, "--pensar", nivel], [eco, "saved"])
     api("API: --pensar personalizado", ["chat", "anthropic:claude-sonnet-4-5", "--entrada", "8000", "--salida", "6000"],
         ["presupuesto=4500"])
     api("API: el modelo no admite max → baja a xhigh", ["chat", "openai:gpt-5.5-sin-max", "--pensar", "max"],
-        ["pruebo «xhigh»", "esfuerzo=xhigh"])
+        ["trying «xhigh»", "esfuerzo=xhigh"])
     api("API: razonamiento pasado del nivel → se cierra y responde", ["chat", "deepseek:ds-piensa-mucho", "--pensar", "bajo"],
-        ["razonamiento cerrado", "respuesta tras cerrar el razonamiento"])
+        ["reasoning closed", "respuesta tras cerrar el razonamiento"])
     api("API: dos turnos (Kimi recibe su razonamiento)", ["chat", "kimi:kimi-k3"], ["turnos=2 razones=1"], entrada="hola\notra\n")
     api("API: continuar el chat", ["chat", "--continuar", "1"], ["Kimi", "turnos=3 razones=2"], entrada="sigue\n")
     # 🗜 Compactación (como Hermes Agent): lo antiguo lo resume el modelo y después solo va el último intercambio.
     api("API: /compactar resume lo antiguo", ["chat", "openai:gpt-5.5", "--pensar", "no"],
-        ["Conversación compactada", "4 mensajes", "turnos=2"], entrada="uno\ndos\ntres\n/compactar\ncuatro\n",
+        ["Chat compacted", "4 messages", "turnos=2"], entrada="uno\ndos\ntres\n/compactar\ncuatro\n",
         no_espera=["respaldo"])
     # 🔁 Un modelo que se queda repitiendo lo mismo: el vigía lo corta y en el historial queda una sola copia.
     api("vigía de bucles: corta al modelo que repite lo mismo y deja una copia", ["chat", "openai:modelo-bucle", "--pensar", "no"],
-        ["cortado: repetía", "copias=1"], entrada="hola\nsigue\n", no_espera=["cortada ·"])
+        ["stopped: it kept repeating", "copias=1"], entrada="hola\nsigue\n", no_espera=["cortada ·"])
     p("vigía de bucles y del agente (repeticiones, vistas viejas, acciones repetidas)", ["__probar-bucles"], ["BUCLES BIEN"])
-    api("API: clave que no vale", ["chat", "openai:gpt-5.5"], ["401", "revisa la clave"], env=dict(env_api, OPENAI_API_KEY="mala"))
+    api("API: clave que no vale", ["chat", "openai:gpt-5.5"], ["401", "check the key"], env=dict(env_api, OPENAI_API_KEY="mala"))
     # 👁 Imágenes, archivos y la pantalla en el chat (el servidor falso cuenta las imágenes que le llegan de verdad).
     dadj = pathlib.Path(tempfile.mkdtemp(prefix="cece-adj-"))
     png_prueba(dadj / "foto prueba.png")
@@ -899,9 +900,9 @@ def main():
     api("chat: arrastrar un archivo (ruta suelta) lo adjunta", ["chat", "anthropic:claude-sonnet-5-5", "--pensar", "no"],
         ["foto prueba.png", "imagenes=1"], entrada=f"'{dadj / 'foto prueba.png'}'\n¿qué es?\n/salir\n")
     api("chat: /imagen con un modelo que no ve", ["chat", "deepseek:deepseek-v4-pro", "--pensar", "no"],
-        ["no ve imágenes"], entrada=f'/imagen "{dadj / "foto prueba.png"}"\n/salir\n')
+        ["can't see images"], entrada=f'/imagen "{dadj / "foto prueba.png"}"\n/salir\n')
     api("chat: /archivo binario se rechaza", ["chat", "openai:gpt-5.5", "--pensar", "no"],
-        ["archivo binario"], entrada=f"/archivo {PROGRAMA}\n/salir\n")
+        ["binary file"], entrada=f"/archivo {PROGRAMA}\n/salir\n")
     # 📦 Los archivos que acompañan al modelo (borrador DFlash, MTP suelto, mmproj) no son una cuantización: antes el
     # borrador DFlash de Qwen4 (0,2 GB) se instalaba como si fuera el modelo.
     api("instalar: el borrador DFlash no se toma por el modelo", ["__probar-cuant",
@@ -911,8 +912,8 @@ def main():
         "UD-IQ2_XXS/Qwen4-35B-A3B-UD-IQ2_XXS-00002-of-00002.gguf:11400000000", "Qwen4-35B-A3B-UD-Q4_K_XL.gguf:36200000000"],
         ["cuant UD-IQ2_XXS 23.4 GB 2 archivo(s)", "cuant UD-Q4_K_XL 36.2 GB", "mmproj=mmproj-F16.gguf"],
         no_espera=["dflash-Qwen4", "cuant Q4_K_M", "cuant Q4_K ", "eagle3", "mtp-Qwen4"])
-    api("claves: quitar", ["claves", "quitar", "deepseek"], ["quitada"])
-    api("API: bench no aplica", ["bench", "openai:gpt-5.5"], ["por API"], rc=1)
+    api("claves: quitar", ["claves", "quitar", "deepseek"], ["key removed"])
+    api("API: bench no aplica", ["bench", "openai:gpt-5.5"], ["by API"], rc=1)
     claves = datos / "UserAndChats" / "claves.json"
     if not WIN:
         comprobar("claves.json solo para el usuario", 0, oct(claves.stat().st_mode & 0o777), 0, ["0o600"])
@@ -981,18 +982,18 @@ def main():
         comprobar("script de serie: " + nombre, rc, s, 0, espera)
 
     # ------------------------------------------------------------------ 📖 diccionario Engram (para todos los modelos)
-    p("engram: estado", ["engram"], ["Diccionario Engram", "textos aprendidos"])
+    p("engram: estado", ["engram"], ["Diccionario Engram", "texts learned"])
     fuente = repo / "src" / "engram.hpp"
-    p("engram: aprender un archivo", ["engram", "aprender", str(fuente)], ["1 archivo nuevo"])
-    p("engram: lo ya aprendido se salta", ["engram", "aprender", str(fuente)], ["0 archivos nuevos"])
-    p("engram: aprender una carpeta (sin binarios)", ["engram", "aprender", str(repo / "docs")], ["en el diccionario"])
+    p("engram: aprender un archivo", ["engram", "aprender", str(fuente)], ["1 new file"])
+    p("engram: lo ya aprendido se salta", ["engram", "aprender", str(fuente)], ["0 new files"])
+    p("engram: aprender una carpeta (sin binarios)", ["engram", "aprender", str(repo / "docs")], ["in the dictionary"])
     p("engram: buscar lo que viene después", ["engram", "buscar", "static Engram & global() {"], ["static Engram e;"])
-    p("engram: lo que no sabe", ["engram", "buscar", "qwxz plmk zzzq vvbn trrw"], ["(nada"], rc=1)
+    p("engram: lo que no sabe", ["engram", "buscar", "qwxz plmk zzzq vvbn trrw"], ["(nothing"], rc=1)
     p("config engram no", ["config", "engram", "no"], ["engram"])
-    p("engram: apagado", ["engram"], ["apagado"])
+    p("engram: apagado", ["engram"], ["is off"])
     p("config engram si", ["config", "engram", "si"], ["engram"])
-    p("engram: borrar", ["engram", "borrar"], ["vacío"])
-    p("engram: tras borrar, nada", ["engram", "buscar", "static Engram & global() {"], ["(nada"], rc=1)
+    p("engram: borrar", ["engram", "borrar"], ["cleared"])
+    p("engram: tras borrar, nada", ["engram", "buscar", "static Engram & global() {"], ["(nothing"], rc=1)
 
     # ------------------------------------------------------------------ crear plugins (todos los lenguajes que haya)
     p("plugins nuevo (lenguaje por defecto)", ["plugins", "nuevo", "saludo"], ["Plugin creado", "plugin.json"])
@@ -1019,30 +1020,30 @@ def main():
         m = pathlib.Path(a.modelos).resolve()
         moe, densa, hib, phi = m / "llama-moe.gguf", m / "llama-dense.gguf", m / "qwen3next-moe.gguf", m / "phi3-dense.gguf"
         p("instalar un .gguf propio", ["instalar", str(moe), "--si"], ["Entendido"], timeout=900)
-        p("analizar", ["analizar", "llama-moe"], ["Plan"])
-        p("chat, motor propio", ["chat", "llama-moe", "--motor", "cece", "--max", "6", "--sin-revisar"], ["tok/s", "Chat guardado"], entrada="hola\n")
+        p("analizar", ["analizar", "llama-moe"], ["Kitchen plan"])
+        p("chat, motor propio", ["chat", "llama-moe", "--motor", "cece", "--max", "6", "--sin-revisar"], ["tok/s", "Chat saved"], entrada="hola\n")
         p("chat, llama.cpp", ["chat", "llama-moe", "--motor", "llama", "--max", "6", "--sin-revisar"], ["tok/s"], entrada="hola\n")
         # 💭 Niveles de razonamiento: personalizado (entrada y salida) y cambiar de nivel en el chat.
         p("chat: pensar personalizado", ["chat", "llama-moe", "--motor", "cece", "--max", "4", "--sin-revisar", "--entrada", "1000",
-          "--salida", "800"], ["personalizado: 1000 tokens de entrada y 800 de salida"], entrada="hola\n")
+          "--salida", "800"], ["personalizado: 1000 input tokens and 800 output"], entrada="hola\n")
         p("chat: /pensar max y personalizado", ["chat", "llama-moe", "--motor", "cece", "--max", "4", "--sin-revisar", "--pensar", "bajo"],
-          ["bajo: razona hasta 1024", "Razonamiento max: razona hasta 56000", "Razonamiento personalizado"],
+          ["bajo: reasons up to 1024", "Reasoning max: reasons up to 56000", "Reasoning personalizado"],
           entrada="/pensar max\n/pensar personalizado 2000 3000\nhola\n")
         p("chat, reparto de expertos", ["chat", "llama-moe", "--motor", "cece", "--max", "4", "--sin-revisar", "--expertos-gpu", "2"],
-          ["Expertos por capa", "tok/s"], entrada="hola\n")
-        p("chat: /recordar y /plugins", ["chat", "llama-moe", "--motor", "cece", "--max", "4", "--sin-revisar"], ["Anotado", "hora_actual"],
+          ["Experts per layer", "tok/s"], entrada="hola\n")
+        p("chat: /recordar y /plugins", ["chat", "llama-moe", "--motor", "cece", "--max", "4", "--sin-revisar"], ["Noted", "hora_actual"],
           entrada="/recordar me llamo Cece\n/plugins\n/salir\n")
         comprobar("memoria guardada en UserAndChats", 0 if (datos / "UserAndChats" / "memoria.json").is_file() else 1,
                   str(sorted(nombres_en(datos / "UserAndChats"))), 0)
         p("chats guardados", ["chats"], ["llama-moe"])
         p("continuar un chat", ["chat", "--continuar", "1", "--motor", "cece", "--max", "4", "--sin-revisar"], ["tok/s"], entrada="sigue\n")
-        p("bench", ["bench", "llama-moe", "--prompt", "16", "--gen", "4", "--rep", "1", "--sin-revisar"], ["media"], timeout=900)
+        p("bench", ["bench", "llama-moe", "--prompt", "16", "--gen", "4", "--rep", "1", "--sin-revisar"], ["mean"], timeout=900)
         p("arquitectura sin motor propio → llama.cpp", ["instalar", str(phi), "--si"], ["Entendido"])
         p("chat phi3 (respaldo llama.cpp)", ["chat", "phi3-dense", "--max", "4", "--sin-revisar"], ["tok/s"], entrada="hola\n")
         dest = datos / "Modelos" / "a mano"
         dest.mkdir(parents=True, exist_ok=True)
         shutil.copy(hib, dest / "qwen3next-moe.gguf")
-        p("modelo puesto a mano en Modelos", ["modelos"], ["En la carpeta Modelos", "qwen3next-moe"])
+        p("modelo puesto a mano en Modelos", ["modelos"], ["In the Modelos folder", "qwen3next-moe"])
         p("chat con el modelo puesto a mano (híbrido)", ["chat", "qwen3next-moe", "--motor", "cece", "--max", "4", "--sin-revisar"], ["tok/s"], entrada="hola\n")
         # 🗜️ comprimir: un modelo en float dejado en la carpeta de un modelo del catálogo (Modelos/<id>/F32/) cuenta como instalado
         # y se comprime a 8 bits; el original se queda y el comprimido pasa a ser el instalado.
@@ -1057,8 +1058,8 @@ def main():
                   str(sorted(nombres_en(datos / "Modelos" / "qwen3.6-35b-a3b"))), 0)
         p("comprimido instalado", ["modelos"], ["Q8_0"])
         p("comprimir: ya está en esos bits", ["comprimir", str(datos / "Modelos" / "qwen3.6-35b-a3b" / "Q8_0" / "Qwen3.6-35B-A3B-Q8_0.gguf"),
-                                               "Q8_0", "--si"], ["no lo hace más pequeño"], rc=1)
-        p("comprimir: tipo desconocido", ["comprimir", "qwen3.6-35b-a3b", "Q9_9"], ["No sé comprimir"], rc=1)
+                                               "Q8_0", "--si"], ["doesn't make it smaller"], rc=1)
+        p("comprimir: tipo desconocido", ["comprimir", "qwen3.6-35b-a3b", "Q9_9"], ["I can't compress"], rc=1)
         p("comprimir a Q4_K_M", ["comprimir", "qwen3.6-35b-a3b", "Q4_K_M", "--si"], ["Comprimido", "Q4_K_M"], timeout=900)
         def huellas(salida):
             return re.findall(r"\s([0-9a-f]{6,16})\s+(cece|ik_llama\.cpp|llama\.cpp|-)\s*$", salida, re.M)
@@ -1066,28 +1067,28 @@ def main():
         if real.is_file():
             p("instalar el MoE de prueba", ["instalar", str(real), "--si"], ["Entendido"])
             p("chat con el motor propio (sin pasar a llama.cpp)", ["chat", "prueba-moe-F16", "--motor", "cece", "--max", "8", "--sin-revisar"],
-              ["Motor propio de cece", "tok/s", "Chat guardado"], entrada="hola\n", no_espera=["sigo con llama.cpp", "sigo con otro motor"])
+              ["cece's own engine", "tok/s", "Chat saved"], entrada="hola\n", no_espera=["going on with llama.cpp", "sigo con otro motor"])
             p("motor propio: reparto de expertos y plugins", ["chat", "prueba-moe-F16", "--motor", "cece", "--max", "4", "--sin-revisar",
-              "--expertos-ram", "6"], ["Expertos por capa", "tok/s"], entrada="/plugins\nhola\n", no_espera=["sigo con llama.cpp"])
+              "--expertos-ram", "6"], ["Experts per layer", "tok/s"], entrada="/plugins\nhola\n", no_espera=["going on with llama.cpp"])
             p("motor propio: continuar con el contexto guardado", ["chat", "--continuar", "1", "--motor", "cece", "--max", "4", "--sin-revisar"],
-              ["Contexto recuperado", "tok/s"], entrada="sigue\n")
+              ["Context resumed", "tok/s"], entrada="sigue\n")
             # 🗜 Cuando la conversación casi no cabe, se compacta sola (el modelo resume lo antiguo) en vez de olvidarlo.
             largo = " ".join(f"dato{i} es importante para la prueba de compactar" for i in range(25))
             p("motor propio: la conversación se compacta sola", ["chat", "prueba-moe-F16", "--motor", "cece", "--contexto", "2048",
-              "--max", "24", "--sin-revisar", "--sin-pensar"], ["Conversación compactada", "compactación nº 1"],
+              "--max", "24", "--sin-revisar", "--sin-pensar"], ["Chat compacted", "compaction no. 1"],
               entrada="".join(f"mensaje {i} {largo}\n" for i in range(9)), no_espera=["el mensaje no cabe", "se olvidaron"], timeout=1800)
             # 🤖 Modo agente con el motor propio (el modelo de prueba no pide herramientas: responde y espera).
             p("motor propio: --modo agente", ["chat", "prueba-moe-F16", "--motor", "cece", "--max", "4", "--sin-revisar", "--modo", "agente"],
-              ["Modo agente", "esquina", "tok/s", "Chat guardado"], entrada="hola\n", no_espera=["no existe"])
+              ["Agent mode", "corner", "tok/s", "Chat saved"], entrada="hola\n", no_espera=["doesn't exist"])
             p("motor propio: --modo que no existe", ["chat", "prueba-moe-F16", "--motor", "cece", "--max", "4", "--sin-revisar", "--modo", "raro"],
-              ["--modo raro no existe", "tok/s"], entrada="hola\n")
+              ["--mode raro doesn't exist", "tok/s"], entrada="hola\n")
             # 🧠 Con el programa abierto, el contexto del chat que se deja espera en la RAM (no en el disco).
             p("motor propio: al cambiar de chat el contexto espera en la RAM", ["chat", "prueba-moe-F16", "--motor", "cece", "--max", "4",
-              "--sin-revisar"], ["Contexto recuperado de la RAM", "Chat guardado"], entrada="uno\n/nuevo\ndos\n/abrir 2\ntres\n")
+              "--sin-revisar"], ["Context resumed from RAM", "Chat saved"], entrada="uno\n/nuevo\ndos\n/abrir 2\ntres\n")
             p("motor propio: bench", ["bench", "prueba-moe-F16", "--motor", "cece", "--prompt", "32", "--gen", "8", "--rep", "1", "--sin-revisar"],
-              ["Motor propio", "media"], timeout=900)
+              ["own engine", "mean"], timeout=900)
             p("motor propio: escalado con varias conversaciones a la vez", ["bench", "prueba-moe-F16", "--motor", "cece", "--prompt", "16",
-              "--gen", "8", "--a-la-vez", "1,3", "--sin-revisar"], ["Escalado", "total tok/s", "Apuntado"], timeout=900)
+              "--gen", "8", "--a-la-vez", "1,3", "--sin-revisar"], ["Scaling", "total tok/s", "Apuntado"], timeout=900)
             # 🌐 servir: el entorno de IA local entero (API, panel, agentes, documentos, lote continuo)
             probar_servidor("prueba-moe-F16", env_api, CLAVE)
             probar_carga("prueba-moe-F16", env_api)
@@ -1112,8 +1113,8 @@ def main():
             # 🔀 Motor mixto: ik_llama.cpp lee el prompt y el propio escribe (llama.cpp ya no lee: queda de respaldo).
             # Repetir da lo mismo (la suma de expertos va en orden fijo).
             bench = ["bench", "prueba-moe-F16", "--motor", "cece", "--prompt", "48", "--gen", "16", "--rep", "2", "--sin-revisar", "--sin-especulativa"]
-            s_cece = p("mixto: lee el propio", bench + ["--leer", "cece"], ["media"], timeout=900)
-            s_mix = p("mixto: --leer llama ya lee ik_llama.cpp", bench + ["--leer", "llama"], ["ya lee ik_llama.cpp", "media"], timeout=900)
+            s_cece = p("mixto: lee el propio", bench + ["--leer", "cece"], ["mean"], timeout=900)
+            s_mix = p("mixto: --leer llama ya lee ik_llama.cpp", bench + ["--leer", "llama"], ["ik_llama.cpp reads now", "mean"], timeout=900)
             hc, hm = huellas(s_cece), huellas(s_mix)
             comprobar("mixto: llama.cpp no lee", 0, str(hm), 0, [], no_espera=["'llama.cpp'"])
             comprobar("motor propio: misma salida en cada repetición", 0, str(hc), 0,
@@ -1121,12 +1122,12 @@ def main():
             # 🎯 Precisión estricta: K/V en 16 bits (nunca en 8), pero siguen leyendo ik_llama.cpp y escribiendo el propio.
             b_est = ["bench", "prueba-moe-F16", "--prompt", "32", "--gen", "24", "--rep", "1", "--sin-revisar"]
             p("precisión estricta: sigue el motor propio", b_est + ["--precision", "estricta", "--motor", "cece", "--kv", "q8"],
-              ["Precisión estricta", "K/V en 16 bits", "--kv q8 no se usa", "Motor propio:", "media"], timeout=900)
-            p("precisión estricta con --motor llama", b_est + ["--precision", "estricta", "--motor", "llama"], ["Precisión estricta", "media"],
-              no_espera=["Motor propio:"], timeout=900)
-            p("precisión que no existe", b_est + ["--precision", "rara", "--motor", "cece", "--leer", "cece"], ["no existe", "media"], timeout=900)
+              ["Strict precision", "K/V memory in 16 bits", "--kv q8 isn't used", "Own engine:", "mean"], timeout=900)
+            p("precisión estricta con --motor llama", b_est + ["--precision", "estricta", "--motor", "llama"], ["Strict precision", "mean"],
+              no_espera=["Own engine:"], timeout=900)
+            p("precisión que no existe", b_est + ["--precision", "rara", "--motor", "cece", "--leer", "cece"], ["doesn't exist", "mean"], timeout=900)
             p("mixto: --motor mixto en el chat", ["chat", "prueba-moe-F16", "--motor", "mixto", "--max", "6", "--sin-revisar", "--verbose",
-              "--sin-plugins", "--sin-memoria"], ["Motor mixto", "lee todos los tokens", "(por ", "tok/s"], entrada="hola, cuéntame algo sobre los gatos y los perros\n")
+              "--sin-plugins", "--sin-memoria"], ["Mixed engine", "reads every prompt token", "(por ", "tok/s"], entrada="hola, cuéntame algo sobre los gatos y los perros\n")
             # 🔀 Lector ik_llama.cpp (biblioteca aparte junto al programa): lee el prompt y el propio escribe.  Con pesos F16
             # el texto sale igual que si lee el propio.
             carpeta = pathlib.Path(PROGRAMA).resolve().parent
@@ -1170,7 +1171,7 @@ def main():
                 if not WIN and ok:
                     time.sleep(3)
                     rc2, s2 = correr([str(app), "--puerto", "18799"], env=env_app, timeout=60)
-                    comprobar("app: solo una abierta (la segunda avisa a la primera y se cierra)", rc2, s2, 0, ["ya está abierta"])
+                    comprobar("app: solo una abierta (la segunda avisa a la primera y se cierra)", rc2, s2, 0, ["is already open"])
                 if WIN:
                     subprocess.run(["taskkill", "/PID", str(pa.pid)], capture_output=True)  # (como cerrar la ventana)
                 else:
@@ -1196,7 +1197,7 @@ def main():
             comprobar("ik_llama.cpp entero compilado junto al programa", 0 if srv_ik.is_file() else 1, str(srv_ik), 0, opcional=True)
             if srv_ik.is_file():
                 p("ik entero: lo que el propio no sabe lo intenta ik_llama.cpp y, si no puede, llama.cpp", ["chat", "phi3-dense", "--max", "4",
-                  "--sin-revisar", "--sin-plugins", "--sin-memoria"], ["lo ejecuta ik_llama.cpp", "sigo con llama.cpp", "tok/s"],
+                  "--sin-revisar", "--sin-plugins", "--sin-memoria"], ["runs it", "going on with llama.cpp", "tok/s"],
                   entrada="hola\n", timeout=600)
             import socket, urllib.request
             # 🌋 Magnitude.  Si no está compilado, --motor magnitude sigue con otro motor.  Su conexión se prueba con uno falso
@@ -1206,9 +1207,9 @@ def main():
             comprobar("Magnitude compilado junto al programa", 0 if srv_mag.is_file() else 1, str(srv_mag), 0, opcional=True)
             if not srv_mag.is_file():
                 p("magnitude: si no está, sigue otro motor", ["chat", "llama-moe", "--motor", "magnitude-solo", "--max", "4", "--sin-revisar",
-                  "--sin-plugins", "--sin-memoria"], ["no está cece-magnitude", "tok/s"], entrada="hola\n")
+                  "--sin-plugins", "--sin-memoria"], ["cece-magnitude isn't next to the program", "tok/s"], entrada="hola\n")
             p("magnitude: una arquitectura que no sabe, otro motor", ["chat", "phi3-dense", "--motor", "magnitude-solo", "--max", "4",
-              "--sin-revisar", "--sin-plugins", "--sin-memoria"], ["tok/s"], entrada="hola\n", no_espera=["Magnitude (lee y escribe)"])
+              "--sin-revisar", "--sin-plugins", "--sin-memoria"], ["tok/s"], entrada="hola\n", no_espera=["Magnitude (reads and writes)"])
             if not WIN:
                 falso = datos / "magnitude-falso.sh"
                 falso.write_text(f'#!/bin/sh\nexec "{sys.executable}" "{repo / "pruebas" / "magnitude_falso.py"}" "$@"\n', encoding="utf-8")
@@ -1219,7 +1220,7 @@ def main():
                            "--sin-memoria", "--sin-color", "--pensar", "medio"]
                 rc, s = correr(orden_m, entrada="hola magnitude\n/pensar no\notra vez\n", env=env_m, timeout=300)
                 comprobar("magnitude: chat (arranca su servidor y le habla)", rc, s, 0,
-                          ["Magnitude (lee y escribe)", "magnitude: hola magnitude · esfuerzo=medium", "magnitude: otra vez · esfuerzo=none",
+                          ["Magnitude (reads and writes)", "magnitude: hola magnitude · esfuerzo=medium", "magnitude: otra vez · esfuerzo=none",
                            "77.0 tok/s"])
                 lineas = [json.loads(l) for l in reg.read_text(encoding="utf-8").splitlines()] if reg.is_file() else []
                 arr = next((l["arranque"] for l in lineas if "arranque" in l), {})
@@ -1230,18 +1231,18 @@ def main():
                 comprobar("magnitude: la petición (sin interruptores de la plantilla)", 0, json.dumps(pet, ensure_ascii=False), 0,
                           ['"model": "local"', '"reasoning_effort": "medium"', '"stream": true'], no_espera=["chat_template_kwargs"])
                 rc, s = correr(orden_m, entrada="hola\n", env=dict(env_m, MAGNITUDE_FALSO_FALLA="1"), timeout=600)
-                comprobar("magnitude: si no puede cargarlo, sigue otro motor", rc, s, 0, ["Magnitude no pudo cargar el modelo", "tok/s"])
+                comprobar("magnitude: si no puede cargarlo, sigue otro motor", rc, s, 0, ["Magnitude couldn't load the model", "tok/s"])
                 # 🌋 El modo Magnitude (los tres motores): si cabe en la memoria rápida, ik_llama.cpp lee y el propio
                 # escribe; si no cabe, Magnitude.
                 orden_3 = [PROGRAMA, "chat", "prueba-moe-F16", "--motor", "magnitude", "--max", "8", "--sin-revisar", "--sin-plugins",
                            "--sin-memoria", "--sin-color"]
                 rc, s = correr(orden_3, entrada="hola\n", env=env_m, timeout=600)
                 comprobar("magnitude (los tres): si cabe, ik_llama.cpp lee y el propio escribe", rc, s, 0,
-                          ["Modo Magnitude: cabe en la memoria rápida", "Motor propio", "tok/s"], no_espera=["Magnitude (lee y escribe)"])
+                          ["Magnitude mode: it fits in fast memory", "own engine", "tok/s"], no_espera=["Magnitude (reads and writes)"])
                 orden_3[2] = "llama-moe"
                 rc, s = correr(orden_3, entrada="hola\n", env=dict(env_m, CECE_PRUEBA_SIN_SITIO="1"), timeout=600)
                 comprobar("magnitude (los tres): si no cabe, Magnitude", rc, s, 0,
-                          ["no cabe en la memoria rápida", "Magnitude (lee y escribe)"])
+                          ["doesn't fit in fast memory", "Magnitude (reads and writes)"])
                 # Con «servir»: la API local le pasa las peticiones.
                 with socket.socket() as so:
                     so.bind(("127.0.0.1", 0))
@@ -1273,22 +1274,22 @@ def main():
                     except subprocess.TimeoutExpired:
                         pr.kill()
                 comprobar("magnitude: servir (API local → Magnitude)", 0, r_m + "\n" + "".join(salida_m)[-1500:], 0,
-                          ["magnitude: desde la API", "Magnitude (lee y escribe)"])
+                          ["magnitude: desde la API", "Magnitude (reads and writes)"])
             # 📖 Diccionario Engram con un modelo: lo que escribió se aprende y, la segunda vez, se le propone (solo borradores
             # del diccionario: --especulativa mtp y el modelo no tiene MTP).  El texto tiene que salir igual.
             def respuesta(t):
-                m_ = re.search(r"IA › (.*?)\n\s+[0-9.]+ tok/s", t, re.S)
+                m_ = re.search(r"AI › (.*?)\n\s+[0-9.]+ tok/s", t, re.S)
                 return m_.group(1) if m_ else "(sin respuesta)"
             orden_e = ["chat", "prueba-moe-F16", "--motor", "llama", "--max", "60", "--temp", "0", "--especulativa", "mtp",
                        "--contexto", "1024", "--sin-pensar", "--sin-revisar", "--sin-plugins", "--sin-memoria"]
             pregunta = "Cuéntame una historia del faro de Finisterre y sus barcos\n"
             s1 = p("engram: primera respuesta (la aprende)", orden_e, ["tok/s"], entrada=pregunta)
-            s2 = p("engram: segunda (se la propone el diccionario)", orden_e, ["tok/s", "adivinados"], entrada=pregunta)
+            s2 = p("engram: segunda (se la propone el diccionario)", orden_e, ["tok/s", "guessed"], entrada=pregunta)
             comprobar("engram: el mismo texto con y sin diccionario", 0, respuesta(s1) + "\n---\n" + respuesta(s2), 0,
                       [respuesta(s1)] if respuesta(s1) != "(sin respuesta)" else ["(no salió la primera)"])
             if respuesta(s1) != respuesta(s2):
                 comprobar("engram: el mismo texto (iguales)", 1, respuesta(s1) + "\n---\n" + respuesta(s2), 0)
-            s3 = p("engram: --sin-engram no propone", orden_e + ["--sin-engram"], ["tok/s"], entrada=pregunta, no_espera=["adivinados"])
+            s3 = p("engram: --sin-engram no propone", orden_e + ["--sin-engram"], ["tok/s"], entrada=pregunta, no_espera=["guessed"])
             if respuesta(s3) != respuesta(s1):
                 comprobar("engram: el mismo texto sin diccionario", 1, respuesta(s1) + "\n---\n" + respuesta(s3), 0)
             orden_c = ["chat", "prueba-moe-F16", "--motor", "cece", "--leer", "cece", "--max", "40", "--temp", "0", "--sin-pensar",
@@ -1298,7 +1299,7 @@ def main():
             if respuesta(c1) != respuesta(c2):
                 comprobar("engram: motor propio, el mismo texto", 1, respuesta(c1) + "\n---\n" + respuesta(c2), 0)
             if lib_ik:
-                s_ik = p("ik: lee ik_llama.cpp", bench + ["--leer", "ik"], ["Motor mixto: ik_llama.cpp", "media"], timeout=900)
+                s_ik = p("ik: lee ik_llama.cpp", bench + ["--leer", "ik"], ["Mixed engine: ik_llama.cpp", "mean"], timeout=900)
                 hi = huellas(s_ik)
                 comprobar("ik: mismo texto que el propio", 0, f"propio {hc} · ik {hi}", 0, [hc[0][0]] if hc else ["(sin huellas del propio)"])
                 comprobar("ik: lo leyó ik_llama.cpp", 0, str(hi), 0, ["ik_llama.cpp"], no_espera=["'cece'"])
@@ -1309,42 +1310,42 @@ def main():
                   "--sin-memoria"], ["ik_llama.cpp", "tok/s"], entrada="hola\n")
                 rc, s = correr([PROGRAMA, "chat", "prueba-moe-F16", "--motor", "cece", "--leer", "ik", "--max", "6", "--sin-revisar",
                                 "--sin-color", "--sin-plugins", "--sin-memoria"], entrada="hola\n", env=dict(ENV, CECE_SIN_IK="1"))
-                comprobar("ik: sin la biblioteca, lee el propio (nunca llama.cpp)", rc, s, 0, ["--leer ik", "lee el motor propio", "tok/s"],
+                comprobar("ik: sin la biblioteca, lee el propio (nunca llama.cpp)", rc, s, 0, ["--leer ik", "the own engine reads", "tok/s"],
                           no_espera=["lee llama.cpp"])
                 # Lo normal (sin --leer): ik_llama.cpp lee TODOS los tokens del prompt, también un «hola», y el propio escribe.
                 p("ik por defecto: lee también los mensajes cortos", ["chat", "prueba-moe-F16", "--motor", "cece", "--max", "6", "--sin-revisar",
-                  "--verbose", "--sin-plugins", "--sin-memoria"], ["ik_llama.cpp lee todos los tokens", "(por ik_llama.cpp)", "tok/s"],
+                  "--verbose", "--sin-plugins", "--sin-memoria"], ["ik_llama.cpp reads every prompt token", "(por ik_llama.cpp)", "tok/s"],
                   entrada="hola\n")
                 comprobar("ik: comprobado con el modelo (perfiles/*.ik)", 0,
                           (datos / "perfiles" / "prueba-moe-F16.ik").read_text(encoding="utf-8")
                           if (datos / "perfiles" / "prueba-moe-F16.ik").is_file() else "(no está)", 0, ['"ok": true'])
             p("config motor mixto se aplica", ["config", "motor", "mixto"], ["motor = mixto"])
             p("config aplicada en bench", ["bench", "prueba-moe-F16", "--prompt", "32", "--gen", "4", "--rep", "1", "--sin-revisar"],
-              ["Motor mixto"], timeout=900)
+              ["Mixed engine"], timeout=900)
             p("config: lo de la orden manda", ["bench", "prueba-moe-F16", "--prompt", "32", "--gen", "4", "--rep", "1", "--sin-revisar",
-              "--motor", "cece", "--leer", "cece"], ["media"], no_espera=["Motor mixto"], timeout=900)
-            p("config reiniciar (2)", ["config", "reiniciar"], ["de fábrica"])
+              "--motor", "cece", "--leer", "cece"], ["mean"], no_espera=["Mixed engine"], timeout=900)
+            p("config reiniciar (2)", ["config", "reiniciar"], ["Factory settings"])
             # 🔮 Adivino (con la cocina de expertos a la fuerza): dice cuánto acierta, temprano y afinado.
             p("adivino: estadísticas", ["bench", "prueba-moe-F16", "--motor", "cece", "--leer", "cece", "--prompt", "16", "--gen", "24", "--rep", "1",
-              "--sin-revisar", "--sin-especulativa", "--ram-expertos", "0.01"], ["adivino por token", "afinado", "media"], timeout=900)
+              "--sin-revisar", "--sin-especulativa", "--ram-expertos", "0.01"], ["adivino por token", "afinado", "mean"], timeout=900)
         # ⚡ Híbrido (capas DeltaNet recurrentes + atención) con tokenizador de verdad: la especulativa va sola también
         # aquí (al fallar, el estado recurrente vuelve atrás) y el texto es el mismo que sin ella.
         hibr = m / "hibrido-prueba-F16.gguf"
         if hibr.is_file():
             p("instalar el híbrido de prueba", ["instalar", str(hibr), "--si"], ["Entendido"])
             bench_h = ["bench", "hibrido-prueba-F16", "--motor", "cece", "--prompt", "48", "--gen", "48", "--rep", "1", "--sin-revisar"]
-            s_con = p("híbrido: especulativa activada sola", bench_h, ["especulativa sí", "media"], timeout=900)
-            s_sin = p("híbrido: sin especulativa", bench_h + ["--sin-especulativa"], ["especulativa no", "media"], timeout=900)
+            s_con = p("híbrido: especulativa activada sola", bench_h, ["speculative yes", "mean"], timeout=900)
+            s_sin = p("híbrido: sin especulativa", bench_h + ["--sin-especulativa"], ["speculative no", "mean"], timeout=900)
             hc, hs = huellas(s_con), huellas(s_sin)
             comprobar("híbrido: mismo texto con y sin especulativa", 0, f"con {hc} · sin {hs}", 0,
                       [hs[0][0]] if hs else ["(sin huellas)"])
             p("híbrido: chat de dos turnos con el motor propio", ["chat", "hibrido-prueba-F16", "--motor", "cece", "--max", "24",
-              "--sin-revisar", "--sin-plugins", "--sin-memoria"], ["Motor propio de cece", "tok/s"],
-              entrada="uno dos tres uno dos tres\notra vez\n", no_espera=["sigo con llama.cpp", "sigo con otro motor", "no pudo leer"])
+              "--sin-revisar", "--sin-plugins", "--sin-memoria"], ["cece's own engine", "tok/s"],
+              entrada="uno dos tres uno dos tres\notra vez\n", no_espera=["going on with llama.cpp", "sigo con otro motor", "no pudo leer"])
             # Con capas recurrentes, ik_llama.cpp se comprueba contra el propio antes de usarlo: con este modelo de prueba
             # no calcula igual (sus pesos son al azar), así que lee el propio y lo dice sin alarma.
             p("híbrido: ik comprobado antes de usarlo", ["bench", "hibrido-prueba-F16", "--motor", "cece", "--prompt", "32", "--gen", "4",
-              "--rep", "1", "--sin-revisar"], ["media"], no_espera=["⚠", "no pudo leer"], timeout=900)
+              "--rep", "1", "--sin-revisar"], ["mean"], no_espera=["⚠", "no pudo leer"], timeout=900)
         p("usar", ["usar", "llama-moe"], ["Modelo por defecto"])
         p("desinstalar", ["desinstalar", "phi3-dense", "--si"], ["Desinstalado"])
         if a.nucleo:
@@ -1396,11 +1397,11 @@ def main():
                 # Un modelo con visión que el motor propio sabe ejecutar: escribe el propio (lee ik_llama.cpp), sin ver;
                 # con «vision si», lo calcula un motor que ve.
                 p("visión auto: escribe el motor propio", ["chat", str(dv / "prueba-moe-F16.gguf"), "--max", "4", "--sin-revisar",
-                  "--sin-plugins", "--sin-memoria"], ["Trae visión", "Motor propio", "tok/s"], entrada="hola\n", no_espera=["Con visión"],
+                  "--sin-plugins", "--sin-memoria"], ["It has vision", "own engine", "tok/s"], entrada="hola\n", no_espera=["With vision"],
                   timeout=600)
                 p("visión si: lo calcula un motor que ve", ["chat", str(dv / "prueba-moe-F16.gguf"), "--max", "4", "--sin-revisar",
-                  "--sin-plugins", "--sin-memoria", "--vision", "si"], ["Con visión", "tok/s"], entrada="hola\n",
-                  no_espera=["Motor propio de cece"], timeout=600)
+                  "--sin-plugins", "--sin-memoria", "--vision", "si"], ["With vision", "tok/s"], entrada="hola\n",
+                  no_espera=["cece's own engine"], timeout=600)
             # 🚦 Lote de conversaciones: el mismo texto que Charla de una en una, y un prompt que empieza como el de otra
             # conversación copia su caché K/V en vez de volver a leerlo (con capas recurrentes no se copia: no se puede).
             if charla and (m / "prueba-moe-F16.gguf").is_file():

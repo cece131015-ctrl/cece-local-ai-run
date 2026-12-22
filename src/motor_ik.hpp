@@ -60,8 +60,8 @@ inline bool ik_servidor_disponible(std::string * por_que = nullptr) {
     std::error_code ec;
     if (fs::exists(ruta_servidor_ik(), ec)) return true;
     if (por_que)
-        *por_que = "no está cece-ik-servidor (ik_llama.cpp entero) junto al programa: vuelve a ejecutar el instalador "
-                   "(lo compila; si falla, sigue llama.cpp)";
+        *por_que = "cece-ik-servidor (full ik_llama.cpp) isn't next to the program: run the installer again "
+                   "(it builds it; if that fails, llama.cpp takes over)";
     return false;
 }
 
@@ -159,7 +159,7 @@ class ProcesoHijo {
         if (log != INVALID_HANDLE_VALUE) CloseHandle(log);
         if (nul != INVALID_HANDLE_VALUE) CloseHandle(nul);
         if (!ok) {
-            err = "no se pudo arrancar " + ruta_txt(programa.filename()) + " (error " + std::to_string(GetLastError()) + ")";
+            err = "couldn't start " + ruta_txt(programa.filename()) + " (error " + std::to_string(GetLastError()) + ")";
             if (job_) { CloseHandle(job_); job_ = nullptr; }
             return false;
         }
@@ -181,7 +181,7 @@ class ProcesoHijo {
         const std::string dir = ruta_txt(registro.parent_path());  // (ahí escribe su llama.log)
         pid_ = fork();
         if (pid_ < 0) {
-            err = "no se pudo arrancar " + ruta_txt(programa.filename());
+            err = "couldn't start " + ruta_txt(programa.filename());
             if (log >= 0) ::close(log);
             if (nul >= 0) ::close(nul);
             return false;
@@ -326,7 +326,7 @@ class MotorLocal : public MotorRemoto {
     // 1 listo · -1 se cerró · -2 Ctrl+C · -3 no respondió a tiempo · -4 no se pudo arrancar (err)
     int arrancar(const fs::path & programa, std::vector<std::string> args, size_t i_puerto, int espera_s, std::string & err) {
         puerto_ = puerto_libre();
-        if (puerto_ <= 0) { err = "no encuentro un puerto libre en 127.0.0.1"; return -4; }
+        if (puerto_ <= 0) { err = "I can't find a free port on 127.0.0.1"; return -4; }
         args.at(i_puerto) = std::to_string(puerto_);
         if (!proc_.arrancar(programa, args, registro_, err)) return -4;
         programa_ = programa;
@@ -347,7 +347,7 @@ class MotorLocal : public MotorRemoto {
     void revivir() {
         if (args_.empty() || proc_.vivo() || prov_ == nullptr) return;
         const std::string por_que = cola_registro(registro_, 6, true);
-        std::printf("\n%s⚡ %s se había cerrado%s%s: lo vuelvo a arrancar…%s\n", AMARILLO, prov_->nombre, por_que.empty() ? "" : " (",
+        std::printf("\n%s⚡ %s had closed%s%s: starting it again…%s\n", AMARILLO, prov_->nombre, por_que.empty() ? "" : " (",
                     por_que.empty() ? "" : (cortar(por_que, 160) + ")").c_str(), RESET);
         std::fflush(stdout);
         std::string err;
@@ -416,8 +416,8 @@ class MotorIk : public MotorLocal {
         const bool nvidia = hay_nvidia(e);
         const bool hay_gpu = o.gpu && nvidia && ik_servidor_con_gpu();
         if (o.gpu && nvidia && !ik_servidor_con_gpu())
-            aviso_gpu_ = "ik_llama.cpp va solo con la CPU: para que use tu NVIDIA, instala el CUDA Toolkit (winget install Nvidia.CUDA) y "
-                         "vuelve a ejecutar el instalador (o usa Magnitude, que la usa sin CUDA: --motor magnitude)";
+            aviso_gpu_ = "ik_llama.cpp runs on the CPU only: to use your NVIDIA, install the CUDA Toolkit (winget install Nvidia.CUDA) and "
+                         "run the installer again (or use Magnitude, which uses it without CUDA: --engine magnitude)";
         // Su caché de prompts en la RAM: 8 GB de serie, demasiado con 16 GB.  Un octavo de la RAM, como mucho 4 GB.
         const uint64_t cache_mb = std::max<uint64_t>(256, std::min<uint64_t>(4096, e.ram_total / 8 / (1024 * 1024)));
         const fs::path dflash = o.especulativa ? buscar_dflash(m) : fs::path();
@@ -468,10 +468,10 @@ class MotorIk : public MotorLocal {
                 espec_ += (espec_.empty() ? "" : " + ") + std::string("DFlash (") + ruta_txt(dflash.filename()) + ")";
             } else if (con_esp && m.capas_mtp > 0) {
                 args.insert(args.end(), {"--spec-type", "mtp"});
-                espec_ += (espec_.empty() ? "" : " + ") + std::string("MTP del modelo");
+                espec_ += (espec_.empty() ? "" : " + ") + std::string("the model's MTP");
             }
-            std::printf("%s   ⚡ ik_llama.cpp cargando el modelo%s%s%s…%s\n", TENUE, con_gpu ? " (gráfica + RAM)" : " (CPU)",
-                        espec_.empty() ? "" : (" · especulativa " + espec_).c_str(), vision_ ? " · 👁 visión" : "", RESET);
+            std::printf("%s   ⚡ ik_llama.cpp loading the model%s%s%s…%s\n", TENUE, con_gpu ? " (GPU + RAM)" : " (CPU)",
+                        espec_.empty() ? "" : (" · speculative " + espec_).c_str(), vision_ ? " · 👁 vision" : "", RESET);
             std::fflush(stdout);
             const int r = arrancar(ruta_servidor_ik(), args, 5, o.espera_s, err);
             if (r == 1) { gpu_ = con_gpu; break; }
@@ -485,17 +485,17 @@ class MotorIk : public MotorLocal {
                                    contiene(pq, "error loading model vocabulary") || contiene(pq, "error loading model architecture") ||
                                    contiene(pq, "invalid magic") || contiene(pq, "failed to read magic");
             if (intento + 1 >= intentos.size() || r == -3 || no_lo_lee) {
-                err = "ik_llama.cpp no pudo cargar el modelo" + (por_que.empty() ? std::string() : ": " + por_que) + " (registro: " + ruta_txt(registro_) + ")";
+                err = "ik_llama.cpp couldn't load the model" + (por_que.empty() ? std::string() : ": " + por_que) + " (registro: " + ruta_txt(registro_) + ")";
                 return false;
             }
             const Intento & sig = intentos[intento + 1];
-            std::printf("%s   ⚠ ik_llama.cpp no arrancó así (%s): pruebo %s%s\n", AMARILLO, cortar(por_que, 200).c_str(),
-                        sig.dicc != con_dicc ? "sin el diccionario" : sig.esp != con_esp ? "sin especulativa" : "solo con la CPU", RESET);
+            std::printf("%s   ⚠ ik_llama.cpp didn't start like that (%s): trying %s%s\n", AMARILLO, cortar(por_que, 200).c_str(),
+                        sig.dicc != con_dicc ? "without the dictionary" : sig.esp != con_esp ? "without speculative decoding" : "with the CPU only", RESET);
         }
         conectar(proveedor_ik());
-        desc_ = "ik_llama.cpp b08153a (lee y escribe) · " + m.arch + " · " + m.tipo_principal + " · contexto " + std::to_string(ctx_) +
-                (gpu_ ? " · gráfica + RAM" : " · CPU") + (espec_.empty() ? "" : " · especulativa " + espec_) +
-                (vision_ ? " · 👁 ve imágenes" : "") + (m.engram ? " · 📖 Engram en el SSD" : "");
+        desc_ = "ik_llama.cpp b08153a (reads and writes) · " + m.arch + " · " + m.tipo_principal + " · context " + std::to_string(ctx_) +
+                (gpu_ ? " · GPU + RAM" : " · CPU") + (espec_.empty() ? "" : " · speculative " + espec_) +
+                (vision_ ? " · 👁 sees images" : "") + (m.engram ? " · 📖 Engram on the SSD" : "");
         return true;
     }
 

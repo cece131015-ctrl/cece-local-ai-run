@@ -20,13 +20,13 @@ def _adjuntos_openai(mensajes):
     for x in mensajes:
         cont = x.get("content")
         if isinstance(cont, str):
-            archivo = archivo or "📎 Archivo" in cont
+            archivo = archivo or "📎 Archivo" in cont or "📎 File" in cont
             continue
         for p in cont or []:
             if not isinstance(p, dict):
                 continue
             if p.get("type") == "text":
-                archivo = archivo or "📎 Archivo" in (p.get("text") or "")
+                archivo = archivo or "📎 Archivo" in (p.get("text") or "") or "📎 File" in (p.get("text") or "")
             if p.get("type") == "image_url":
                 url = (p.get("image_url") or {}).get("url", "")
                 if url.startswith("data:image/") and ";base64," in url:
@@ -111,7 +111,7 @@ class _Manejador(http.server.BaseHTTPRequestHandler):
         if esf == "max" and "sin-max" in m:
             return self._json(400, {"error": {"message": "Unsupported value: 'max' is not supported with this model.", "param": "reasoning_effort"}})
         sistema = next((x["content"] for x in c.get("messages", []) if x.get("role") == "system"), "")
-        cierre = "[Nota del sistema]" in sistema
+        cierre = "[Nota del sistema]" in sistema or "[System note]" in sistema
         piensa = (c.get("thinking") or {}).get("type", "enabled" if esf else "disabled") == "enabled"
         tope = c.get("max_completion_tokens") or c.get("max_tokens")
         turnos = sum(1 for x in c.get("messages", []) if x.get("role") == "user")
@@ -160,7 +160,7 @@ class _Manejador(http.server.BaseHTTPRequestHandler):
         if esf == "max" and "sin-max" in m:
             return self._json(400, {"type": "error", "error": {"type": "invalid_request_error", "message": "output_config.effort: 'max' is not supported for this model"}})
         th = c.get("thinking") or {}
-        cierre = "[Nota del sistema]" in (c.get("system") or "")
+        cierre = "[Nota del sistema]" in (c.get("system") or "") or "[System note]" in (c.get("system") or "")
         self._sse()
         self._dato({"type": "message_start", "message": {"usage": {"input_tokens": 15, "output_tokens": 1}}}, "message_start")
         if th.get("type") in ("enabled", "adaptive") and not cierre:

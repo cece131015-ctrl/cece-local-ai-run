@@ -15,15 +15,15 @@ tengo() { command -v "$1" >/dev/null 2>&1; }
 SUDO=""
 [[ "$(id -u)" -ne 0 ]] && SUDO="sudo"
 
-echo "cece-local-ai-run · instalador"
+echo "cece-local-ai-run · installer"
 # Git hace falta para bajar el código (lo demás lo instala instalar.sh).
 if ! tengo git; then
   if [[ "$(uname)" == "Darwin" ]]; then
-    echo "⬇  Faltan las herramientas de línea de comandos de Xcode (traen git): se abre su instalador. Acéptalo y espera…"
+    echo "⬇  The Xcode command line tools (they bring git) are missing: their installer opens. Accept it and wait…"
     xcode-select --install >/dev/null 2>&1 || true
     for _ in $(seq 1 720); do tengo git && xcode-select -p >/dev/null 2>&1 && break; sleep 5; done
   else
-    echo "⬇  Falta git: lo instalo (puede pedir tu contraseña)…"
+    echo "⬇  git is missing: installing it (it may ask for your password)…"
     if tengo apt-get; then $SUDO apt-get update -qq || true; $SUDO apt-get install -y git
     elif tengo dnf; then $SUDO dnf install -y git
     elif tengo pacman; then $SUDO pacman -S --needed --noconfirm git
@@ -32,16 +32,16 @@ if ! tengo git; then
     fi
   fi
 fi
-tengo git || { echo "✗ Falta git. Instálalo (brew install git / sudo apt install git) y vuelve a lanzar esto."; exit 1; }
+tengo git || { echo "✗ git is missing. Install it (brew install git / sudo apt install git) and run this again."; exit 1; }
 
 mkdir -p "$(dirname "$src")"
 if [[ -d "$src" && ! -d "$src/.git" ]]; then rm -rf "$src"; fi   # descarga a medias de otra vez
 if [[ -d "$src/.git" ]]; then
-  echo "⬇  Actualizando el código…"
+  echo "⬇  Updating the code…"
   git -C "$src" fetch --depth 1 origin "$rama"
   git -C "$src" checkout -q -f FETCH_HEAD
 else
-  echo "⬇  Descargando el código…"
+  echo "⬇  Downloading the code…"
   git clone --depth 1 --branch "$rama" "$repo" "$src"
 fi
 
@@ -49,5 +49,5 @@ args=()
 [[ -n "${CECE_BACKENDS:-}" ]] && args+=("$CECE_BACKENDS")
 [[ -n "${CECE_NATIVO:-}" ]] && args+=(--nativo)
 export CECE_CODIGO_AL_DIA=1   # el código ya está al día: instalar.sh solo pone al día las herramientas
-echo "Compilando (puede tardar bastantes minutos)…"
+echo "Building (it can take quite a few minutes)…"
 exec bash "$src/instalar.sh" ${args[@]+"${args[@]}"}

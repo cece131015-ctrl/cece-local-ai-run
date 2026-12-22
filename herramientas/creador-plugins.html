@@ -1,9 +1,9 @@
 <!DOCTYPE html>
-<html lang="es">
+<html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Creador de plugins · cece-local-ai-run</title>
+<title>Plugin maker · cece-local-ai-run</title>
 <style>
 :root{--bg:#f6f7f9;--card:#fff;--fg:#14171c;--mut:#5d6675;--line:#e1e5eb;--acc:#2f6bff;--ok:#1f9d63;--bad:#d64545;--code:#f0f2f5}
 @media(prefers-color-scheme:dark){:root{--bg:#0f1217;--card:#171b22;--fg:#e8ebf0;--mut:#98a2b3;--line:#262c36;--acc:#6b94ff;--ok:#3fcf92;--bad:#ff7a7a;--code:#11151b}}
@@ -41,57 +41,57 @@ table{border-collapse:collapse;width:100%;font-size:14px}td{border-top:1px solid
 </head>
 <body>
 <main>
-<nav aria-label="Herramientas"><a href="calculadora-tokens.html">⚡ Calculadora de tokens</a><a href="creador-plugins.html" aria-current="page">🔌 Creador de plugins</a></nav>
+<nav aria-label="Tools"><a href="calculadora-tokens.html">⚡ Token calculator</a><a href="creador-plugins.html" aria-current="page">🔌 Plugin maker</a></nav>
 <header>
-<h1>🔌 Creador de plugins</h1>
-<p class="mut" style="margin:0 0 16px">Los plugins son herramientas que la IA de cece-local-ai-run puede usar en el chat (siempre te pregunta antes). Se escriben en <b>cualquier lenguaje</b> y una misma herramienta puede <b>encadenar varios</b>: la salida de un paso entra en el siguiente. Rellena esto y descarga el plugin listo.</p>
+<h1>🔌 Plugin maker</h1>
+<p class="mut" style="margin:0 0 16px">Plugins are tools the cece-local-ai-run AI can use in the chat (it always asks you first). They're written in <b>any language</b> and one tool can <b>chain several</b>: one step's output goes into the next. Fill this in and download the plugin, ready to use.</p>
 </header>
 
 <section class="card" aria-labelledby="t1">
-<h2 id="t1">1 · El plugin</h2>
+<h2 id="t1">1 · The plugin</h2>
 <div class="grid">
-<label>Nombre (minúsculas, números, - y _)<input id="pnombre" value="mi-plugin" maxlength="40" autocomplete="off"></label>
-<label>Descripción<input id="pdesc" value="Mi primer plugin" autocomplete="off"></label>
+<label>Name (lowercase, digits, - and _)<input id="pnombre" value="mi-plugin" maxlength="40" autocomplete="off"></label>
+<label>Description<input id="pdesc" value="My first plugin" autocomplete="off"></label>
 </div>
 <div id="perr" class="err" role="alert"></div>
 </section>
 
 <section class="card" aria-labelledby="t2">
-<h2 id="t2">2 · Herramientas</h2>
-<p class="nota" style="margin-top:0">Cada herramienta es algo que la IA puede pedir. Con un paso, es un archivo en ese lenguaje; con varios, una cadena: el primero recibe los argumentos (JSON) y cada uno recibe lo que escribió el anterior.</p>
+<h2 id="t2">2 · Tools</h2>
+<p class="nota" style="margin-top:0">Each tool is something the AI can ask for. With one step it's a file in that language; with several, a chain: the first gets the arguments (JSON) and each one gets what the previous one wrote.</p>
 <div id="herrs"></div>
-<div class="acciones"><button type="button" id="mas">+ Añadir herramienta</button></div>
+<div class="acciones"><button type="button" id="mas">+ Add tool</button></div>
 </section>
 
 <section class="card" aria-labelledby="t3">
-<h2 id="t3">3 · Tu plugin</h2>
-<div class="tabs" role="tablist" id="tabs" aria-label="Archivos del plugin"></div>
+<h2 id="t3">3 · Your plugin</h2>
+<div class="tabs" role="tablist" id="tabs" aria-label="Plugin files"></div>
 <pre id="ver" role="tabpanel" tabindex="0"></pre>
 <div class="acciones">
-<button type="button" class="pri" id="zip">⬇ Descargar .zip</button>
-<button type="button" id="copiar">Copiar este archivo</button>
+<button type="button" class="pri" id="zip">⬇ Download .zip</button>
+<button type="button" id="copiar">Copy this file</button>
 <span id="estado" class="mut" aria-live="polite" style="align-self:center;font-size:13px"></span>
 </div>
-<p class="nota">Descomprímelo dentro de la carpeta de plugins y pruébalo:</p>
+<p class="nota">Unzip it inside the plugins folder and test it:</p>
 <table>
 <tr><td>Windows</td><td><code>%LOCALAPPDATA%\cece-local-ai\plugins\</code></td></tr>
 <tr><td>Linux</td><td><code>~/.local/share/cece-local-ai/plugins/</code></td></tr>
 <tr><td>macOS</td><td><code>~/Library/Application Support/cece-local-ai/plugins/</code></td></tr>
-<tr><td>Probar</td><td><code id="probar"></code></td></tr>
+<tr><td>Test</td><td><code id="probar"></code></td></tr>
 </table>
-<p class="nota">También puedes crearlo sin la web: <code>cece-local-ai-run plugins nuevo mi-plugin --lenguajes python,javascript</code> · ver los tuyos: <code>cece-local-ai-run plugins</code> · qué lenguajes tienes: <code>cece-local-ai-run plugins lenguajes</code></p>
+<p class="nota">You can also make it without the web: <code>cece plugins new mi-plugin --lenguajes python,javascript</code> · see yours: <code>cece plugins</code> · which languages you have: <code>cece plugins lenguajes</code></p>
 </section>
 
 <section class="card" aria-labelledby="t4">
-<h2 id="t4">Cómo es un plugin por dentro</h2>
+<h2 id="t4">What a plugin looks like inside</h2>
 <table>
-<tr><td><code>"archivo": "x.py"</code></td><td>El lenguaje se elige por la extensión: py, js, ts, ps1, sh, bat, rb, php, pl, lua, go, java, r, jl, swift, dart, exe… Una lista (<code>["x.js","x.py"]</code>) usa el primero que esté instalado.</td></tr>
-<tr><td><code>"comando": "node x.js"</code></td><td>Una orden completa, para cualquier otro lenguaje o programa.</td></tr>
-<tr><td><code>"argumentos": "guardar"</code></td><td>Se añade detrás del archivo o del comando.</td></tr>
-<tr><td><code>"compilar"</code> + <code>"crea"</code></td><td>Lenguajes compilados: se compila la primera vez (si el archivo de <code>crea</code> no existe).</td></tr>
-<tr><td><code>_windows</code> · <code>_unix</code> · <code>_linux</code> · <code>_mac</code></td><td>Cualquier campo con esa terminación manda en ese sistema (por ejemplo <code>"archivo_windows": "x.ps1"</code>, <code>"archivo_unix": "x.sh"</code>).</td></tr>
-<tr><td><code>"pasos": [ … ]</code></td><td>Varios lenguajes en cadena. Todos los pasos tienen las variables <code>CECE_ARGS</code> (los argumentos en JSON), <code>CECE_PASO</code>, <code>CECE_PLUGIN</code>, <code>CECE_DATOS</code> y <code>CECE_CARPETA_USUARIO</code>.</td></tr>
-<tr><td>Entrada y salida</td><td>Se lee por la entrada estándar y se escribe por la salida estándar (UTF-8). Lo que escriba el último paso es lo que lee la IA (hasta 6000 letras). Los errores van aparte y solo se enseñan si el paso falla.</td></tr>
+<tr><td><code>"archivo": "x.py"</code></td><td>The language comes from the extension: py, js, ts, ps1, sh, bat, rb, php, pl, lua, go, java, r, jl, swift, dart, exe… A list (<code>["x.js","x.py"]</code>) uses the first one installed.</td></tr>
+<tr><td><code>"comando": "node x.js"</code></td><td>A full command, for any other language or program.</td></tr>
+<tr><td><code>"argumentos": "guardar"</code></td><td>Added after the file or the command.</td></tr>
+<tr><td><code>"compilar"</code> + <code>"crea"</code></td><td>Compiled languages: built the first time (if the <code>crea</code> file doesn't exist).</td></tr>
+<tr><td><code>_windows</code> · <code>_unix</code> · <code>_linux</code> · <code>_mac</code></td><td>Any field with that ending wins on that system (for example <code>"archivo_windows": "x.ps1"</code>, <code>"archivo_unix": "x.sh"</code>).</td></tr>
+<tr><td><code>"pasos": [ … ]</code></td><td>Several languages in a chain. Every step has the variables <code>CECE_ARGS</code> (the arguments as JSON), <code>CECE_PASO</code>, <code>CECE_PLUGIN</code>, <code>CECE_DATOS</code> and <code>CECE_CARPETA_USUARIO</code>.</td></tr>
+<tr><td>Input and output</td><td>Read from standard input and written to standard output (UTF-8). What the last step writes is what the AI reads (up to 6000 characters). Errors go apart and only show if the step fails.</td></tr>
 </table>
 </section>
 </main>
@@ -112,7 +112,7 @@ const pascal = (s) => String(s).split(/[_-]+/).filter(Boolean).map((w) => w[0].t
 const remplazar = (s, de, a) => String(s).split(de).join(a);
 
 let estado = {
-  herramientas: [{ nombre: "saludo", descripcion: "Saluda y repite el texto que le pasen", params: [["texto", "texto de entrada"]], pasos: ["python"] }],
+  herramientas: [{ nombre: "saludo", descripcion: "Says hello and repeats the text it gets", params: [["texto", "input text"]], pasos: ["python"] }],
 };
 
 function opcionesLenguaje(sel, valor) {
@@ -125,9 +125,9 @@ function pintar() {
   estado.herramientas.forEach((h, ih) => {
     const caja = el("div", { className: "herr" });
     const cab = el("div", { className: "fila" });
-    cab.append(el("h3", { textContent: "Herramienta " + (ih + 1) }));
+    cab.append(el("h3", { textContent: "Tool " + (ih + 1) }));
     if (estado.herramientas.length > 1) {
-      const quitar = el("button", { type: "button", className: "mini", textContent: "Quitar", ariaLabel: "Quitar la herramienta " + (ih + 1) });
+      const quitar = el("button", { type: "button", className: "mini", textContent: "Remove", ariaLabel: "Remove tool " + (ih + 1) });
       quitar.onclick = () => { estado.herramientas.splice(ih, 1); pintar(); };
       cab.append(quitar);
     }
@@ -137,39 +137,39 @@ function pintar() {
     nom.oninput = () => { h.nombre = nom.value; generar(); };
     const des = el("input", { value: h.descripcion, autocomplete: "off" });
     des.oninput = () => { h.descripcion = des.value; generar(); };
-    g.append(el("label", { textContent: "Nombre (lo usa la IA)" }, nom), el("label", { textContent: "Qué hace (la IA lo lee para decidir cuándo usarla)" }, des));
+    g.append(el("label", { textContent: "Name (the AI uses it)" }, nom), el("label", { textContent: "What it does (the AI reads this to decide when to use it)" }, des));
     caja.append(g);
 
-    caja.append(el("p", { className: "nota", textContent: "Parámetros que la IA le pasa (en JSON):" }));
+    caja.append(el("p", { className: "nota", textContent: "Parameters the AI passes (as JSON):" }));
     h.params.forEach((p, ip) => {
       const f = el("div", { className: "fila" });
-      const k = el("input", { value: p[0], placeholder: "nombre", ariaLabel: "Nombre del parámetro" });
-      const v = el("input", { value: p[1], placeholder: "qué es", ariaLabel: "Descripción del parámetro" });
+      const k = el("input", { value: p[0], placeholder: "name", ariaLabel: "Parameter name" });
+      const v = el("input", { value: p[1], placeholder: "what it is", ariaLabel: "Parameter description" });
       k.oninput = () => { p[0] = k.value; generar(); };
       v.oninput = () => { p[1] = v.value; generar(); };
-      const x = el("button", { type: "button", className: "mini", textContent: "✕", ariaLabel: "Quitar parámetro" });
+      const x = el("button", { type: "button", className: "mini", textContent: "✕", ariaLabel: "Remove parameter" });
       x.onclick = () => { h.params.splice(ip, 1); pintar(); };
       f.append(k, v, x);
       caja.append(f);
     });
-    const masP = el("button", { type: "button", className: "mini", textContent: "+ Parámetro" });
+    const masP = el("button", { type: "button", className: "mini", textContent: "+ Parameter" });
     masP.onclick = () => { h.params.push(["", ""]); pintar(); };
     caja.append(el("div", { className: "fila" }, masP));
 
-    caja.append(el("p", { className: "nota", textContent: h.pasos.length > 1 ? "Cadena de lenguajes (en orden):" : "Lenguaje:" }));
+    caja.append(el("p", { className: "nota", textContent: h.pasos.length > 1 ? "Chain of languages (in order):" : "Language:" }));
     h.pasos.forEach((leng, ip) => {
       const f = el("div", { className: "paso" });
-      const sel = el("select", { ariaLabel: "Lenguaje del paso " + (ip + 1) });
+      const sel = el("select", { ariaLabel: "Language of step " + (ip + 1) });
       opcionesLenguaje(sel, leng);
       sel.onchange = () => { h.pasos[ip] = sel.value; pintar(); };
       f.append(el("span", { className: "n", textContent: String(ip + 1), ariaHidden: "true" }), sel);
-      const nec = el("span", { className: "mut", style: "font-size:12px", textContent: "necesita " + ((L[leng] && L[leng].necesita) || "?") });
-      if (ip > 0) { const b = el("button", { type: "button", className: "mini", textContent: "↑", ariaLabel: "Subir paso" }); b.onclick = () => { [h.pasos[ip - 1], h.pasos[ip]] = [h.pasos[ip], h.pasos[ip - 1]]; pintar(); }; f.append(b); }
-      if (h.pasos.length > 1) { const b = el("button", { type: "button", className: "mini", textContent: "✕", ariaLabel: "Quitar paso" }); b.onclick = () => { h.pasos.splice(ip, 1); pintar(); }; f.append(b); }
+      const nec = el("span", { className: "mut", style: "font-size:12px", textContent: "needs " + ((L[leng] && L[leng].necesita) || "?") });
+      if (ip > 0) { const b = el("button", { type: "button", className: "mini", textContent: "↑", ariaLabel: "Move step up" }); b.onclick = () => { [h.pasos[ip - 1], h.pasos[ip]] = [h.pasos[ip], h.pasos[ip - 1]]; pintar(); }; f.append(b); }
+      if (h.pasos.length > 1) { const b = el("button", { type: "button", className: "mini", textContent: "✕", ariaLabel: "Remove step" }); b.onclick = () => { h.pasos.splice(ip, 1); pintar(); }; f.append(b); }
       f.append(nec);
       caja.append(f);
     });
-    const masL = el("button", { type: "button", className: "mini", textContent: "+ Otro lenguaje en la cadena" });
+    const masL = el("button", { type: "button", className: "mini", textContent: "+ Another language in the chain" });
     masL.onclick = () => { h.pasos.push(h.pasos[h.pasos.length - 1] === "javascript" ? "python" : "javascript"); pintar(); };
     caja.append(el("div", { className: "fila" }, masL));
     cont.append(caja);
@@ -182,14 +182,14 @@ let archivos = [], elegido = 0;
 function generar() {
   const nombre = limpio($("pnombre").value);
   const errs = [];
-  if (!nombre) errs.push("Pon un nombre al plugin (minúsculas, números, - y _).");
-  if ($("pnombre").value !== nombre && nombre) errs.push("El nombre se usará así: " + nombre);
+  if (!nombre) errs.push("Give the plugin a name (lowercase, digits, - and _).");
+  if ($("pnombre").value !== nombre && nombre) errs.push("The name will be used like this: " + nombre);
   const vistos = new Set();
   const out = [];
   const herramientasJson = [];
   for (const h of estado.herramientas) {
     const herr = ident(h.nombre || "herramienta").toLowerCase() || "herramienta";
-    if (vistos.has(herr)) errs.push("Hay dos herramientas llamadas «" + herr + "».");
+    if (vistos.has(herr)) errs.push("There are two tools called «" + herr + "».");
     vistos.add(herr);
     const parametros = {};
     for (const [k, v] of h.params) if (k.trim()) parametros[k.trim()] = v.trim();
@@ -217,7 +217,7 @@ function generar() {
   $("perr").textContent = errs.join(" ");
   const h0 = herramientasJson[0];
   const ej = h0 ? Object.keys(h0.parametros).map((k) => k + "=hola").join(" ") : "";
-  $("probar").textContent = "cece-local-ai-run plugins probar " + (h0 ? h0.nombre : "") + (ej ? " " + ej : "");
+  $("probar").textContent = "cece plugins test " + (h0 ? h0.nombre : "") + (ej ? " " + ej : "");
   if (elegido >= archivos.length) elegido = 0;
   pintarArchivos();
 }
@@ -268,16 +268,16 @@ $("zip").onclick = () => {
   const a = el("a", { href: URL.createObjectURL(blob), download: nombre + ".zip" });
   document.body.append(a); a.click(); a.remove();
   setTimeout(() => URL.revokeObjectURL(a.href), 5000);
-  $("estado").textContent = "Descargado " + nombre + ".zip";
+  $("estado").textContent = "Downloaded " + nombre + ".zip";
 };
 $("copiar").onclick = async () => {
-  try { await navigator.clipboard.writeText(archivos[elegido].texto); $("estado").textContent = "Copiado " + archivos[elegido].ruta; }
-  catch { $("estado").textContent = "No se pudo copiar: selecciona el texto a mano"; }
+  try { await navigator.clipboard.writeText(archivos[elegido].texto); $("estado").textContent = "Copied " + archivos[elegido].ruta; }
+  catch { $("estado").textContent = "Couldn't copy: select the text by hand"; }
 };
-$("mas").onclick = () => { estado.herramientas.push({ nombre: "herramienta" + (estado.herramientas.length + 1), descripcion: "", params: [["texto", "texto de entrada"]], pasos: ["javascript"] }); pintar(); };
+$("mas").onclick = () => { estado.herramientas.push({ nombre: "herramienta" + (estado.herramientas.length + 1), descripcion: "", params: [["texto", "input text"]], pasos: ["javascript"] }); pintar(); };
 $("pnombre").oninput = generar;
 $("pdesc").oninput = generar;
-if (!Object.keys(L).length) $("perr").textContent = "Faltan las plantillas: genera la página con scripts/generar_creador_plugins.py";
+if (!Object.keys(L).length) $("perr").textContent = "The templates are missing: build the page with scripts/generar_creador_plugins.py";
 pintar();
 </script>
 </body>

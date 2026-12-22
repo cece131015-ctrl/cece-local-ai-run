@@ -1,116 +1,107 @@
-# 🌐 `cece servir`: el entorno de IA local
+# 🌐 `cece serve`: the local AI server
 
-Volver al [README](../README.md).
+Back to the [README](../README.md).
 
 ```bash
-cece servir                       # el modelo por defecto, en http://127.0.0.1:8080
-cece servir qwen3.6-35b-a3b --paralelo 4 --abrir
-cece servir --host 0.0.0.0 --clave MI-CLAVE     # para otros equipos de tu red (pide clave)
+cece serve                          # the default model, on http://127.0.0.1:8080
+cece serve qwen3.6-35b-a3b --parallel 4 --open
+cece api-keys create laptop         # a key for another computer…
+cece serve --host 0.0.0.0           # …then listen on your network (keys required)
 ```
 
-| Opción | Qué hace | Ajuste (`cece config …`) |
+| Option | What it does | Setting (`cece settings …`) |
 |---|---|---|
-| `--puerto N` | puerto (8080) | `servir-puerto` |
-| `--host IP` | dirección; fuera de `127.0.0.1` exige `--clave` | `servir-host` |
-| `--clave X` | los clientes mandan `Authorization: Bearer X` o `x-api-key: X` (también `CECE_API_KEY`) | `servir-clave` |
-| `--paralelo N` | 🚦 conversaciones a la vez con el motor propio (lote continuo) | `servir-paralelo` |
-| `--modelos-a-la-vez N` | modelos locales cargados a la vez (1) | `servir-modelos` |
-| `--ram-contextos GB` | RAM para la caché de contexto de las conversaciones (un tercio de la libre) | |
-| `--abrir` | abre el panel en el navegador | |
+| `--port N` | port (8080) | `servir-puerto` |
+| `--host IP` | address; outside `127.0.0.1` it needs `--key` or keys from `api-keys` | `servir-host` |
+| `--key X` | clients send `Authorization: Bearer X` or `x-api-key: X` (also `CECE_API_KEY`) | `servir-clave` |
+| `--parallel N` | 🚦 chats at once with the own engine (continuous batching) | `servir-paralelo` |
+| `--modelos-a-la-vez N` | local models loaded at once (1) | `servir-modelos` |
+| `--ram-contextos GB` | RAM for the per-chat context cache (a third of the free RAM) | |
+| `--open` | opens the panel in the browser | |
 
-Además valen las opciones de siempre del motor (`--motor`, `--vram`, `--ram-expertos`, `--contexto`…).
+The usual engine options work too (`--engine`, `--vram`, `--ram-expertos`, `--context`…).
+
+## 🔑 API keys
+
+| Command | What it does |
+|---|---|
+| `cece api-keys` | list (name, prefix, created, last used; never the key) |
+| `cece api-keys create NAME` | makes a key `cece-…` and shows it **once** |
+| `cece api-keys revoke ID` | revokes it at once (no restart) |
+
+Also in the panel: **Settings → API keys**. Only a SHA-256 hash is stored (`UserAndChats/claves-api.json`) and keys are
+compared in constant time. From this computer (`127.0.0.1`) the API needs no key unless `--key` was given.
 
 ## API
 
-| Ruta | Compatible con | Notas |
+| Route | Compatible with | Notes |
 |---|---|---|
-| `GET /v1/models` | OpenAI / Anthropic | los instalados, `auto`, los de API key con clave y `agente:…` |
-| `POST /v1/chat/completions` | OpenAI Chat Completions | `stream`, `tools`, `tool_choice`, `reasoning_effort`, `stop`, `max_tokens`, `temperature`, `top_p`, `stream_options.include_usage` |
-| `POST /v1/responses` | OpenAI Responses (Codex) | `instructions`, `input`, herramientas `function` y `custom`, `reasoning.effort`, `stream` |
-| `POST /v1/messages` | Anthropic Messages (Claude Code) | `system`, bloques `text`/`tool_use`/`tool_result`, `tools`, `thinking`, `stop_sequences`, `stream` |
+| `GET /v1/models` | OpenAI / Anthropic | installed models, `auto`, API-key models and `agente:…` |
+| `POST /v1/chat/completions` | OpenAI Chat Completions | `stream`, `tools`, `tool_choice`, `reasoning_effort`, `stop`, `max_tokens`, `temperature`, `top_p`, `presence_penalty`, `stream_options.include_usage` |
+| `POST /v1/responses` | OpenAI Responses (Codex) | `instructions`, `input`, `function` and `custom` tools, `reasoning.effort`, `stream` |
+| `POST /v1/messages` | Anthropic Messages (Claude Code) | `system`, `text`/`tool_use`/`tool_result` blocks, `tools`, `thinking`, `stop_sequences`, `stream` |
 | `POST /v1/messages/count_tokens` | Anthropic | |
-| `GET /health` | | estado (`ok` o `stopping`), modelos cargados, peticiones en marcha y capacidad |
-| `GET /metrics` | Prometheus | peticiones, rechazadas, tokens, lote, adivino, contextos en RAM, CPU, RAM y VRAM |
+| `GET /health` | | status (`ok` or `stopping`), loaded models, requests running and capacity |
+| `GET /metrics` | Prometheus | requests, rejected, tokens, batch, guesser, contexts in RAM, CPU, RAM and VRAM (needs a key from other computers) |
 
-**Qué modelo responde.** El nombre que mande el cliente: un modelo instalado, `proveedor:modelo` (por API key), `agente:NOMBRE`
-(sus instrucciones y su modelo) o `auto` (lo elige el router). Un nombre que no existe (p. ej. `claude-sonnet-…` de Claude Code
-o `gpt-5` de Codex) usa el modelo por defecto, así esas herramientas funcionan sin tocar su lista de modelos.
+**Which model answers.** The name the client sends: an installed model, `provider:model` (by API key), `agente:NAME`
+(its instructions and model) or `auto` (the router picks). An unknown name (e.g. `claude-sonnet-…` from Claude Code or
+`gpt-5` from Codex) uses the default model, so those tools work without touching their model list.
 
-**Herramientas.** Los modelos locales no comparten una forma de llamar funciones, así que se describen en las instrucciones con
-el formato de Hermes/Qwen (`<tool_call>{"name": …, "arguments": …}</tool_call>`), el que más modelos abiertos conocen, y la
-respuesta se traduce a `tool_calls` (OpenAI), `tool_use` (Anthropic) o `function_call` (Responses). Lo que vuelve del cliente
-(`tool`, `tool_result`, `function_call_output`) llega al modelo como `<tool_response>`. Cuánto acierta llamando herramientas
-depende del modelo: los entrenados para ello (Qwen3, Qwen3-Coder, gpt-oss, DeepSeek, Kimi…) lo hacen bien.
+**Tools.** Local models don't share one way of calling functions, so tools are described in the instructions in the
+Hermes/Qwen format (`<tool_call>{"name": …, "arguments": …}</tool_call>`) and the answer is turned into `tool_calls`
+(OpenAI), `tool_use` (Anthropic) or `function_call` (Responses). What comes back (`tool`, `tool_result`,
+`function_call_output`) reaches the model as `<tool_response>`.
 
-**⏹ Parar.** `POST /api/apagar` (solo con el token del panel, cabecera `X-Cece-Token`) para el servidor de forma
-ordenada, como Ctrl+C: guarda el contexto en el disco. Lo usa la app de Windows al cerrarla; ella arranca el servidor con
-su propio token (`CECE_PANEL_TOKEN`).
+**Sampling.** Each model family gets its recommended sampling unless the client sends its own `temperature`: Qwen 3.x/4
+use temp 0.7, top_p 0.8, top_k 20 and presence penalty 1.5 (thinking: temp 1.0, top_p 0.95; with tools, for coding:
+presence 0). That and the loop guard stop the "it keeps repeating the same thing" problem.
 
-**👁 Imágenes.** En `/v1/chat/completions` (`{"type":"image_url","image_url":{"url":"data:image/png;base64,…"}}`),
-`/v1/messages` (`{"type":"image","source":{"type":"base64",…}}`, también dentro de `tool_result`, y documentos de texto) y
-`/v1/responses` (`input_image`). Se guardan en `UserAndChats/adjuntos` y le llegan al modelo como imagen si la ve (local con su
-`mmproj`, o por API); si no, una nota. Las URL `http(s)` no se descargan (el servidor no sale a internet solo): mándalas en
-base64. El panel manda imágenes, archivos (texto, código, PDF) y capturas de la pantalla del equipo (`pantalla: true`).
+**👁 Images.** In `/v1/chat/completions` (`image_url` with `data:`), `/v1/messages` (`image` in base64, also inside
+`tool_result`) and `/v1/responses` (`input_image`). They're saved in `UserAndChats/adjuntos` and reach the model as an
+image if it sees; otherwise, as a note. `http(s)` URLs aren't downloaded: send base64.
 
-**Razonamiento.** `reasoning_effort` / `reasoning.effort` / `thinking.budget_tokens` se convierten en los niveles de siempre
-(`none` → no, `low` → bajo, `medium` → medio, `high` → alto, `xhigh` → extra). Sin decir nada: el nivel `pensar` de `config`, o
-`medio`. El razonamiento sale como `reasoning_content` (OpenAI), bloques `thinking` (Anthropic, si los pidió) o `reasoning`.
+**Reasoning.** `reasoning_effort` / `reasoning.effort` / `thinking.budget_tokens` map to the usual levels (`none` → no,
+`low` → bajo, `medium` → medio, `high` → alto, `xhigh` → extra). The reasoning comes out as `reasoning_content`
+(OpenAI), `thinking` blocks (Anthropic, if asked) or `reasoning`.
 
-## Conectar herramientas
+## 🧩 Connecting coding tools
 
 ```bash
-cece integrar                    # la lista
-cece integrar codex              # enseña qué poner
-cece integrar codex --escribir   # lo añade a ~/.codex/config.toml (guarda una copia del que había)
+cece integrate                  # the list (installed? connected?)
+cece integrate --auto           # connect every installed one as an extra option (the installer does this)
+cece integrate codex --write    # just one
 ```
 
-| Herramienta | Archivo | API que usa |
+| Tool | What `--auto` does | Their default |
 |---|---|---|
-| Claude Code (terminal y VS Code) | `~/.claude/settings.json` (`env`) | Anthropic |
-| Codex | `~/.codex/config.toml` (`model_providers.cece`, `wire_api = "responses"`) | Responses |
-| OpenCode | `~/.config/opencode/opencode.json` (`@ai-sdk/openai-compatible`) | Chat Completions |
-| VS Code con Continue | `~/.continue/config.yaml` | Chat Completions |
-| Cline, Roo Code y otras | proveedor «OpenAI compatible» con `http://127.0.0.1:8080/v1` | Chat Completions |
+| Claude Code | a `cece-claude` launcher (sets `ANTHROPIC_BASE_URL` for that run) | untouched |
+| Codex | `[model_providers.cece]` + `[profiles.cece]` in `~/.codex/config.toml`, and a `cece-codex` launcher (`codex --profile cece`) | untouched |
+| OpenCode | a `cece` provider in `~/.config/opencode/opencode.json` | untouched (no `model` set) |
+| Aider | a `cece-aider` launcher | untouched |
+| Continue | `~/.continue/config.yaml` only if you have none | untouched |
+| Cline, Roo Code… | «OpenAI compatible» provider with `http://127.0.0.1:8080/v1` | |
 
-## Motor
+Before changing a file it keeps a copy (`….before-cece`). Running it twice changes nothing.
 
-- **⚡ Qué motor.** El propio (con ik_llama.cpp leyendo el prompt) si sabe ejecutar el modelo. Los modelos con tabla Engram
-  (Qwen4, DeepSeek V4.1) y lo que el propio no sabe, **Magnitude** si sabe esa arquitectura (`cece-magnitude`, un proceso
-  aparte en `127.0.0.1`; registro en `registros/magnitude.log`; sus núcleos afinados, en `magnitude/`). Lo demás, o si
-  Magnitude no puede, **ik_llama.cpp entero** (`cece-ik-servidor`, igual; registro en `registros/ik-servidor.log`);
-  llama.cpp de respaldo. `--motor magnitude|ik|cece|llama` para elegirlo.
-- **📖 Diccionario Engram.** Lo último que escribe cada cliente y lo que responde el modelo, los resultados de las
-  herramientas de los agentes y los documentos se aprenden en `engram/`, y cualquier modelo lo usa de borrador (ver el
-  README). `cece config engram no` lo apaga.
+## Engine
 
-- **🧠 Caché de contexto por conversación.** Cada conversación (sus instrucciones y su primer mensaje la identifican) deja su
-  memoria K/V en la RAM cuando se atiende a otra; al volver, se recupera y solo se lee lo nuevo. Las más antiguas salen
-  cuando falta sitio.
-- **🚦 Lote continuo (`--paralelo N`, motor propio).** Hasta N conversaciones a la vez, cada una en su hueco (con su memoria
-  K/V y lo que ya leyó). Quien llega lee su prompt aparte, por trozos grandes, entre paso y paso; y cada paso de escritura
-  calcula un token de todas las que escriben juntas: proyecciones, expertos y salida se leen una vez para todas, y la atención
-  va por conversación. Da los mismos tokens que de una en una (`nucleo-prueba modelo.gguf --lote-igual`). Sin escritura
-  especulativa (eso es para una sola conversación); con `--paralelo 1` (lo normal) cada petición usa el camino completo.
-  - Medido aquí (2 núcleos, MoE de 1 GB Q4_K_M): 3 a la vez dan ~111 tok/s en total, frente a ~61 de una en una.
-  - Cada conversación tiene el contexto del modelo, o menos si no caben todas en un tercio de la RAM libre (lo avisa).
-  - La memoria K/V de cada hueco crece según la usa (no se reserva entera al empezar).
-  - **Prefijo compartido:** quien llega con un prompt que empieza como el de otro hueco (mismas instrucciones, mismo
-    documento) copia esa parte de su memoria K/V y solo lee lo demás. No con capas recurrentes.
-  - Mientras otras escriben, el trozo de prompt que se lee entre paso y paso se ajusta a lo que tarda un paso (32–512 tokens).
-  - Medir en tu equipo: `cece bench modelo --a-la-vez 1,2,4,8` (se apunta en `rendimiento.json`).
-- **🚥 Fiabilidad.**
-  - Con más de `--cola N` peticiones con un modelo (32 de serie, ajuste `servir-cola`) contesta `503` con `Retry-After`.
-  - Si el cliente se va, se corta lo suyo (también mientras se lee su prompt en el lote).
-  - Ctrl+C o SIGTERM: parada ordenada (no acepta más, corta lo que va, descarga los modelos y sale con 0). Otra vez: ya.
-- **🔮 Adivino y expertos.** Los expertos se traen antes de pedirlos y lo mal adivinado que aún no se leyó no se lee. El panel
-  enseña lo que acierta y lo que cubre, cuántos vinieron del SSD y cuánto se esperó.
-- **📊 Perfil de rendimiento.** Lo que mide cada modelo en este equipo (escribe y lee) se guarda en `UserAndChats/rendimiento.json`
-  junto a la huella del equipo; lo enseña el panel. El equipo (RAM, ancho de banda, enlace RAM→GPU) se mide al arrancar la
-  primera vez (`equipo.json`).
+- **⚡ Which engine.** See the README table. `--engine magnitude` uses Magnitude only for what doesn't fit in fast memory
+  (GPU + RAM) and the mixed engine for the rest; `--engine magnitude-solo` uses Magnitude alone. ik_llama.cpp starts with
+  its lossless fast paths (`-mqkv`, and `-muge` for MoE); if a model refuses them it starts again without
+  (`CECE_IK_SIN_ATAJOS=1` turns them off). Logs: `registros/ik-servidor.log`, `registros/magnitude.log`.
+- **📖 Engram dictionary.** What clients write, the model's answers, agent tool results and documents are learned in
+  `engram/` and any model uses it as a draft. `cece settings engram no` turns it off.
+- **🧠 Per-chat context cache.** Each chat keeps its K/V memory in RAM while another one is served; when it comes back,
+  only the new part is read.
+- **🚦 Continuous batching (`--parallel N`, own engine).** Up to N chats at once: weights are read once for all of them.
+  Same tokens as one at a time. Measured here (2 cores, 1 GB MoE): 3 at once give ~111 tok/s in total vs ~61.
+- **🚥 Reliability.** Over `--cola N` requests per model (32) it answers `503` with `Retry-After`; if the client leaves,
+  its work is cut; Ctrl+C or SIGTERM stops cleanly.
 
-## Agentes
+## Agents
 
-`UserAndChats/agentes.json` (también desde el panel):
+`UserAndChats/agentes.json` (also from the panel):
 
 ```json
 {
@@ -125,73 +116,71 @@ cece integrar codex --escribir   # lo añade a ~/.codex/config.toml (guarda una 
 }
 ```
 
-| Herramienta | Qué hace | Permiso |
+| Tool | What it does | Permission |
 |---|---|---|
-| `ejecutar_codigo` | Python, JavaScript, Bash o PowerShell, 60 s como mucho | 🔐 |
-| `leer_archivo` · `listar_archivos` · `buscar_en_archivos` | en la carpeta de trabajo | |
-| `escribir_archivo` | en la carpeta de trabajo | 🔐 |
-| `buscar_documentos` | RAG en tus documentos | |
-| `recordar` | memoria a largo plazo | |
-| `delegar` | pasa una parte a otro agente (multiagente) | |
-| `plugins` | todos tus plugins | 🔐 |
+| `ejecutar_codigo` | Python, JavaScript, Bash or PowerShell, 60 s at most | 🔐 |
+| `leer_archivo` · `listar_archivos` · `buscar_en_archivos` | in the work folder | |
+| `escribir_archivo` | in the work folder | 🔐 |
+| `buscar_documentos` | RAG over your documents | |
+| `recordar` | long-term memory | |
+| `delegar` | hands part of the work to another agent | |
+| `plugins` | all your plugins | 🔐 |
+| `equipo` | 🤖 drives the whole computer (screen, mouse, keyboard, apps, browser, terminal, files) and creates images, audio, videos and PDFs | — |
 
-| `equipo` | 🤖 controla el equipo entero: pantalla (también en texto), ratón, teclado, acciones encadenadas, ventanas, apps, navegador por dentro, cámara, terminal, archivos y carpetas en cualquier sitio, y crear imágenes, audio, vídeos y PDF | — |
+**🤖 The `operador` agent** (built in, with `equipo`) is agent mode in the panel: it never asks for permission and can
+only ask you questions. To stop it: mouse to the top-left corner.
 
-**🤖 El agente `operador`** (de serie, con `equipo`) es el modo agente en el panel: no pide permiso para nada y solo puede
-preguntarte algo (sale en el chat con una caja para contestar). Sus capturas se ven en el chat. Para pararlo: el ratón a la
-esquina de arriba a la izquierda. Un modelo local con su `mmproj-….gguf` al lado se carga con llama.cpp para que vea.
+🔐 = the panel asks first («Yes», «Yes to all» or «No») unless the agent has `"aprobar": "auto"`. Running code is **not**
+isolated from the rest of the computer: it runs as your user.
 
-🔐 = el panel pregunta antes («Sí», «Sí a todas» o «No»), salvo que el agente tenga `"aprobar": "auto"`. Las herramientas de
-archivos no salen de la carpeta de trabajo (`espacio`, por defecto `UserAndChats/espacio`). Ejecutar código **no** está aislado
-del resto del equipo: corre como tu usuario.
+## Documents (RAG)
 
-**Router (`auto`).** Primero tus reglas; si no hay y tienes varios modelos instalados, por el tipo de tarea: código → un
-modelo con «coder/code» en el nombre; razonar → uno con «think/r1» o el más grande; mensajes cortos → el más pequeño.
+From the panel: a folder or file on this computer, or pasted text. Split into ~900-letter chunks and searched with BM25,
+offline. Reads text, Markdown, code, CSV/JSON/YAML, HTML and PDF (with `pdftotext`).
 
-## Documentos (RAG)
+## 🔒 Security
 
-Desde el panel: una carpeta o un archivo de este equipo, o un texto pegado. Se parten en trozos de ~900 letras y se buscan con
-BM25 (palabras de la pregunta, pesadas por lo raras que son), sin internet ni modelo de embeddings. Lee texto, Markdown,
-código, CSV/JSON/YAML, HTML y PDF (con `pdftotext`). Se usan en el chat con «📚 documentos», o con la herramienta
-`buscar_documentos` de los agentes. Índice: `UserAndChats/documentos/indice.json`.
+- It only listens on `127.0.0.1` unless you give another address, and then it requires a key.
+- The **panel API** (`/api/…`) only works **from this computer** and with the token the panel gets when it loads: the token
+  is never sent to another device (opening the panel from the network shows a notice), and a web page you visit can't
+  read it. The `Host` header is checked (against DNS rebinding) and POSTs must be JSON.
+- API keys: hashed, compared in constant time, revocable at once.
+- `POST /api/actualizar` (panel only) runs the official installer from this repository; `POST /api/apagar` stops cleanly.
+- Downloads run `cece install` with checked names (letters, digits and `.-_:/+@`).
 
-## Seguridad
+## 📱 The phone server (port 8090, on your home network)
 
-- Escucha solo en `127.0.0.1` salvo que digas otra dirección, y entonces exige clave.
-- La API del panel (`/api/…`) solo acepta peticiones con el token que el panel recibe al cargarse: una web que visites no lo
-  puede leer, así que no puede usar el servidor desde tu navegador. Además se comprueba la cabecera `Host` (contra el
-  «DNS rebinding») y los POST tienen que ser JSON.
-- Las descargas lanzan `cece instalar` con nombres comprobados (letras, números y `.-_:/+@`).
+A second server, only for paired phones (see the README). Without the `cece_movil` cookie (`HttpOnly`,
+`SameSite=Strict`) or the `X-Cece-Movil` header of a paired phone it only answers `/movil` (the page), its icon, the
+Android app (`/movil/cece.apk`) and `POST /movil/vincular {"codigo", "nombre"}`. After 5 wrong codes pairing pauses
+(1 min, doubling up to 1 h).
 
-## No probado aquí
-
-Con Claude Code, Codex, OpenCode o VS Code de verdad (aquí no están): se probaron sus formatos de API de punta a punta con
-peticiones como las suyas y un modelo falso que llama herramientas. Tampoco con una gráfica real ni en Windows/macOS más allá
-de las pruebas automáticas.
-
-Magnitude con un modelo de verdad: aquí se compiló y se comprobó su arranque, pero la conexión se prueba en las pruebas
-automáticas con uno falso (`pruebas/magnitude_falso.py`) que contesta como él, porque desde aquí no se pueden bajar
-modelos reales.
-
-ik_llama.cpp entero con un modelo de verdad y con CUDA: aquí solo con la CPU y un modelo de prueba con pesos al azar
-(arranca, lee, escribe y respeta `max_tokens`); la visión con ik_llama.cpp no se pudo probar (los modelos de prueba usan un
-tokenizador que ik_llama.cpp no conoce, y desde aquí no se pueden bajar modelos reales).
-
-## 📱 El móvil (puerto 8090, en la red de casa)
-
-Un segundo servidor, solo para móviles vinculados (ver el README: **📱 Cece en el móvil**). Sin la cookie `cece_movil`
-(o la cabecera `X-Cece-Movil`) de un móvil vinculado solo responde a `/movil` (la página), su icono y
-`POST /movil/vincular {"codigo", "nombre"}`.
-
-| Ruta | Qué |
+| Route | What |
 |---|---|
-| `GET /api/estado`, `/api/modelos`, `/api/descargas`, `/api/chats`… · `POST /api/chat`, `/api/descargas`, `/api/modelos/defecto`, `/api/respuesta`, `/api/permiso` | las del panel, pasadas a `127.0.0.1` con su token |
-| `GET /api/movil/yo` · `POST /api/movil/salir` | quién soy · desvincular este móvil |
-| `GET /api/movil/apps` · `POST /api/movil/abrir {"abrir"}` | apps del PC · abrir una de la lista (o una web) |
-| `POST /api/movil/consola {"orden", "shell": "powershell" o "cmd"}` | una orden (`cd` cambia la carpeta de ese móvil) |
-| `GET /api/movil/biblioteca?ruta=` · `GET /movil/archivo?ruta=` (con Range) | listar · ver u oír |
-| `POST /api/movil/biblioteca/subir?ruta=` (multipart) · `/carpeta` · `/borrar` | subir · crear carpeta · a la papelera |
-| `GET /api/movil/info?ruta=` · `GET /movil/ver?ruta=&t=` · `GET /movil/subtitulos?ruta=[&pista=]&t=` | duración y subtítulos · convertido al vuelo (MP4 por trozos) desde el segundo `t` · subtítulos en WebVTT |
+| `GET /api/estado`, `/api/modelos`, `/api/chats`… · `POST /api/chat`, `/api/modelos/defecto`, `/api/respuesta`… | the panel's, forwarded to `127.0.0.1` with its token |
+| `GET /api/movil/yo` · `POST /api/movil/salir` | who am I · unpair this phone |
+| `GET /api/movil/apps` · `POST /api/movil/abrir {"abrir"}` | PC apps · open one (or a site) |
+| `POST /api/movil/consola {"orden", "shell"}` | a command (`cd` changes that phone's folder) |
+| `GET /api/movil/biblioteca?ruta=` · `GET /movil/archivo?ruta=` (with Range) | list · view or play |
+| `POST /api/movil/biblioteca/subir?ruta=` (multipart) · `/carpeta` · `/borrar` | upload · new folder · to the trash |
+| `GET /movil/ver?ruta=&t=` · `GET /movil/subtitulos?ruta=` | converted on the fly from second `t` · WebVTT subtitles |
 
-En el panel del PC: `GET /api/movil` (dirección, código, QR, móviles, red y firewall), `POST /api/movil/codigo` (otro
-código), `POST /api/movil/quitar {"id"}` y `POST /api/movil/firewall` (Windows: pone la regla; pide administrador).
+On an Android phone's own storage (Termux) the library shows the phone's folders (DCIM, Download, Movies…) and never
+deletes them.
+
+In the PC panel: `GET /api/movil` (address, code, QR, phones, network and firewall), `POST /api/movil/codigo`,
+`POST /api/movil/quitar {"id"}` and `POST /api/movil/firewall` (Windows: adds the rule; needs administrator).
+
+## Other panel routes (new in 4.10)
+
+| Route | What |
+|---|---|
+| `GET /api/integraciones` · `POST /api/integraciones/conectar {"id"}` | coding tools: installed / connected · connect one |
+| `GET /api/claves-api` · `POST /api/claves-api {"nombre"}` · `POST /api/claves-api/borrar {"id"}` | API keys |
+| `POST /api/actualizar` | update engine, app and panel |
+
+## Not tested here
+
+With real Claude Code, Codex, OpenCode or VS Code: their API formats were tested end to end with requests like theirs and
+a fake model that calls tools. Magnitude and the full ik_llama.cpp with a real model and CUDA: here only with the CPU
+and random-weight test models.

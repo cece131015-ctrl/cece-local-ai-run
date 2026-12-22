@@ -19,6 +19,10 @@ set(CECE_LLAMA_TAG "b12931" CACHE STRING "versión (etiqueta) de llama.cpp que s
 set(CECE_LLAMA_DIR "" CACHE PATH "carpeta con llama.cpp ya descargado (opcional)")
 if(APPLE)
   set(_universal_def OFF)  # en un Mac solo hay Metal y la CPU de Apple: mejor un programa nativo
+elseif(CMAKE_SYSTEM_PROCESSOR MATCHES "^(aarch64|arm64|ARM64)$" OR CMAKE_GENERATOR_PLATFORM MATCHES "^(ARM64|arm64)$")
+  # 💪 arm64 (Linux, Windows en ARM, Android): nativo para esta CPU.  El instalador compila en tu equipo, así que es lo
+  # más rápido; las variantes de CPU de ARM piden un GCC muy nuevo (armv9.2+sme) y MSVC en ARM solo sabe compilar nativo.
+  set(_universal_def OFF)
 else()
   set(_universal_def ON)
 endif()
