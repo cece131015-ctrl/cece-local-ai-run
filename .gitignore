@@ -2,3 +2,4 @@ build/
 __pycache__/
 *.pyc
 nucleo/rust/*/target/
+llama.log
