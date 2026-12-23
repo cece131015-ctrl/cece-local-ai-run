@@ -263,7 +263,7 @@ inline std::vector<App> apps() {
     std::error_code ec;
     auto ignorar = [](const std::string & n) {
         const std::string m = minus(n);
-        for (const char * x : {"uninstall", "desinstal", "readme", "léame", "leame", "help", "ayuda", "license", "licencia", "website", "sitio web"})
+        for (const char * x : {"uninstall", "desinstal", "readme", "léame", "leame", "help", "ayuda", "license", "licencia", "website", "website"})
             if (m.find(x) != std::string::npos) return true;
         return false;
     };
@@ -997,7 +997,7 @@ class ServidorMovil {
                     if (p.is_object() && p.contains("streams"))
                         for (const auto & st : p["streams"])
                             if (st.value("codec_type", "") == "subtitle") {
-                                std::string nom = "Pista " + std::to_string(n + 1);
+                                std::string nom = "Track " + std::to_string(n + 1);
                                 if (st.contains("tags")) {
                                     const std::string t = st["tags"].value("title", ""), lg = st["tags"].value("language", "");
                                     if (!t.empty()) nom = t + (lg.empty() ? "" : " (" + lg + ")");

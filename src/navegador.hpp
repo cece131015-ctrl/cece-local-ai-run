@@ -737,7 +737,7 @@ class Herramienta {
             if (c.empty()) { r.texto = "ERROR: codigo is missing"; return r; }
             json v = pg.evaluar(c, err);
             if (!err.empty()) { r.texto = "JavaScript ERROR: " + err; return r; }
-            r.texto = "Resultado: " + cortar(v.dump(-1, ' ', false, json::error_handler_t::replace), 20000);
+            r.texto = "Result: " + cortar(v.dump(-1, ' ', false, json::error_handler_t::replace), 20000);
             return r;
         } else if (acc == "esperar") {
             const std::string q = minus(texto("texto"));

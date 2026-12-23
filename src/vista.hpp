@@ -525,7 +525,7 @@ inline std::string en_texto(int lado, bool con_ocr = true, size_t max_lineas = 8
         r += "Elements of the front window (click their center):\n";
         int n = 0;
         for (const auto & e : els) {
-            r += "- " + e.tipo + " «" + e.nombre + "»" + (e.valor.empty() ? "" : " = «" + e.valor + "»") + (e.activo ? "" : " (desactivado)") +
+            r += "- " + e.tipo + " «" + e.nombre + "»" + (e.valor.empty() ? "" : " = «" + e.valor + "»") + (e.activo ? "" : " (disabled)") +
                  " (" + std::to_string(e.x + e.ancho / 2) + ", " + std::to_string(e.y + e.alto / 2) + ")\n";
             if (++n >= max_elementos) { r += "…\n"; break; }
         }

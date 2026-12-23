@@ -443,7 +443,7 @@ inline void imprimir_plan(const InfoModelo & m, const Equipo & e, const Plan & p
         for (auto t : p.tipos_esp) {
             if (!q.empty()) q += " + ";
             if (t == COMMON_SPECULATIVE_TYPE_DRAFT_MTP)
-                q += fmt("MTP head %s(%d tokens per step)", p.mtp_archivo.empty() ? "of the model " : "aparte ", p.borrador);
+                q += fmt("MTP head %s(%d tokens per step)", p.mtp_archivo.empty() ? "of the model " : "separate ", p.borrador);
             else q += "n-grams (repeats what's already written)";
         }
         std::printf("%s⚡ Speculative:%s %s\n", NEGRITA, RESET, q.c_str());

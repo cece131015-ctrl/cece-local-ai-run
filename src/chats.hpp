@@ -207,7 +207,7 @@ inline void imprimir_chats(const std::vector<Chat> & lista, size_t max = 30) {
     }
     for (size_t i = 0; i < lista.size() && i < max; ++i) {
         const auto & c = lista[i];
-        std::printf("  %s%2zu%s  %s%s%s  %s· %s · %zu mensajes · %s%s\n", CIAN, i + 1, RESET, NEGRITA, c.titulo.c_str(), RESET,
+        std::printf("  %s%2zu%s  %s%s%s  %s· %s · %zu messages · %s%s\n", CIAN, i + 1, RESET, NEGRITA, c.titulo.c_str(), RESET,
                     TENUE, c.modelo.c_str(), c.mensajes.size(), c.actualizado.c_str(), RESET);
     }
 }

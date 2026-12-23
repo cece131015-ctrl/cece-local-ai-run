@@ -365,7 +365,7 @@ class AgenteEquipo {
             for (const auto & paso : a["pasos"]) {
                 ++i;
                 if (!paso.is_object() || !paso.contains("herramienta") || !paso["herramienta"].is_string()) {
-                    r.texto += "Step " + std::to_string(i) + ": ERROR: cada paso necesita «herramienta»\n";
+                    r.texto += "Step " + std::to_string(i) + ": ERROR: each step needs «herramienta»\n";
                     break;
                 }
                 const std::string h = paso["herramienta"].get<std::string>();
@@ -423,7 +423,7 @@ class AgenteEquipo {
             if (!t.empty() && !equipo::escribir(t)) { r.texto = "ERROR: the system didn't allow typing"; return r; }
             if (!k.empty() && !equipo::teclas(k, err)) { r.texto = "ERROR: " + err; return r; }
             equipo::dormir_ms(200);
-            r.texto = "Done" + (t.empty() ? std::string() : ": escrito «" + cortar(t, 80) + "»") + (k.empty() ? std::string() : (t.empty() ? ": " : " y ") + k) + ".";
+            r.texto = "Done" + (t.empty() ? std::string() : ": typed «" + cortar(t, 80) + "»") + (k.empty() ? std::string() : (t.empty() ? ": " : " y ") + k) + ".";
             return r;
         }
         if (n == "ventanas") {
@@ -461,7 +461,7 @@ class AgenteEquipo {
             if (!adjuntos::mime(t).empty()) {
                 if (!ve_imagenes) { r.texto = "It's an image (" + adjuntos::mime(t) + ", " + gb(t.size()) + "), but this model can't see images."; return r; }
                 r.imagen = adjuntos::guardar_imagen(t);
-                r.texto = r.imagen.empty() ? "ERROR: couldn't read the image" : "Imagen " + ruta_txt(p) + " (" + adjuntos::mime(t) + "): you have it in front of you.";
+                r.texto = r.imagen.empty() ? "ERROR: couldn't read the image" : "Image " + ruta_txt(p) + " (" + adjuntos::mime(t) + "): you have it in front of you.";
                 return r;
             }
             if (t.size() >= 5 && t.compare(0, 5, "%PDF-") == 0) {
@@ -523,7 +523,7 @@ class AgenteEquipo {
                 if (!todas) break;
             }
             o += t.substr(i);
-            r.texto = escribir_archivo(p, o) ? "Edited " + ruta_txt(p) + " (" + std::to_string(todas ? veces : 1) + " cambio" + (todas && veces > 1 ? "s" : "") + ")."
+            r.texto = escribir_archivo(p, o) ? "Edited " + ruta_txt(p) + " (" + std::to_string(todas ? veces : 1) + " change" + (todas && veces > 1 ? "s" : "") + ")."
                                              : "ERROR: couldn't write " + ruta_txt(p);
             return r;
         }
@@ -637,8 +637,8 @@ class AgenteEquipo {
             const std::time_t tt = std::chrono::system_clock::to_time_t(std::chrono::time_point_cast<std::chrono::system_clock::duration>(s));
             char fecha[32] = "?";
             if (const std::tm * lt = std::localtime(&tt)) std::strftime(fecha, sizeof fecha, "%Y-%m-%d %H:%M", lt);
-            r.texto = ruta_txt(p) + ": " + (dir ? "carpeta (" + std::to_string(cuantos) + " cosas dentro)" : fs::is_symlink(fs::symlink_status(p, ec)) ? "enlace" : "archivo") +
-                      " · " + fmt("%.1f KB", bytes / 1024.0) + " · cambiado " + fecha;
+            r.texto = ruta_txt(p) + ": " + (dir ? "folder (" + std::to_string(cuantos) + " items inside)" : fs::is_symlink(fs::symlink_status(p, ec)) ? "enlace" : "archivo") +
+                      " · " + fmt("%.1f KB", bytes / 1024.0) + " · changed " + fecha;
             return r;
         }
         if (acc == "borrar") {

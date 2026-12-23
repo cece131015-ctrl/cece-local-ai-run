@@ -524,7 +524,7 @@ def probar_carga(modelo, env):
         h.join(30)
         time.sleep(0.2)
         # (en Windows el aviso solo llega si hay consola; sin ella no es un fallo del programa)
-        comprobar("carga: parada ordenada con Ctrl+C", rc, "".join(registro[-12:]), 0, ["Stopping", "Parado"], opcional=windows)
+        comprobar("carga: parada ordenada con Ctrl+C", rc, "".join(registro[-12:]), 0, ["Stopping", "Stopped"], opcional=windows)
     finally:
         if proc.poll() is None:
             proc.kill()
@@ -727,7 +727,7 @@ def probar_servidor(modelo, env, ia_clave):
             rc_ap = -1
         time.sleep(0.5)
         comprobar("servir: /api/apagar para de forma ordenada", 0 if c == 200 and rc_ap == 0 else 1, f"{c} rc={rc_ap} " + "".join(registro[-6:]),
-                  0, ["Parado"])
+                  0, ["Stopped"])
     finally:
         proc.terminate()
         try:
@@ -812,7 +812,7 @@ def main():
     p("ayuda", ["ayuda"], ["plugins new", "Modelos/", "UserAndChats/", "update program", "settings", "--reader", "--mode chat|agent"])
     p("help (English)", ["help"], ["serve", "integrate", "api-keys", "--engine"])
     p("orden desconocida", ["orden-rara"], ["I don't know the command"], rc=1)
-    p("perfil 16-32", ["perfil", "16-32", "--prompt", "4096"], ["recomendada"])
+    p("perfil 16-32", ["perfil", "16-32", "--prompt", "4096"], ["recommended"])
     p("perfil 5090-128", ["perfil", "5090-128"], ["Kimi"])
     p("catálogo", ["modelos"], ["qwen3.6-35b-a3b", "Any other"])
     p("chats (vacío)", ["chats"], ["Saved chats"])
@@ -824,7 +824,7 @@ def main():
     p("config: poner un número", ["config", "contexto", "2048"], ["contexto = 2048"])
     p("config: poner si/no", ["config", "adivino", "NO"], ["adivino = no"])
     p("config: poner con «poner»", ["config", "poner", "motor", "mixto"], ["motor = mixto"])
-    p("config: valor que no vale", ["config", "pensar", "mucho"], ["vale no,bajo,medio,alto,extra,max,xmax,personalizado"], rc=1)
+    p("config: valor que no vale", ["config", "pensar", "mucho"], ["use no,bajo,medio,alto,extra,max,xmax,personalizado"], rc=1)
     p("config: número que no vale", ["config", "hilos", "muchos"], ["number"], rc=1)
     p("config: precisión estricta", ["config", "precision", "estricta"], ["precision = estricta"])
     p("config: precisión que no vale", ["config", "precision", "exacta"], ["normal,estricta"], rc=1)
@@ -1027,7 +1027,7 @@ def main():
         comprobar("script de serie: " + nombre, rc, s, 0, espera)
 
     # ------------------------------------------------------------------ 📖 diccionario Engram (para todos los modelos)
-    p("engram: estado", ["engram"], ["Diccionario Engram", "texts learned"])
+    p("engram: estado", ["engram"], ["Engram dictionary", "texts learned"])
     fuente = repo / "src" / "engram.hpp"
     p("engram: aprender un archivo", ["engram", "aprender", str(fuente)], ["1 new file"])
     p("engram: lo ya aprendido se salta", ["engram", "aprender", str(fuente)], ["0 new files"])
@@ -1064,7 +1064,7 @@ def main():
     if a.modelos:
         m = pathlib.Path(a.modelos).resolve()
         moe, densa, hib, phi = m / "llama-moe.gguf", m / "llama-dense.gguf", m / "qwen3next-moe.gguf", m / "phi3-dense.gguf"
-        p("instalar un .gguf propio", ["instalar", str(moe), "--si"], ["Entendido"], timeout=900)
+        p("instalar un .gguf propio", ["instalar", str(moe), "--si"], ["Got it"], timeout=900)
         p("analizar", ["analizar", "llama-moe"], ["Kitchen plan"])
         p("chat, motor propio", ["chat", "llama-moe", "--motor", "cece", "--max", "6", "--sin-revisar"], ["tok/s", "Chat saved"], entrada="hola\n")
         p("chat, llama.cpp", ["chat", "llama-moe", "--motor", "llama", "--max", "6", "--sin-revisar"], ["tok/s"], entrada="hola\n")
@@ -1083,7 +1083,7 @@ def main():
         p("chats guardados", ["chats"], ["llama-moe"])
         p("continuar un chat", ["chat", "--continuar", "1", "--motor", "cece", "--max", "4", "--sin-revisar"], ["tok/s"], entrada="sigue\n")
         p("bench", ["bench", "llama-moe", "--prompt", "16", "--gen", "4", "--rep", "1", "--sin-revisar"], ["mean"], timeout=900)
-        p("arquitectura sin motor propio → llama.cpp", ["instalar", str(phi), "--si"], ["Entendido"])
+        p("arquitectura sin motor propio → llama.cpp", ["instalar", str(phi), "--si"], ["Got it"])
         p("chat phi3 (respaldo llama.cpp)", ["chat", "phi3-dense", "--max", "4", "--sin-revisar"], ["tok/s"], entrada="hola\n")
         dest = datos / "Modelos" / "a mano"
         dest.mkdir(parents=True, exist_ok=True)
@@ -1110,7 +1110,7 @@ def main():
             return re.findall(r"\s([0-9a-f]{6,16})\s+(cece|ik_llama\.cpp|llama\.cpp|-)\s*$", salida, re.M)
         real = m / "prueba-moe-F16.gguf"  # tokenizador de verdad: el chat va por el motor propio, no por llama.cpp
         if real.is_file():
-            p("instalar el MoE de prueba", ["instalar", str(real), "--si"], ["Entendido"])
+            p("instalar el MoE de prueba", ["instalar", str(real), "--si"], ["Got it"])
             p("chat con el motor propio (sin pasar a llama.cpp)", ["chat", "prueba-moe-F16", "--motor", "cece", "--max", "8", "--sin-revisar"],
               ["cece's own engine", "tok/s", "Chat saved"], entrada="hola\n", no_espera=["going on with llama.cpp", "sigo con otro motor"])
             p("motor propio: reparto de expertos y plugins", ["chat", "prueba-moe-F16", "--motor", "cece", "--max", "4", "--sin-revisar",
@@ -1239,7 +1239,7 @@ def main():
                         break
                     time.sleep(0.5)
                 txt = registro_app.read_text(encoding="utf-8", errors="replace") if registro_app.is_file() else ""
-                comprobar("app: al cerrarla, el motor para de forma ordenada", 0 if parado and "Parado" in txt and "/api/apagar" in txt else 1,
+                comprobar("app: al cerrarla, el motor para de forma ordenada", 0 if parado and "Stopped" in txt and "/api/apagar" in txt else 1,
                           txt[-800:] + "\n" + "".join(salida_app)[-800:], 0)
             srv_ik = carpeta / ("cece-ik-servidor.exe" if WIN else "cece-ik-servidor")
             comprobar("ik_llama.cpp entero compilado junto al programa", 0 if srv_ik.is_file() else 1, str(srv_ik), 0, opcional=True)
@@ -1380,7 +1380,7 @@ def main():
         # aquí (al fallar, el estado recurrente vuelve atrás) y el texto es el mismo que sin ella.
         hibr = m / "hibrido-prueba-F16.gguf"
         if hibr.is_file():
-            p("instalar el híbrido de prueba", ["instalar", str(hibr), "--si"], ["Entendido"])
+            p("instalar el híbrido de prueba", ["instalar", str(hibr), "--si"], ["Got it"])
             bench_h = ["bench", "hibrido-prueba-F16", "--motor", "cece", "--prompt", "48", "--gen", "48", "--rep", "1", "--sin-revisar"]
             s_con = p("híbrido: especulativa activada sola", bench_h, ["speculative yes", "mean"], timeout=900)
             s_sin = p("híbrido: sin especulativa", bench_h + ["--sin-especulativa"], ["speculative no", "mean"], timeout=900)

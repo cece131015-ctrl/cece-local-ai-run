@@ -149,7 +149,7 @@ inline Hecho dibujar(const std::string & svg, const std::string & html_in, int a
         return guardar_base64(pg.llamar("Page.captureScreenshot", o, er, 30000), out, er);
     }, err);
     if (!ok) return mal("couldn't draw the image: " + err);
-    return {"Imagen dibujada: " + ruta_txt(out) + " (" + std::to_string(ancho) + "x" + std::to_string(alto) + ", " + tam(out) + ").", ruta_txt(out)};
+    return {"Picture drawn: " + ruta_txt(out) + " (" + std::to_string(ancho) + "x" + std::to_string(alto) + ", " + tam(out) + ").", ruta_txt(out)};
 }
 
 // 📄 PDF de un HTML.
@@ -166,7 +166,7 @@ inline Hecho pdf(const std::string & html_in, const fs::path & pedido) {
                               out, er);
     }, err);
     if (!ok) return mal("couldn't make the PDF: " + err);
-    return {"PDF hecho: " + ruta_txt(out) + " (" + tam(out) + ").", ""};
+    return {"PDF made: " + ruta_txt(out) + " (" + tam(out) + ").", ""};
 }
 
 // ------------------------------------------------------------------ vídeo
@@ -673,7 +673,7 @@ inline Hecho hacer(const json & a, const std::function<fs::path(const std::strin
         if (txt("html").empty()) return mal("for a PDF, pass the document as html");
         return pdf(txt("html"), pedido);
     }
-    return mal("tipo desconocido «" + tipo + "» (imagen, audio, video or pdf)");
+    return mal("unknown type «" + tipo + "» (imagen, audio, video or pdf)");
 }
 
 }  // namespace generar

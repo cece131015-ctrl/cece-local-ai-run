@@ -1063,7 +1063,7 @@ inline Api & api() {
             a.XTestFakeKeyEvent = reinterpret_cast<decltype(a.XTestFakeKeyEvent)>(dlsym(t, "XTestFakeKeyEvent"));
         }
         a.xtest = a.XTestFakeMotionEvent && a.XTestFakeButtonEvent && a.XTestFakeKeyEvent;
-        if (!a.XOpenDisplay || !a.XGetImage || !a.XDefaultRootWindow) { a.por_que = "libX11 incompleta"; return; }
+        if (!a.XOpenDisplay || !a.XGetImage || !a.XDefaultRootWindow) { a.por_que = "libX11 is incomplete"; return; }
         a.d = a.XOpenDisplay(nullptr);
         if (!a.d) { a.por_que = std::string("couldn't open the display ") + disp; return; }
         a.raiz = a.XDefaultRootWindow(a.d);
@@ -1132,7 +1132,7 @@ inline bool disponible(std::string & por_que) {
         std::string falta;
         if (!*captura_wayland()) falta += " grim, spectacle or gnome-screenshot (to see the screen)";
         if (!con_ydotool()) falta += std::string(falta.empty() ? "" : " ·") + " ydotool with ydotoold running (for the mouse and keyboard)";
-        if (!falta.empty()) por_que = "Wayland: instala" + falta + (a.ok ? "; meanwhile, only with X11 apps" : "");
+        if (!falta.empty()) por_que = "Wayland: install" + falta + (a.ok ? "; meanwhile, only with X11 apps" : "");
         return a.ok || (*captura_wayland() && con_ydotool());
     }
     por_que = a.por_que;

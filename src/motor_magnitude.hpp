@@ -100,14 +100,14 @@ class MotorMagnitude : public MotorLocal {
                 break;
             }
             if (r == -4) return false;
-            if (r == -2) { parar(); err = "carga interrumpida"; return false; }
+            if (r == -2) { parar(); err = "loading interrupted"; return false; }
             const std::string por_que = cola_registro(registro_);
             parar();
             const std::string pq = minus(por_que);
             const bool no_lo_lee = contiene(pq, "architecture") || contiene(pq, "is not \"") || contiene(pq, "unsupported") ||
                                    contiene(pq, "not a gguf") || contiene(pq, "magic");
             if (intento == 1 || !con_gpu || r == -3 || no_lo_lee) {  // (lo que no es por la gráfica no cambia con la CPU)
-                err = "Magnitude couldn't load the model" + (por_que.empty() ? std::string() : ": " + por_que) + " (registro: " + ruta_txt(registro_) + ")";
+                err = "Magnitude couldn't load the model" + (por_que.empty() ? std::string() : ": " + por_que) + " (log: " + ruta_txt(registro_) + ")";
                 return false;
             }
             std::printf("%s   ⚠ Magnitude didn't start like that (%s): trying with the CPU only%s\n", AMARILLO, cortar(por_que, 200).c_str(), RESET);

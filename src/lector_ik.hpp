@@ -175,7 +175,7 @@ struct BibliotecaIk {
         b.motivo_f = (decltype(b.motivo_f)) sim("cece_ik_motivo");
         if (!b.version_api || b.version_api() != CECE_IK_VERSION_API) { b.motivo = "library from another version: rebuild with the installer"; return b; }
         if (!b.abrir || !b.cerrar || !b.leer || !b.copiar || !b.poner || !b.olvidar || !b.motivo_f || !b.commit_f || !b.recurrente) {
-            b.motivo = "biblioteca incompleta";
+            b.motivo = "the library is incomplete";
             return b;
         }
         b.commit = b.commit_f();

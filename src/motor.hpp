@@ -304,7 +304,7 @@ struct NivelPensar {
     }
     // Lo que significa el nivel, para mostrarlo.
     std::string explicar() const {
-        if (!activo()) return "responde directamente";
+        if (!activo()) return "answers directly";
         if (xmax()) return "no limit, reasons deeply and reviews before answering";
         if (personalizado()) {
             if (entrada <= 0 || salida <= 0) return "custom: --input N and --output N are missing";
@@ -367,7 +367,7 @@ class Motor {
             const int pct = (int) (f * 100);
             if (pct != ultimo && g_color) {  // solo en una terminal de verdad, y solo cuando cambia
                 ultimo = pct;
-                std::fprintf(stderr, "\r  %sCargando%s %s %3d%%", TENUE, RESET, barra(f).c_str(), pct);
+                std::fprintf(stderr, "\r  %sLoading%s %s %3d%%", TENUE, RESET, barra(f).c_str(), pct);
             }
             return !hay_que_parar();
         };
@@ -1022,7 +1022,7 @@ class Motor {
         size_t i = comun;
         while (i < n - 1) {
             if (hay_que_parar()) {
-                r.error = "lectura interrumpida";
+                r.error = "reading interrupted";
                 recortar_memoria(0);
                 return false;
             }
@@ -1150,7 +1150,7 @@ class Motor {
         for (size_t c = 0; c < n_trozos && ok; ++c) {
             const size_t a = ini[c], b = std::min(ini[c + 1], n - 1);  // (el último token lo lee la escritura)
             if (b <= comun || a >= b) continue;
-            if (hay_que_parar()) { r.error = "lectura interrumpida"; ok = false; break; }
+            if (hay_que_parar()) { r.error = "reading interrupted"; ok = false; break; }
             const mtmd_input_chunk * k = mtmd_input_chunks_get(trozos, c);
             if (mtmd_input_chunk_get_type(k) == MTMD_INPUT_CHUNK_TYPE_TEXT) {
                 for (size_t i = std::max(a, comun); i < b && ok;) {

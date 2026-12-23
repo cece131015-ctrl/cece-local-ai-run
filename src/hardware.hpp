@@ -130,11 +130,11 @@ inline const std::vector<FichaGpu> & fichas_gpu() {
         {F::AMD, "5700", "Radeon RX 5000 (RDNA 1)", 448, false}, {F::AMD, "5600", "Radeon RX 5000 (RDNA 1)", 336, false},
         {F::AMD, "5500", "Radeon RX 5000 (RDNA 1)", 224, false},
         // AMD integradas
-        {F::AMD, "8060S", "Radeon 8060S (Strix Halo, integrada)", 256, true},
-        {F::AMD, "8050S", "Radeon 8050S (Strix Halo, integrada)", 256, true},
-        {F::AMD, "890M", "Radeon 890M (integrada)", 120, true}, {F::AMD, "880M", "Radeon 880M (integrada)", 120, true},
-        {F::AMD, "780M", "Radeon 780M (integrada)", 90, true}, {F::AMD, "760M", "Radeon 760M (integrada)", 90, true},
-        {F::AMD, "680M", "Radeon 680M (integrada)", 75, true}, {F::AMD, "660M", "Radeon 660M (integrada)", 75, true},
+        {F::AMD, "8060S", "Radeon 8060S (Strix Halo, integrated)", 256, true},
+        {F::AMD, "8050S", "Radeon 8050S (Strix Halo, integrated)", 256, true},
+        {F::AMD, "890M", "Radeon 890M (integrated)", 120, true}, {F::AMD, "880M", "Radeon 880M (integrated)", 120, true},
+        {F::AMD, "780M", "Radeon 780M (integrated)", 90, true}, {F::AMD, "760M", "Radeon 760M (integrated)", 90, true},
+        {F::AMD, "680M", "Radeon 680M (integrated)", 75, true}, {F::AMD, "660M", "Radeon 660M (integrated)", 75, true},
         // Intel Arc B (Battlemage) y A (Alchemist)
         {F::INTEL, "B580", "Arc B (Battlemage)", 456, false}, {F::INTEL, "B570", "Arc B (Battlemage)", 380, false},
         {F::INTEL, "B60", "Arc Pro B (Battlemage)", 456, false}, {F::INTEL, "B50", "Arc Pro B (Battlemage)", 224, false},
@@ -142,9 +142,9 @@ inline const std::vector<FichaGpu> & fichas_gpu() {
         {F::INTEL, "A580", "Arc A (Alchemist)", 512, false}, {F::INTEL, "A380", "Arc A (Alchemist)", 186, false},
         {F::INTEL, "A310", "Arc A (Alchemist)", 124, false},
         // Intel integradas
-        {F::INTEL, "140V", "Arc 140V (Lunar Lake, integrada)", 136, true}, {F::INTEL, "130V", "Arc 130V (Lunar Lake, integrada)", 136, true},
-        {F::INTEL, "Arc(TM) Graphics", "Arc Graphics (integrada)", 100, true}, {F::INTEL, "Arc Graphics", "Arc Graphics (integrada)", 100, true},
-        {F::INTEL, "Iris", "Iris Xe (integrada)", 68, true}, {F::INTEL, "UHD", "UHD Graphics (integrada)", 50, true},
+        {F::INTEL, "140V", "Arc 140V (Lunar Lake, integrated)", 136, true}, {F::INTEL, "130V", "Arc 130V (Lunar Lake, integrated)", 136, true},
+        {F::INTEL, "Arc(TM) Graphics", "Arc Graphics (integrated)", 100, true}, {F::INTEL, "Arc Graphics", "Arc Graphics (integrated)", 100, true},
+        {F::INTEL, "Iris", "Iris Xe (integrated)", 68, true}, {F::INTEL, "UHD", "UHD Graphics (integrated)", 50, true},
         // Apple Silicon (memoria unificada)
         {F::APPLE, "M4 Max", "Apple M4 Max", 546, true}, {F::APPLE, "M4 Pro", "Apple M4 Pro", 273, true},
         {F::APPLE, "M4", "Apple M4", 120, true}, {F::APPLE, "M3 Ultra", "Apple M3 Ultra", 819, true},
@@ -182,7 +182,7 @@ inline void rellenar_ficha(Gpu & g) {
         g.ancho_banda = mejor->gbs;
         g.integrada = g.integrada || mejor->integrada;
     } else {
-        g.familia = std::string(nombre_fabricante(g.fabricante)) + (g.integrada ? " (integrada)" : "");
+        g.familia = std::string(nombre_fabricante(g.fabricante)) + (g.integrada ? " (integrated)" : "");
         g.ancho_banda = g.integrada ? 80 : 300;
     }
 }

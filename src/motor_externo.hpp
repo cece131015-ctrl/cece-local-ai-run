@@ -92,7 +92,7 @@ class MotorExterno {
         arrancado_ = true;
         const auto t0 = std::chrono::steady_clock::now();
         while (std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count() < o_.espera_s) {
-            if (hay_que_parar()) { parar(); err = "carga interrumpida"; return false; }
+            if (hay_que_parar()) { parar(); err = "loading interrupted"; return false; }
             if (salud()) return true;
             std::this_thread::sleep_for(std::chrono::seconds(2));
         }

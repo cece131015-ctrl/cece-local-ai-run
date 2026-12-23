@@ -473,7 +473,7 @@ class MotorCece {
         std::string no_ik;
         if (!probar_ik) no_ik = "";
         else if (!bik.ok) no_ik = bik.motivo;
-        else if (!lector_ik_sabe(m.arch)) no_ik = "can't pass the memory yet for " + m.arch + " entre motores";
+        else if (!lector_ik_sabe(m.arch)) no_ik = "can't pass the memory yet for " + m.arch + " between engines";
         else if (!ik_comprobado(m, no_ik, reordenar)) {
             // (no_ik dice por qué: ya se probó antes con este modelo)
         } else {

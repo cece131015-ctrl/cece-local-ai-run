@@ -254,7 +254,7 @@ inline std::string herramienta_local(const std::string & nombre, const jsonv & a
             std::string t;
             if (!leer_archivo(p, t)) return "ERROR: it doesn't exist or can't be read.";
             Engram::global().aprender(t, 64);  // 📖
-            if (t.size() > 60000) t = t.substr(0, 60000) + "\n[… recortado]";
+            if (t.size() > 60000) t = t.substr(0, 60000) + "\n[… trimmed]";
             return t;
         }
         if (nombre == "escribir_archivo") {

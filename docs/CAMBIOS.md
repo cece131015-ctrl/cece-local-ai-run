@@ -16,7 +16,11 @@ Newest first. Back to the [README](../README.md). (Entries before 4.10 are kept 
 - **🐛 Fixed:** `bench` with `ik` measured one cached token from the 2nd run on (reading looked 20× slower); in the own
   engine, restarting the thread pool could end a job early; experts cached in RAM use 2 MB pages on Linux; the phone now
   shows what it's asked to allow, not only the tool's name; wrong reason shown when `ik` retried its start.
-- **🌍** Messages that were still in Spanish.
+- **🐛 More fixes:** API requests with fields set to `null` (many clients send `"max_tokens": null`) answered 500; a field of the
+  wrong type is now a 400. `/forget all` clears the memory (it only removed the entries containing «all») and `/think low|medium|high|custom` work.
+- **🧪 Checked:** the real Magnitude engine loading, serving and writing on the CPU (its first start tunes itself, ~4 min here; the
+  next ones, seconds); the engines, the server with malformed requests and damaged model files under AddressSanitizer and UBSan.
+- **🌍** Messages that were still in Spanish, and Tab completion with the English commands.
 
 ## 🌍 4.10: everything in English · ⚡ ik_llama.cpp replaces llama.cpp · 🌋 Magnitude mode · 📱 Android app · 💪 ARM64
 

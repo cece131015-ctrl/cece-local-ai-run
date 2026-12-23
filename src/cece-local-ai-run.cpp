@@ -434,7 +434,7 @@ static std::string valor_ajuste(const Ajuste & x, const std::string & v_in, std:
     if (tipo == "yes|no") return es_si(v) ? "yes" : es_no(v) ? "no" : (err = "has to be yes or no", "");
     if (tipo == "texto") return v;
     for (const std::string & o : partir(tipo, '|')) if (v == o) return v;
-    err = "vale " + tipo;
+    err = "use " + tipo;
     for (char & c : err) if (c == '|') c = ',';
     return "";
 }
@@ -493,7 +493,7 @@ static int cmd_config(const Args & a) {
         std::printf("  %s%-14s%s %s%-12s%s %smodel for chat and bench when none is given%s\n", CIAN, "modelo", RESET, m.empty() ? TENUE : VERDE,
                     m.empty() ? "(none)" : m.c_str(), RESET, TENUE, RESET);
         for (const Ajuste & x : kAjustes) mostrar(x);
-        std::printf("\n  Change:  %scece-local-ai-run settings contexto 16384%s   ·   remove: %ssettings quitar contexto%s   ·   all: %ssettings reiniciar%s\n"
+        std::printf("\n  Change:  %scece-local-ai-run settings contexto 16384%s   ·   remove: %ssettings remove contexto%s   ·   all: %ssettings reset%s\n"
                     "  What you type in each command (--context 4096) wins over the saved value.\n",
                     CIAN, RESET, CIAN, RESET, CIAN, RESET);
         return 0;
@@ -508,7 +508,7 @@ static int cmd_config(const Args & a) {
         std::printf("%s✓ Factory settings%s (the default model stays).\n", VERDE, RESET);
         return 0;
     }
-    if (q == "quitar" || q == "borrar" || q == "unset") {
+    if (q == "quitar" || q == "borrar" || q == "unset" || q == "remove") {
         if (s.size() < 2) { std::printf("Usage: cece-local-ai-run settings quitar <key>\n"); return 1; }
         const std::string k = minus(s[1]);
         if (k == "modelo") c.erase("modelo");
@@ -555,8 +555,8 @@ static int cmd_config(const Args & a) {
 //   bash:        source <(cece-local-ai-run completar bash)
 static int cmd_completar(const Args & a) {
     const std::string sh = a.sueltos.empty() ? "powershell" : minus(a.sueltos[0]);
-    static const char * kOrdenesTab[] = {"chat", "chats", "bench", "analizar", "instalar", "buscar", "modelos", "equipo", "graficas", "claves",
-                                         "actualizar", "usar", "desinstalar", "comprimir", "perfil", "plugins", "config", "completar", "ayuda", "agente", "servir", "app", "engram", "optimizar"};
+    static const char * kOrdenesTab[] = {"chat", "chats", "bench", "analyze", "install", "search", "models", "computer", "gpus", "keys", "api-keys", "integrate",
+                                         "update", "use", "uninstall", "compress", "profile", "plugins", "settings", "completion", "help", "agent", "serve", "app", "engram", "optimize"};
     static const char * kOtras[] = {"--continuar", "--verbose", "--si", "--prompt", "--gen", "--rep", "--cuant", "--elegir", "--medir",
                                     "--todos", "--proveedor", "--url", "--externo-dir", "--externo-config", "--margen-vram", "--repetitivo", "--sin-mtp",
                                     "--a-la-vez", "--cola", "--paralelo", "--carpeta", "--accion", "--kv-f16", "--sin-especulativa", "--version", "--borrar-original", "--sin-vision", "--vision", "--sin-engram", "--magnitude"};
@@ -604,15 +604,15 @@ static int cmd_completar(const Args & a) {
             "    if ($antes -like '--*' -and $valores.ContainsKey($antes)) { $lista = $valores[$antes] }\n"
             "    elseif ($palabra -like '-*') { $lista = $opciones }\n"
             "    elseif ($i -le 1) { $lista = $ordenes }\n"
-            "    elseif ($orden -in @('config','configurar','ajustes')) {\n"
-            "        if ($i -eq 2) { $lista = @('ver','quitar','reiniciar','ruta','modelo') + $claves }\n"
-            "        elseif ($i -eq 3 -and $p[2] -eq 'quitar') { $lista = @('modelo') + $claves }\n"
+            "    elseif ($orden -in @('settings','config','configurar','ajustes')) {\n"
+            "        if ($i -eq 2) { $lista = @('list','remove','reset','ruta','modelo') + $claves }\n"
+            "        elseif ($i -eq 3 -and $p[2] -in @('remove','quitar')) { $lista = @('modelo') + $claves }\n"
             "        elseif ($i -eq 3 -and $valores.ContainsKey($p[2])) { $lista = $valores[$p[2]] }\n"
             "    }\n"
-            "    elseif ($orden -eq 'plugins' -and $i -eq 2) { $lista = @('lista','nuevo','probar','lenguajes','carpeta','restaurar') }\n"
-            "    elseif ($orden -eq 'actualizar' -and $i -eq 2) { $lista = @('programa','--todos') }\n"
-            "    elseif ($orden -eq 'completar' -and $i -eq 2) { $lista = @('powershell','bash') }\n"
-            "    elseif ($orden -in @('comprimir','cuantizar') -and $i -eq 3) { $lista = @('Q8_0','Q6_K','Q5_K_M','Q5_K_S','Q4_K_M','Q4_K_S','IQ4_XS','IQ4_NL','MXFP4_MOE','Q4_0','Q3_K_L','Q3_K_M','Q3_K_S','Q2_K') }\n"
+            "    elseif ($orden -eq 'plugins' -and $i -eq 2) { $lista = @('list','new','test','lenguajes','carpeta','restaurar') }\n"
+            "    elseif ($orden -in @('update','actualizar') -and $i -eq 2) { $lista = @('program','--all') }\n"
+            "    elseif ($orden -in @('completion','completar') -and $i -eq 2) { $lista = @('powershell','bash') }\n"
+            "    elseif ($orden -in @('compress','comprimir','cuantizar') -and $i -eq 3) { $lista = @('Q8_0','Q6_K','Q5_K_M','Q5_K_S','Q4_K_M','Q4_K_S','IQ4_XS','IQ4_NL','MXFP4_MOE','Q4_0','Q3_K_L','Q3_K_M','Q3_K_S','Q2_K') }\n"
             "    $lista | Where-Object { $_ -like \"$palabra*\" } | ForEach-Object {\n"
             "        [System.Management.Automation.CompletionResult]::new($_, $_, 'ParameterValue', $_)\n"
             "    }\n"
@@ -637,16 +637,16 @@ static int cmd_completar(const Args & a) {
             "    if [[ \"$cur\" == -* ]]; then COMPREPLY=($(compgen -W \"%s\" -- \"$cur\")); return; fi\n"
             "    if [[ $COMP_CWORD -eq 1 ]]; then COMPREPLY=($(compgen -W \"%s\" -- \"$cur\")); return; fi\n"
             "    case \"${COMP_WORDS[1]}\" in\n"
-            "        config|configurar|ajustes)\n"
-            "            if [[ $COMP_CWORD -eq 2 ]]; then COMPREPLY=($(compgen -W \"ver quitar reiniciar ruta modelo %s\" -- \"$cur\"))\n"
-            "            elif [[ $COMP_CWORD -eq 3 && \"${COMP_WORDS[2]}\" == quitar ]]; then COMPREPLY=($(compgen -W \"modelo %s\" -- \"$cur\"))\n"
+            "        settings|config|configurar|ajustes)\n"
+            "            if [[ $COMP_CWORD -eq 2 ]]; then COMPREPLY=($(compgen -W \"list remove reset ruta modelo %s\" -- \"$cur\"))\n"
+            "            elif [[ $COMP_CWORD -eq 3 && \"${COMP_WORDS[2]}\" =~ ^(remove|quitar)$ ]]; then COMPREPLY=($(compgen -W \"modelo %s\" -- \"$cur\"))\n"
             "            elif [[ $COMP_CWORD -eq 3 ]]; then\n"
             "                case \"${COMP_WORDS[2]}\" in\n%s                esac\n"
             "            fi;;\n"
-            "        plugins) [[ $COMP_CWORD -eq 2 ]] && COMPREPLY=($(compgen -W \"lista nuevo probar lenguajes carpeta restaurar\" -- \"$cur\"));;\n"
-            "        actualizar) [[ $COMP_CWORD -eq 2 ]] && COMPREPLY=($(compgen -W \"programa --todos\" -- \"$cur\"));;\n"
-            "        completar) [[ $COMP_CWORD -eq 2 ]] && COMPREPLY=($(compgen -W \"powershell bash\" -- \"$cur\"));;\n"
-            "        comprimir|cuantizar) [[ $COMP_CWORD -eq 3 ]] && COMPREPLY=($(compgen -W \"Q8_0 Q6_K Q5_K_M Q5_K_S Q4_K_M Q4_K_S IQ4_XS IQ4_NL MXFP4_MOE Q4_0 Q3_K_L Q3_K_M Q3_K_S Q2_K\" -- \"$cur\"));;\n"
+            "        plugins) [[ $COMP_CWORD -eq 2 ]] && COMPREPLY=($(compgen -W \"list new test lenguajes carpeta restaurar\" -- \"$cur\"));;\n"
+            "        update|actualizar) [[ $COMP_CWORD -eq 2 ]] && COMPREPLY=($(compgen -W \"program --all\" -- \"$cur\"));;\n"
+            "        completion|completar) [[ $COMP_CWORD -eq 2 ]] && COMPREPLY=($(compgen -W \"powershell bash\" -- \"$cur\"));;\n"
+            "        compress|comprimir|cuantizar) [[ $COMP_CWORD -eq 3 ]] && COMPREPLY=($(compgen -W \"Q8_0 Q6_K Q5_K_M Q5_K_S Q4_K_M Q4_K_S IQ4_XS IQ4_NL MXFP4_MOE Q4_0 Q3_K_L Q3_K_M Q3_K_S Q2_K\" -- \"$cur\"));;\n"
             "    esac\n"
             "}\n"
             "complete -F _cece_completar cece-local-ai-run cece\n",
@@ -763,7 +763,7 @@ static Opciones opciones_motor(const Args & a) {
 
 // ------------------------------------------------------------------ "lo lee y entiende qué necesita"
 static void explicar_modelo(const InfoModelo & m, const Equipo & e) {
-    std::printf("\n%s📖 Entendido:%s %s%s%s (arquitectura %s%s%s)\n", NEGRITA, RESET, NEGRITA,
+    std::printf("\n%s📖 Got it:%s %s%s%s (architecture %s%s%s)\n", NEGRITA, RESET, NEGRITA,
                 m.nombre.empty() ? ruta_txt(m.archivos[0].filename()).c_str() : m.nombre.c_str(), RESET, CIAN, m.arch.c_str(), RESET);
     std::printf("   %s · %.1fB parameters", gb(m.bytes_total).c_str(), m.params_total / 1e9);
     if (m.es_moe())
@@ -775,7 +775,7 @@ static void explicar_modelo(const InfoModelo & m, const Equipo & e) {
                 m.tiene_plantilla ? " · has a chat template" : "");
     if (m.bytes_tablas) std::printf("   n-gram/Engram table of %s: it can stay on the SSD\n", gb(m.bytes_tablas).c_str());
     if (m.capas_mtp > 0) std::printf("   ⚡ has an MTP head (%d layer%s): it can guess several tokens per step\n", m.capas_mtp, m.capas_mtp == 1 ? "" : "s");
-    else if (!m.mtp_aparte.empty()) std::printf("   ⚡ cabeza MTP aparte: %s\n", ruta_txt(m.mtp_aparte.filename()).c_str());
+    else if (!m.mtp_aparte.empty()) std::printf("   ⚡ separate MTP head: %s\n", ruta_txt(m.mtp_aparte.filename()).c_str());
     if (m.recurrente) std::printf("   🔁 recurrent/hybrid memory: keeps a checkpoint per turn so the chat isn't reread\n");
     const uint64_t rapida = (e.memoria_unificada ? 0 : e.vram_libre()) + e.ram_libre;
     std::printf("   It reads ≈ %s per token. Your free fast memory: %s → %s\n", gb(m.bytes_activos()).c_str(),
@@ -911,7 +911,7 @@ static Instalado instalar(const std::string & spec_in, const Args & a, const Equ
         size_t elegido = 0;
         if (a.tiene("--elegir")) {
             for (size_t i = 0; i < encontrados.size() && i < 8; ++i)
-                std::printf("  %s%zu%s %s %s(%lld descargas)%s\n", CIAN, i + 1, RESET, encontrados[i].id.c_str(), TENUE,
+                std::printf("  %s%zu%s %s %s(%lld downloads)%s\n", CIAN, i + 1, RESET, encontrados[i].id.c_str(), TENUE,
                             encontrados[i].descargas, RESET);
             std::printf("Which one? [1] ");
             std::string r;
@@ -1029,7 +1029,7 @@ static Instalado instalar(const std::string & spec_in, const Args & a, const Equ
     std::string motivo;
     const Cuant * c = elegir_cuant(cuants, e, disco_libre(dir), cuant, desde_ssd, motivo);
     if (c == nullptr) {
-        std::printf("%s✗ %s%s\n   Disponibles:", ROJO, motivo.c_str(), RESET);
+        std::printf("%s✗ %s%s\n   Available:", ROJO, motivo.c_str(), RESET);
         for (const auto & x : cuants) std::printf(" %s (%s)", x.nombre.c_str(), gb(x.bytes).c_str());
         std::printf("\n");
         return res;
@@ -1085,8 +1085,8 @@ static Instalado instalar(const std::string & spec_in, const Args & a, const Equ
                             {"tabla_ssd_gb", std::round(m.bytes_tablas / 1e8) / 10}, {"soportado", soportada},
                             {"mtp", m.capas_mtp > 0 ? "dentro" : (m.mtp_aparte.empty() ? "no" : "aparte")}};
         if (x->value("tipo", "?") == "?")
-            (*x)["tipo"] = m.es_moe() ? fmt("MoE %.0fB (%.1fB activos)", m.params_total / 1e9, m.params_activos() / 1e9)
-                                      : fmt("denso %.0fB", m.params_total / 1e9);
+            (*x)["tipo"] = m.es_moe() ? fmt("MoE %.0fB (%.1fB active)", m.params_total / 1e9, m.params_activos() / 1e9)
+                                      : fmt("dense %.0fB", m.params_total / 1e9);
         guardar_catalogo(cat);
     }
     json cfg = cargar_config();
@@ -1200,7 +1200,7 @@ static bool resolver_modelo(const std::string & nombre_in, fs::path & archivo, s
 // ------------------------------------------------------------------ chat
 static void mostrar_historial(const Chat & c, size_t ultimos = 6) {
     const size_t desde = c.mensajes.size() > ultimos ? c.mensajes.size() - ultimos : 0;
-    if (desde > 0) std::printf("%s   … %zu mensajes anteriores%s\n", TENUE, desde, RESET);
+    if (desde > 0) std::printf("%s   … %zu earlier messages%s\n", TENUE, desde, RESET);
     for (size_t i = desde; i < c.mensajes.size(); ++i) {
         const auto & m = c.mensajes[i];
         if (m.rol == "user") std::printf("%syou ›%s %s\n", VERDE, RESET, m.texto.c_str());
@@ -1422,7 +1422,7 @@ static bool usar_motor_ik(const Args & a, const InfoModelo & m, bool avisar = tr
 // el motor propio no sabe ejecutar, con los modelos que traen tabla Engram (la deja en el SSD como diccionario) y con
 // visión, siempre que Magnitude sepa esa arquitectura.
 // 🌋 --motor magnitude: el modo Magnitude, con los tres motores.  Magnitude ejecuta lo que no cabe en la memoria rápida
-// (gráfica + RAM: él reparte el modelo entre la gráfica, la RAM y el SSD), lo que trae tabla Engram, lo que el propio aún
+// (gráfica + RAM: él reparte el modelo entre la gráfica, la RAM y el SSD), lo que has an Engram table, lo que el propio aún
 // no sabe y la visión; si cabe, ik_llama.cpp lee el prompt y el motor propio escribe.  --motor magnitude-solo: solo él.
 static bool magnitude_solo(const Args & a) {
     const std::string q = minus(a.str("--motor", "auto"));
@@ -1510,7 +1510,7 @@ static bool usar_motor_cece(const Args & a, const InfoModelo & m) {
     if (q == "llama" || q == "llama.cpp" || q == "ik" || q == "ik_llama.cpp" || q == "ik_llama" || magnitude_solo(a)) return false;
     if (pide_magnitude(a) && usar_motor_magnitude(a, m, false)) {
         std::printf("%s🌋 Magnitude mode: %s → Magnitude runs it (GPU + RAM + SSD).%s\n", TENUE,
-                    m.engram ? "trae tabla Engram" : !motor_cece_sabe(m) ? "the own engine can't run it yet"
+                    m.engram ? "has an Engram table" : !motor_cece_sabe(m) ? "the own engine can't run it yet"
                                                     : agente_con_vision(a, m) ? "with vision" : "it doesn't fit in fast memory",
                     RESET);
         return false;
@@ -1835,7 +1835,7 @@ static int cmd_claves(const Args & a) {
             std::printf("%s⚠ The environment variable is set: it wins over the saved key.%s\n", AMARILLO, RESET);
         return 0;
     }
-    if (q == "quitar" || q == "borrar" || q == "unset") {
+    if (q == "quitar" || q == "borrar" || q == "unset" || q == "remove") {
         const Proveedor * p = proveedor_de(1);
         if (!p) return 1;
         json j = leer_claves();
@@ -2111,7 +2111,7 @@ static int conversar(M & motor, const Args & a, const InfoModelo & m, const Equi
                 std::string por_que;
                 if (quiero && !equipo::disponible(por_que)) { std::printf("%s✗ I can't see the screen: %s%s\n", ROJO, por_que.c_str(), RESET); continue; }
                 en_directo = quiero;
-                std::printf("%s✓ En directo %s%s\n", VERDE, en_directo ? "on: each message carries a fresh screenshot." : "desactivado.", RESET);
+                std::printf("%s✓ Live %s%s\n", VERDE, en_directo ? "on: each message carries a fresh screenshot." : "desactivado.", RESET);
                 continue;
             } else if (cmd == "/adjuntos") {
                 if (pend_img.empty() && pend_txt.empty()) std::printf("%sNothing is attached for the next message.%s\n", TENUE, RESET);
@@ -2132,7 +2132,7 @@ static int conversar(M & motor, const Args & a, const InfoModelo & m, const Equi
                 guardar_contexto(motor, chat);
                 chat = Chat{};
                 chat.modelo = id;
-                std::printf("%s✓ Chat nuevo.%s\n", VERDE, RESET);
+                std::printf("%s✓ New chat.%s\n", VERDE, RESET);
             }
             else if (cmd == "/recordar") {
                 if (!con_memoria) std::printf("%sMemory is off (--no-memory).%s\n", AMARILLO, RESET);
@@ -2154,7 +2154,7 @@ static int conversar(M & motor, const Args & a, const InfoModelo & m, const Equi
             else if (cmd == "/olvidar") {
                 const std::string q = minus(arg);
                 const int n = std::atoi(arg.c_str());
-                if (q == "todo" || q == "todos") {
+                if (q == "todo" || q == "todos" || q == "all") {
                     memoria.clear();
                     guardar_memoria(memoria);
                     std::printf("%s✓ Memory cleared.%s\n", VERDE, RESET);
@@ -2165,7 +2165,7 @@ static int conversar(M & motor, const Args & a, const InfoModelo & m, const Equi
                 } else if (memoria_quitar_texto(memoria, arg) > 0) {
                     guardar_memoria(memoria);
                     std::printf("%s✓ Forgotten (%zu in memory).%s\n", VERDE, memoria.size(), RESET);
-                } else std::printf("%sUse /olvidar N, /olvidar TEXT or /olvidar todo (see the list with /memoria).%s\n", AMARILLO, RESET);
+                } else std::printf("%sUse /forget N, /forget TEXT or /forget all (see the list with /memory).%s\n", AMARILLO, RESET);
             }
             else if (cmd == "/chats") imprimir_chats(listar_chats());
             else if (cmd == "/compactar") {  // 🗜 resumir ya lo antiguo (como /compress de Hermes Agent)
@@ -2181,7 +2181,7 @@ static int conversar(M & motor, const Args & a, const InfoModelo & m, const Equi
                     guardar_contexto(motor, chat);
                     chat = otro;
                     chat.modelo = id;
-                    std::printf("%s✓ Abierto: %s%s\n", VERDE, chat.titulo.c_str(), RESET);
+                    std::printf("%s✓ Opened: %s%s\n", VERDE, chat.titulo.c_str(), RESET);
                     mostrar_historial(chat);
                     recuperar_contexto(motor, chat);
                 } else std::printf("%s✗ I can't find that chat (/chats to see the list)%s\n", ROJO, RESET);
@@ -2201,13 +2201,14 @@ static int conversar(M & motor, const Args & a, const InfoModelo & m, const Equi
                 n = minus(n);
                 if (n == "off") n = "no";
                 if (n == "on" || n == "si" || n == "sí") n = "alto";
+                n = valor_en_espanol("--pensar", n);  // (low, medium, high, custom)
                 if (NivelPensar::valido(n)) {
                     NivelPensar nuevo;
                     nuevo.nombre = n;
                     if (nuevo.personalizado()) {
                         ss >> nuevo.entrada >> nuevo.salida;
                         if (nuevo.entrada <= 0 || nuevo.salida <= 0) {
-                            std::printf("%sUse /pensar personalizado INPUT OUTPUT (for example: /pensar personalizado 8000 "
+                            std::printf("%sUse /think custom INPUT OUTPUT (for example: /think custom 8000 "
                                         "16000).%s\n", AMARILLO, RESET);
                             continue;
                         }
@@ -2218,7 +2219,7 @@ static int conversar(M & motor, const Args & a, const InfoModelo & m, const Equi
                     avisar_contexto();
                 } else std::printf("%sUse /pensar %s (now: %s).%s\n", AMARILLO, NivelPensar::kNiveles, nivel.nombre.c_str(), RESET);
             }
-            else if (cmd == "/temp") { motor.muestreo.temp = (float) std::atof(arg.c_str()); motor.muestreo.temp_usuario = true; motor.rehacer_muestreo(); std::printf("%s✓ temperatura %.2f%s\n", VERDE, motor.muestreo.temp, RESET); }
+            else if (cmd == "/temp") { motor.muestreo.temp = (float) std::atof(arg.c_str()); motor.muestreo.temp_usuario = true; motor.rehacer_muestreo(); std::printf("%s✓ temperature %.2f%s\n", VERDE, motor.muestreo.temp, RESET); }
             else if (cmd == "/plan") {
                 if constexpr (std::is_same_v<M, MotorCece> || std::is_same_v<M, MotorRemoto>) std::printf("%s%s%s\n", TENUE, motor.descripcion().c_str(), RESET);
                 else imprimir_plan(m, e, plan);
@@ -2232,7 +2233,7 @@ static int conversar(M & motor, const Args & a, const InfoModelo & m, const Equi
                 } else if constexpr (std::is_same_v<M, MotorRemoto>) std::printf("%sWith a model by API, its server computes everything.%s\n", TENUE, RESET);
                 else std::printf("%sThe expert cache belongs to the own engine (--engine cece).%s\n", AMARILLO, RESET);
             }
-            else std::printf("%sComando desconocido.%s\n", AMARILLO, RESET), ayuda_chat();
+            else std::printf("%sUnknown command.%s\n", AMARILLO, RESET), ayuda_chat();
             continue;
         }
 
@@ -2284,7 +2285,7 @@ static int conversar(M & motor, const Args & a, const InfoModelo & m, const Equi
             extra += fmt(" · 💭 reasoning closed after %d tokens: the context was running out (%u); to let it think more, open the "
                          "chat with a larger --context", r.tokens_razon, motor.contexto());
         if (nivel.xmax() && r.tokens_razon > 0)
-            extra += fmt(" · 🧠 xmax: %d tokens pensando%s", r.tokens_razon, r.repasos ? fmt(", %d repaso%s", r.repasos, r.repasos == 1 ? "" : "s").c_str() : "");
+            extra += fmt(" · 🧠 xmax: %d tokens pensando%s", r.tokens_razon, r.repasos ? fmt(", %d review%s", r.repasos, r.repasos == 1 ? "" : "s").c_str() : "");
         if (g_verbose) extra += fmt(" · prompt: %d read at %.0f tok/s%s, %d reused", r.leidos, r.lectura_tok_s,
                                     r.lector != "cece" && !r.lector.empty() ? (" (por " + r.lector + ")").c_str() : "", r.reutilizados);
         std::printf("%s   %.1f tok/s · %d tokens%s%s%s%s%s%s\n", TENUE, r.tok_s, r.tokens, extra.c_str(), r.parada ? " · cut" : "",
@@ -2447,7 +2448,7 @@ static int cmd_buscar(const Args & a) {
     const auto r = hf_buscar(q, err, 40);
     if (r.empty()) { std::printf("%s✗ Nothing for «%s»%s%s\n", ROJO, q.c_str(), err.empty() ? "" : (": " + err).c_str(), RESET); return 1; }
     for (size_t i = 0; i < r.size() && i < 12; ++i)
-        std::printf("  %s%2zu%s %s %s· %lld descargas%s\n", CIAN, i + 1, RESET, r[i].id.c_str(), TENUE, r[i].descargas, RESET);
+        std::printf("  %s%2zu%s %s %s· %lld downloads%s\n", CIAN, i + 1, RESET, r[i].id.c_str(), TENUE, r[i].descargas, RESET);
     std::printf("\n  Install one with: %scece-local-ai-run install hf:%s%s\n", CIAN, r[0].id.c_str(), RESET);
     return 0;
 }
@@ -2788,7 +2789,7 @@ static int probar_generar_aqui(bool conservar) {
     r = usar("archivos", {{"accion", "mover"}, {"ruta", "copia/b/x.bin"}, {"destino", "otra/y.bin"}});
     ver("archivos: mover y renombrar", fs::exists(dir / "otra" / "y.bin", ec) && !fs::exists(dir / "copia" / "b" / "x.bin", ec), r);
     r = usar("archivos", {{"accion", "info"}, {"ruta", "a"}});
-    ver("archivos: info", contiene(r, "carpeta") && contiene(r, "KB"), r);
+    ver("archivos: info", contiene(r, "folder") && contiene(r, "KB"), r);
     r = usar("archivos", {{"accion", "borrar"}, {"ruta", "a"}});
     ver("archivos: borrar (va a la papelera de Cece)", !fs::exists(dir / "a", ec) && contiene(r, "papelera"), r);
     // (la regla de lo que no se borra, sin borrar nada)
@@ -3090,7 +3091,7 @@ static std::string tamano_gb(double g) { return g >= 100 ? fmt("%.0f GB", g) : f
 static void imprimir_estimacion(const PerfilEquipo & p, const ModeloPerfil & m, const char * cuant, const Estimacion & e) {
     std::printf("   %s with %s: ≈ %.0f tok/s writing · ≈ %.0f tok/s reading the prompt", m.nombre.c_str(), cuant, e.escribir, e.leer);
     if (p.obj_escribir > 0 || p.obj_leer > 0)
-        std::printf("  %s(objetivo %.0f / %.0f)%s", cumple_objetivo(p, e) ? VERDE : AMARILLO, p.obj_escribir, p.obj_leer, RESET);
+        std::printf("  %s(target %.0f / %.0f)%s", cumple_objetivo(p, e) ? VERDE : AMARILLO, p.obj_escribir, p.obj_leer, RESET);
     std::printf("\n");
 }
 
@@ -3179,7 +3180,7 @@ static int cmd_plugins(const Args & a) {
         for (size_t i = 2; i < a.sueltos.size(); ++i) {
             const std::string & x = a.sueltos[i];
             if (!x.empty() && x[0] == '{') {
-                try { ll.args.update(nlohmann::json::parse(x)); } catch (const std::exception & e) { std::printf("%s✗ JSON mal escrito: %s%s\n", ROJO, e.what(), RESET); return 1; }
+                try { ll.args.update(nlohmann::json::parse(x)); } catch (const std::exception & e) { std::printf("%s✗ Invalid JSON: %s%s\n", ROJO, e.what(), RESET); return 1; }
                 continue;
             }
             const size_t eq = x.find('=');
@@ -3237,7 +3238,7 @@ static int cmd_perfil(const Args & a) {
         std::printf("   %-8s %8s %9s %8s %8s %s%7.1f t/s %6.0f t/s%s%s\n", c.nombre, tamano_gb(e.bytes_total).c_str(), tamano_gb(e.en_gpu).c_str(),
                     tamano_gb(e.en_ram).c_str(), tamano_gb(e.en_ssd).c_str(),
                     e.no_cabe ? ROJO : (ok ? VERDE : ""), e.escribir, e.leer, RESET,
-                    reco == c.nombre ? "  ◀ recomendada" : "");
+                    reco == c.nombre ? "  ◀ recommended" : "");
     }
     Estimacion er;
     cuant_recomendada(*p, *m, &er);
@@ -3373,7 +3374,7 @@ static int anadir_familia(json & cat, const std::string & familia, const std::ve
         for (const auto & m : cat["modelos"])
             if (m.value("id", "") == id || minus(m.value("repo", "")) == minus(r.id)) { existe = true; break; }
         if (existe) continue;
-        cat["modelos"].push_back({{"id", id}, {"nombre", nombre}, {"tipo", "(familia " + familia + ")"}, {"repo", r.id},
+        cat["modelos"].push_back({{"id", id}, {"nombre", nombre}, {"tipo", "(family " + familia + ")"}, {"repo", r.id},
                                   {"alternativas", json::array()}, {"buscar", nombre}, {"nota", "Added by «update --all»."}});
         ++nuevos;
     }
@@ -3432,7 +3433,7 @@ static int actualizar_programa(const Args & a) {
                            " -ErrorAction SilentlyContinue; irm " + std::string(kRaiz) + "instalar-web.ps1 | iex; Read-Host 'Press Enter to close'";
     const std::string orden = "start \"cece-local-ai-run - update\" powershell -NoProfile -ExecutionPolicy Bypass -Command \"" + ps + "\"";
     if (ejecutar_orden(orden) != 0) {
-        std::printf("%s✗ No pude abrir PowerShell.%s Hazlo a mano: irm %sinstalar-web.ps1 | iex\n", ROJO, RESET, kRaiz);
+        std::printf("%s✗ Couldn't open PowerShell.%s Do it by hand: irm %sinstalar-web.ps1 | iex\n", ROJO, RESET, kRaiz);
         return 1;
     }
     std::printf("%s✓ A window opened that updates everything.%s This one closes so the program can be replaced.\n", VERDE, RESET);
@@ -3491,7 +3492,7 @@ static int cmd_actualizar(const Args & a) {
         m["comprobado"] = ahora();
         std::printf("  %s✓%s %-22s %s%s · %zu cuantizaciones (%s – %s)%s%s\n", VERDE, RESET, m.value("id", "").c_str(), TENUE,
                     repo.c_str(), cs.size(), gb(cs.front().bytes).c_str(), gb(cs.back().bytes).c_str(), RESET,
-                    cambio ? " · fuente nueva" : "");
+                    cambio ? " · new source" : "");
     }
     cat["actualizado"] = ahora();
     guardar_catalogo(cat);
@@ -3510,7 +3511,7 @@ struct TipoComprimir {
 static const TipoComprimir kTiposComprimir[] = {
     {"Q8_0", LLAMA_FTYPE_MOSTLY_Q8_0, 8.5, "almost the same as the original"},
     {"Q6_K", LLAMA_FTYPE_MOSTLY_Q6_K, 6.56, "very close to the original"},
-    {"Q5_K_M", LLAMA_FTYPE_MOSTLY_Q5_K_M, 5.69, "muy buena calidad"},
+    {"Q5_K_M", LLAMA_FTYPE_MOSTLY_Q5_K_M, 5.69, "very good quality"},
     {"Q5_K_S", LLAMA_FTYPE_MOSTLY_Q5_K_S, 5.54, ""},
     {"Q4_K_M", LLAMA_FTYPE_MOSTLY_Q4_K_M, 4.89, "the recommended balance"},
     {"Q4_K_S", LLAMA_FTYPE_MOSTLY_Q4_K_S, 4.58, ""},
@@ -3521,7 +3522,7 @@ static const TipoComprimir kTiposComprimir[] = {
     {"Q3_K_L", LLAMA_FTYPE_MOSTLY_Q3_K_L, 4.27, ""},
     {"Q3_K_M", LLAMA_FTYPE_MOSTLY_Q3_K_M, 3.91, "loses some quality"},
     {"Q3_K_S", LLAMA_FTYPE_MOSTLY_Q3_K_S, 3.5, ""},
-    {"Q2_K", LLAMA_FTYPE_MOSTLY_Q2_K, 3.35, "pierde bastante calidad"},
+    {"Q2_K", LLAMA_FTYPE_MOSTLY_Q2_K, 3.35, "loses quite some quality"},
     {"F16", LLAMA_FTYPE_MOSTLY_F16, 16, ""},
     {"BF16", LLAMA_FTYPE_MOSTLY_BF16, 16, ""},
 };
@@ -3675,7 +3676,7 @@ static int cmd_comprimir(const Args & a) {
     }
     fs::remove(destino, ec);
     fs::rename(parcial, destino, ec);
-    if (ec) { std::printf("%s✗ No pude renombrar %s: %s%s\n", ROJO, ruta_txt(parcial).c_str(), ec.message().c_str(), RESET); return 1; }
+    if (ec) { std::printf("%s✗ Couldn't rename %s: %s%s\n", ROJO, ruta_txt(parcial).c_str(), ec.message().c_str(), RESET); return 1; }
     const double seg = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
     const InfoModelo nuevo = leer_gguf(destino);
     std::printf("%s✓ Compressed in %.0f min: %s (%s).%s\n", VERDE, seg / 60, ruta_txt(destino.filename()).c_str(), gb(nuevo.bytes_total).c_str(), RESET);
@@ -3892,7 +3893,7 @@ static int cmd_engram(const Args & a) {
                 ++archivos;
                 if (en.aprender_archivo(p)) ++nuevos;
             } else {
-                std::printf("%s⚠ No existe: %s%s\n", AMARILLO, a.sueltos[i].c_str(), RESET);
+                std::printf("%s⚠ It doesn't exist: %s%s\n", AMARILLO, a.sueltos[i].c_str(), RESET);
             }
         }
         std::printf("%s✓ 📖 %zu new file%s%s in the dictionary%s (%zu looked at; binaries and those already learned are skipped).\n", VERDE,
@@ -3914,7 +3915,7 @@ static int cmd_engram(const Args & a) {
         return 0;
     }
     const Engram::Estado e = en.estado();
-    std::printf("\n%s📖 Diccionario Engram%s %s(%s)%s\n", NEGRITA, RESET, TENUE, e.carpeta.c_str(), RESET);
+    std::printf("\n%s📖 Engram dictionary%s %s(%s)%s\n", NEGRITA, RESET, TENUE, e.carpeta.c_str(), RESET);
     std::printf("   %s of %s · %llu texts learned · %llu keys\n", gb(e.bytes).c_str(), gb(e.tope).c_str(),
                 (unsigned long long) e.entradas, (unsigned long long) e.claves);
     std::printf("   It learns from your chats, from the code and documents the agent reads or writes and from those you give it (RAG),\n"

@@ -78,7 +78,7 @@ inline Adjunto leer(const fs::path & p, size_t max_texto = 60000) {
         }
         if (total > n) t += fmt("[… and %zu more]\n", total - n);
         a.texto = "📁 Folder " + ruta_txt(p) + ":\n" + t;
-        a.resumen = fmt("📁 %s (%zu entradas)", nombre.c_str(), total);
+        a.resumen = fmt("📁 %s (%zu entries)", nombre.c_str(), total);
         a.ok = true;
         return a;
     }

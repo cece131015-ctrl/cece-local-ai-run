@@ -290,7 +290,7 @@ class Servidor {
             cargados_.clear();  // (los motores se cierran en orden: lote, gráfica, memoria)
         }
         g_servidor_activo = nullptr;
-        if (parando_) std::printf("%s✓ Parado.%s\n", VERDE, RESET);
+        if (parando_) std::printf("%s✓ Stopped.%s\n", VERDE, RESET);
         return 0;
     }
     void parar() { srv_.stop(); }
@@ -601,7 +601,7 @@ class Servidor {
                 cargados_.erase(viejo);
             }
         }
-        std::printf("%s⏳ Cargando %s…%s\n", TENUE, nombre.c_str(), RESET);
+        std::printf("%s⏳ Loading %s…%s\n", TENUE, nombre.c_str(), RESET);
         std::fflush(stdout);
         auto mc = std::make_shared<ModeloCargado>();
         mc->id = nombre;
@@ -804,7 +804,7 @@ class Servidor {
         // sin fin (el cliente reintenta tras Retry-After).
         if (mc->en_cola.load() >= o_.max_cola) {
             ++rechazadas_;
-            err = "ocupado: " + std::to_string(mc->en_cola.load()) + " requests with this model (try again in a few seconds)";
+            err = "busy: " + std::to_string(mc->en_cola.load()) + " requests with this model (try again in a few seconds)";
             ocupado_ = true;
             mc.reset();
             return false;
@@ -1294,7 +1294,7 @@ class Servidor {
                 std::string dato;
                 const int que = memoria_pedida(texto, dato);
                 if (que > 0 && memoria_anadir(memoria, dato) && guardar_memoria(memoria)) em.dato({{"tipo", "aviso"}, {"texto", "🧠 Noted in memory"}});
-                else if (que < 0 && memoria_quitar_texto(memoria, dato) > 0 && guardar_memoria(memoria)) em.dato({{"tipo", "aviso"}, {"texto", "🧠 Olvidado"}});
+                else if (que < 0 && memoria_quitar_texto(memoria, dato) > 0 && guardar_memoria(memoria)) em.dato({{"tipo", "aviso"}, {"texto", "🧠 Forgotten"}});
             }
             ConversacionAgente conv;
             conv.permisos = std::make_shared<std::set<std::string>>();

@@ -475,7 +475,7 @@ class MotorIk : public MotorLocal {
             if (vision_) { args.push_back("--mmproj"); args.push_back(ruta_txt(m.mmproj)); }
             espec_.clear();
             // (el diccionario primero: propone solo cuando lo escrito coincide; si no, la cabeza MTP o DFlash)
-            if (con_dicc) { args.insert(args.end(), {"--spec-type", etapa_sufijo(corpus)}); espec_ = "📖 diccionario"; }
+            if (con_dicc) { args.insert(args.end(), {"--spec-type", etapa_sufijo(corpus)}); espec_ = "📖 dictionary"; }
             if (con_esp && !dflash.empty()) {
                 args.insert(args.end(), {"-md", ruta_txt(dflash), "--spec-type", "dflash"});
                 espec_ += (espec_.empty() ? "" : " + ") + std::string("DFlash (") + ruta_txt(dflash.filename()) + ")";
@@ -489,7 +489,7 @@ class MotorIk : public MotorLocal {
             const int r = arrancar(ruta_servidor_ik(), args, 5, o.espera_s, err);
             if (r == 1) { gpu_ = con_gpu; break; }
             if (r == -4) return false;
-            if (r == -2) { parar(); err = "carga interrumpida"; return false; }
+            if (r == -2) { parar(); err = "loading interrupted"; return false; }
             const std::string por_que = cola_registro(registro_);
             parar();
             // Si no sabe leer el modelo (arquitectura o tokenizador que no conoce), no sirve probar de otra manera.
@@ -498,7 +498,7 @@ class MotorIk : public MotorLocal {
                                    contiene(pq, "error loading model vocabulary") || contiene(pq, "error loading model architecture") ||
                                    contiene(pq, "invalid magic") || contiene(pq, "failed to read magic");
             if (intento + 1 >= intentos.size() || r == -3 || no_lo_lee) {
-                err = "ik_llama.cpp couldn't load the model" + (por_que.empty() ? std::string() : ": " + por_que) + " (registro: " + ruta_txt(registro_) + ")";
+                err = "ik_llama.cpp couldn't load the model" + (por_que.empty() ? std::string() : ": " + por_que) + " (log: " + ruta_txt(registro_) + ")";
                 return false;
             }
             const Intento & sig = intentos[intento + 1];
