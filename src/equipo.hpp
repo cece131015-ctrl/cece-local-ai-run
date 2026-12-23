@@ -692,7 +692,7 @@ inline bool abrir(const std::string & que, std::string & err) {
     std::wstring orden = L"/c start \"\" " + w;
     const auto r2 = (intptr_t) ShellExecuteW(nullptr, L"open", L"cmd.exe", orden.c_str(), nullptr, SW_HIDE);
     if (r2 > 32) return true;
-    err = "Windows no sabe abrir «" + que + "»";
+    err = "Windows can't open «" + que + "»";
     return false;
 }
 
@@ -784,7 +784,7 @@ inline void soltar(void * e) { if (e) api().Release(e); }
 inline bool disponible(std::string & por_que) {
     auto & a = mac::api();
     por_que.clear();
-    if (!a.ok) { por_que = "no encuentro CoreGraphics"; return false; }
+    if (!a.ok) { por_que = "CoreGraphics not found"; return false; }
     // Permisos de macOS (no se saltan: se piden como manda el sistema).
     if (a.AXIsProcessTrusted && !a.AXIsProcessTrusted())
         por_que = "macOS doesn't allow controlling the mouse and keyboard: System Settings → Privacy & Security → Accessibility → "
@@ -903,7 +903,7 @@ inline int tecla_mac(const std::string & k, uint64_t & bandera) {
 
 inline bool teclas(const std::string & combo, std::string & err) {
     auto & a = mac::api();
-    if (!a.ok) { err = "no encuentro CoreGraphics"; return false; }
+    if (!a.ok) { err = "CoreGraphics not found"; return false; }
     uint64_t banderas = 0;
     std::vector<int> cods;
     for (const auto & k : partir_teclas(combo)) {
@@ -974,7 +974,7 @@ inline bool enfocar(const Ventana & w) {
 inline bool abrir(const std::string & que, std::string & err) {
     const bool ruta_o_web = que.find("://") != std::string::npos || que.find('/') != std::string::npos || que.find('.') != std::string::npos;
     if ((ruta_o_web && orden("open " + comillas(que)) == 0) || orden("open -a " + comillas(que)) == 0) return true;
-    err = "macOS no sabe abrir «" + que + "»";
+    err = "macOS can't open «" + que + "»";
     return false;
 }
 
@@ -1449,7 +1449,7 @@ inline bool abrir(const std::string & que, std::string & err) {
         if (orden("command -v " + comillas(que)) == 0 && orden("setsid " + comillas(que) + " >/dev/null 2>&1 &") == 0) return true;
         if (hay_programa("gtk-launch") && orden("setsid gtk-launch " + comillas(que) + " >/dev/null 2>&1 &") == 0) return true;
     }
-    err = "I don't know how to open «" + que + "» en este Linux";
+    err = "I don't know how to open «" + que + "» on this Linux";
     return false;
 }
 #endif

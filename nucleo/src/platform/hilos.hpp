@@ -127,6 +127,8 @@ class Hilos {
         cv_.notify_all();
         for (auto & t : trabajadores_) t.join();
         trabajadores_.clear();
+        // Sin reparto pendiente: un hilo nuevo (que no ha visto ninguno) no debe tomar el último por uno suyo.
+        generacion_.store(0);
         salir_ = false;
     }
 };

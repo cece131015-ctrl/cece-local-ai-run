@@ -59,7 +59,7 @@ inline Adjunto leer(const fs::path & p, size_t max_texto = 60000) {
     Adjunto a;
     std::error_code ec;
     const std::string nombre = ruta_txt(p.filename().empty() ? p.parent_path().filename() : p.filename());
-    if (!fs::exists(p, ec)) { a.error = "no existe: " + ruta_txt(p); return a; }
+    if (!fs::exists(p, ec)) { a.error = "doesn't exist: " + ruta_txt(p); return a; }
     if (fs::is_directory(p, ec)) {
         std::string t;
         size_t n = 0, total = 0;
@@ -76,7 +76,7 @@ inline Adjunto leer(const fs::path & p, size_t max_texto = 60000) {
             ++total;
             if (n < 400) { t += rel + (it->is_directory(ec) ? "/" : fmt("  (%s)", gb(it->is_regular_file(ec) ? it->file_size(ec) : 0).c_str())) + "\n"; ++n; }
         }
-        if (total > n) t += fmt("[… y %zu más]\n", total - n);
+        if (total > n) t += fmt("[… and %zu more]\n", total - n);
         a.texto = "📁 Folder " + ruta_txt(p) + ":\n" + t;
         a.resumen = fmt("📁 %s (%zu entradas)", nombre.c_str(), total);
         a.ok = true;

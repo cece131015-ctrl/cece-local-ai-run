@@ -21,7 +21,7 @@ inline std::string archivo_panel(const std::string & nombre) {
 
 inline std::string panel_html() {
     const std::string h = archivo_panel("index.html");
-    return h.empty() ? "<!doctype html><title>cece</title><p>Falta el panel." : h;
+    return h.empty() ? "<!doctype html><title>cece</title><p>The panel is missing." : h;
 }
 
 }  // namespace cece

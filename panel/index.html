@@ -471,8 +471,8 @@ function pregunta(d, ev) {
   inp.focus();
 }
 function permiso(d, ev) {
-  const p = evento(d, `🔐 The AI wants to use <b>${esc(ev.nombre)}</b>:<pre>${esc(JSON.stringify(ev.args, null, 2))}</pre>
-    <div class="fila"><button class="btn prim">Yes</button><button class="btn">Yes to all</button><button class="btn peligro">No</button></div>`, "permiso");
+  const p = evento(d, `${ev.admin ? "🛡️ <b>ADMINISTRATOR</b> · " : "🔐 "}The AI wants to use <b>${esc(ev.nombre)}</b>:<pre>${esc(JSON.stringify(ev.args, null, 2))}</pre>
+    <div class="fila"><button class="btn prim">Yes</button><button class="btn"${ev.admin ? " hidden" : ""}>Yes to all</button><button class="btn peligro">No</button></div>`, "permiso");
   const [si, todas, no] = p.querySelectorAll("button");
   const contestar = async (s, siempre) => { p.querySelectorAll("button").forEach(b => b.disabled = true); await api("/api/permiso", {id: ev.id, si: s, siempre}).catch(e => toast(e.message, true)); p.querySelector(".fila").textContent = s ? "✓ allowed" : "✗ not allowed"; };
   si.onclick = () => contestar(true, false); todas.onclick = () => contestar(true, true); no.onclick = () => contestar(false, false);

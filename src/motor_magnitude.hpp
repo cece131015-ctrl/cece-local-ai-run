@@ -74,7 +74,7 @@ class MotorMagnitude : public MotorLocal {
                                              std::to_string(ctx_), "--cache-dir", ruta_txt(cache), "--device", con_gpu ? "auto" : "cpu",
                                              // Sus trazas van a un recolector local (127.0.0.1:27686) que aquí no hay: cada una
                                              // sería un intento de conexión (en Windows, ~2 s).  Una dirección no válida las apaga.
-                                             "--telemetry", "off (sin trazas)"};
+                                             "--telemetry", "off (no traces)"};
             for (const auto & f : m.archivos) { args.push_back("--model"); args.push_back(ruta_txt(f)); }  // (todas las partes)
             vision_ = o.vision && !m.mmproj.empty() && intento == 0;
             if (vision_) { args.push_back("--projector"); args.push_back(ruta_txt(m.mmproj)); }

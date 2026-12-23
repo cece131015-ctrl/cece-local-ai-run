@@ -31,6 +31,25 @@
 namespace cece {
 namespace nav {
 
+inline std::string a_base64(const std::string & d) {
+    static const char * t = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    std::string r;
+    size_t i = 0;
+    for (; i + 2 < d.size(); i += 3) {
+        const uint32_t v = (uint32_t) (unsigned char) d[i] << 16 | (uint32_t) (unsigned char) d[i + 1] << 8 | (unsigned char) d[i + 2];
+        r += t[v >> 18 & 63]; r += t[v >> 12 & 63]; r += t[v >> 6 & 63]; r += t[v & 63];
+    }
+    if (i < d.size()) {
+        uint32_t v = (uint32_t) (unsigned char) d[i] << 16;
+        if (i + 1 < d.size()) v |= (uint32_t) (unsigned char) d[i + 1] << 8;
+        r += t[v >> 18 & 63];
+        r += t[v >> 12 & 63];
+        r += i + 1 < d.size() ? t[v >> 6 & 63] : '=';
+        r += '=';
+    }
+    return r;
+}
+
 using json = nlohmann::json;
 
 // --------------------------------------------------------------------------------------------- TCP a 127.0.0.1
@@ -151,7 +170,7 @@ class Ws {
         std::mt19937 rng(std::random_device{}());
         unsigned char k[16];
         for (auto & c : k) c = (unsigned char) (rng() & 0xff);
-        const std::string clave = base64(std::string((const char *) k, 16));
+        const std::string clave = a_base64(std::string((const char *) k, 16));
         if (!t_.enviar("GET " + ruta + " HTTP/1.1\r\nHost: 127.0.0.1:" + std::to_string(puerto) +
                        "\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: " + clave + "\r\nSec-WebSocket-Version: 13\r\n\r\n")) {
             err = "the browser closed the connection";
@@ -244,24 +263,6 @@ class Ws {
         }
     }
 
-    static std::string base64(const std::string & d) {
-        static const char * t = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-        std::string r;
-        size_t i = 0;
-        for (; i + 2 < d.size(); i += 3) {
-            const uint32_t v = (uint32_t) (unsigned char) d[i] << 16 | (uint32_t) (unsigned char) d[i + 1] << 8 | (unsigned char) d[i + 2];
-            r += t[v >> 18 & 63]; r += t[v >> 12 & 63]; r += t[v >> 6 & 63]; r += t[v & 63];
-        }
-        if (i < d.size()) {
-            uint32_t v = (uint32_t) (unsigned char) d[i] << 16;
-            if (i + 1 < d.size()) v |= (uint32_t) (unsigned char) d[i + 1] << 8;
-            r += t[v >> 18 & 63];
-            r += t[v >> 12 & 63];
-            r += i + 1 < d.size() ? t[v >> 6 & 63] : '=';
-            r += '=';
-        }
-        return r;
-    }
 
   private:
     Tcp t_;
@@ -434,7 +435,7 @@ class Navegador {
         if (geteuid() == 0) args.push_back("--no-sandbox");  // (como root, Chrome no arranca con su caja de arena)
 #endif
         args.push_back("about:blank");
-        if (!lanzar_suelto(args)) { err = "no pude abrir " + ruta_txt(exe.filename()); return false; }
+        if (!lanzar_suelto(args)) { err = "couldn't open " + ruta_txt(exe.filename()); return false; }
         for (int i = 0; i < 150; ++i) {
             std::this_thread::sleep_for(std::chrono::milliseconds(200));
             p = puerto_de(dir);
@@ -526,7 +527,7 @@ class Navegador {
     }
     bool dibujar_ = false;
     int puerto_ = 0;
-    std::string actual_, nombre_ = "el navegador";
+    std::string actual_, nombre_ = "the browser";
 };
 
 // --------------------------------------------------------------------------------------------- lo que ve el agente
@@ -635,7 +636,7 @@ class Herramienta {
             const auto v = nv.pestanas();
             const int n = entero("n", 0);
             if (n < 1 || n > (int) v.size()) { r.texto = "ERROR: there's no tab " + std::to_string(n) + " (see «pestanas»)"; return r; }
-            if (acc.rfind("cerrar", 0) == 0) { nv.cerrar(v[n - 1]); r.texto = "Cerrada."; return r; }
+            if (acc.rfind("cerrar", 0) == 0) { nv.cerrar(v[n - 1]); r.texto = "Closed."; return r; }
             nv.elegir(v[n - 1]);
         }
         const std::string url_q = texto("url");
@@ -660,7 +661,7 @@ class Herramienta {
                 }
             }
             esperar_carga(pg);
-            pre = "Abierta " + u + ".\n";
+            pre = "Opened " + u + ".\n";
         } else if (acc == "pulsar" || acc == "clic" || acc == "escribir" || acc == "rellenar") {
             const int n = entero("n", 0);
             const std::string q = texto("elemento");
@@ -685,9 +686,9 @@ class Herramienta {
                                err);
                 if (!t.empty()) pg.llamar("Input.insertText", {{"text", t}}, err);
                 if (a.value("enter", false)) pulsar_tecla(pg, *tecla("enter"), 0, err);
-                pre = "Escrito «" + cortar(t, 80) + "» en " + nombre + (a.value("enter", false) ? " y Enter" : "") + ".\n";
+                pre = "Typed «" + cortar(t, 80) + "» en " + nombre + (a.value("enter", false) ? " y Enter" : "") + ".\n";
             } else {
-                pre = "Pulsado " + nombre + ".\n";
+                pre = "Clicked " + nombre + ".\n";
             }
             std::this_thread::sleep_for(std::chrono::milliseconds(400));
             esperar_carga(pg);
@@ -720,17 +721,17 @@ class Herramienta {
             pulsar_tecla(pg, *t, mods, err);
             std::this_thread::sleep_for(std::chrono::milliseconds(300));
             esperar_carga(pg);
-            pre = "Pulsado " + texto("teclas") + ".\n";
+            pre = "Clicked " + texto("teclas") + ".\n";
         } else if (acc == "bajar" || acc == "subir") {
             const int c = std::max(1, entero("cantidad", 1));
             pg.evaluar("window.scrollBy(0, " + std::to_string((acc == "bajar" ? 1 : -1) * c * 600) + ")", err);
             std::this_thread::sleep_for(std::chrono::milliseconds(300));
-            pre = acc == "bajar" ? "Bajado.\n" : "Subido.\n";
+            pre = acc == "bajar" ? "Scrolled down.\n" : "Scrolled up.\n";
         } else if (acc == "atras" || acc == "atrás" || acc == "adelante" || acc == "recargar") {
             pg.evaluar(acc == "recargar" ? "location.reload()" : acc == "adelante" ? "history.forward()" : "history.back()", err);
             std::this_thread::sleep_for(std::chrono::milliseconds(500));
             esperar_carga(pg);
-            pre = "Hecho: " + acc + ".\n";
+            pre = "Done: " + acc + ".\n";
         } else if (acc == "js" || acc == "javascript") {
             const std::string c = texto("codigo");
             if (c.empty()) { r.texto = "ERROR: codigo is missing"; return r; }
@@ -832,7 +833,7 @@ class Herramienta {
         }
         std::string t = v.value("texto", std::string());
         if (t.size() > max_texto) t = t.substr(0, max_texto) + "\n[… more text: bajar, or js to read it]";
-        r += "Texto:\n" + (t.empty() ? std::string("(vacía)") : t) + "\n";
+        r += "Text:\n" + (t.empty() ? std::string("(empty)") : t) + "\n";
         const int abajo = v.value("abajo", 0);
         if (abajo > 50) r += "(there's more page below: accion bajar)\n";
         return r + "[/Página]\n";

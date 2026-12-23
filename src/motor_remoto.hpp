@@ -223,6 +223,7 @@ struct Peticion {
     bool enviar_temp = false;
     float temp = 0.7f;
     float top_p = 0.95f, min_p = 0.05f;  // (los usa el servidor local de ik_llama.cpp)
+    bool sin_cache = false;              // (bench: leer el prompt entero cada vez)
     float presencia = 0.0f;              // 🔁 presence_penalty (servidores locales)
     int top_k = 40;
     Retoques ret;
@@ -311,7 +312,7 @@ inline json cuerpo_openai(const Proveedor & p, const Peticion & q) {
         j["top_k"] = q.top_k;
         j["min_p"] = q.min_p;
         if (q.presencia != 0.0f) j["presence_penalty"] = q.presencia;
-        j["cache_prompt"] = true;
+        j["cache_prompt"] = !q.sin_cache;
         if (piensa && !q.tope_del_usuario) tope = std::max(tope, 16000);
         j["max_tokens"] = q.tope_del_usuario ? std::max(1, q.tope) : tope;  // (--max: justo eso)
     } else if (id == "magnitude") {
@@ -323,7 +324,7 @@ inline json cuerpo_openai(const Proveedor & p, const Peticion & q) {
         j["top_k"] = q.top_k;
         j["min_p"] = q.min_p;
         if (q.presencia != 0.0f) j["presence_penalty"] = q.presencia;
-        j["cache_prompt"] = true;
+        j["cache_prompt"] = !q.sin_cache;
         if (piensa && !q.tope_del_usuario) tope = std::max(tope, 16000);
         j["max_tokens"] = q.tope_del_usuario ? std::max(1, q.tope) : tope;
     } else {  // kimi
@@ -619,6 +620,7 @@ class MotorRemoto {
         q.top_k = e.top_k;
         q.min_p = e.min_p;
         q.presencia = e.presencia;
+        q.sin_cache = sin_cache_;
         const int reserva = nivel.personalizado() ? nivel.respuesta_personalizada() : 4096;
         const int maximo = d_.prov->max_salida;
         if (max_tokens > 0) { q.tope = max_tokens; q.tope_del_usuario = true; }
@@ -772,6 +774,7 @@ class MotorRemoto {
     }
 
   protected:
+    bool sin_cache_ = false;  // (bench)
     bool ve_local_ = false;  // ⚡ servidor local de ik_llama.cpp: ve imágenes si se arrancó con su mmproj
 
   private:

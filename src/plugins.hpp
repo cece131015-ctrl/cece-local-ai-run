@@ -498,10 +498,10 @@ inline std::string plugins_ejecutar(const std::vector<HerramientaPlugin> & v, co
         fs::remove(tmp_err, ec);
         if (rc != 0) {
             const std::string motivo = rc == 124 ? " (took longer than 120 s)" : fmt(" (code %d)", rc);
-            return "error en " + que + motivo + ":\n" + plugins_cortar(recortar(salida + "\n" + errores));
+            return "error in " + que + motivo + ":\n" + plugins_cortar(recortar(salida + "\n" + errores));
         }
         // Sin salida pero con errores (un fallo que no cambió el código de salida): se enseñan los errores.
-        if (recortar(salida).empty() && !recortar(errores).empty()) return "error en " + que + ":\n" + plugins_cortar(recortar(errores));
+        if (recortar(salida).empty() && !recortar(errores).empty()) return "error in " + que + ":\n" + plugins_cortar(recortar(errores));
         entrada = salida;
     }
     return plugins_cortar(entrada);
@@ -629,7 +629,7 @@ inline bool crear_plugin(const std::string & nombre, const std::vector<std::stri
         }
     const fs::path dir = carpeta_plugins() / nombre;
     std::error_code ec;
-    if (fs::exists(dir, ec)) { err = "ya existe " + ruta_txt(dir); return false; }
+    if (fs::exists(dir, ec)) { err = "it already exists: " + ruta_txt(dir); return false; }
     std::string herramienta = nombre;
     std::replace(herramienta.begin(), herramienta.end(), '-', '_');
     nlohmann::ordered_json h;
@@ -647,7 +647,7 @@ inline bool crear_plugin(const std::string & nombre, const std::vector<std::stri
         std::string contenido = cambiar(plantilla_plugin(plantilla));
         contenido = reemplazar_todo(reemplazar_todo(contenido, "{{NOMBRE}}", nombre), "{{HERRAMIENTA}}", herramienta);
         const std::string archivo = cambiar(plantilla);
-        if (!escribir_archivo(dir / archivo, contenido)) { err = "no pude escribir " + ruta_txt(dir / archivo); return false; }
+        if (!escribir_archivo(dir / archivo, contenido)) { err = "couldn't write " + ruta_txt(dir / archivo); return false; }
         creados.push_back(dir / archivo);
         nlohmann::ordered_json paso = nlohmann::ordered_json::object();
         if (x.contains("paso") && x["paso"].is_object()) {
@@ -663,7 +663,7 @@ inline bool crear_plugin(const std::string & nombre, const std::vector<std::stri
     pj["nombre"] = nombre;
     pj["descripcion"] = descripcion.empty() ? "Plugin made with «cece-local-ai-run plugins new»" : descripcion;
     pj["herramientas"] = nlohmann::ordered_json::array({h});
-    if (!escribir_archivo(dir / "plugin.json", pj.dump(1) + "\n")) { err = "no pude escribir plugin.json"; return false; }
+    if (!escribir_archivo(dir / "plugin.json", pj.dump(1) + "\n")) { err = "couldn't write plugin.json"; return false; }
     creados.insert(creados.begin(), dir / "plugin.json");
     return true;
 }

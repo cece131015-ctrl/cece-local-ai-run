@@ -415,7 +415,7 @@ inline bool descargar(const std::string & repo, const std::string & archivo, con
     a.push_back(hf_base() + "/" + url_codificar(repo, true) + "/resolve/main/" + url_codificar(archivo, true) + "?download=true");
     const int rc = ejecutar(a);
     if (rc != 0) {
-        err = rc == -1 ? "no encuentro `curl`" : fmt("the download failed (curl %d); run it again to resume", rc);
+        err = rc == -1 ? "I can't find `curl`" : fmt("the download failed (curl %d); run it again to resume", rc);
         return false;
     }
     fs::rename(parte, destino, ec);
@@ -432,7 +432,7 @@ inline bool descargar_url(const std::string & url, const fs::path & destino, std
     std::vector<std::string> a = {"curl", "-L", "--fail", "-#", "-C", "-", "--retry", "5", "--retry-delay", "3", "-o", ruta_txt(parte), url};
     const int rc = ejecutar(a);
     if (rc != 0) {
-        err = rc == -1 ? "no encuentro `curl`" : fmt("the download failed (curl %d); run it again to resume", rc);
+        err = rc == -1 ? "I can't find `curl`" : fmt("the download failed (curl %d); run it again to resume", rc);
         return false;
     }
     fs::rename(parte, destino, ec);

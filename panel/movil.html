@@ -191,7 +191,8 @@ function pregunta(d, ev) {
   b.onclick = async function () { b.disabled = i.disabled = true; try { await api("/api/respuesta", {id: ev.id, texto: i.value}); } catch (e) { toast(e.message, true); } };
 }
 function permiso(d, ev) {
-  var p = evento(d, "🔐 Allow " + ev.nombre + "? ");
+  var p = evento(d, (ev.admin ? "🛡️ ADMINISTRATOR (also accept it on the PC): " : "🔐 Allow ") + ev.nombre + "? ");
+  var q = document.createElement("pre"); q.textContent = JSON.stringify(ev.args, null, 2); q.style.whiteSpace = "pre-wrap"; q.style.overflowWrap = "anywhere"; p.appendChild(q);
   [["Yes", true], ["No", false]].forEach(function (x) {
     var b = document.createElement("button"); b.textContent = x[0]; b.className = x[1] ? "" : "sec"; b.style.margin = "4px";
     b.onclick = async function () { p.querySelectorAll("button").forEach(function (y) { y.disabled = true; }); try { await api("/api/permiso", {id: ev.id, si: x[1], siempre: false}); } catch (e) { toast(e.message, true); } };

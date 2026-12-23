@@ -206,7 +206,7 @@ inline bool probar_ik_aparte(const fs::path & modelo, std::string & motivo, bool
     const std::string orden = sh(exe) + " __probar-ik " + sh(mod) + extra + " 2>&1";
 #endif
     FILE * f = abrir_proceso(orden, "r");
-    if (!f) { motivo = "no pude probarlo aparte"; return false; }
+    if (!f) { motivo = "couldn't test it apart"; return false; }
     std::string salida, ultima;
     char b[4096];
     while (std::fgets(b, sizeof b, f)) {

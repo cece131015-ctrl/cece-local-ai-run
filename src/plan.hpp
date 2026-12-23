@@ -424,7 +424,7 @@ inline void imprimir_plan(const InfoModelo & m, const Equipo & e, const Plan & p
     }
     std::printf("%s🧑‍🍳 Helper    (RAM)%s %s%s in RAM%s (free now %s%s)\n", NEGRITA, RESET,
                 p.expertos_en_ram ? "experts, weights and buffers: " : "weights and buffers: ", gb(p.ram_pesos + p.ram_kv).c_str(),
-                p.mapeado ? " (mapeado)" : "", gb(e.ram_libre).c_str(),
+                p.mapeado ? " (mapped)" : "", gb(e.ram_libre).c_str(),
                 e.ram_gbs > 0 ? fmt(", reads at %.0f GB/s", e.ram_gbs).c_str() : "");
     std::printf("%s🏃 Runner    (CPU)%s %s · %d threads%s\n", NEGRITA, RESET, e.cpu.c_str(), p.cp.n_threads,
                 p.cp.moe_cache_cpu_share > 0
@@ -436,7 +436,7 @@ inline void imprimir_plan(const InfoModelo & m, const Equipo & e, const Plan & p
                             : "everything fits in memory; the SSD is only used when loading",
                 m.bytes_tablas ? fmt(" · n-gram/Engram table of %s read by rows", gb(m.bytes_tablas).c_str()).c_str() : "");
     std::printf("%s⏱️  Estimate:%s ≈ %.1f tok/s (approximate) · context %u tokens%s%s\n", NEGRITA, RESET, p.tok_s,
-                p.cp.n_ctx, p.cp.type_k == GGML_TYPE_Q8_0 ? " (KV en 8 bits)" : "",
+                p.cp.n_ctx, p.cp.type_k == GGML_TYPE_Q8_0 ? " (8-bit K/V)" : "",
                 p.cp.n_ubatch > 512 ? fmt(" · reads the prompt %u at a time out of %u", p.cp.n_ubatch, p.cp.n_ubatch).c_str() : "");
     if (!p.tipos_esp.empty()) {
         std::string q;

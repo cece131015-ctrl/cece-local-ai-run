@@ -2,6 +2,22 @@
 
 Newest first. Back to the [README](../README.md). (Entries before 4.10 are kept in Spanish, as they were written.)
 
+## 🔐 4.11: agent permissions and administrator · 🧹 PC optimizer · 🏎️ faster `ik` · fixes
+
+- **🔐 `cece settings censure no|yes`** — only the permissions of agent mode; the model keeps its original behavior.
+  `no`: it asks you before each action (terminal, panel or phone) and can request administrator commands. Those are
+  asked every time (no «yes to all») and the system always has the last word: UAC, `pkexec`/`sudo` or the macOS password.
+  `yes` (default): acts without asking, without administrator.
+- **🧹 PC optimizer (Windows):** at start, programs you aren't using give back the RAM they don't need. No system setting
+  is changed and nothing is closed, except what you list in `cece settings close …` (closed as with the X). `cece optimize`
+  also shows who uses the graphics card. Cece and its engines leave the Windows 11 power-saving mode. Off:
+  `cece settings optimizar no`.
+- **🏎️ `ik` engine on the CPU:** weights repacked in RAM (`-rtr`) when the model fits: +25 % writing, +10 % reading here.
+- **🐛 Fixed:** `bench` with `ik` measured one cached token from the 2nd run on (reading looked 20× slower); in the own
+  engine, restarting the thread pool could end a job early; experts cached in RAM use 2 MB pages on Linux; the phone now
+  shows what it's asked to allow, not only the tool's name; wrong reason shown when `ik` retried its start.
+- **🌍** Messages that were still in Spanish.
+
 ## 🌍 4.10: everything in English · ⚡ ik_llama.cpp replaces llama.cpp · 🌋 Magnitude mode · 📱 Android app · 💪 ARM64
 
 - **⚡ ik_llama.cpp everywhere in the mixed engine:** ik_llama.cpp reads the prompt and the own engine writes; the

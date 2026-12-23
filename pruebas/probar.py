@@ -133,7 +133,15 @@ def probar_agente(env):
         s += "\nregistro: " + (registro[0].read_text(encoding="utf-8") if registro else "(no está)")
         comprobar("agente: controla el equipo sin pedir permiso (terminal, archivos, ratón, teclado, preguntar)", c, s, 0,
                   ["Agent mode", "Ctrl+C", "corner", "terminado", "The user's answer: azul", "archivo: adiós mundo",
-                   "hola-agente-42", "teclado", "Paso 1 (raton)", "leer_pantalla"], ["¿Ejecutarla?"])
+                   "hola-agente-42", "teclado", "Step 1 (raton)", "leer_pantalla"], ["¿Ejecutarla?"])
+        # 🔐 censure no: pregunta antes de cada acción (sí al terminal, no a escribir el archivo, sí a lo demás).
+        f.unlink(missing_ok=True)
+        c2, s2 = correr([PROGRAMA, "agente", "openai:modelo-agente", "--censure", "no", "--sin-color"],
+                        entrada="haz la tarea\ny\nn\ny\ny\ny\ny\nazul\n/salir\n", timeout=300, env=env)
+        s2 += "\narchivo: " + ("está" if f.is_file() else "(no está)")
+        comprobar("agente con censure no: pide permiso y respeta el no", c2, s2, 0,
+                  ["It asks you before each action", "The AI wants to use terminal", "hola-agente-42", "didn't allow «escribir_archivo»",
+                   "terminado", "archivo: (no está)"], ["The AI wants to use pantalla", "The AI wants to use leer_archivo"])
         if xvfb:
             comprobar("agente: ve la pantalla (captura PNG enviada al modelo con visión)", c, s, 0, ["imagenes=1", "Screenshot of 1280x720"])
     finally:
@@ -654,8 +662,34 @@ def probar_servidor(modelo, env, ia_clave):
         f = pathlib.Path(ia_falsa.CARPETA_AGENTE) / "sub" / "agente-prueba.txt"
         todo = json.dumps(eventos, ensure_ascii=False) + "\narchivo: " + (f.read_text(encoding="utf-8") if f.is_file() else "(no está)")
         comprobar("servir: operador controla el equipo sin pedir permiso (terminal, archivos, preguntar)", 0, todo, 0,
-                  ["hola-agente-42", "Editado", '"pregunta"', "The user's answer: azul", "terminado", "archivo: adiós mundo"],
+                  ["hola-agente-42", "Edited", '"pregunta"', "The user's answer: azul", "terminado", "archivo: adiós mundo"],
                   ['"permiso"'])
+        # 🔐 Lo mismo con «censure no»: el panel pregunta antes de cada acción (aquí, no a escribir el archivo).
+        f.unlink(missing_ok=True)
+        pedir("/api/config", {"clave": "censure", "valor": "no"}, cab=tok)
+        q = urllib.request.Request(base + "/api/chat", data=json.dumps({"mensaje": "haz la tarea", "agente": "operador",
+                                   "modelo": "openai:modelo-agente"}).encode(), headers=dict(tok, **{"Content-Type": "application/json"}))
+        eventos = []
+        try:
+            with urllib.request.urlopen(q, timeout=300) as r:
+                for linea in r:
+                    linea = linea.decode().strip()
+                    if not linea.startswith("data: "):
+                        continue
+                    ev = json.loads(linea[6:])
+                    eventos.append(ev)
+                    if ev.get("tipo") == "pregunta":
+                        pedir("/api/respuesta", {"id": ev["id"], "texto": "azul"}, cab=tok)
+                    if ev.get("tipo") == "permiso":
+                        pedir("/api/permiso", {"id": ev["id"], "si": ev["nombre"] != "escribir_archivo"}, cab=tok)
+        except Exception as e:  # noqa: BLE001
+            eventos.append({"error": str(e)})
+        pedir("/api/config", {"clave": "censure", "valor": "yes"}, cab=tok)
+        pedidos = [ev["nombre"] for ev in eventos if ev.get("tipo") == "permiso"]
+        todo = json.dumps(eventos, ensure_ascii=False) + "\npedidos: " + ",".join(pedidos) + "\narchivo: " + ("está" if f.is_file() else "(no está)")
+        comprobar("servir: operador con censure no pregunta antes de cada acción", 0, todo, 0,
+                  ["pedidos: terminal,escribir_archivo,", "didn't allow «escribir_archivo»", "hola-agente-42", "archivo: (no está)", "terminado"],
+                  ["pantalla,"])
         # 📚 documentos y 🧠 memoria
         c, j = pedir("/api/documentos", {"nombre": "notas", "texto": "El gato Pepito vive en Albacete y le gustan las sardinas."}, cab=tok)
         c, j = pedir("/api/documentos/buscar?q=Pepito", cab=tok)
@@ -665,6 +699,10 @@ def probar_servidor(modelo, env, ia_clave):
         comprobar("servir: memoria", c, json.dumps(j, ensure_ascii=False), 200, ["respuestas cortas"])
         c, j = pedir("/api/config", {"clave": "servir-paralelo", "valor": "2"}, cab=tok)
         comprobar("servir: ajustes", c, json.dumps(j), 200, ['"ok": true'])
+        c, j = pedir("/v1/messages/count_tokens", {"model": None, "stream": None, "messages": [{"role": "user", "content": "hola"}]}, cab=tok)
+        comprobar("servir: campos a null como si no estuvieran", c, str(j), 200, ["input_tokens"])
+        c, j = pedir("/v1/chat/completions", {"model": "auto", "messages": [{"role": "assistant", "tool_calls": [None]}]}, cab=tok)
+        comprobar("servir: un campo con el tipo equivocado es 400, no 500", c, str(j), 400)
         c, j = pedir("/api/config", {"clave": "no-existe", "valor": "1"}, cab=tok)
         comprobar("servir: ajuste que no existe", c, str(j), 400)
         # 🚦 dos peticiones a la vez (lote continuo)
@@ -777,7 +815,7 @@ def main():
     p("perfil 16-32", ["perfil", "16-32", "--prompt", "4096"], ["recomendada"])
     p("perfil 5090-128", ["perfil", "5090-128"], ["Kimi"])
     p("catálogo", ["modelos"], ["qwen3.6-35b-a3b", "Any other"])
-    p("chats (vacío)", ["chats"], ["Chats guardados"])
+    p("chats (vacío)", ["chats"], ["Saved chats"])
     p("equipo", ["equipo"], ["CPU", "RAM"], timeout=900)
     c = nombres_en(datos)
     comprobar("carpetas Modelos, UserAndChats y plugins", 0, str(sorted(c)), 0, ["Modelos", "UserAndChats", "plugins"])
@@ -844,7 +882,7 @@ def main():
         comprobar(nombre, c, s, rc, espera, no_espera)
         return s
 
-    api("claves: sin ninguna", ["claves"], ["openai", "anthropic", "google", "kimi", "deepseek", "sin clave"])
+    api("claves: sin ninguna", ["claves"], ["openai", "anthropic", "google", "kimi", "deepseek", "no key"])
     api("chat por API sin clave", ["chat", "openai:gpt-5.5"], ["API key is missing", "keys set openai"], rc=1)
     for prov in ("openai", "anthropic", "google", "kimi", "deepseek"):
         api(f"claves: poner {prov} (oculta)", ["claves", "poner", prov], ["key saved"], entrada=CLAVE + "\n", no_espera=[CLAVE])
@@ -887,6 +925,13 @@ def main():
     # 🔁 Un modelo que se queda repitiendo lo mismo: el vigía lo corta y en el historial queda una sola copia.
     api("vigía de bucles: corta al modelo que repite lo mismo y deja una copia", ["chat", "openai:modelo-bucle", "--pensar", "no"],
         ["stopped: it kept repeating", "copias=1"], entrada="hola\nsigue\n", no_espera=["cortada ·"])
+    # 🔐 «censure no|yes»: solo los permisos del agente (preguntar antes de cada acción, órdenes de administrador).
+    p("permisos del agente (censure yes/no) y programas que se cierran", ["__probar-permisos"], ["PERMISOS BIEN"])
+    p("config censure: no", ["config", "censure:", "no"], ["censure = no"])
+    p("config censure yes", ["config", "censure", "yes"], ["censure = yes"])
+    p("config censure con un valor raro", ["config", "censure", "quizas"], ["yes or no"], rc=1)
+    p("config quitar censure", ["config", "quitar", "censure"], ["back to the default"])
+    p("optimize (la RAM que no usan los otros programas)", ["optimize"], ["🧹"])
     p("vigía de bucles y del agente (repeticiones, vistas viejas, acciones repetidas)", ["__probar-bucles"], ["BUCLES BIEN"])
     api("API: clave que no vale", ["chat", "openai:gpt-5.5"], ["401", "check the key"], env=dict(env_api, OPENAI_API_KEY="mala"))
     # 👁 Imágenes, archivos y la pantalla en el chat (el servidor falso cuenta las imágenes que le llegan de verdad).
@@ -996,9 +1041,9 @@ def main():
     p("engram: tras borrar, nada", ["engram", "buscar", "static Engram & global() {"], ["(nothing"], rc=1)
 
     # ------------------------------------------------------------------ crear plugins (todos los lenguajes que haya)
-    p("plugins nuevo (lenguaje por defecto)", ["plugins", "nuevo", "saludo"], ["Plugin creado", "plugin.json"])
+    p("plugins nuevo (lenguaje por defecto)", ["plugins", "nuevo", "saludo"], ["Plugin created", "plugin.json"])
     p("plugin creado: probar", ["plugins", "probar", "saludo", "texto=hola ñandú"], ["recibió: hola ñandú"])
-    s = p("plugins nuevo (nombre repetido)", ["plugins", "nuevo", "saludo"], ["ya existe"], rc=1)
+    s = p("plugins nuevo (nombre repetido)", ["plugins", "nuevo", "saludo"], ["already exists"], rc=1)
     s = prog(["plugins", "lenguajes"])[1]
     hay = [m.group(1) for m in re.finditer(r"✓ (\w+)", s)]
     print("Lenguajes disponibles:", hay, flush=True)
@@ -1006,12 +1051,12 @@ def main():
                "cmd": "CMD", "ruby": "Ruby", "php": "PHP", "perl": "Perl", "lua": "Lua", "go": "Go", "java": "Java", "rust": "Rust",
                "c": "C", "cpp": "C++"}
     for l in hay:  # cada lenguaje por separado (para saber cuál falla)
-        p(f"plantilla {l}: crear", ["plugins", "nuevo", f"solo-{l}", "--lenguajes", l], ["Plugin creado"])
+        p(f"plantilla {l}: crear", ["plugins", "nuevo", f"solo-{l}", "--lenguajes", l], ["Plugin created"])
         # La de CMD no interpreta el JSON (devuelve la línea entera); las demás sacan «texto».
         espera = ["CMD recibió:", '"texto":"hola ñandú"'] if l == "cmd" else [f"{nombres[l]} recibió: hola ñandú"]
         p(f"plantilla {l}: ejecutar", ["plugins", "probar", f"solo_{l}", "texto=hola ñandú"], espera, timeout=600)
     if len(hay) >= 2:  # y todos juntos en una cadena
-        p("cadena de todos los lenguajes: crear", ["plugins", "nuevo", "todos", "--lenguajes", ",".join(hay)], ["Plugin creado"])
+        p("cadena de todos los lenguajes: crear", ["plugins", "nuevo", "todos", "--lenguajes", ",".join(hay)], ["Plugin created"])
         p(f"cadena de {len(hay)} lenguajes: ejecutar", ["plugins", "probar", "todos", "texto=ñandú 😀"],
           [nombres[l] + " recibió:" for l in hay] + ["ñandú"], timeout=900)
 
@@ -1051,7 +1096,7 @@ def main():
         dcat.mkdir(parents=True, exist_ok=True)
         shutil.copy(densa, dcat / "Qwen3.6-35B-A3B-F32.gguf")  # llama-dense va en F32
         p("modelo del catálogo puesto en su carpeta", ["modelos"], ["qwen3.6-35b-a3b", "f32"])
-        p("comprimir a Q8_0", ["comprimir", "qwen3.6-35b-a3b", "Q8_0", "--si"], ["Comprimido", "Q8_0"], timeout=900)
+        p("comprimir a Q8_0", ["comprimir", "qwen3.6-35b-a3b", "Q8_0", "--si"], ["Compressed", "Q8_0"], timeout=900)
         comprobar("comprimido en Modelos/<id>/Q8_0 y el original sigue",
                   0 if (datos / "Modelos" / "qwen3.6-35b-a3b" / "Q8_0" / "Qwen3.6-35B-A3B-Q8_0.gguf").is_file()
                   and (dcat / "Qwen3.6-35B-A3B-F32.gguf").is_file() else 1,
@@ -1060,7 +1105,7 @@ def main():
         p("comprimir: ya está en esos bits", ["comprimir", str(datos / "Modelos" / "qwen3.6-35b-a3b" / "Q8_0" / "Qwen3.6-35B-A3B-Q8_0.gguf"),
                                                "Q8_0", "--si"], ["doesn't make it smaller"], rc=1)
         p("comprimir: tipo desconocido", ["comprimir", "qwen3.6-35b-a3b", "Q9_9"], ["I can't compress"], rc=1)
-        p("comprimir a Q4_K_M", ["comprimir", "qwen3.6-35b-a3b", "Q4_K_M", "--si"], ["Comprimido", "Q4_K_M"], timeout=900)
+        p("comprimir a Q4_K_M", ["comprimir", "qwen3.6-35b-a3b", "Q4_K_M", "--si"], ["Compressed", "Q4_K_M"], timeout=900)
         def huellas(salida):
             return re.findall(r"\s([0-9a-f]{6,16})\s+(cece|ik_llama\.cpp|llama\.cpp|-)\s*$", salida, re.M)
         real = m / "prueba-moe-F16.gguf"  # tokenizador de verdad: el chat va por el motor propio, no por llama.cpp
@@ -1088,7 +1133,7 @@ def main():
             p("motor propio: bench", ["bench", "prueba-moe-F16", "--motor", "cece", "--prompt", "32", "--gen", "8", "--rep", "1", "--sin-revisar"],
               ["own engine", "mean"], timeout=900)
             p("motor propio: escalado con varias conversaciones a la vez", ["bench", "prueba-moe-F16", "--motor", "cece", "--prompt", "16",
-              "--gen", "8", "--a-la-vez", "1,3", "--sin-revisar"], ["Scaling", "total tok/s", "Apuntado"], timeout=900)
+              "--gen", "8", "--a-la-vez", "1,3", "--sin-revisar"], ["Scaling", "total tok/s", "Written in"], timeout=900)
             # 🌐 servir: el entorno de IA local entero (API, panel, agentes, documentos, lote continuo)
             probar_servidor("prueba-moe-F16", env_api, CLAVE)
             probar_carga("prueba-moe-F16", env_api)
@@ -1230,7 +1275,7 @@ def main():
                 pet = next((l["peticion"] for l in lineas if "peticion" in l), {})
                 comprobar("magnitude: opciones de arranque", 0, json.dumps(arr, ensure_ascii=False), 0,
                           ['"--served-model": "local"', '"--host": "127.0.0.1"', '"--context-tokens"', '"--cache-dir"', "llama-moe",
-                           '"--no-projector": true', '"--telemetry": "off (sin trazas)"'])
+                           '"--no-projector": true', '"--telemetry": "off (no traces)"'])
                 comprobar("magnitude: la petición (sin interruptores de la plantilla)", 0, json.dumps(pet, ensure_ascii=False), 0,
                           ['"model": "local"', '"reasoning_effort": "medium"', '"stream": true'], no_espera=["chat_template_kwargs"])
                 rc, s = correr(orden_m, entrada="hola\n", env=dict(env_m, MAGNITUDE_FALSO_FALLA="1"), timeout=600)
@@ -1349,7 +1394,7 @@ def main():
             # no calcula igual (sus pesos son al azar), así que lee el propio y lo dice sin alarma.
             p("híbrido: ik comprobado antes de usarlo", ["bench", "hibrido-prueba-F16", "--motor", "cece", "--prompt", "32", "--gen", "4",
               "--rep", "1", "--sin-revisar"], ["mean"], no_espera=["⚠", "no pudo leer"], timeout=900)
-        p("usar", ["usar", "llama-moe"], ["Modelo por defecto"])
+        p("usar", ["usar", "llama-moe"], ["Default model"])
         p("desinstalar", ["desinstalar", "phi3-dense", "--si"], ["Desinstalado"])
         if a.nucleo:
             nucleo = None

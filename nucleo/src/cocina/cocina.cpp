@@ -40,7 +40,11 @@ uint8_t * reservar(uint64_t n) {
     return (uint8_t *) VirtualAlloc(nullptr, (SIZE_T) n, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
 #else
     void * p = mmap(nullptr, n, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
-    return p == MAP_FAILED ? nullptr : (uint8_t *) p;
+    if (p == MAP_FAILED) return nullptr;
+#if defined(MADV_HUGEPAGE)
+    madvise(p, n, MADV_HUGEPAGE);  // páginas de 2 MB: menos búsquedas de direcciones al leer los expertos
+#endif
+    return (uint8_t *) p;
 #endif
 }
 void liberar(uint8_t * p, uint64_t n) {

@@ -348,24 +348,24 @@ class Servidor {
         return r.first ? r.second : "(the user didn't answer: decide what's most reasonable)";
     }
 
-    bool pedir_permiso(const std::string & nombre, const jsonv & args, ConversacionAgente & conv) {
-        if (conv.permisos && conv.permisos->count(nombre)) return true;  // «sí a todas» en esta conversación
+    bool pedir_permiso(const std::string & nombre, const jsonv & args, ConversacionAgente & conv, bool admin = false) {
+        if (!admin && conv.permisos && conv.permisos->count(nombre)) return true;  // «sí a todas» en esta conversación
         if (!conv.emisor) return false;
         const std::string id = id_aleatorio("perm_", 16);
         {
             std::lock_guard<std::mutex> l(mu_perm_);
             permisos_[id] = Permiso{};
         }
-        conv.emisor->dato({{"tipo", "permiso"}, {"id", id}, {"nombre", nombre}, {"args", args}});
+        conv.emisor->dato({{"tipo", "permiso"}, {"id", id}, {"nombre", nombre}, {"args", args}, {"admin", admin}});
         std::unique_lock<std::mutex> l(mu_perm_);
         const auto fin = std::chrono::steady_clock::now() + std::chrono::minutes(10);
         while (permisos_[id].estado == 0 && std::chrono::steady_clock::now() < fin) {
             cv_perm_.wait_for(l, std::chrono::milliseconds(500));
-            if (!conv.emisor->vivo()) break;
+            if (!conv.emisor->vivo() || parando_) break;
         }
         const Permiso p = permisos_[id];
         permisos_.erase(id);
-        if (p.estado == 1 && p.siempre && conv.permisos) conv.permisos->insert(nombre);
+        if (p.estado == 1 && p.siempre && !admin && conv.permisos) conv.permisos->insert(nombre);
         return p.estado == 1;
     }
 
@@ -459,7 +459,10 @@ class Servidor {
     }
     static bool leer_cuerpo(const httplib::Request & q, jsonv & j) {
         j = jsonv::parse(q.body, nullptr, false);
-        return !j.is_discarded() && j.is_object();
+        if (j.is_discarded() || !j.is_object()) return false;
+        // Un campo a null es como no mandarlo (muchos clientes mandan "max_tokens": null, "stream": null…).
+        for (auto it = j.begin(); it != j.end();) it = it->is_null() ? j.erase(it) : std::next(it);
+        return true;
     }
 
     // ---------------------------------------------------------------- modelos
@@ -1340,10 +1343,13 @@ class Servidor {
         if (ag && std::find(ag->herramientas.begin(), ag->herramientas.end(), "equipo") != ag->herramientas.end()) {
             eq = std::make_unique<AgenteEquipo>();
             eq->ve_imagenes = mc && mc->motor->ve_imagenes();
+            // 🔐 «censure no»: cada acción se pregunta en el panel (y puede pedir órdenes de administrador).
+            eq->pide_permiso = agente_pide_permiso();
+            eq->permiso = [this, &conv](const std::string & n, const jsonv & a, bool admin) { return pedir_permiso(n, a, conv, admin); };
             eq->preguntar = [this, &em](const std::string & q) { return preguntar_usuario(q, &em); };
             for (const auto & h : herramientas_equipo()) p.herramientas.push_back(h);
             p.sistema = eq->instrucciones() + "\n\n" + p.sistema;
-            conv.aprobar_auto = true;
+            conv.aprobar_auto = !eq->pide_permiso;
         }
         // (con «equipo», sin límite de pasos: lo paran el panel, el ratón en la esquina o el vigía si repite sin avanzar)
         VigiaAcciones vigia_acc;
@@ -1446,13 +1452,13 @@ class Servidor {
         if (nombre == "buscar_documentos") return rag_.contexto(args.value("consulta", std::string()), args.value("cuantos", 5));
         if (nombre == "recordar") {
             auto mem = cargar_memoria();
-            return memoria_anadir(mem, args.value("dato", std::string())) && guardar_memoria(mem) ? "Anotado." : "Couldn't note it.";
+            return memoria_anadir(mem, args.value("dato", std::string())) && guardar_memoria(mem) ? "Noted." : "Couldn't note it.";
         }
         if (nombre == "delegar") {
             // 🤝 Multiagente: otro agente (con su modelo) hace una parte y devuelve el resultado.
             const std::string otro = args.value("agente", std::string()), tarea = args.value("tarea", std::string());
-            if (!agentes_.buscar(otro)) return "ERROR: there's no agent «" + otro + "». Hay: " + agentes_.nombres();
-            if (conv.profundidad >= 2) return "ERROR: demasiadas delegaciones seguidas.";
+            if (!agentes_.buscar(otro)) return "ERROR: there's no agent «" + otro + "». There are: " + agentes_.nombres();
+            if (conv.profundidad >= 2) return "ERROR: too many delegations in a row.";
             ConversacionAgente sub;
             sub.agente = otro;
             sub.profundidad = conv.profundidad + 1;
@@ -1506,10 +1512,13 @@ class Servidor {
             return httplib::Server::HandlerResponse::Unhandled;
         });
         srv_.set_exception_handler([](const httplib::Request & q, httplib::Response & r, std::exception_ptr ep) {
-            std::string m = "error interno";
-            try { if (ep) std::rethrow_exception(ep); } catch (const std::exception & e) { m = e.what(); } catch (...) {}
+            std::string m = "internal error";
+            int codigo = 500;
+            try { if (ep) std::rethrow_exception(ep); }
+            catch (const nlohmann::json::exception & e) { m = std::string("a field has the wrong type: ") + e.what(); codigo = 400; }
+            catch (const std::exception & e) { m = e.what(); } catch (...) {}
             std::printf("%s✗ %s %s: %s%s\n", ROJO, q.method.c_str(), q.path.c_str(), m.c_str(), RESET);
-            error_openai(r, 500, m, "server_error");
+            error_openai(r, codigo, m, codigo == 400 ? "invalid_request_error" : "server_error");
         });
         srv_.set_logger([](const httplib::Request & q, const httplib::Response & r) {
             if (empieza(q.path, "/api/estado") || empieza(q.path, "/api/descargas")) return;
@@ -1795,7 +1804,7 @@ class Servidor {
         const jsonv mon = monitor_.json(1).value("ahora", jsonv::object());
         tipo("cece_cpu_porcentaje", "CPU use of the computer", "gauge");
         linea("cece_cpu_porcentaje", "", mon.value("cpu", 0.0));
-        tipo("cece_ram_libre_bytes", "RAM libre", "gauge");
+        tipo("cece_ram_libre_bytes", "free RAM", "gauge");
         linea("cece_ram_libre_bytes", "", (double) mon.value("ram_libre", 0ULL));
         tipo("cece_vram_libre_bytes", "free VRAM per graphics card", "gauge");
         int g = 0;

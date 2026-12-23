@@ -126,7 +126,7 @@ inline bool guardar_base64(const json & r, const fs::path & out, std::string & e
         if (err.empty()) err = "the browser returned nothing";
         return false;
     }
-    if (!escribir_archivo(out, adjuntos::desde_base64(r["data"].get<std::string>()))) { err = "no pude escribir " + ruta_txt(out); return false; }
+    if (!escribir_archivo(out, adjuntos::desde_base64(r["data"].get<std::string>()))) { err = "couldn't write " + ruta_txt(out); return false; }
     return true;
 }
 
@@ -298,7 +298,7 @@ inline Hecho pase(const std::vector<fs::path> & imagenes, double segundos, int a
     if (imagenes.empty()) return mal("the images are missing");
     std::error_code ec;
     for (const auto & i : imagenes)
-        if (!fs::exists(i, ec)) return mal("no existe " + ruta_txt(i));
+        if (!fs::exists(i, ec)) return mal("it doesn't exist: " + ruta_txt(i));
     segundos = std::clamp(segundos, 0.1, 600.0);
     ancho &= ~1;
     alto &= ~1;
@@ -356,7 +356,7 @@ inline int curl_a_archivo(const std::string & url, const std::vector<std::string
     const size_t p = out.rfind("[[HTTP ");
     const int http = p == std::string::npos ? 0 : std::atoi(out.c_str() + p + 7);
     if (rc == -1) err = "curl is needed";
-    else if (http == 0) err = "no pude conectar: " + cortar(recortar(out.substr(0, p == std::string::npos ? out.size() : p)), 200);
+    else if (http == 0) err = "couldn't connect: " + cortar(recortar(out.substr(0, p == std::string::npos ? out.size() : p)), 200);
     return http;
 }
 
@@ -446,7 +446,7 @@ inline Hecho imagen_api(const std::string & prompt, int ancho, int alto, const s
     if (b64.empty()) return mal("the API returned no image");
     const std::string datos = adjuntos::desde_base64(b64);
     const fs::path out = con_su_extension(destino(pedido, "imagen", ".png"), datos);
-    if (!escribir_archivo(out, datos)) return mal("no pude escribir " + ruta_txt(out));
+    if (!escribir_archivo(out, datos)) return mal("couldn't write " + ruta_txt(out));
     return {"Image created with " + std::string(p->nombre) + " (" + mod + "): " + ruta_txt(out) + " (" + tam(out) + ").", ruta_txt(out)};
 }
 

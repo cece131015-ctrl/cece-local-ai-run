@@ -169,6 +169,6 @@ inline std::string cuant_recomendada(const PerfilEquipo & p, const ModeloPerfil 
     return orden.back().nombre;
 }
 
-inline std::string cuello_txt(char c) { return c == 's' ? "el SSD" : (c == 'r' ? "the RAM and the CPU" : "the graphics card"); }
+inline std::string cuello_txt(char c) { return c == 's' ? "the SSD" : (c == 'r' ? "the RAM and the CPU" : "the graphics card"); }
 
 }  // namespace cece

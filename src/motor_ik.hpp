@@ -10,6 +10,7 @@
 #pragma once
 
 #include "lector_ik.hpp"
+#include "optimizar.hpp"
 #include "engram.hpp"
 #include "motor_remoto.hpp"
 #include "plan.hpp"
@@ -164,6 +165,7 @@ class ProcesoHijo {
             return false;
         }
         if (job_) AssignProcessToJobObject(job_, pi.hProcess);
+        optimizar::rendimiento(pi.hProcess);  // 🏎️ (sin ventana: Windows 11 lo pondría en modo ahorro)
         ResumeThread(pi.hThread);
         CloseHandle(pi.hThread);
         proc_ = pi.hProcess;
@@ -318,7 +320,11 @@ class MotorLocal : public MotorRemoto {
         nv.nombre = "no";
         int olv = 0;
         const std::vector<Mensaje> v{u};
-        return responder(v, std::string(), nv, std::max(8, n_gen), olv);
+        // (sin la caché del prompt: si no, desde la 2.ª vuelta «leería» un solo token y la velocidad de lectura no valdría)
+        sin_cache_ = true;
+        const Respuesta r = responder(v, std::string(), nv, std::max(8, n_gen), olv);
+        sin_cache_ = false;
+        return r;
     }
 
   protected:
@@ -428,6 +434,12 @@ class MotorIk : public MotorLocal {
         // Intentos, de más a menos: con todo; sin el diccionario; sin especulativa; solo la CPU y lo básico.
         // ⚡ El primero, además, con los atajos de ik_llama.cpp que no cambian ningún número y escriben más rápido: Q, K y
         // V en un solo tensor (-mqkv) y, en los MoE, up y gate de los expertos juntos (-muge).  Si no arranca así, sin ellos.
+        // 🏎️ -rtr: los pesos de la CPU, recolocados en la RAM para leerlos de seguido (medido aquí: +25 % escribiendo y +10 %
+        // leyendo).  Son los mismos pesos con otro orden de sumas.  Necesita el modelo entero en la RAM (sin mmap) y solo
+        // va sin gráfica: con ella, los pesos recolocados ya no pueden leer el prompt en la gráfica.
+        const char * sin_rtr = std::getenv("CECE_IK_SIN_RTR");
+        const bool recolocar = !(sin_rtr && *sin_rtr && *sin_rtr != '0') && !m.engram && e.ram_libre > 0 &&
+                               (double) m.bytes_total * 1.15 + 1.5e9 + (double) cache_mb * 1048576.0 < (double) e.ram_libre;
         struct Intento { bool gpu, esp, dicc, rapido; };
         std::vector<Intento> intentos;
         auto anadir = [&](Intento x) {
@@ -451,6 +463,7 @@ class MotorIk : public MotorLocal {
             if (intentos[intento].rapido) {
                 args.push_back("-mqkv");
                 if (m.es_moe()) args.push_back("-muge");
+                if (!con_gpu && recolocar) args.push_back("-rtr");
             }
             if (con_gpu) {
                 args.push_back("-ngl"); args.push_back("999"); args.push_back("--fit");
@@ -490,7 +503,7 @@ class MotorIk : public MotorLocal {
             }
             const Intento & sig = intentos[intento + 1];
             std::printf("%s   ⚠ ik_llama.cpp didn't start like that (%s): trying %s%s\n", AMARILLO, cortar(por_que, 200).c_str(),
-                        sig.dicc != con_dicc ? "without the dictionary" : sig.esp != con_esp ? "without speculative decoding" : "with the CPU only", RESET);
+                        sig.rapido != intentos[intento].rapido ? "without the shortcuts" : sig.dicc != con_dicc ? "without the dictionary" : sig.esp != con_esp ? "without speculative decoding" : "with the CPU only", RESET);
         }
         conectar(proveedor_ik());
         desc_ = "ik_llama.cpp b08153a (reads and writes) · " + m.arch + " · " + m.tipo_principal + " · context " + std::to_string(ctx_) +

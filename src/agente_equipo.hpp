@@ -74,7 +74,7 @@ inline const std::vector<HerramientaAPI> & herramientas_equipo() {
         poner("terminal", "Runs a shell command anywhere on the computer (bash on Linux/macOS, PowerShell on Windows) and returns the exit "
                           "code and output. Use it to build, run tests, install packages, use git, etc. segundo_plano: starts it and "
                           "returns at once (servers, apps); its output goes to the log file it tells you.",
-              R"J({"type":"object","properties":{"orden":{"type":"string"},"carpeta":{"type":"string"},"segundos":{"type":"integer","description":"time limit, default 120"},"segundo_plano":{"type":"boolean"}},"required":["orden"]})J");
+              R"J({"type":"object","properties":{"orden":{"type":"string"},"carpeta":{"type":"string"},"segundos":{"type":"integer","description":"time limit, default 120"},"segundo_plano":{"type":"boolean"},"admin":{"type":"boolean","description":"run it as administrator (the user has to accept); only if it fails without it"}},"required":["orden"]})J");
         poner("leer_archivo", "Reads a text file, a PDF or an image (you see it, if you can see images) anywhere (absolute path, or relative to the working folder). desde/lineas: a range of lines.",
               R"J({"type":"object","properties":{"ruta":{"type":"string"},"desde":{"type":"integer"},"lineas":{"type":"integer"}},"required":["ruta"]})J");
         poner("escribir_archivo", "Creates or replaces a file anywhere on the computer (creates the folders). For binary files, put the "
@@ -114,8 +114,43 @@ inline bool es_herramienta_equipo(const std::string & n) {
     return false;
 }
 
+// 🔐 «cece settings censure no|yes»: solo los permisos del agente (el modelo es el mismo, con su comportamiento de siempre).
+//   no:  pide permiso antes de cada acción y puede pedir órdenes de administrador (siempre con el aviso del sistema).
+//   yes: actúa sin preguntar y sin administrador (lo de siempre).
+inline std::atomic<int> g_censure_orden{-1};  // lo dicho en la orden (--censure): 1 yes, 0 no, -1 nada
+inline bool agente_pide_permiso() {
+    if (const int o = g_censure_orden.load(); o >= 0) return o == 0;
+    std::string t;
+    if (!leer_archivo(carpeta_usuario() / "config.json", t)) return false;
+    try {
+        const jsonv c = jsonv::parse(t);
+        return c.contains("opciones") && c["opciones"].is_object() && c["opciones"].value("censure", std::string()) == "no";
+    } catch (...) {
+        return true;  // (si no se sabe qué elegiste, mejor preguntar)
+    }
+}
+
+// Lo que solo mira (no cambia nada): no pide permiso.
+inline bool accion_pasiva(const std::string & n, const jsonv & a) {
+    if (n == "esperar" || n == "pantalla" || n == "leer_pantalla" || n == "preguntar" || n == "leer_archivo" ||
+        n == "listar_archivos" || n == "buscar_en_archivos")
+        return true;
+    if (n == "ventanas") return !a.contains("enfocar");
+    if (n == "navegador" || n == "archivos") {
+        const std::string acc = a.is_object() && a.contains("accion") && a["accion"].is_string() ? a["accion"].get<std::string>() : std::string();
+        return n == "archivos" ? acc == "info" : (acc == "leer" || acc == "esperar" || acc == "captura" || acc == "pestanas");
+    }
+    return false;
+}
+inline bool pide_admin(const std::string & n, const jsonv & a) {
+    return n == "terminal" && a.is_object() && a.contains("admin") && a["admin"].is_boolean() && a["admin"].get<bool>();
+}
+
 class AgenteEquipo {
   public:
+    bool pide_permiso = false;  // 🔐 censure no
+    // ¿Deja el usuario hacer esto?  (`admin`: orden de administrador, que se pregunta siempre, sin «sí a todas»)
+    std::function<bool(const std::string &, const jsonv &, bool admin)> permiso;
     std::function<std::string(const std::string &)> preguntar;  // cómo se le pregunta al usuario (terminal o panel)
     bool ve_imagenes = false;
     bool en_directo = true;  // 👁 tras cada acción en la pantalla, una captura nueva (si el modelo ve imágenes)
@@ -149,9 +184,15 @@ class AgenteEquipo {
         std::string s =
             std::string("You are an autonomous agent with full control of the user's computer (") + nombre_so() +
             "). You can see the screen, move and click the mouse, type, use keyboard shortcuts, manage windows, open apps, files and "
-            "web pages, run any terminal command and read, write and edit files anywhere on the computer.\n"
-            "The user has given you permission to do whatever the task needs on the whole computer, without asking for confirmation. "
-            "The only thing you may ask the user is a question when essential information is missing (tool «preguntar»).\n"
+            "web pages, run any terminal command and read, write and edit files anywhere on the computer.\n" +
+            std::string(pide_permiso
+                ? "The program asks the user before each of your actions; you don't have to ask yourself. If the user doesn't allow one, "
+                  "respect it: don't try to get the same result another way; propose something else or ask («preguntar»).\n"
+                  "If a command really needs administrator rights, call «terminal» with admin=true (never sudo or runas yourself): the "
+                  "user and the system decide. Use it only for the command that needs it.\n"
+                : "The user has given you permission to do whatever the task needs on the whole computer, without asking for confirmation. "
+                  "The only thing you may ask the user is a question when essential information is missing (tool «preguntar»).\n"
+                  "You don't have administrator rights: if something needs them, tell the user.\n") +
             "How to work:\n"
             "- Go step by step: do something, then check the result (take a screenshot after acting on an app).\n"
             "- For programming, prefer the terminal and the file tools (exact and fast): build, run the tests, read the errors, fix and "
@@ -186,6 +227,10 @@ class AgenteEquipo {
     ResultadoEquipo ejecutar(const std::string & nombre, const jsonv & a) {
         ResultadoEquipo r;
         try {
+            if (pide_permiso && !accion_pasiva(nombre, a) && (!permiso || !permiso(nombre, a, pide_admin(nombre, a)))) {
+                r.texto = "The user didn't allow «" + nombre + "». Respect it: don't try to do the same thing another way.";
+                return r;
+            }
             r = hacer(nombre, a);
             // 👁 En directo: lo que pasó en la pantalla tras la acción, sin otra vuelta del modelo.
             const bool en_pantalla = nombre == "raton" || nombre == "teclado" || nombre == "abrir" || nombre == "acciones" ||
@@ -249,9 +294,9 @@ class AgenteEquipo {
             equipo::a_captura(x2, y2);
             t += "- [" + std::to_string(v.id) + "] " + v.titulo + (v.app.empty() || v.app == v.titulo ? "" : " (" + v.app + ")") +
                  " · x " + std::to_string(x) + "–" + std::to_string(x2) + ", y " + std::to_string(y) + "–" + std::to_string(y2) +
-                 (v.activa ? " · DELANTE" : "") + "\n";
+                 (v.activa ? " · IN FRONT" : "") + "\n";
         }
-        return t.empty() ? "(no veo ventanas)\n" : t;
+        return t.empty() ? "(no windows)\n" : t;
     }
 
     std::string guardar_captura(const equipo::Imagen & im) {
@@ -320,16 +365,16 @@ class AgenteEquipo {
             for (const auto & paso : a["pasos"]) {
                 ++i;
                 if (!paso.is_object() || !paso.contains("herramienta") || !paso["herramienta"].is_string()) {
-                    r.texto += "Paso " + std::to_string(i) + ": ERROR: cada paso necesita «herramienta»\n";
+                    r.texto += "Step " + std::to_string(i) + ": ERROR: cada paso necesita «herramienta»\n";
                     break;
                 }
                 const std::string h = paso["herramienta"].get<std::string>();
                 if (h != "raton" && h != "teclado" && h != "esperar" && h != "abrir" && h != "ventanas") {
-                    r.texto += "Paso " + std::to_string(i) + ": ERROR: in «acciones» only raton, teclado, esperar, abrir and ventanas\n";
+                    r.texto += "Step " + std::to_string(i) + ": ERROR: in «acciones» only raton, teclado, esperar, abrir and ventanas\n";
                     break;
                 }
                 ResultadoEquipo x = hacer(h, paso);
-                r.texto += "Paso " + std::to_string(i) + " (" + h + "): " + cortar(x.texto, 300) + "\n";
+                r.texto += "Step " + std::to_string(i) + " (" + h + "): " + cortar(x.texto, 300) + "\n";
                 if (empieza(x.texto, "ERROR") || x.texto == "PARADO" || equipo::frenado().load() || g_parar.load()) break;
             }
             return r;
@@ -366,7 +411,7 @@ class AgenteEquipo {
             else if (acc == "arrastrar") ok = equipo::arrastrar(x, y, entero("x2", x), entero("y2", y));
             else { r.texto = "ERROR: unknown mouse action: " + acc; return r; }
             equipo::dormir_ms(250);  // (que la app reaccione antes de la próxima captura)
-            r.texto = ok ? "Hecho: " + acc + (x >= 0 ? " en (" + std::to_string(x) + ", " + std::to_string(y) + ")" : std::string()) +
+            r.texto = ok ? "Done: " + acc + (x >= 0 ? " en (" + std::to_string(x) + ", " + std::to_string(y) + ")" : std::string()) +
                                (directo() ? "." : ". Take a screenshot to see the result.")
                          : "ERROR: the system didn't allow using the mouse";
             return r;
@@ -378,7 +423,7 @@ class AgenteEquipo {
             if (!t.empty() && !equipo::escribir(t)) { r.texto = "ERROR: the system didn't allow typing"; return r; }
             if (!k.empty() && !equipo::teclas(k, err)) { r.texto = "ERROR: " + err; return r; }
             equipo::dormir_ms(200);
-            r.texto = "Hecho" + (t.empty() ? std::string() : ": escrito «" + cortar(t, 80) + "»") + (k.empty() ? std::string() : (t.empty() ? ": " : " y ") + k) + ".";
+            r.texto = "Done" + (t.empty() ? std::string() : ": escrito «" + cortar(t, 80) + "»") + (k.empty() ? std::string() : (t.empty() ? ": " : " y ") + k) + ".";
             return r;
         }
         if (n == "ventanas") {
@@ -389,13 +434,13 @@ class AgenteEquipo {
                     if (std::to_string(v.id) == q || contiene(minus(v.titulo), qm) || minus(v.app) == qm) {
                         equipo::enfocar(v);
                         equipo::dormir_ms(300);
-                        r.texto = "Delante: " + v.titulo + "\n";
+                        r.texto = "In front: " + v.titulo + "\n";
                         break;
                     }
                 }
                 if (r.texto.empty()) r.texto = "I can't find a window with «" + q + "».\n";
             }
-            r.texto += "Ventanas:\n" + lista_ventanas();
+            r.texto += "Windows:\n" + lista_ventanas();
             return r;
         }
         if (n == "abrir") {
@@ -404,7 +449,7 @@ class AgenteEquipo {
             if (q.empty()) { r.texto = "ERROR: what to open is missing"; return r; }
             const bool es_ruta = q.find("://") == std::string::npos && (q.find('/') != std::string::npos || q.find('\\') != std::string::npos);
             const std::string que = es_ruta ? ruta_txt(ruta_de(q)) : q;
-            r.texto = equipo::abrir(que, err) ? "Abriendo «" + que + (directo() ? "»." : "». Wait a moment and take a screenshot to see it.") : "ERROR: " + err;
+            r.texto = equipo::abrir(que, err) ? "Opening «" + que + (directo() ? "»." : "». Wait a moment and take a screenshot to see it.") : "ERROR: " + err;
             return r;
         }
         if (n == "terminal") return terminal(a);
@@ -439,7 +484,7 @@ class AgenteEquipo {
                 t = o;
             }
             if (t.size() > 60000) t = t.substr(0, 60000) + "\n[… trimmed: use desde and lineas to read the rest]";
-            r.texto = t.empty() ? "(vacío)" : t;
+            r.texto = t.empty() ? "(empty)" : t;
             return r;
         }
         if (n == "escribir_archivo") {
@@ -449,7 +494,7 @@ class AgenteEquipo {
             const bool b64 = a.contains("base64") && a["base64"].is_boolean() && a["base64"].get<bool>();
             const std::string c = b64 ? adjuntos::desde_base64(texto("contenido")) : texto("contenido");
             if (!b64) Engram::global().aprender(c, 64);
-            r.texto = escribir_archivo(p, c) ? "Escrito " + ruta_txt(p) + " (" + std::to_string(c.size()) + " bytes)." : "ERROR: couldn't write " + ruta_txt(p);
+            r.texto = escribir_archivo(p, c) ? "Written " + ruta_txt(p) + " (" + std::to_string(c.size()) + " bytes)." : "ERROR: couldn't write " + ruta_txt(p);
             return r;
         }
         if (n == "archivos") return archivos(texto("accion"), ruta_de(texto("ruta")), texto("destino").empty() ? fs::path() : ruta_de(texto("destino")));
@@ -478,7 +523,7 @@ class AgenteEquipo {
                 if (!todas) break;
             }
             o += t.substr(i);
-            r.texto = escribir_archivo(p, o) ? "Editado " + ruta_txt(p) + " (" + std::to_string(todas ? veces : 1) + " cambio" + (todas && veces > 1 ? "s" : "") + ")."
+            r.texto = escribir_archivo(p, o) ? "Edited " + ruta_txt(p) + " (" + std::to_string(todas ? veces : 1) + " cambio" + (todas && veces > 1 ? "s" : "") + ")."
                                              : "ERROR: couldn't write " + ruta_txt(p);
             return r;
         }
@@ -493,8 +538,8 @@ class AgenteEquipo {
             if (ec) { r.texto = "ERROR: I can't read the folder " + ruta_txt(p); return r; }
             std::sort(v.begin(), v.end());
             for (size_t i = 0; i < v.size() && i < 500; ++i) r.texto += v[i] + "\n";
-            if (v.size() > 500) r.texto += "… (" + std::to_string(v.size()) + " en total)\n";
-            if (r.texto.empty()) r.texto = "(vacía)";
+            if (v.size() > 500) r.texto += "… (" + std::to_string(v.size()) + " in total)\n";
+            if (r.texto.empty()) r.texto = "(empty)";
             return r;
         }
         if (n == "buscar_en_archivos") {
@@ -527,14 +572,14 @@ class AgenteEquipo {
                         ini = i + 1;
                     }
             }
-            if (r.texto.empty()) r.texto = "Nada.";
+            if (r.texto.empty()) r.texto = "Nothing found.";
             return r;
         }
         if (n == "esperar") {
             const double s = a.contains("segundos") && a["segundos"].is_number() ? a["segundos"].get<double>() : 2.0;
             const auto fin = std::chrono::steady_clock::now() + std::chrono::milliseconds((int64_t) (std::clamp(s, 0.0, 120.0) * 1000));
             while (std::chrono::steady_clock::now() < fin && !g_parar.load() && !equipo::comprobar_freno()) equipo::dormir_ms(100);
-            r.texto = "Esperado.";
+            r.texto = "Waited.";
             return r;
         }
         if (n == "preguntar") {
@@ -569,10 +614,10 @@ class AgenteEquipo {
         auto existe = [&](const fs::path & x) { return fs::exists(fs::symlink_status(x, ec)); };
         if (acc == "crear_carpeta") {
             fs::create_directories(p, ec);
-            r.texto = fs::is_directory(p, ec) ? "Folder ready: " + ruta_txt(p) : "ERROR: no pude crear " + ruta_txt(p) + ": " + ec.message();
+            r.texto = fs::is_directory(p, ec) ? "Folder ready: " + ruta_txt(p) : "ERROR: couldn't create " + ruta_txt(p) + ": " + ec.message();
             return r;
         }
-        if (!existe(p)) { r.texto = "ERROR: no existe " + ruta_txt(p); return r; }
+        if (!existe(p)) { r.texto = "ERROR: it doesn't exist: " + ruta_txt(p); return r; }
         if (acc == "info") {
             const auto st = fs::status(p, ec);
             const bool dir = fs::is_directory(st);
@@ -599,7 +644,7 @@ class AgenteEquipo {
         if (acc == "borrar") {
             // (no se borra del todo: va a la papelera de Cece, de donde se puede recuperar)
             if (intocable(p)) {
-                r.texto = "ERROR: no borro " + ruta_txt(p) + " (it's the root of a disk, your home folder or the trash)";
+                r.texto = "ERROR: I don't delete " + ruta_txt(p) + " (it's the root of a disk, your home folder or the trash)";
                 return r;
             }
             const fs::path pap = papelera() / (ahora("%Y%m%d-%H%M%S") + "-" + id_aleatorio("", 4));
@@ -612,7 +657,7 @@ class AgenteEquipo {
                 if (!ec) fs::remove_all(p, ec);
             }
             r.texto = ec ? "ERROR: couldn't delete " + ruta_txt(p) + ": " + ec.message()
-                         : "Borrado " + ruta_txt(p) + " (it's in Cece's trash in case it has to be recovered: " + ruta_txt(d) + ").";
+                         : "Deleted " + ruta_txt(p) + " (it's in Cece's trash in case it has to be recovered: " + ruta_txt(d) + ").";
             return r;
         }
         if (acc == "copiar" || acc == "mover") {
@@ -631,8 +676,8 @@ class AgenteEquipo {
             } else {
                 fs::copy(p, d, fs::copy_options::recursive | fs::copy_options::overwrite_existing, ec);
             }
-            r.texto = ec ? "ERROR: no pude " + acc + " " + ruta_txt(p) + ": " + ec.message()
-                         : std::string(acc == "mover" ? "Movido " : "Copiado ") + ruta_txt(p) + " → " + ruta_txt(d) + ".";
+            r.texto = ec ? "ERROR: couldn't " + acc + " " + ruta_txt(p) + ": " + ec.message()
+                         : std::string(acc == "mover" ? "Moved " : "Copied ") + ruta_txt(p) + " → " + ruta_txt(d) + ".";
             return r;
         }
         r.texto = "ERROR: unknown action «" + acc + "» (crear_carpeta, copiar, mover, borrar, info)";
@@ -688,7 +733,7 @@ class AgenteEquipo {
                           : "ERROR: couldn't take the photo: " + cortar(recortar(out), 300);
             return r;
         }
-        r.texto = "Foto guardada en " + ruta_txt(f) + (ve_imagenes ? " (you have it in front of you)." : " (this model can't see images).");
+        r.texto = "Photo saved in " + ruta_txt(f) + (ve_imagenes ? " (you have it in front of you)." : " (this model can't see images).");
         if (ve_imagenes) r.imagen = ruta_txt(f);
         return r;
     }
@@ -701,6 +746,12 @@ class AgenteEquipo {
         const bool fondo = a.contains("segundo_plano") && a["segundo_plano"].is_boolean() && a["segundo_plano"].get<bool>();
         int segundos = 120;
         if (a.contains("segundos") && a["segundos"].is_number()) segundos = std::clamp((int) a["segundos"].get<double>(), 1, 3600);
+        if (pide_admin("terminal", a)) {
+            if (!pide_permiso) r.texto = "ERROR: administrator commands are off. The user can turn them on with: cece settings censure no";
+            else if (fondo) r.texto = "ERROR: an administrator command can't run in the background";
+            else r.texto = terminal_admin(orden, dir, segundos);
+            return r;
+        }
         // La orden va en una variable de entorno: así no hay que preocuparse de comillas en ninguna shell.
         static std::mutex mu;
         std::lock_guard<std::mutex> l(mu);
@@ -723,7 +774,7 @@ class AgenteEquipo {
             const std::string sh = fs::exists("/bin/bash") ? "/bin/bash" : "/bin/sh";
             rc = correr_con_tiempo({"/bin/sh", "-c", "nohup " + sh + " -c \"$CECE_ORDEN\" > \"$CECE_LOG\" 2>&1 < /dev/null & echo $!"}, dir, 30, out);
 #endif
-            r.texto = rc == 0 ? "En marcha (pid " + recortar(out) + "). Su salida va a " + ruta_txt(log) + " (read it with leer_archivo)."
+            r.texto = rc == 0 ? "Running (pid " + recortar(out) + "). Its output goes to " + ruta_txt(log) + " (read it with leer_archivo)."
                               : "ERROR: couldn't launch it (" + recortar(out) + ")";
             return r;
         }
@@ -739,9 +790,103 @@ class AgenteEquipo {
 #endif
         if (rc == -1) { r.texto = "ERROR: couldn't run in " + ruta_txt(dir); return r; }
         // Lo del final es lo que importa (errores, resumen de las pruebas): si es largo, se queda el principio y el final.
-        if (out.size() > 20000) out = out.substr(0, 4000) + "\n[… " + std::to_string(out.size() - 20000) + " bytes en medio …]\n" + out.substr(out.size() - 16000);
+        if (out.size() > 20000) out = out.substr(0, 4000) + "\n[… " + std::to_string(out.size() - 20000) + " bytes left out …]\n" + out.substr(out.size() - 16000);
         r.texto = "exit code " + std::to_string(rc) + "\n" + (out.empty() ? "(no output)" : out);
+        if (rc != 0 && pide_permiso) {
+            const std::string m = minus(out);
+            for (const char * x : {"access is denied", "acceso denegado", "requires elevation", "requiere elevaci", "administrator privileges",
+                                   "run as administrator", "permission denied", "must be root", "are you root", "operation not permitted",
+                                   "unauthorizedaccess"})
+                if (m.find(x) != std::string::npos) {
+                    r.texto += "\n[Notice] It looks like this needs administrator rights: if so, run this command again with admin=true.";
+                    break;
+                }
+        }
         return r;
+    }
+
+    // 🛡️ Una orden como administrador.  Siempre decide el sistema: el aviso de Windows (UAC), pkexec o sudo en Linux y la
+    // contraseña en macOS.  Cece no guarda ni ve la contraseña, y el permiso vale para esta orden y nada más.
+    std::string terminal_admin(const std::string & orden, const fs::path & dir, int segundos) {
+        std::string out;
+        int rc = -1;
+#if defined(_WIN32)
+        const fs::path dir_logs = carpeta_usuario() / "agente" / "procesos";
+        std::error_code ec;
+        fs::create_directories(dir_logs, ec);
+        const fs::path log = dir_logs / ("admin-" + ahora("%Y%m%d-%H%M%S") + "-" + id_aleatorio("", 8) + ".log");
+        auto comillas = [](const std::string & s) {  // literal de PowerShell (también dobla las comillas tipográficas)
+            std::string r = "'";
+            for (size_t i = 0; i < s.size(); ++i) {
+                if (s[i] == '\'') r += "''";
+                else if (s.compare(i, 2, "\xE2\x80") == 0 && i + 2 < s.size() && (unsigned char) s[i + 2] >= 0x98 && (unsigned char) s[i + 2] <= 0x9B) {
+                    r += s.substr(i, 3) + s.substr(i, 3);
+                    i += 2;
+                } else r += s[i];
+            }
+            return r + "'";
+        };
+        // La orden entera viaja en la línea de comandos (no en un archivo que otro programa pudiera cambiar antes de usarse).
+        const std::string guion = "[Console]::OutputEncoding=[Text.Encoding]::UTF8; $c = 0; try { Set-Location -LiteralPath " +
+            comillas(ruta_txt(dir)) + "; $global:LASTEXITCODE = 0; Invoke-Expression " + comillas(orden) + " *>&1 | Out-File -Width 400 -Encoding utf8 -LiteralPath " +
+            comillas(ruta_txt(log)) + "; $c = $global:LASTEXITCODE } catch { $_ | Out-String | Out-File -Append -Encoding utf8 -LiteralPath " +
+            comillas(ruta_txt(log)) + "; $c = 1 }; exit $c";
+        const std::wstring w = wide_de(guion);
+        std::string bytes;
+        for (wchar_t c : w) { bytes += (char) (c & 0xFF); bytes += (char) ((c >> 8) & 0xFF); }
+        const std::wstring args = L"-NoProfile -ExecutionPolicy Bypass -EncodedCommand " + wide_de(nav::a_base64(bytes));
+        if (args.size() > 30000) return "ERROR: the command is too long to run as administrator";
+        SHELLEXECUTEINFOW si{};
+        si.cbSize = sizeof si;
+        si.fMask = SEE_MASK_NOCLOSEPROCESS | SEE_MASK_NOASYNC | SEE_MASK_FLAG_NO_UI;
+        si.lpVerb = L"runas";
+        si.lpFile = L"powershell.exe";
+        si.lpParameters = args.c_str();
+        si.nShow = SW_HIDE;
+        if (!ShellExecuteExW(&si) || !si.hProcess)
+            return GetLastError() == ERROR_CANCELLED ? "The user didn't accept the Windows administrator prompt." :
+                                                       "ERROR: couldn't ask for administrator rights";
+        const auto fin = std::chrono::steady_clock::now() + std::chrono::seconds(segundos);
+        bool acabo = false;
+        while (!(acabo = WaitForSingleObject(si.hProcess, 100) == WAIT_OBJECT_0) && std::chrono::steady_clock::now() < fin && !g_parar.load()) {}
+        DWORD codigo = 1;
+        if (acabo) GetExitCodeProcess(si.hProcess, &codigo);
+        CloseHandle(si.hProcess);
+        leer_archivo(log, out);
+        if (empieza(out, "\xEF\xBB\xBF")) out.erase(0, 3);
+        if (!acabo) return "ERROR: it's still running as administrator after " + std::to_string(segundos) + " s (Cece can't stop it: it has more rights)\n" + cortar(out, 8000);
+        rc = (int) codigo;
+#else
+        const std::string sh = fs::exists("/bin/bash") ? "/bin/bash" : "/bin/sh";
+        const std::vector<std::string> cola = {sh, "-c", "cd \"$1\" && eval \"$2\"", "cece", ruta_txt(dir), orden};
+        std::vector<std::string> v;
+        bool con_sudo = false;
+        if (geteuid() == 0) v = cola;
+#if defined(__APPLE__)
+        else {
+            // (osascript recibe la orden como argumento, no pegada en el guion)
+            v = {"osascript", "-e", "on run a", "-e",
+                 "do shell script (\"cd \" & quoted form of item 1 of a & \" && eval \" & quoted form of item 2 of a & \" 2>&1\") with administrator privileges",
+                 "-e", "end run", ruta_txt(dir), orden};
+        }
+#else
+        else if ((!entorno("DISPLAY").empty() || !entorno("WAYLAND_DISPLAY").empty()) && equipo::hay_programa("pkexec")) {
+            v = {"pkexec"};
+            v.insert(v.end(), cola.begin(), cola.end());
+        } else if (equipo::hay_programa("sudo")) {
+            // En una terminal, sudo pide la contraseña en ella; sin terminal no hay a quién pedírsela.
+            if (isatty(0) && ::cece::ejecutar({"sudo", "-k", "-v"}) != 0) return "The user didn't give administrator rights (sudo).";
+            v = {"sudo", "-n"};
+            v.insert(v.end(), cola.begin(), cola.end());
+            con_sudo = true;
+        } else return "ERROR: this system has neither pkexec nor sudo to ask for administrator rights";
+#endif
+        rc = correr_con_tiempo(v, dir, segundos, out, 400000);
+        if (con_sudo && isatty(0)) ::cece::ejecutar({"sudo", "-k"});  // (que la contraseña no siga valiendo para lo siguiente)
+#endif
+        if (rc == -1) return "ERROR: couldn't run it as administrator";
+        if (out.size() > 20000) out = out.substr(0, 4000) + "\n[… " + std::to_string(out.size() - 20000) + " bytes left out …]\n" + out.substr(out.size() - 16000);
+        return "exit code " + std::to_string(rc) + " (administrator)\n" + (out.empty() ? "(no output)" : out);
     }
 };
 
@@ -752,8 +897,8 @@ inline void podar_vistas(std::vector<Mensaje> & v) {
     struct Marca {
         const char *ini, *fin, *queda;
     };
-    static const Marca marcas[] = {{"[Pantalla]\n", "[/Pantalla]\n", "[Pantalla vieja quitada: vale la última]\n"},
-                                   {"[Página]\n", "[/Página]\n", "[Página vieja quitada: vale la última]\n"},
+    static const Marca marcas[] = {{"[Pantalla]\n", "[/Pantalla]\n", "[Pantalla: old view removed, the latest one counts]\n"},
+                                   {"[Página]\n", "[/Página]\n", "[Página: old view removed, the latest one counts]\n"},
                                    {"\n[Tarea] ", " [/Tarea]", ""}};
     for (const auto & mk : marcas) {
         const size_t li = std::strlen(mk.ini), lf = std::strlen(mk.fin);
@@ -812,17 +957,7 @@ class VigiaAcciones {
     }
 
   private:
-    static bool pasiva(const std::string & n, const jsonv & a) {
-        if (n == "esperar" || n == "pantalla" || n == "leer_pantalla" || n == "preguntar" || n == "leer_archivo" ||
-            n == "listar_archivos" || n == "buscar_en_archivos")
-            return true;
-        if (n == "ventanas") return !a.contains("enfocar");
-        if (n == "navegador") {
-            const std::string acc = a.is_object() ? a.value("accion", std::string()) : std::string();
-            return acc == "leer" || acc == "esperar" || acc == "captura" || acc == "pestanas";
-        }
-        return false;
-    }
+    static bool pasiva(const std::string & n, const jsonv & a) { return accion_pasiva(n, a); }
     // La acción, con las posiciones del ratón redondeadas (un clic 3 píxeles al lado es el mismo clic).
     static std::string firma(const std::string & n, const jsonv & a) {
         jsonv c = a;

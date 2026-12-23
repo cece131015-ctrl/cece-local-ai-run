@@ -255,7 +255,7 @@ struct Motor {
         puerto = puerto_pedido > 0 ? puerto_pedido : (puerto_libre(8080) ? 8080 : otro_puerto());
         if (puerto <= 0) { error = "I can't find a free port on 127.0.0.1"; return false; }
         const std::wstring exe = programa();
-        if (!existe(exe)) { error = "no encuentro " + estrecho(exe) + " (run the installer again)"; return false; }
+        if (!existe(exe)) { error = "can't find " + estrecho(exe) + " (run the installer again)"; return false; }
         const std::wstring datos = carpeta_datos();
         crear_carpeta(datos + L"\\registros");
         registro = datos + L"\\registros\\app-motor.log";

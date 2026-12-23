@@ -227,7 +227,7 @@ inline std::string herramienta_local(const std::string & nombre, const jsonv & a
             else if (len == "javascript" || len == "js" || len == "node") { ext = ".js"; prog = "node"; }
             else if (len == "bash" || len == "sh" || len == "shell") { ext = ".sh"; prog = "bash"; }
             else if (len == "powershell" || len == "ps1") { ext = ".ps1"; prog = "pwsh"; }
-            else return "ERROR: lenguaje no soportado: " + len;
+            else return "ERROR: unsupported language: " + len;
 #if defined(_WIN32)
             if (prog == "python3") prog = "python";
             if (prog == "bash") { ext = ".ps1"; prog = "powershell"; }
@@ -245,7 +245,7 @@ inline std::string herramienta_local(const std::string & nombre, const jsonv & a
             if (rc == -1 && prog == "pwsh") rc = correr_con_tiempo({"powershell", "-NoProfile", "-File", ruta_txt(f)}, dir, 60, out);
             std::error_code ec;
             fs::remove(f, ec);
-            if (rc == -1) return "ERROR: no encuentro «" + prog + "» on this computer.";
+            if (rc == -1) return "ERROR: I can't find «" + prog + "» on this computer.";
             return "exit code " + std::to_string(rc) + "\n" + (out.empty() ? "(no output)" : out);
         }
         if (nombre == "leer_archivo") {
@@ -264,7 +264,7 @@ inline std::string herramienta_local(const std::string & nombre, const jsonv & a
             fs::create_directories(p.parent_path(), ec);
             const std::string c = a.value("contenido", "");
             Engram::global().aprender(c, 64);
-            return escribir_archivo(p, c) ? "Escrito: " + a.value("ruta", "") + " (" + std::to_string(c.size()) + " bytes)" : "ERROR: couldn't write it.";
+            return escribir_archivo(p, c) ? "Written: " + a.value("ruta", "") + " (" + std::to_string(c.size()) + " bytes)" : "ERROR: couldn't write it.";
         }
         if (nombre == "listar_archivos") {
             fs::path p;
@@ -307,7 +307,7 @@ inline std::string herramienta_local(const std::string & nombre, const jsonv & a
                         ini = i + 1;
                     }
             }
-            return r.empty() ? "Nada." : r;
+            return r.empty() ? "Nothing found." : r;
         }
     } catch (const std::exception & e) {
         return std::string("ERROR: ") + e.what();

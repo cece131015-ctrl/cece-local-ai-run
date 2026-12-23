@@ -47,7 +47,7 @@ class Rag {
     nlohmann::json indexar_carpeta(const std::string & dir_txt, std::string & err) {
         const fs::path dir = ruta(dir_txt);
         std::error_code ec;
-        if (dir_txt.empty() || !fs::exists(dir, ec)) { err = "no existe: " + dir_txt; return {}; }
+        if (dir_txt.empty() || !fs::exists(dir, ec)) { err = "doesn't exist: " + dir_txt; return {}; }
         int hechos = 0, saltados = 0;
         auto meter = [&](const fs::path & f) {
             std::string t;

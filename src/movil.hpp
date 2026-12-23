@@ -558,7 +558,7 @@ inline std::string srt_a_vtt(const std::string & srt, double desde) {
 
 // ------------------------------------------------------------------ el firewall de Windows
 
-inline constexpr const char * kReglaFirewall = "Cece (móvil por la Wi-Fi)";
+inline constexpr const char * kReglaFirewall = "Cece (phone over Wi-Fi)";
 
 // ¿Cómo está la red?  (Windows: nombre, si es pública y si el firewall deja pasar al móvil.)
 struct Red {
@@ -964,7 +964,7 @@ class ServidorMovil {
             const fs::path pap = o_.biblioteca / ".papelera" / (ahora("%Y%m%d-%H%M%S") + "-" + id_aleatorio("", 4));
             fs::create_directories(pap, ec);
             fs::rename(p, pap / p.filename(), ec);
-            if (ec) return mal(r, 500, "no pude borrarlo: " + ec.message());
+            if (ec) return mal(r, 500, "couldn't delete it: " + ec.message());
             responder(r, {{"ok", true}});
         });
         // 🎬 Como Jellyfin: lo que dura, sus subtítulos, y verlo convertido al vuelo (con la gráfica si se puede).
@@ -1031,7 +1031,7 @@ class ServidorMovil {
             }
             a.insert(a.end(), {"-f", "mp4", "-movflags", "frag_keyframe+empty_moov+default_base_moof", "-"});
             auto tubo = std::make_shared<Tubo>();
-            if (!tubo->abrir(a)) return mal(r, 500, "no pude arrancar ffmpeg");
+            if (!tubo->abrir(a)) return mal(r, 500, "couldn't start ffmpeg");
             ++convirtiendo_;
             auto cuenta = std::make_shared<std::atomic<bool>>(false);
             r.set_header("Cache-Control", "no-store");
@@ -1066,7 +1066,7 @@ class ServidorMovil {
                 if (t > 0) a.insert(a.end(), {"-ss", fmt("%.3f", t)});
                 a.insert(a.end(), {"-i", ruta_txt(f), "-map", "0:s:" + std::to_string(std::max(0, std::atoi(q.get_param_value("pista").c_str()))), "-f", "webvtt", "-"});
                 Tubo tb;
-                if (!tb.abrir(a)) return mal(r, 500, "no pude arrancar ffmpeg");
+                if (!tb.abrir(a)) return mal(r, 500, "couldn't start ffmpeg");
                 char b[65536];
                 long n;
                 while ((n = tb.leer(b, sizeof b)) > 0 && vtt.size() < (32u << 20)) vtt.append(b, (size_t) n);

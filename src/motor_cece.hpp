@@ -403,7 +403,7 @@ class MotorCece {
         std::vector<float> lg;
         mod.evaluar(a, t.data(), n, lg, false);
         if (!l.leer(t, 0, n, b)) {
-            motivo = "no pudo leer (" + l.motivo() + ")";
+            motivo = "couldn't read (" + l.motivo() + ")";
             apuntar_ik(m, false, motivo, 0);
             return false;
         }
