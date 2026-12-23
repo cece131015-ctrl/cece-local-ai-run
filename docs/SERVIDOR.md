@@ -128,8 +128,9 @@ Before changing a file it keeps a copy (`….before-cece`). Running it twice cha
 | `equipo` | 🤖 drives the whole computer (screen, mouse, keyboard, apps, browser, terminal, files) and creates images, audio, videos and PDFs | — |
 
 **🤖 The `operador` agent** (built in, with `equipo`) is agent mode in the panel. By default it doesn't ask for permission;
-with `cece settings censure no` the panel (or the phone) asks before each action, and it can request administrator commands
-(always asked, and then confirmed in the system's own prompt on the PC). To stop it: mouse to the top-left corner.
+with `cece settings permissions ask` the panel (or the phone) asks before each action. With `ask` and `admin` it can also run
+administrator commands, each one confirmed in the system's own prompt on the PC (none if Cece was opened as administrator;
+the phone server stays off in that case). To stop it: mouse to the top-left corner.
 
 🔐 = the panel asks first («Yes», «Yes to all» or «No») unless the agent has `"aprobar": "auto"`. Running code is **not**
 isolated from the rest of the computer: it runs as your user.

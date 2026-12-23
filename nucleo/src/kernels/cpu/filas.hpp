@@ -1,6 +1,6 @@
 // filas.hpp - productos de filas de pesos cuantizados por varios tokens (tandas de hasta 8): al escribir, al comprobar
-// la escritura especulativa y al leer el prompt.  Cada fila se desempaqueta una vez por tanda.  Solo AVX-512
-// (filas_avx512.cpp); sin él, los núcleos de ggml.
+// la escritura especulativa y al leer el prompt.  Cada fila se desempaqueta una vez por tanda.  Con AVX-512
+// (filas_avx512.cpp) o AVX2 (filas_avx2.cpp); sin ellos, los núcleos de ggml.
 #pragma once
 
 #include "../../quant/tipos.hpp"
@@ -26,11 +26,15 @@ struct KernelFilas {
                   int64_t ldy) = nullptr;
 };
 
-// nullptr si el formato no tiene núcleo de filas o la CPU no tiene AVX-512 (o está apagado con CECE_SIN_AVX512).
+// nullptr si el formato no tiene núcleo de filas o la CPU no tiene AVX2 (CECE_SIN_FILAS_AVX2=1 apaga las de AVX2,
+// para comparar; CECE_SIN_AVX512=1, las de AVX-512).
 const KernelFilas * kernel_filas(Tipo t);
 // Para comparar en las pruebas (nucleo-prueba --ggml): núcleo de filas, de bloques (repack de ggml) y tinyBLAS.
 void usar_kernels(bool filas, bool bloques, bool tiny);
 
+namespace avx2 {
+const KernelFilas * filas_para(Tipo t);
+}
 namespace avx512 {
 const KernelFilas * filas_para(Tipo t);
 }

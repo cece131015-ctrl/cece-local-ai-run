@@ -19,6 +19,7 @@
 #include "integrar.hpp"
 #include "monitor.hpp"
 #include "movil.hpp"
+#include "optimizar.hpp"
 #include "panel_web.hpp"
 
 #include <cpp-httplib/httplib.h>
@@ -244,7 +245,15 @@ class Servidor {
         std::printf("   %sModel%s          %s\n", NEGRITA, RESET, modelo_defecto().empty() ? "(none installed: install one from the panel)" : modelo_defecto().c_str());
         std::printf("   %sAPI key%s        %s\n", NEGRITA, RESET, o_.clave.empty() ? "none (this computer only)" : "required (Authorization: Bearer … or x-api-key)");
         // 📱 El móvil por la Wi-Fi (un servidor aparte, en la red de casa; sin vincular no deja hacer nada).
-        if (!a_.tiene("--sin-movil")) {
+#if defined(_WIN32)
+        // 🛡️ Abierto como administrador, el móvil no se enciende: su consola y sus tareas también serían de administrador.
+        const bool sin_movil = a_.tiene("--sin-movil") || es_administrador();
+        if (sin_movil && !a_.tiene("--sin-movil"))
+            std::printf("   %s🛡️  Cece runs as administrator: the phone server stays off (its console would be an administrator one).%s\n", AMARILLO, RESET);
+#else
+        const bool sin_movil = a_.tiene("--sin-movil");
+#endif
+        if (!sin_movil) {
             movil::ServidorMovil::Opciones mo;
             mo.puerto = (int) a_.num("--movil-puerto", 8090);
             mo.puerto_panel = o_.puerto;
@@ -300,6 +309,8 @@ class Servidor {
   private:
     Args a_;
     const Equipo & e_;
+    Equipo e_ahora_ = e_;       // con la memoria libre de cuando se abrió el último modelo
+    std::chrono::steady_clock::time_point optimizado_ = std::chrono::steady_clock::now();  // (al arrancar ya se hizo)
     OpcionesServidor o_;
     std::atomic<bool> parando_{false};
     std::atomic<uint64_t> rechazadas_{0}, errores_{0}, peticiones_{0};
@@ -522,6 +533,18 @@ class Servidor {
         std::string id;
         bool en_cat = false;
         if (!resolver_modelo(nombre, archivo, id, en_cat)) { err = "«" + nombre + "» isn't installed"; return nullptr; }
+        // 🧹 La memoria de ahora, no la de cuando se abrió Cece: el reparto del modelo cuenta con ella.
+        if (!a.tiene("--sin-optimizar")) {
+            const auto t = std::chrono::steady_clock::now();
+            if (t - optimizado_ > std::chrono::minutes(3)) {
+                optimizar::contar(optimizar::hacer("", false), false);
+                optimizado_ = std::chrono::steady_clock::now();
+            }
+        }
+        if (!g_perfil) {
+            refrescar_memoria(e_ahora_);
+            g_vram_libre = e_ahora_.memoria_unificada ? 0 : e_ahora_.vram_libre();
+        }
         const InfoModelo m = leer_gguf(archivo);
         if (!m.ok) { err = m.error; return nullptr; }
         // 👁 Con «vision si», un modelo con su proyector de imágenes lo calcula un motor que ve; ver agente_con_vision.
@@ -529,7 +552,7 @@ class Servidor {
         if (!abrible(a, m, e_arch)) { err = e_arch; return nullptr; }
         Opciones opc = opciones_motor(a);
         bool sin_medir = false;
-        Plan plan = planificar_para(a, m, e_, opc, sin_medir);
+        Plan plan = planificar_para(a, m, e_ahora_, opc, sin_medir);
         if (usar_motor_externo(a, m)) {
             auto x = std::make_unique<Adaptador<MotorExterno>>("externo");
             if (x->m.cargar(m, plan, err, opciones_externo(a))) {
@@ -540,7 +563,7 @@ class Servidor {
         }
         if (usar_motor_cece(a, m)) {
             auto x = std::make_unique<Adaptador<MotorCece>>("cece");
-            if (x->m.cargar(m, plan, err, opciones_cece(a, &m, &e_))) {
+            if (x->m.cargar(m, plan, err, opciones_cece(a, &m, &e_ahora_))) {
                 x->desc = x->m.descripcion() + x->m.resumen_lectura();
                 if (!x->m.aviso_lectura().empty()) std::printf("%s⚠ %s%s\n", AMARILLO, x->m.aviso_lectura().c_str(), RESET);
                 std::string aviso;
@@ -553,25 +576,25 @@ class Servidor {
             err.clear();
             if (magnitude_disponible() && magnitude_sabe(m.arch)) {
                 auto y = std::make_unique<Adaptador<MotorMagnitude>>("magnitude");
-                if (cargar_magnitude(y->m, a, m, e_, plan)) { y->desc = y->m.descripcion(); y->fijar_base(); return y; }
+                if (cargar_magnitude(y->m, a, m, e_ahora_, plan)) { y->desc = y->m.descripcion(); y->fijar_base(); return y; }
             }
             if (ik_servidor_disponible()) {
                 auto y = std::make_unique<Adaptador<MotorIk>>("ik");
-                if (cargar_ik(y->m, a, m, e_, plan)) { y->desc = y->m.descripcion(); y->fijar_base(); return y; }
+                if (cargar_ik(y->m, a, m, e_ahora_, plan)) { y->desc = y->m.descripcion(); y->fijar_base(); return y; }
             }
         } else {
             bool probar_ik = usar_motor_ik(a, m);
             if (usar_motor_magnitude(a, m)) {
                 auto y = std::make_unique<Adaptador<MotorMagnitude>>("magnitude");
-                if (cargar_magnitude(y->m, a, m, e_, plan)) { y->desc = y->m.descripcion(); y->fijar_base(); return y; }
+                if (cargar_magnitude(y->m, a, m, e_ahora_, plan)) { y->desc = y->m.descripcion(); y->fijar_base(); return y; }
                 probar_ik = ik_tras_magnitude(a, m);
             }
             if (probar_ik) {
                 auto y = std::make_unique<Adaptador<MotorIk>>("ik");
-                if (cargar_ik(y->m, a, m, e_, plan)) { y->desc = y->m.descripcion(); y->fijar_base(); return y; }
+                if (cargar_ik(y->m, a, m, e_ahora_, plan)) { y->desc = y->m.descripcion(); y->fijar_base(); return y; }
             }
         }
-        if (sin_medir) plan = planificar(m, e_, opc);
+        if (sin_medir) plan = planificar(m, e_ahora_, opc);
         auto x = std::make_unique<Adaptador<Motor>>("llama");
         if (!x->m.cargar(m, plan, err)) return nullptr;
         x->desc = "llama.cpp " + std::string(CECE_LLAMA_TAG) + " · " + m.arch + " · " + m.tipo_principal + " · context " + std::to_string(x->m.contexto());
@@ -655,6 +678,7 @@ class Servidor {
     // ---------------------------------------------------------------- generar
     ResultadoIA ejecutar(ModeloCargado & mc, PeticionIA & p, Emisor & em) {
         ResultadoIA x;
+        optimizar::despierto();
         preparar_imagenes(p.mensajes, mc.motor->ve_imagenes());  // 👁 si no ve imágenes, una nota en su lugar
         const bool con_herr = !p.herramientas.empty() && !p.sin_herramientas;
         std::string sistema = p.sistema;
@@ -1343,13 +1367,14 @@ class Servidor {
         if (ag && std::find(ag->herramientas.begin(), ag->herramientas.end(), "equipo") != ag->herramientas.end()) {
             eq = std::make_unique<AgenteEquipo>();
             eq->ve_imagenes = mc && mc->motor->ve_imagenes();
-            // 🔐 «censure no»: cada acción se pregunta en el panel (y puede pedir órdenes de administrador).
-            eq->pide_permiso = agente_pide_permiso();
+            // 🔐 «ask»: cada acción se pregunta en el panel.  «admin» sin haber abierto Cece como administrador: el aviso de
+            // Windows sale con cada orden que lo necesite.
+            eq->permisos = permisos_agente();
             eq->permiso = [this, &conv](const std::string & n, const jsonv & a, bool admin) { return pedir_permiso(n, a, conv, admin); };
             eq->preguntar = [this, &em](const std::string & q) { return preguntar_usuario(q, &em); };
             for (const auto & h : herramientas_equipo()) p.herramientas.push_back(h);
             p.sistema = eq->instrucciones() + "\n\n" + p.sistema;
-            conv.aprobar_auto = !eq->pide_permiso;
+            conv.aprobar_auto = !eq->pregunta_antes();
         }
         // (con «equipo», sin límite de pasos: lo paran el panel, el ratón en la esquina o el vigía si repite sin avanzar)
         VigiaAcciones vigia_acc;

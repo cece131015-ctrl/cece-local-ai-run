@@ -138,6 +138,8 @@ struct App {
         WebKitSettings * s = webkit_web_view_get_settings(web);
         webkit_settings_set_enable_developer_extras(s, getenv("CECE_APP_DEPURAR") != nullptr);
         webkit_settings_set_javascript_can_access_clipboard(s, TRUE);
+        // 🎮 El panel, con la CPU: la memoria de la gráfica queda para el modelo.
+        webkit_settings_set_hardware_acceleration_policy(s, WEBKIT_HARDWARE_ACCELERATION_POLICY_NEVER);
         GdkRGBA fondo{15 / 255.0, 17 / 255.0, 23 / 255.0, 1.0};
         webkit_web_view_set_background_color(web, &fondo);
         g_signal_connect(web, "decide-policy", G_CALLBACK(decidir), this);

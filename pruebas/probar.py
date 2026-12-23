@@ -7,7 +7,7 @@ Solo usa la biblioteca estándar de Python.  Usa una carpeta de datos nueva con 
 probar también las rutas.  --modelos: carpeta con los GGUF de prueba (rama datos-pruebas); --nucleo: carpeta donde se
 compilaron las herramientas del núcleo (cmake -S nucleo -DCECE_NUCLEO_HERRAMIENTAS=ON).
 """
-import argparse, functools, http.server, json, os, pathlib, platform, re, shutil, subprocess, sys, tempfile, threading, time, urllib.parse
+import argparse, functools, http.server, json, os, pathlib, platform, re, shlex, shutil, subprocess, sys, tempfile, threading, time, urllib.parse
 
 for _f in (sys.stdout, sys.stderr):  # en Windows la consola de Python va en cp1252 y no sabe escribir ✓, ñ...
     try:
@@ -134,12 +134,19 @@ def probar_agente(env):
         comprobar("agente: controla el equipo sin pedir permiso (terminal, archivos, ratón, teclado, preguntar)", c, s, 0,
                   ["Agent mode", "Ctrl+C", "corner", "terminado", "The user's answer: azul", "archivo: adiós mundo",
                    "hola-agente-42", "teclado", "Step 1 (raton)", "leer_pantalla"], ["¿Ejecutarla?"])
-        # 🔐 censure no: pregunta antes de cada acción (sí al terminal, no a escribir el archivo, sí a lo demás).
+        # 🛡️ permissions admin con sudo (usuario normal, con sudo sin contraseña y en una terminal, como en GitHub).
+        if platform.system() == "Linux" and os.geteuid() != 0 and shutil.which("script") and \
+                subprocess.run(["sudo", "-n", "true"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode == 0:
+            orden = " ".join(shlex.quote(str(x)) for x in [PROGRAMA, "agente", "openai:modelo-admin", "--permissions", "admin", "--sin-color"])
+            c3, s3 = correr(["script", "-qec", orden, "/dev/null"], entrada="hazlo\n/salir\n", timeout=120, env=env)
+            comprobar("agente con permissions admin: órdenes de administrador sin preguntar", c3, s3, 0,
+                      ["ADMINISTRATOR", "exit code 0 (administrator)", "terminado · exit code 0 (administrator) 0"], ["Allow it?"])
+        # 🔐 permissions ask: pregunta antes de cada acción (sí al terminal, no a escribir el archivo, sí a lo demás).
         f.unlink(missing_ok=True)
-        c2, s2 = correr([PROGRAMA, "agente", "openai:modelo-agente", "--censure", "no", "--sin-color"],
+        c2, s2 = correr([PROGRAMA, "agente", "openai:modelo-agente", "--permissions", "ask", "--sin-color"],
                         entrada="haz la tarea\ny\nn\ny\ny\ny\ny\nazul\n/salir\n", timeout=300, env=env)
         s2 += "\narchivo: " + ("está" if f.is_file() else "(no está)")
-        comprobar("agente con censure no: pide permiso y respeta el no", c2, s2, 0,
+        comprobar("agente con permissions ask: pide permiso y respeta el no", c2, s2, 0,
                   ["It asks you before each action", "The AI wants to use terminal", "hola-agente-42", "didn't allow «escribir_archivo»",
                    "terminado", "archivo: (no está)"], ["The AI wants to use pantalla", "The AI wants to use leer_archivo"])
         if xvfb:
@@ -664,9 +671,9 @@ def probar_servidor(modelo, env, ia_clave):
         comprobar("servir: operador controla el equipo sin pedir permiso (terminal, archivos, preguntar)", 0, todo, 0,
                   ["hola-agente-42", "Edited", '"pregunta"', "The user's answer: azul", "terminado", "archivo: adiós mundo"],
                   ['"permiso"'])
-        # 🔐 Lo mismo con «censure no»: el panel pregunta antes de cada acción (aquí, no a escribir el archivo).
+        # 🔐 Lo mismo con «permissions ask»: el panel pregunta antes de cada acción (aquí, no a escribir el archivo).
         f.unlink(missing_ok=True)
-        pedir("/api/config", {"clave": "censure", "valor": "no"}, cab=tok)
+        pedir("/api/config", {"clave": "permissions", "valor": "ask"}, cab=tok)
         q = urllib.request.Request(base + "/api/chat", data=json.dumps({"mensaje": "haz la tarea", "agente": "operador",
                                    "modelo": "openai:modelo-agente"}).encode(), headers=dict(tok, **{"Content-Type": "application/json"}))
         eventos = []
@@ -684,10 +691,10 @@ def probar_servidor(modelo, env, ia_clave):
                         pedir("/api/permiso", {"id": ev["id"], "si": ev["nombre"] != "escribir_archivo"}, cab=tok)
         except Exception as e:  # noqa: BLE001
             eventos.append({"error": str(e)})
-        pedir("/api/config", {"clave": "censure", "valor": "yes"}, cab=tok)
+        pedir("/api/config", {"clave": "permissions", "valor": "free"}, cab=tok)
         pedidos = [ev["nombre"] for ev in eventos if ev.get("tipo") == "permiso"]
         todo = json.dumps(eventos, ensure_ascii=False) + "\npedidos: " + ",".join(pedidos) + "\narchivo: " + ("está" if f.is_file() else "(no está)")
-        comprobar("servir: operador con censure no pregunta antes de cada acción", 0, todo, 0,
+        comprobar("servir: operador con permissions ask pregunta antes de cada acción", 0, todo, 0,
                   ["pedidos: terminal,escribir_archivo,", "didn't allow «escribir_archivo»", "hola-agente-42", "archivo: (no está)", "terminado"],
                   ["pantalla,"])
         # 📚 documentos y 🧠 memoria
@@ -808,7 +815,7 @@ def main():
     web = Servidor()
 
     # ------------------------------------------------------------------ órdenes básicas
-    p("versión", ["--version"], ["cece-local-ai-run 4."])
+    p("versión", ["--version"], ["cece-local-ai-run 5."])
     p("ayuda", ["ayuda"], ["plugins new", "Modelos/", "UserAndChats/", "update program", "settings", "--reader", "--mode chat|agent"])
     p("help (English)", ["help"], ["serve", "integrate", "api-keys", "--engine"])
     p("orden desconocida", ["orden-rara"], ["I don't know the command"], rc=1)
@@ -864,7 +871,7 @@ def main():
     if not a.programa:  # instalado por el instalador: el alias corto
         alias = pathlib.Path(PROGRAMA).parent / "cece.exe" if WIN else pathlib.Path.home() / ".local/bin/cece"
         rc, s = correr([str(alias), "--version"]) if alias.exists() else (1, f"no existe {alias}")
-        comprobar("alias cece", rc, s, 0, ["cece-local-ai-run 4."])
+        comprobar("alias cece", rc, s, 0, ["cece-local-ai-run 5."])
 
     # ------------------------------------------------------------------ ☁️ modelos por API key (servidor falso local)
     sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
@@ -925,12 +932,18 @@ def main():
     # 🔁 Un modelo que se queda repitiendo lo mismo: el vigía lo corta y en el historial queda una sola copia.
     api("vigía de bucles: corta al modelo que repite lo mismo y deja una copia", ["chat", "openai:modelo-bucle", "--pensar", "no"],
         ["stopped: it kept repeating", "copias=1"], entrada="hola\nsigue\n", no_espera=["cortada ·"])
-    # 🔐 «censure no|yes»: solo los permisos del agente (preguntar antes de cada acción, órdenes de administrador).
-    p("permisos del agente (censure yes/no) y programas que se cierran", ["__probar-permisos"], ["PERMISOS BIEN"])
-    p("config censure: no", ["config", "censure:", "no"], ["censure = no"])
-    p("config censure yes", ["config", "censure", "yes"], ["censure = yes"])
-    p("config censure con un valor raro", ["config", "censure", "quizas"], ["yes or no"], rc=1)
-    p("config quitar censure", ["config", "quitar", "censure"], ["back to the default"])
+    # 🔐 «permissions ask|free|admin»: lo que el agente puede hacer en el equipo (el modelo no cambia).
+    p("permisos del agente (ask, free, admin) y programas que se cierran", ["__probar-permisos"], ["PERMISOS BIEN"])
+    for v in ("ask", "admin", "free"):
+        p(f"config permissions {v}", ["config", "permissions:", v], [f"permissions = {v}"])
+    p("config permissions con un valor raro", ["config", "permissions", "quizas"], ["use ask,free,admin"], rc=1)
+    p("--permissions con un valor raro", ["chat", "--permissions", "quizas"], ["ask, free or admin"], rc=1)
+    p("config quitar permissions", ["config", "quitar", "permissions"], ["back to the default"])
+    p("config censure: los modelos no cambian", ["config", "censure:", "no"], ["keeps its original behavior", "permissions ask"], rc=1)
+    if not WIN and not (hasattr(os, "geteuid") and os.geteuid() == 0):
+        # (sin terminal no hay a quién pedirle la contraseña: no sigue como si nada)
+        p("agente con permissions admin sin permiso: no arranca", ["agente", "openai:modelo-agente", "--permissions", "admin"],
+          ["administrator permission wasn't given"], rc=1)
     p("optimize (la RAM que no usan los otros programas)", ["optimize"], ["🧹"])
     p("vigía de bucles y del agente (repeticiones, vistas viejas, acciones repetidas)", ["__probar-bucles"], ["BUCLES BIEN"])
     api("API: clave que no vale", ["chat", "openai:gpt-5.5"], ["401", "check the key"], env=dict(env_api, OPENAI_API_KEY="mala"))
@@ -1368,6 +1381,14 @@ def main():
                           (datos / "perfiles" / "prueba-moe-F16.ik").read_text(encoding="utf-8")
                           if (datos / "perfiles" / "prueba-moe-F16.ik").is_file() else "(no está)", 0, ['"ok": true'])
             p("config motor mixto se aplica", ["config", "motor", "mixto"], ["motor = mixto"])
+            # ⚡ Las CPU sin AVX-512 (Ryzen hasta Zen 3, Intel N100/N150): los núcleos de filas AVX2, con y sin especulativa.
+            e_avx2 = dict(ENV, CECE_SIN_AVX512="1")
+            h = {}
+            for con in ("ngram", "no"):
+                c_, s_ = correr([PROGRAMA, "bench", "prueba-moe-F16", "--motor", "cece", "--leer", "cece", "--prompt", "48", "--gen", "24", "--rep", "2",
+                                 "--sin-revisar", "--sin-color", "--especulativa", con], timeout=600, env=e_avx2)
+                h[con] = re.findall(r"\b[0-9a-f]{16}\b", s_)
+            comprobar("motor propio sin AVX-512: el mismo texto con y sin especulativa", 0 if h["ngram"] and set(h["ngram"]) == set(h["no"]) else 1, str(h), 0)
             p("config aplicada en bench", ["bench", "prueba-moe-F16", "--prompt", "32", "--gen", "4", "--rep", "1", "--sin-revisar"],
               ["Mixed engine"] if hay_lector_ik else ["isn't built", "mean"], timeout=900)
             p("config: lo de la orden manda", ["bench", "prueba-moe-F16", "--prompt", "32", "--gen", "4", "--rep", "1", "--sin-revisar",

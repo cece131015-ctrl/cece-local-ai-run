@@ -123,7 +123,7 @@ inline int cpu_take(const CpuBusRates& r, double blob, int n, const std::vector<
 }  // namespace cece::prefill
 // ==================================================================================================================================================
 
-static const char * kVersion = "4.11.0";
+static const char * kVersion = "5.0.0";
 static bool g_verbose = false;
 
 // ------------------------------------------------------------------ argumentos
@@ -184,7 +184,7 @@ static const std::map<std::string, std::string> & alias_opciones() {
         {"--reorder", "--reordenar"}, {"--action", "--accion"}, {"--repetitive", "--repetitivo"}, {"--batch", "--lote"},
         {"--hardware-profile", "--equipo"}, {"--vram-margin", "--margen-vram"}, {"--load", "--carga"}, {"--input", "--entrada"},
         {"--output", "--salida"}, {"--model", "--modelo"}, {"--provider", "--proveedor"}, {"--external-dir", "--externo-dir"},
-        {"--external-config", "--externo-config"}, {"--keep", "--conservar"}, {"--redo", "--rehacer"}, {"--no-optimize", "--sin-optimizar"}, {"--close", "--cerrar"}, {"--help", "--ayuda"}};
+        {"--external-config", "--externo-config"}, {"--keep", "--conservar"}, {"--redo", "--rehacer"}, {"--permisos", "--permissions"}, {"--no-optimize", "--sin-optimizar"}, {"--close", "--cerrar"}, {"--help", "--ayuda"}};
     return m;
 }
 // Values in English → the internal ones.
@@ -359,7 +359,7 @@ static const Ajuste kAjustes[] = {
     {"engram", "--sin-engram", "si/no", "📖 Engram dictionary: learns from your chats, code and documents and suggests text to any model"},
     {"leer", "--leer", "ik|cece|auto", "who reads the prompt for the own engine (ik: ik_llama.cpp, the default)"},
     {"modo", "--modo", "chat|agente", "chat: talk; agente: the AI controls the whole computer to code and test"},
-    {"censure", "--censure", "yes|no", "🔐 permissions of agent mode (the model itself is the same): no = it asks you before each action and can ask for administrator commands; yes = it acts without asking, without administrator (default)"},
+    {"permissions", "--permissions", "ask|free|admin", "🔐 what the agent may do on the computer: ask = it asks you before each action; free = it acts without asking, without administrator (default); admin = it acts without asking, as administrator (the system asks you once, at start)"},
     {"optimizar", "--sin-optimizar", "si/no", "🧹 at start, idle programs give back the RAM they don't need (Windows; nothing is closed)"},
     {"cerrar", "--cerrar", "texto", "🧹 programs to close when Cece starts, as with the X: discord,chrome (none by default)"},
     {"vision", "--vision", "auto|si|no", "👁 auto: the own engine writes (it can't see yet) and the other engines see; si: models with mmproj always see (another engine runs them, slower)"},
@@ -405,7 +405,7 @@ static const Ajuste kAjustes[] = {
 static const Ajuste * buscar_ajuste(const std::string & c_in) {
     std::string c = c_in;
     while (!c.empty() && c.back() == ':') c.pop_back();  // («config censure: no» también vale)
-    if (c == "censura") c = "censure";
+    if (c == "permisos" || c == "permission") c = "permissions";
     if (c == "optimize") c = "optimizar";
     if (c == "close") c = "cerrar";
     for (const Ajuste & x : kAjustes) if (c == x.clave) return &x;
@@ -431,7 +431,6 @@ static std::string valor_ajuste(const Ajuste & x, const std::string & v_in, std:
         err = "has to be si (yes) or no";
         return "";
     }
-    if (tipo == "yes|no") return es_si(v) ? "yes" : es_no(v) ? "no" : (err = "has to be yes or no", "");
     if (tipo == "texto") return v;
     for (const std::string & o : partir(tipo, '|')) if (v == o) return v;
     err = "use " + tipo;
@@ -537,6 +536,12 @@ static int cmd_config(const Args & a) {
         guardar_config(c);
         std::printf("%s✓ default model: %s%s\n", VERDE, id.c_str(), RESET);
         return 0;
+    }
+    if (k.rfind("censur", 0) == 0) {
+        std::printf("%sCece doesn't change what a model accepts or refuses: every model keeps its original behavior.%s\n"
+                    "What the agent may do on the computer: %scece settings permissions ask%s (it asks before each action), %sfree%s (without asking) or "
+                    "%sadmin%s (without asking and as administrator).\n", AMARILLO, RESET, CIAN, RESET, CIAN, RESET, CIAN, RESET);
+        return 1;
     }
     const Ajuste * x = buscar_ajuste(k);
     if (!x) { std::printf("%s✗ I don't know the setting «%s».%s See them with: cece-local-ai-run settings\n", ROJO, k.c_str(), RESET); return 1; }
@@ -1609,6 +1614,47 @@ static std::string visible(const std::string & s) {
     return r;
 }
 
+// 🛡️ «permissions admin»: el permiso de administrador se pide una vez, al empezar.  Windows: Cece se vuelve a abrir como
+// administrador en otra ventana (con el aviso de siempre, el UAC).  Linux y macOS: la contraseña de sudo, que se mantiene
+// viva mientras dura la sesión.  Devuelve: 0 seguir aquí · 1 ya sigue en la otra ventana · 2 no se dio el permiso.
+[[maybe_unused]] static int pedir_administrador(const std::vector<std::string> & orden) {
+    if (es_administrador()) return 0;
+#if defined(_WIN32)
+    std::printf("%s🛡️  Administrator mode: accept the Windows prompt (once per session)…%s\n", AMARILLO, RESET);
+    std::fflush(stdout);
+    std::wstring args;
+    for (size_t i = 1; i < orden.size(); ++i) args += (args.empty() ? L"" : L" ") + citar(wide_de(orden[i]));
+    // (si el administrador es otra cuenta, que use los modelos y los ajustes de esta)
+    args += L" --datos-de " + citar(carpeta_datos().wstring());
+    wchar_t exe[32768];
+    const DWORD n = GetModuleFileNameW(nullptr, exe, 32768);
+    if (n == 0 || n >= 32768) return 2;
+    const std::wstring dir = fs::current_path().wstring();
+    SHELLEXECUTEINFOW si{};
+    si.cbSize = sizeof si;
+    si.fMask = SEE_MASK_NOASYNC | SEE_MASK_FLAG_NO_UI;
+    si.lpVerb = L"runas";
+    si.lpFile = exe;
+    si.lpParameters = args.c_str();
+    si.lpDirectory = dir.c_str();
+    si.nShow = SW_SHOWNORMAL;
+    return ShellExecuteExW(&si) ? 1 : 2;
+#else
+    (void) orden;
+    if (!equipo::hay_programa("sudo") || !isatty(0)) return 2;
+    std::printf("%s🛡️  Administrator mode: your password, once per session (Cece doesn't see it)…%s\n", AMARILLO, RESET);
+    std::fflush(stdout);
+    if (ejecutar({"sudo", "-v"}) != 0) return 2;
+    std::thread([] {  // (la contraseña caduca a los pocos minutos: se renueva mientras Cece siga abierto)
+        for (;;) {
+            std::this_thread::sleep_for(std::chrono::seconds(60));
+            if (ejecutar({"sudo", "-n", "-v"}) != 0) return;
+        }
+    }).detach();
+    return 0;
+#endif
+}
+
 static int cmd_chat(Args a, const Equipo & e) {
     fs::path archivo;
     std::string id;
@@ -1924,7 +1970,7 @@ static int conversar(M & motor, const Args & a, const InfoModelo & m, const Equi
     std::set<std::string> ag_siempre;  // 🔐 «sí a todas» en esta sesión
     if (agente) {
         ag.ve_imagenes = motor.ve_imagenes();
-        ag.pide_permiso = agente_pide_permiso();
+        ag.permisos = permisos_agente();
         ag.permiso = [&](const std::string & n, const jsonv & args, bool admin) {
             if (!admin && ag_siempre.count(n)) return true;
             std::printf("\n%s%s The AI wants to use %s%s\n%s\n   Allow it? [y/N%s] ", AMARILLO, admin ? "🛡️  ADMINISTRATOR ·" : "🔐", n.c_str(), RESET,
@@ -1954,7 +2000,8 @@ static int conversar(M & motor, const Args & a, const InfoModelo & m, const Equi
         const bool pantalla = equipo::disponible(por_que);
         std::printf("%s🤖 Agent mode:%s it controls the whole computer (screen, mouse, keyboard, windows, apps, terminal and files)%s\n%s   🛑 To stop it: Ctrl+C, or move the mouse to the top-left "
                     "corner · 📝 everything is logged in %s · 📁 it works in %s%s\n",
-                    NEGRITA, RESET, ag.pide_permiso ? ". 🔐 It asks you before each action, and it can ask for administrator commands." :
+                    NEGRITA, RESET, ag.pregunta_antes() ? ". 🔐 It asks you before each action, and it can ask for administrator commands." :
+                    ag.permisos == Permisos::Admin ? " as ADMINISTRATOR 🛡️  and without asking for permission; it will only ask you questions." :
                     " without asking for permission; it will only ask you questions.", TENUE, ruta_txt(carpeta_usuario() / "agente").c_str(), ruta_txt(ag.carpeta).c_str(), RESET);
         if (!pantalla || !por_que.empty())
             std::printf("%s   ⚠ %s%s%s\n", AMARILLO, por_que.c_str(), pantalla ? "" : " (the terminal and the files do work)", RESET);
@@ -2300,6 +2347,7 @@ static int conversar(M & motor, const Args & a, const InfoModelo & m, const Equi
         for (long ronda = 0; agente && !r.parada; ++ronda) {
             std::string resto;
             const auto llamadas = extraer_llamadas(chat.mensajes.back().texto, resto, herramientas_equipo());
+            optimizar::despierto();
             if (llamadas.empty()) break;
             g_parar = false;
             g_generando = true;  // (Ctrl+C para al agente, also mientras corre una orden)
@@ -2633,22 +2681,29 @@ static int probar_permisos_aqui() {
     ag.carpeta = dir;
     ag.en_directo = false;
     const jsonv escribir = {{"ruta", "a.txt"}, {"contenido", "hola"}}, eco = {{"orden", "echo listo"}}, eco_admin = {{"orden", "echo listo"}, {"admin", true}};
-    ver("yes: acts without asking", !empieza(ag.ejecutar("escribir_archivo", escribir).texto, "The user") && fs::exists(dir / "a.txt"));
-    ver("yes: no administrator commands", ag.ejecutar("terminal", eco_admin).texto.find("administrator commands are off") != std::string::npos);
+    ver("free: acts without asking", !empieza(ag.ejecutar("escribir_archivo", escribir).texto, "The user") && fs::exists(dir / "a.txt"));
+    ver("free: no administrator commands", ag.ejecutar("terminal", eco_admin).texto.find("administrator commands are off") != std::string::npos);
     fs::remove(dir / "a.txt");
-    ag.pide_permiso = true;
-    ver("no: nobody to ask = not allowed", empieza(ag.ejecutar("escribir_archivo", escribir).texto, "The user didn't allow") && !fs::exists(dir / "a.txt"));
+    ag.permisos = Permisos::Preguntar;
+    ver("ask: nobody to ask = not allowed", empieza(ag.ejecutar("escribir_archivo", escribir).texto, "The user didn't allow") && !fs::exists(dir / "a.txt"));
     int preguntas = 0;
     bool admin = false, dejar = false;
     ag.permiso = [&](const std::string &, const jsonv &, bool ad) { ++preguntas; admin = ad; return dejar; };
-    ver("no: denied, it isn't done", empieza(ag.ejecutar("terminal", eco).texto, "The user didn't allow") && preguntas == 1);
-    ver("no: denied administrator command, asked as administrator", empieza(ag.ejecutar("terminal", eco_admin).texto, "The user didn't allow") && admin);
+    ver("ask: denied, it isn't done", empieza(ag.ejecutar("terminal", eco).texto, "The user didn't allow") && preguntas == 1);
+    ver("ask: denied administrator command, asked as administrator", empieza(ag.ejecutar("terminal", eco_admin).texto, "The user didn't allow") && admin);
     preguntas = 0;
     ag.ejecutar("listar_archivos", {{"ruta", "."}});
-    ver("no: just looking doesn't ask", preguntas == 0);
+    ver("ask: just looking doesn't ask", preguntas == 0);
     dejar = true;
-    ver("no: allowed, it's done", ag.ejecutar("terminal", eco).texto.find("listo") != std::string::npos && !admin);
-    ver("no: several steps at once ask too", (preguntas = 0, dejar = false, ag.ejecutar("acciones", {{"pasos", jsonv::array()}}), preguntas == 1));
+    ver("ask: allowed, it's done", ag.ejecutar("terminal", eco).texto.find("listo") != std::string::npos && !admin);
+    ver("ask: several steps at once ask too", (preguntas = 0, dejar = false, ag.ejecutar("acciones", {{"pasos", jsonv::array()}}), preguntas == 1));
+    ag.permisos = Permisos::Admin;
+    preguntas = 0;
+    ver("admin: acts without asking", ag.ejecutar("terminal", eco).texto.find("listo") != std::string::npos && preguntas == 0);
+    if (es_administrador())
+        ver("admin: administrator commands without asking", ag.ejecutar("terminal", eco_admin).texto.find("listo") != std::string::npos && preguntas == 0);
+    ver("names of the permissions", permisos_de("ask") == Permisos::Preguntar && permisos_de("admin") == Permisos::Admin &&
+                                        permisos_de("free") == Permisos::Libre && permisos_de("other") == Permisos::Libre);
     const auto n = optimizar::nombres(" Discord.exe, chrome ,,SPOTIFY");
     ver("list of programs to close", n == std::set<std::string>{"discord", "chrome", "spotify"} && optimizar::protegido("explorer") &&
                                          optimizar::protegido("lsass") && optimizar::protegido("cece-app") && !optimizar::protegido("discord"));
@@ -3928,6 +3983,7 @@ static int cmd_engram(const Args & a) {
 
 int main(int argc, char ** argv) {
     Args a = leer_args(argumentos(argc, argv));
+    if (a.tiene("--datos-de")) poner_entorno("CECE_HOME", a.str("--datos-de"));  // (Cece reabierto como administrador)
     preparar_consola(a.tiene("--sin-color"));
     g_verbose = a.tiene("--verbose") || std::getenv("CECE_VERBOSE") != nullptr;
     organizar_carpetas();  // Modelos/ y UserAndChats/ (y mueve lo que dejó una versión anterior)
@@ -3936,12 +3992,11 @@ int main(int argc, char ** argv) {
         aplicar_config(a);
         preparar_consola(a.tiene("--sin-color"));
     }
-    if (a.tiene("--censure")) {
-        const std::string v = minus(a.str("--censure"));
-        if (!es_si(v) && !es_no(v)) { std::printf("%s✗ --censure has to be yes or no%s\n", ROJO, RESET); return 1; }
+    if (a.tiene("--permissions")) {
+        const std::string v = minus(a.str("--permissions"));
+        if (v != "ask" && v != "free" && v != "admin") { std::printf("%s✗ --permissions has to be ask, free or admin%s\n", ROJO, RESET); return 1; }
         // (lo guardado se lee al empezar cada tarea; aquí, solo lo que diga la orden)
-        const auto dicho = argumentos(argc, argv);
-        for (const auto & x : dicho) if (empieza(x, "--censure")) g_censure_orden = es_si(v) ? 1 : 0;
+        for (const auto & x : argumentos(argc, argv)) if (empieza(x, "--permi")) g_permisos_orden = (int) permisos_de(v);
     }
     Engram::global().activar(!a.tiene("--sin-engram") && minus(a.str("--engram", "si")) != "no");  // 📖
     llama_log_set([](ggml_log_level nivel, const char * texto, void *) {
@@ -3975,6 +4030,16 @@ int main(int argc, char ** argv) {
     if (a.orden == "agente" || a.orden == "agent") {
         a.orden = "chat";
         a.v["--modo"] = "agente";
+    }
+    // 🛡️ El agente como administrador: se pide ahora, antes de cargar nada.
+    if (a.orden == "chat" && (minus(a.str("--modo")) == "agente" || minus(a.str("--modo")) == "agent") && permisos_agente() == Permisos::Admin) {
+        const int r = pedir_administrador(argumentos(argc, argv));
+        if (r == 1) { std::printf("%s✓ Cece goes on in the administrator window.%s\n", VERDE, RESET); return 0; }
+        if (r == 2) {
+            std::printf("%s✗ The administrator permission wasn't given.%s Try again, or without administrator: %scece agent --permissions free%s\n",
+                        ROJO, RESET, CIAN, RESET);
+            return 1;
+        }
     }
 
     if (a.orden == "config" || a.orden == "configurar" || a.orden == "ajustes") return cmd_config(a);
@@ -4156,6 +4221,12 @@ int main(int argc, char ** argv) {
     } else if (a.orden == "desinstalar") rc = cmd_desinstalar(a);
     else if (a.orden == "engram" || a.orden == "diccionario") rc = cmd_engram(a);
     else { ayuda(); rc = 1; }
+    if (rc != 0 && a.tiene("--datos-de")) {  // (la ventana de administrador se cierra sola: que se pueda leer el error)
+        std::printf("\nPress Enter to close this window… ");
+        std::fflush(stdout);
+        std::string x;
+        leer_linea(x);
+    }
     llama_backend_free();
     return rc;
 }

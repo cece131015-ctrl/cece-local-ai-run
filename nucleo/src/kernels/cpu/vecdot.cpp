@@ -308,6 +308,13 @@ const KernelFilas * kernel_filas(Tipo t) {
 #if defined(CECE_HAY_AVX512) && defined(CECE_HAY_SIMD_AVX512)
     if (tabla().avx512 && g_filas.load(std::memory_order_relaxed)) return avx512::filas_para(t);
 #endif
+#if defined(CECE_HAY_SIMD_AVX2)
+    static const bool con_avx2 = [] {
+        const char * no = std::getenv("CECE_SIN_FILAS_AVX2");
+        return tabla().avx2 && !tabla().avx512 && !(no && *no && *no != '0');
+    }();
+    if (con_avx2 && g_filas.load(std::memory_order_relaxed)) return avx2::filas_para(t);
+#endif
     (void) t;
     return nullptr;
 }

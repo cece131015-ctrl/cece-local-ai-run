@@ -395,6 +395,9 @@ struct App {
     void crear_webview() {
         const std::wstring datos = carpeta_datos() + L"\\app\\webview";
         crear_carpeta(datos);
+        // 🎮 El panel se dibuja con la CPU: es texto y barras, y así la memoria de la gráfica queda para el modelo.
+        if (!GetEnvironmentVariableW(L"WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS", nullptr, 0))
+            SetEnvironmentVariableW(L"WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS", L"--disable-gpu");
         const HRESULT hr = con_manejador<ICoreWebView2CreateCoreWebView2EnvironmentCompletedHandler, HRESULT, ICoreWebView2Environment *>(
             [this](HRESULT r, ICoreWebView2Environment * env) -> HRESULT {
                 if (FAILED(r) || !env) { sin_navegador_integrado(); return S_OK; }

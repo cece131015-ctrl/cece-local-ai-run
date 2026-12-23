@@ -11,6 +11,7 @@
 
 #include "util.hpp"
 
+#include <algorithm>
 #include <map>
 #include <set>
 #include <thread>
@@ -189,6 +190,13 @@ inline Informe hacer(const std::string & cerrar, bool con_vram) {
 #else
 inline Informe hacer(const std::string &, bool) { return {}; }
 #endif
+
+// 💤 Que el PC no se duerma a mitad de una respuesta o de una tarea larga (la pantalla sí se puede apagar).
+inline void despierto() {
+#if defined(_WIN32)
+    SetThreadExecutionState(ES_SYSTEM_REQUIRED);  // (solo pone a cero el contador: no hay nada que deshacer)
+#endif
+}
 
 inline std::string unir(const std::vector<std::string> & v) {
     std::string r;

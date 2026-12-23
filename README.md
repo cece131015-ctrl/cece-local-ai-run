@@ -9,7 +9,7 @@
 Own C++ engine · OpenAI- and Anthropic-compatible API · web panel · agent that drives the computer · Windows, macOS, Linux, ARM64 and Android
 
 [![Tests](https://github.com/cece131015-ctrl/cece-local-ai-run/actions/workflows/pruebas.yml/badge.svg)](https://github.com/cece131015-ctrl/cece-local-ai-run/actions/workflows/pruebas.yml)
-![Version](https://img.shields.io/badge/version-4.11.0-blue)
+![Version](https://img.shields.io/badge/version-5.0.0-blue)
 ![Systems](https://img.shields.io/badge/Windows%20%7C%20macOS%20%7C%20Linux%20%7C%20ARM64%20%7C%20Android-informational)
 [![License](https://img.shields.io/badge/license-MIT-green)](LICENSE)
 
@@ -108,7 +108,7 @@ Panel → **Settings** (or `cece settings`):
 | 📖 Reader | `ik` · `cece` · `auto` |
 | 🎮 GPU backend | `auto` · `cuda` · `nvdriver` (Linux) · `vulkan` · `metal` · `rocm` · `sycl` · `cpu` |
 | 🔑 API keys | create, list and revoke keys for the local API |
-| 🔐 Agent permissions | `cece settings censure no`: asks before each action and can request administrator commands · `yes`: acts without asking, no administrator |
+| 🔐 Agent permissions | `cece settings permissions ask` · `free` · `admin` (see [Two modes](#-two-modes)) |
 | 🧹 PC optimizer | on by default (Windows) · `cece settings optimizar no` · `cece settings close discord,chrome` |
 | 🔄 Update | engine, app and panel in one click |
 
@@ -118,7 +118,8 @@ Panel → **Settings** (or `cece settings`):
 |---|---|
 | ⚡ **ik_llama.cpp fast paths** | merged Q/K/V and merged up/gate experts (lossless): on by default |
 | 🏎️ **Repacked weights** (`ik`, CPU) | when the model fits in RAM: **+25 % writing**, +10 % reading (measured: 38 → 48 tok/s) |
-| 🧹 **PC optimizer** (Windows) | at start, idle programs give back the RAM they don't need, and Cece leaves the power-saving mode. Nothing is closed unless you list it |
+| ⚡ **CPUs without AVX-512** | own AVX2 kernels (Ryzen up to Zen 3, Intel N100/N150…): **+18 % reading, +5 to +18 % writing** (measured) |
+| 🧹 **PC optimizer** (Windows) | at start and before loading a model, idle programs give back the RAM they don't need, and Cece leaves the power-saving mode. Nothing is closed unless you list it |
 | 🏎️ **Speculative writing** | always on: what's **used most in the current task**, the **Engram dictionary** and the model's own **draft** |
 | 🎛️ **Right sampling per model** | Qwen 3.x/4 get their recommended sampling (presence penalty 1.5): no more endless repeats |
 | 🔁 **Loop guard** | if a model repeats the same lines (even in numbered lists), it's stopped and a copy is kept |
@@ -183,10 +184,16 @@ Full details (routes, security, agents, tools): [docs/SERVIDOR.md](docs/SERVIDOR
 | Mode | What it does |
 |---|---|
 | 💬 **chat** (default) | talks with you |
-| 🤖 **agent** | **drives your whole computer, live**: sees (or reads) the screen, moves the mouse, types, handles windows, apps, files and web pages, uses the terminal. By default it doesn't ask for permission |
-| 🔐 **agent + `censure no`** | the same, but **you approve each action**, and it can request **administrator** commands: the Windows prompt (UAC), `pkexec`/`sudo` or the macOS password always decides |
+| 🤖 **agent** | **drives your whole computer, live**: sees (or reads) the screen, moves the mouse, types, handles windows, apps, files and web pages, uses the terminal. You choose if it asks first |
 
-`censure` only changes the permissions: the model is the same and keeps its original behavior.
+| 🔐 What the agent may do (`cece settings permissions …`) | Asks you before each action | Administrator |
+|---|:-:|---|
+| **`free`** (default) | no | no |
+| **`admin`** | no | yes: accept the Windows prompt (or type your `sudo` password) **once, at the start** |
+| **`ask`** | yes | each command that needs it, always with the system's own prompt |
+
+The model is the same in all three and keeps its original behavior. In the app and the panel, `admin` shows the Windows
+prompt with each administrator command; to skip that, open Cece with «Run as administrator» (the phone server stays off then).
 
 ```bash
 cece agent                        # 🤖 (same as: cece chat --mode agent)

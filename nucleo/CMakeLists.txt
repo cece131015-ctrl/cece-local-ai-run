@@ -64,7 +64,8 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64|amd64|i[3-6]86|x86)$")
   if(CMAKE_SIZEOF_VOID_P EQUAL 8)
     # Leer el prompt rápido: núcleos de 8 filas x 4 tokens (repack de ggml), tinyBLAS (llamafile) y las
     # operaciones en float con AVX2 (atención, softmax, Q8_K).  Solo x86-64.
-    set(_avx2_cpp ${Q}/repack_x86.cpp ${Q}/llamafile/sgemm_cece.cpp ${N}/kernels/cpu/simd_avx2.cpp)
+    set(_avx2_cpp ${Q}/repack_x86.cpp ${Q}/llamafile/sgemm_cece.cpp ${N}/kernels/cpu/simd_avx2.cpp
+        ${N}/kernels/cpu/filas_avx2.cpp)
     target_sources(cece-nucleo PRIVATE ${_avx2_cpp})
     set_source_files_properties(${_avx2_cpp} PROPERTIES INCLUDE_DIRECTORIES "${Q};${Q}/llamafile"
                                 COMPILE_DEFINITIONS "${_avx2_def}" COMPILE_OPTIONS "${_avx2_cxx}")

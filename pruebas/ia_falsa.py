@@ -127,6 +127,12 @@ class _Manejador(http.server.BaseHTTPRequestHandler):
             eco = "respuesta tras cerrar el razonamiento"
         if "herramienta" in m:
             eco = _con_herramienta(sistema, c.get("messages", []))
+        if "modelo-admin" in m:  # una orden de administrador; al final, cuenta lo que le devolvió
+            v = [_texto(x.get("content")) for x in c.get("messages", []) if x.get("role") == "user"]
+            if "<tool_response>" in v[-1]:
+                eco = "terminado · " + v[-1].split("<tool_response>")[-1].split("</tool_response>")[0].strip().replace("\n", " ")
+            else:
+                eco = '<tool_call>\n{"name": "terminal", "arguments": {"orden": "id -u", "admin": true}}\n</tool_call>'
         if "modelo-agente" in m:
             eco = _agente(sistema, c.get("messages", []))
         if "modelo-bucle" in m:

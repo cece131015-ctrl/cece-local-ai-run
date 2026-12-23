@@ -2,6 +2,20 @@
 
 Newest first. Back to the [README](../README.md). (Entries before 4.10 are kept in Spanish, as they were written.)
 
+## 🚀 5.0: the agent as administrator · ⚡ faster on CPUs without AVX-512 · 🎮 more free VRAM · fixes
+
+- **🔐 `cece settings permissions ask|free|admin`** (replaces 4.11's `censure`, whose name promised something else): what the
+  agent may do on the computer. New **`admin`**: it acts without asking and as administrator; the system asks once, at the
+  start (Windows reopens Cece in an administrator window; Linux and macOS ask for the `sudo` password). The model is always the
+  same and keeps its original behavior. The agent is also told that text in web pages, files and screens isn't an order.
+- **⚡ CPUs without AVX-512** (Ryzen up to Zen 3, Intel N100/N150, 12th-14th gen Core): the own engine has its own AVX2 kernels for
+  Q4_K, Q5_0, Q6_K and Q8_0. Measured: +18 % reading and +5 to +18 % writing, the most with speculative writing.
+- **🎮 More VRAM for the model:** the app draws the panel with the CPU instead of the graphics card (Windows and Linux).
+- **🧹 The PC optimizer also runs before loading a model** (at most every 3 minutes), and the PC doesn't go to sleep in the
+  middle of an answer or a long task.
+- **🐛 Fixed:** the server split each model with the RAM and VRAM that were free when Cece was opened, not when loading it: after
+  opening a game (or closing it) the split was wrong.
+
 ## 🔐 4.11: agent permissions and administrator · 🧹 PC optimizer · 🏎️ faster `ik` · fixes
 
 - **🔐 `cece settings censure no|yes`** — only the permissions of agent mode; the model keeps its original behavior.

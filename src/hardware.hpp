@@ -430,6 +430,19 @@ inline Equipo detectar_equipo(const PreferenciasGpu & pref = {}) {
 }
 
 // ------------------------------------------------------------------ medidas: RAM y enlace RAM→GPU
+// La memoria libre de ahora mismo (la RAM y cada gráfica); lo demás del equipo no cambia.
+inline void refrescar_memoria(Equipo & e) {
+    const uint64_t antes = e.ram_libre;
+    leer_ram(e.ram_total, e.ram_libre);
+    if (e.ram_libre == 0) e.ram_libre = antes;
+    for (auto * lista : {&e.gpus, &e.vistas})
+        for (Gpu & g : *lista) {
+            size_t libre = 0, total = 0;
+            if (g.dev) ggml_backend_dev_memory(g.dev, &libre, &total);
+            if (total > 0) g.libre = std::min<uint64_t>(libre, g.total > 0 ? g.total : total);
+        }
+}
+
 inline double medir_ram(int hilos, uint64_t ram_libre) {
     const size_t bytes = (size_t) std::clamp<uint64_t>(ram_libre / 16, 128ull << 20, 1ull << 30);
     const size_t n = bytes / sizeof(uint64_t);
