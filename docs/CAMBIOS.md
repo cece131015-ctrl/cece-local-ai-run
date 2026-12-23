@@ -2,6 +2,15 @@
 
 Newest first. Back to the [README](../README.md). (Entries before 4.10 are kept in Spanish, as they were written.)
 
+## ⚡ 5.2: Windows installs in minutes, with Magnitude inside
+
+- **⚡ The Windows installer (x64) downloads Cece ready to use** instead of building it: every engine, the app and the whole of
+  Magnitude in one package, built and tested by GitHub Actions, and checked with its SHA-256. With an NVIDIA it also brings
+  CUDA (no CUDA Toolkit needed). If the download fails, it builds it as before; `$env:CECE_COMPILAR = "1"` chooses that.
+- **🧠 ik_llama.cpp comes in two copies,** AVX2 and AVX-512, and Cece uses the best one for your CPU.
+- **🐛 `LNK1181: cudart_static.lib`:** the installer failed in a window opened before installing CUDA, or by another program.
+- **🏎️ Speculative writing** stays always on, in every engine.
+
 ## 🔧 5.1.1: installing with CUDA in a reasonable time
 
 - **⚡ CUDA is built only for your NVIDIA** (`120a-real` on an RTX 50). Before, it was built for eight generations: on a laptop with

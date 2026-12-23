@@ -9,7 +9,7 @@
 Own C++ engine · OpenAI- and Anthropic-compatible API · web panel · agent that drives the computer · Windows, macOS, Linux, ARM64 and Android
 
 [![Tests](https://github.com/cece131015-ctrl/cece-local-ai-run/actions/workflows/pruebas.yml/badge.svg)](https://github.com/cece131015-ctrl/cece-local-ai-run/actions/workflows/pruebas.yml)
-![Version](https://img.shields.io/badge/version-5.1.1-blue)
+![Version](https://img.shields.io/badge/version-5.2.0-blue)
 ![Systems](https://img.shields.io/badge/Windows%20%7C%20macOS%20%7C%20Linux%20%7C%20ARM64%20%7C%20Android-informational)
 [![License](https://img.shields.io/badge/license-MIT-green)](LICENSE)
 
@@ -31,11 +31,16 @@ irm https://raw.githubusercontent.com/cece131015-ctrl/cece-local-ai-run/main/ins
 curl -fsSL https://raw.githubusercontent.com/cece131015-ctrl/cece-local-ai-run/main/instalar-web.sh | bash
 ```
 
-It installs whatever is missing (compiler, CMake, Git, Vulkan; with an NVIDIA, CUDA too), builds everything and adds the
-short alias **`cece`**. Running it again updates everything.
+- **🪟 Windows x64: about 5 minutes** (it depends on your connection). It downloads Cece ready to use, with every engine and
+  Magnitude inside; with an NVIDIA, CUDA too. Nothing to compile and no Visual Studio.
+- **🐧 🍎 🤖 and Windows on ARM:** it installs whatever is missing (compiler, CMake, Git, Vulkan) and builds everything: from
+  20 minutes to more than an hour.
+
+Both add the short alias **`cece`**, and running it again updates everything. To build it on Windows too, for your exact CPU and
+graphics card: `$env:CECE_COMPILAR = "1"` before the command.
 
 > [!TIP]
-> 🔄 **Updating updates everything:** `cece update program` (or **Settings → Update now** in the panel) rebuilds the
+> 🔄 **Updating updates everything:** `cece update program` (or **Settings → Update now** in the panel) updates the
 > engine, the app and the web panel, then reopens the app.
 
 ### 🪟🐧🍎 The app: Cece
@@ -256,7 +261,7 @@ the library at the phone's storage and starts by itself with Termux:Boot.
 > [!NOTE]
 > 🔒 Nothing works until paired: a code works once, changes every 10 minutes, and after 5 wrong codes pairing pauses
 > (1 min, then 2, 4… up to 1 h). Each phone has its own key, removable from **📱 Phone**. The PC panel itself only
-> works on the PC. Idea from [homedroid](https://github.com/sudiptacmd/homedroid) (our own code, nothing copied).
+> works on the PC.
 
 ## 💭 Reasoning levels
 
@@ -297,7 +302,7 @@ Keys live in `UserAndChats/claves.json`, readable only by your user. They never 
 
 | Hardware | Uses |
 |---|---|
-| NVIDIA RTX 20 to 50 | CUDA or Vulkan; on Linux also CUDA on [nvdriver](https://github.com/nvdriver/nvdriver) (asks first) |
+| NVIDIA RTX 20 to 50 | CUDA or Vulkan; on Linux also CUDA on nvdriver (asks first) |
 | AMD Radeon and integrated | Vulkan (ROCm optional) |
 | Intel Arc and Iris Xe | Vulkan (SYCL optional) |
 | Apple M1 to M4 | Metal |
@@ -337,22 +342,11 @@ vision, the phone server, plugins and more.
 python pruebas/probar.py --modelos <folder with the test GGUFs>
 ```
 
-## 🙏 Credits
-
-[ik_llama.cpp](https://github.com/ikawrakow/ik_llama.cpp) (reading and full engine) ·
-[llama.cpp](https://github.com/ggml-org/llama.cpp) (backup, b12931) ·
-[Hermes Agent](https://github.com/NousResearch/hermes-agent) (compaction) · [cpp-httplib](https://github.com/yhirose/cpp-httplib) ·
-ggml and llamafile (kernels) · all MIT.
-[Magnitude](https://github.com/magnitudedev/magnitude) (GPU + RAM + SSD engine): Apache 2.0, built separately from its
-source, license next to it (`LICENSE-magnitude.txt`).
-[QR Code generator](https://www.nayuki.io/page/qr-code-generator-library) by Nayuki (MIT, in `terceros/qrcodegen`).
-What was copied and its licenses: [nucleo/AVISOS.md](nucleo/AVISOS.md).
-
 ---
 
 <div align="center">
 
 📜 [Changelog](docs/CAMBIOS.md) · 🌐 [Server](docs/SERVIDOR.md) · 📖 [Details](docs/DETALLES.md) · 🔌 [Plugins](docs/PLUGINS.md) ·
-⚖️ [MIT License](LICENSE)
+⚖️ [License](LICENSE) · [Notices](nucleo/AVISOS.md)
 
 </div>

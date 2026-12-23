@@ -1,0 +1,80 @@
+name: ik_llama.cpp con CUDA (instalador rápido)
+# El servidor de ik_llama.cpp con CUDA para Windows, una copia para CPU con AVX2 y otra con AVX-512.  Lo descarga
+# instalar-web.ps1 si hay una NVIDIA.  Solo cambia con el commit fijado de ik_llama.cpp: si ya está publicado, no hace nada.
+on:
+  push:
+    branches: [main]
+    paths: ["ik-servidor/**", ".github/workflows/ik-cuda.yml"]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: ik-cuda
+  cancel-in-progress: true
+defaults:
+  run:
+    shell: pwsh
+env:
+  GH_TOKEN: ${{ github.token }}
+  REPO: ${{ github.repository }}
+jobs:
+  # ⚡ ik_llama.cpp con CUDA (RTX 20 a 50).  Una vez por versión: si ya está publicado, no hace nada.
+  ik-cuda:
+    runs-on: windows-latest
+    timeout-minutes: 350
+    permissions:
+      contents: write
+    strategy:
+      fail-fast: false
+      matrix:
+        cpu: [avx512, avx2]
+    steps:
+      - name: Código
+        id: codigo
+        run: |
+          git clone "https://github.com/$env:REPO" repo
+          git -C repo checkout --detach "${{ github.sha }}"
+          $c = (Select-String -Path repo/ik-servidor/CMakeLists.txt -Pattern 'set\(CECE_IK_COMMIT "([0-9a-f]{40})"').Matches[0].Groups[1].Value
+          $marca = "$c · cuda 13 · receta 1"
+          $ya = ""
+          try { $ya = (curl.exe -fsSL "https://github.com/$env:REPO/releases/download/prebuilt/ik-cuda-${{ matrix.cpu }}-windows-x64.txt" 2>$null) } catch {}
+          "marca=$marca" >> $env:GITHUB_OUTPUT
+          "hacer=$(if ("$ya".Trim() -eq $marca) { 'no' } else { 'si' })" >> $env:GITHUB_OUTPUT
+          $global:LASTEXITCODE = 0
+      - name: CUDA Toolkit
+        if: steps.codigo.outputs.hacer == 'si'
+        run: |
+          winget install --id Nvidia.CUDA -e --silent --accept-package-agreements --accept-source-agreements --disable-interactivity
+          $d = Get-ChildItem "$env:ProgramFiles\NVIDIA GPU Computing Toolkit\CUDA" -Directory | Select-Object -Last 1
+          if (-not $d) { throw "no se instaló el CUDA Toolkit" }
+          "CUDA_PATH=$($d.FullName)" >> $env:GITHUB_ENV
+          "$($d.FullName)\bin" >> $env:GITHUB_PATH
+          & "$($d.FullName)\bin\nvcc.exe" --version
+      - name: Compilar
+        if: steps.codigo.outputs.hacer == 'si'
+        run: |
+          $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -property installationPath
+          $x = if ("${{ matrix.cpu }}" -eq "avx512") { "ON" } else { "OFF" }
+          @(
+            "@echo off",
+            "call `"$vs\VC\Auxiliary\Build\vcvars64.bat`" >nul || exit /b 1",
+            "set NVCC_APPEND_FLAGS=-allow-unsupported-compiler",
+            "cmake -S repo\ik-servidor -B ik -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER=cl -DCMAKE_CXX_COMPILER=cl -DCECE_IK_NATIVO=OFF -DCECE_IK_AVX512=$x -DCECE_IK_CUDA=ON -DCECE_IK_SALIDA=%CD:\=/%/sal `"-DCMAKE_CUDA_ARCHITECTURES=75-virtual;80-virtual;86-real;89-real;120a-real`" || exit /b 1",
+            "cmake --build ik --target cece-ik-servidor -j 4 || exit /b 1"
+          ) | Set-Content compilar.bat -Encoding ascii
+          cmd /c compilar.bat
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+      - name: Publicar
+        if: steps.codigo.outputs.hacer == 'si'
+        run: |
+          New-Item -ItemType Directory -Force q | Out-Null
+          Move-Item sal/cece-ik-servidor.exe q/cece-ik-servidor-cuda.exe
+          Set-Content q/cece-ik-servidor-cuda.gpu "cuda"
+          $n = "ik-cuda-${{ matrix.cpu }}-windows-x64"
+          Push-Location q; & "$env:SystemRoot\System32\tar.exe" -a -cf "../$n.zip" cece-ik-servidor-cuda.exe cece-ik-servidor-cuda.gpu; Pop-Location
+          Set-Content "$n.zip.sha256" "$((Get-FileHash "$n.zip" -Algorithm SHA256).Hash.ToLower())  $n.zip"
+          Set-Content "$n.txt" "${{ steps.codigo.outputs.marca }}"
+          gh release view prebuilt -R $env:REPO *> $null
+          if ($LASTEXITCODE -ne 0) { gh release create prebuilt -R $env:REPO --prerelease --title "Cece, ready to use" --notes "What the Windows installer downloads." }
+          gh release upload prebuilt "$n.zip" "$n.zip.sha256" "$n.txt" -R $env:REPO --clobber
+          exit $LASTEXITCODE

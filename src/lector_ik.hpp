@@ -103,12 +103,27 @@ inline bool cpu_tiene(const std::string & marca) {
     if (marca == "AVX512BW") return avx512_so && (b0[1] & (1u << 30));
     if (marca == "AVX512VL") return avx512_so && (b0[1] & (1u << 31));
     if (marca == "AVX512VNNI") return avx512_so && (b0[2] & (1u << 11));
+    if (marca == "AVX512VBMI") return avx512_so && (b0[2] & (1u << 1));
     if (marca == "AVX512BF16") return avx512_so && (b1[0] & (1u << 5));
     return false;
 #else
     (void) marca;
     return true;
 #endif
+}
+
+// 📦 Dónde está ik_llama.cpp: junto al programa o, en los paquetes ya compilados, su copia para AVX-512 (carpeta «avx512») si
+// esta CPU lo tiene.
+inline fs::path carpeta_ik() {
+    static const fs::path d = [] {
+        const fs::path base = carpeta_del_programa(), alta = base / "avx512";
+        std::string marcas;
+        if (!leer_archivo(alta / "cece_ik.cpu", marcas) || recortar(marcas).empty()) return base;
+        for (const std::string & m : partir(marcas, '\n'))
+            if (!recortar(m).empty() && !cpu_tiene(recortar(m))) return base;
+        return alta;
+    }();
+    return d;
 }
 
 // La biblioteca, abierta una vez para todo el programa.
@@ -137,7 +152,7 @@ struct BibliotecaIk {
     static BibliotecaIk cargar() {
         BibliotecaIk b;
         if (const char * v = std::getenv("CECE_SIN_IK"); v && *v && *v != '0') { b.motivo = "CECE_SIN_IK"; return b; }
-        const fs::path dir = carpeta_del_programa();
+        const fs::path dir = carpeta_ik();
 #if defined(_WIN32)
         const fs::path f = dir / "cece_ik.dll";
 #elif defined(__APPLE__)

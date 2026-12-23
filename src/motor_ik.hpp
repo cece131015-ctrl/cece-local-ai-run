@@ -39,14 +39,19 @@
 
 namespace cece {
 
-// El servidor de ik_llama.cpp: junto al programa (o CECE_IK_SERVIDOR).
+// El servidor de ik_llama.cpp: junto al programa (o CECE_IK_SERVIDOR).  Con el instalador rápido, el de CUDA se descarga
+// aparte (cece-ik-servidor-cuda) y va primero.
 inline fs::path ruta_servidor_ik() {
     if (const std::string e = entorno("CECE_IK_SERVIDOR"); !e.empty()) return ruta(e);
 #if defined(_WIN32)
-    return carpeta_del_programa() / "cece-ik-servidor.exe";
+    const char * const ext = ".exe";
 #else
-    return carpeta_del_programa() / "cece-ik-servidor";
+    const char * const ext = "";
 #endif
+    std::error_code ec;
+    if (const fs::path c = carpeta_del_programa() / (std::string("cece-ik-servidor-cuda") + ext); fs::exists(c, ec)) return c;
+    if (const fs::path a = carpeta_ik() / (std::string("cece-ik-servidor") + ext); fs::exists(a, ec)) return a;
+    return carpeta_del_programa() / (std::string("cece-ik-servidor") + ext);
 }
 
 // ¿Se compiló con la gráfica (CUDA)?  El instalador deja una marca junto al programa.

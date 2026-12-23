@@ -5,6 +5,7 @@
 #   .\instalar.ps1 -Backends vulkan,hip      + ROCm para Radeon (necesita el AMD HIP SDK y Ninja)  [experimental]
 #   .\instalar.ps1 -Backends vulkan,sycl     + SYCL para Intel Arc (necesita Intel oneAPI y Ninja)  [experimental]
 #   .\instalar.ps1 -Nativo                   solo para este PC (compila más rápido, no sirve en otros equipos)
+#   .\instalar.ps1 -Hecho CARPETA            instala lo ya compilado que hay en esa carpeta (lo usa instalar-web.ps1)
 #   .\instalar.ps1 -SinCuda                  con una NVIDIA, no instalar el CUDA Toolkit (sigue con Vulkan)
 #
 # Si Windows no te deja ejecutar scripts, lánzalo con instalar.bat (o con: powershell -ExecutionPolicy Bypass -File instalar.ps1).
@@ -15,7 +16,7 @@
 # fijada (el motor mixto lee su memoria y depende de ella).
 # El resultado es universal: un programa y una biblioteca por backend y por tipo de CPU; al arrancar carga los que
 # este equipo puede usar.
-param([string]$Backends = "auto", [switch]$Nativo, [switch]$SinCuda)
+param([string]$Backends = "auto", [switch]$Nativo, [switch]$SinCuda, [string]$Hecho = "")
 $ErrorActionPreference = "Stop"
 Set-Location $PSScriptRoot
 try { [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12 } catch {}
@@ -53,6 +54,17 @@ function RecargarPath {
     $nuevas = @($todas -split ";" | Where-Object { $_ -and ($ya -notcontains $_.TrimEnd("\")) } | Select-Object -Unique)
     if ($nuevas.Count) { $env:Path = $env:Path.TrimEnd(";") + ";" + ($nuevas -join ";") }
 }
+function RecargarVariables {
+    # CUDA y Vulkan dejan su carpeta en variables del sistema.  Una ventana abierta antes de instalarlos (o por otro
+    # programa) no las tiene, y sin CUDA_PATH_V13_5 Visual Studio no encuentra cudart_static.lib (LNK1181).
+    foreach ($ambito in "Machine", "User") {
+        $v = [Environment]::GetEnvironmentVariables($ambito)
+        foreach ($k in @($v.Keys | Where-Object { $_ -match "^(CUDA_PATH.*|VULKAN_SDK|VK_SDK_PATH)$" })) {
+            if (-not (Test-Path "env:$k")) { Set-Item "env:$k" $v[$k] }
+        }
+    }
+}
+RecargarVariables
 $script:binCMake = $null   # la carpeta del CMake elegido: va primera en el PATH al compilar
 $herramientas = Join-Path $env:LOCALAPPDATA "cece-local-ai\herramientas"
 $actualizar = -not ($env:CECE_SIN_ACTUALIZAR -or $env:CI -or $env:GITHUB_ACTIONS)
@@ -126,6 +138,10 @@ if ($sac -eq 1) { ExplicarSmartAppControl; exit 1 }
 if ($sac -eq 2) { Write-Host "Smart App Control is in evaluation mode (it doesn't block). If Windows turns it on later, it will block the program." -ForegroundColor Yellow }
 $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
 
+# ================================================================ Compilar (con -Hecho no hace falta)
+$lista = @()
+$bin = $Hecho
+if (-not $Hecho) {
 # ---------------------------------------------------------------- Git
 function ConseguirGit {
     if (Existe git) { Bien "Git already installed."; ActualizarWinget "Git.Git" "Git"; return }
@@ -357,6 +373,7 @@ if ($hayNvidia -and -not $esArm -and -not $cudaOk -and $Backends -eq "auto" -and
     if (Pregunta "Your NVIDIA will be much faster with CUDA (ik_llama.cpp only uses it with CUDA). Install the CUDA Toolkit with winget (about 3 GB)?") {
         Paso "Installing the CUDA Toolkit with winget (it takes a while; accept the administrator prompt)…"
         Ejecutar winget install --id Nvidia.CUDA -e --silent --accept-package-agreements --accept-source-agreements
+        RecargarVariables
         $cudaOk = [bool](CudaPath)
         if ($cudaOk) { Bien "CUDA Toolkit ready ($env:CUDA_PATH)" }
         else { Write-Host "⚠ Couldn't install the CUDA Toolkit: going on with Vulkan." -ForegroundColor Yellow }
@@ -563,7 +580,9 @@ if ($lista -contains "sycl") {
     BackendAparte "sycl" "-DCMAKE_C_COMPILER=cl -DCMAKE_CXX_COMPILER=icx -DGGML_SYCL=ON" "call `"$oneapi\setvars.bat`" intel64 >nul || exit /b 1"
 }
 
-# Instalar: el programa y todas sus bibliotecas en la misma carpeta.
+}
+# ================================================================ Instalar
+# El programa y todas sus bibliotecas en la misma carpeta.
 $destino = Join-Path $env:LOCALAPPDATA "cece-local-ai\bin"
 New-Item -ItemType Directory -Force -Path $destino | Out-Null
 # Si el programa aún se está cerrando (actualizar programa), se espera un poco antes de reemplazarlo.
@@ -572,7 +591,22 @@ New-Item -ItemType Directory -Force -Path $destino | Out-Null
 $appAbierta = [bool](Get-Process cece-app -ErrorAction SilentlyContinue | Where-Object { $_.Path -like "$destino\*" })
 Get-Process cece-app -ErrorAction SilentlyContinue | Where-Object { $_.Path -like "$destino\*" } | ForEach-Object { $_.CloseMainWindow() | Out-Null }
 foreach ($i in 1..20) { if (-not (Get-Process cece-local-ai-run, cece, cece-app, cece-ik-servidor, cece-magnitude -ErrorAction SilentlyContinue | Where-Object { $_.Path -like "$destino\*" })) { break }; Start-Sleep 1 }
-try { Copy-Item "$bin\*" $destino -Force -Recurse }
+try {
+    if ($Hecho) {
+        # Si aquí se compiló ik_llama.cpp con CUDA y el paquete no trae el suyo, se conserva (aparte: el nuevo va con la CPU).
+        if ((Test-Path "$destino\cece-ik-servidor.gpu") -and (Test-Path "$destino\cece-ik-servidor.exe")) {
+            if (-not (Test-Path "$bin\cece-ik-servidor-cuda.exe")) {
+                Move-Item -Force "$destino\cece-ik-servidor.exe" "$destino\cece-ik-servidor-cuda.exe"
+                Copy-Item -Force "$destino\cece-ik-servidor.gpu" "$destino\cece-ik-servidor-cuda.gpu"
+            }
+            Remove-Item -Force "$destino\cece-ik-servidor.gpu"
+        }
+    } else {
+        # Lo recién compilado es para esta CPU y esta gráfica: fuera las copias del instalador rápido, que irían antes.
+        Remove-Item -Recurse -Force "$destino\avx512", "$destino\cece-ik-servidor-cuda.*" -ErrorAction SilentlyContinue
+    }
+    Copy-Item "$bin\*" $destino -Force -Recurse
+}
 catch { Falta "access to $destino" "Close cece-local-ai-run if it's open and run the installer again. ($($_.Exception.Message))" }
 # Alias corto: «cece» hace lo mismo que «cece-local-ai-run» (si ya hay otro programa llamado cece, no se pisa).
 $otro = Get-Command cece -ErrorAction SilentlyContinue | Where-Object { $_.Source -and -not $_.Source.StartsWith($destino, [StringComparison]::OrdinalIgnoreCase) } | Select-Object -First 1

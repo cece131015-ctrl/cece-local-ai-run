@@ -2,7 +2,9 @@
 #
 #   irm https://raw.githubusercontent.com/cece131015-ctrl/cece-local-ai-run/main/instalar-web.ps1 | iex
 #
-# Descarga el código y lo compila con instalar.ps1, que instala solo lo que falte (Git, Visual Studio Build Tools con
+# Descarga Cece ya compilado (con Magnitude dentro) y, si hay una NVIDIA, la parte de CUDA: unos minutos, según tu conexión.
+# Con $env:CECE_COMPILAR = "1" (o si la descarga falla) lo compila aquí, para tu CPU y tu gráfica: tarda bastante más.
+# Entonces descarga el código y lo compila con instalar.ps1, que instala solo lo que falte (Git, Visual Studio Build Tools con
 # C++, CMake y el Vulkan SDK) sin preguntar.  Volver a lanzarlo lo pone todo al día: el código de cece-local-ai-run y
 # esas herramientas (con winget).  También: cece-local-ai-run actualizar programa  No toca nada fuera de %LOCALAPPDATA% salvo esas herramientas (con winget o
 # el instalador oficial; piden permiso de administrador) y, si lo aceptas, añadir el programa al PATH.
@@ -59,6 +61,88 @@
         if (-not (Existe git)) { throw "Couldn't get Git. Install it by hand (https://git-scm.com/download/win) and run this again." }
     }
 
+    function Bajar($url, $a, $sha, [switch]$Callado) {
+        $antes = $ErrorActionPreference
+        $ErrorActionPreference = "Continue"   # (curl escribe su progreso por stderr)
+        try {
+            if ($Callado) { & curl.exe -sfL --retry 3 --connect-timeout 20 -o $a $url }
+            else { & curl.exe -fL --retry 3 --connect-timeout 20 "-#" -o $a $url }
+            if ($LASTEXITCODE -ne 0) { return $false }
+        } finally { $ErrorActionPreference = $antes }
+        if ($sha -and (Get-FileHash -Algorithm SHA256 $a).Hash -ne $sha.Trim()) {
+            Write-Host "  (the download of $(Split-Path $a -Leaf) is damaged)" -ForegroundColor Yellow
+            Remove-Item $a -ErrorAction SilentlyContinue
+            return $false
+        }
+        return $true
+    }
+    function Sacar($zip, $a, $solo) {
+        New-Item -ItemType Directory -Force -Path $a | Out-Null
+        if ($solo) { & "$env:SystemRoot\System32\tar.exe" -xf $zip -C $a $solo } else { & "$env:SystemRoot\System32\tar.exe" -xf $zip -C $a }
+        $bien = $LASTEXITCODE -eq 0
+        Remove-Item $zip -ErrorAction SilentlyContinue
+        return $bien
+    }
+    function InstalarHecho {
+        $web = "https://github.com/cece131015-ctrl/cece-local-ai-run/releases/download/prebuilt"
+        if (-not (Existe curl.exe) -or -not (Test-Path "$env:SystemRoot\System32\tar.exe")) { return $false }
+        $reloj = [Diagnostics.Stopwatch]::StartNew()
+        $tmp = Join-Path $raiz "descarga"
+        Remove-Item -Recurse -Force $tmp -ErrorAction SilentlyContinue
+        New-Item -ItemType Directory -Force -Path $tmp | Out-Null
+        try {
+            Write-Host "⬇  Downloading Cece, ready to use (engines and Magnitude included)…"
+            $hay = $false
+            foreach ($i in 1..4) {   # (mientras se publica una versión nueva, el archivo falta un momento)
+                if (Bajar "$web/cece-windows-x64.zip.sha256" "$tmp\sha" "" -Callado) {
+                    $sha = ((Get-Content "$tmp\sha" -Raw) -split "\s+")[0]
+                    if (Bajar "$web/cece-windows-x64.zip" "$tmp\cece.zip" $sha) { $hay = $true; break }
+                }
+                Start-Sleep 15
+            }
+            if (-not $hay -or -not (Sacar "$tmp\cece.zip" "$tmp\cece")) { return $false }
+            $bin = "$tmp\cece\bin"
+            $de = Get-Content "$tmp\cece\windows.json" -Raw | ConvertFrom-Json
+
+            # 🎮 Con una NVIDIA: CUDA (la compilan los autores de llama.cpp para esta misma versión).
+            $gpus = @()
+            try { $gpus = @(Get-CimInstance Win32_VideoController | ForEach-Object { $_.Name }) } catch {}
+            if (($gpus -match "NVIDIA") -or $env:CECE_PRUEBA_NVIDIA) {
+                Write-Host "⬇  Downloading CUDA for your NVIDIA…"
+                if ((Bajar $de.cuda.url "$tmp\cuda.zip" $de.cuda.sha256) -and (Sacar "$tmp\cuda.zip" $bin "ggml-cuda.dll")) {
+                    # Sus bibliotecas: las del CUDA Toolkit o las de otra instalación de Cece, si están; si no, se bajan.
+                    $dll = "cudart64_13.dll", "cublas64_13.dll", "cublasLt64_13.dll"
+                    $sitios = @(Join-Path $raiz "bin")
+                    $sitios += @([Environment]::GetEnvironmentVariables("Machine").GetEnumerator() | Where-Object { $_.Key -like "CUDA_PATH*" } | ForEach-Object { "$($_.Value)\bin" })
+                    $de_aqui = $sitios | Where-Object { $s = $_; @($dll | Where-Object { Test-Path "$s\$_" }).Count -eq 3 } | Select-Object -First 1
+                    if ($de_aqui) { foreach ($d in $dll) { Copy-Item "$de_aqui\$d" $bin -Force } }
+                    else {
+                        Write-Host "⬇  Downloading the CUDA libraries (426 MB, only the first time)…"
+                        if (-not ((Bajar $de.cudart.url "$tmp\cudart.zip" $de.cudart.sha256) -and (Sacar "$tmp\cudart.zip" $bin))) {
+                            Remove-Item "$bin\ggml-cuda.dll" -ErrorAction SilentlyContinue
+                            Write-Host "⚠ Without the CUDA libraries your NVIDIA goes with Vulkan." -ForegroundColor Yellow
+                        }
+                    }
+                    # ⚡ ik_llama.cpp con CUDA, si ya está publicado para esta CPU.
+                    $cpu = "$(& "$bin\cece-local-ai-run.exe" __cpu-ik)".Trim()
+                    if ($cpu -in "avx2", "avx512") {
+                        $ik = "ik-cuda-$cpu-windows-x64.zip"
+                        if (Bajar "$web/$ik.sha256" "$tmp\sha" "" -Callado) {
+                            $sha = ((Get-Content "$tmp\sha" -Raw) -split "\s+")[0]
+                            if (Bajar "$web/$ik" "$tmp\ik.zip" $sha) { Sacar "$tmp\ik.zip" $bin | Out-Null }
+                        }
+                    }
+                } else { Write-Host "⚠ Couldn't download CUDA: your NVIDIA goes with Vulkan." -ForegroundColor Yellow }
+            }
+            Write-Host "✓ Downloaded in $([int]$reloj.Elapsed.TotalSeconds) s: installing…" -ForegroundColor Green
+            Push-Location "$tmp\cece"
+            try { & "$tmp\cece\instalar.ps1" -Hecho $bin | Out-Host } finally { Pop-Location }
+            if (-not (Test-Path (Join-Path $raiz "bin\cece-local-ai-run.exe"))) { return $false }
+            Write-Host "⏱  Installed in $([math]::Round($reloj.Elapsed.TotalMinutes, 1)) minutes" -ForegroundColor Green
+            return $true
+        } finally { Remove-Item -Recurse -Force $tmp -ErrorAction SilentlyContinue }
+    }
+
     try {
         Write-Host "`ncece-local-ai-run · installer" -ForegroundColor Cyan
 
@@ -73,6 +157,13 @@
             Write-Host "  this command again. On recent Windows 11 (24H2 build 26100.8116 or later) it can be turned on again afterwards;"
             Write-Host "  on older ones, turning it back on needs a Windows reset."
             return
+        }
+
+        # 0) ⚡ Ya compilado: lo publica GitHub Actions en la versión «prebuilt», después de pasar por las pruebas.
+        $x64 = ($env:PROCESSOR_ARCHITECTURE -eq "AMD64") -and ($env:PROCESSOR_ARCHITEW6432 -ne "ARM64")
+        if ($x64 -and -not ($env:CECE_COMPILAR -or $env:CECE_BACKENDS -or $env:CECE_NATIVO -or $env:CECE_RAMA)) {
+            if (InstalarHecho) { return }
+            Write-Host "⚠ Couldn't use the ready-made version: building it here instead (this takes much longer)." -ForegroundColor Yellow
         }
 
         # 1) Git (hace falta para bajar el código); lo demás lo instala instalar.ps1

@@ -123,7 +123,7 @@ inline int cpu_take(const CpuBusRates& r, double blob, int n, const std::vector<
 }  // namespace cece::prefill
 // ==================================================================================================================================================
 
-static const char * kVersion = "5.1.1";
+static const char * kVersion = "5.2.0";
 static bool g_verbose = false;
 
 // ------------------------------------------------------------------ argumentos
@@ -4078,7 +4078,7 @@ int main(int argc, char ** argv) {
         static const char * kOrdenes[] = {"chat", "chats", "bench", "analizar", "instalar", "install", "buscar", "modelos", "equipo",
                                           "graficas", "gráficas", "controladores", "actualizar", "update", "usar", "desinstalar",
                                           "perfil", "perfiles", "plugins", "plugin", "config", "configurar", "ajustes",
-                                          "completar", "comprimir", "cuantizar", "claves", "api", "apikeys", "__probar-ik", "servir", "serve",
+                                          "completar", "comprimir", "cuantizar", "claves", "api", "apikeys", "__probar-ik", "__cpu-ik", "servir", "serve",
                                           "servidor", "integrar", "integraciones", "claves-api", "agente", "agent", "__probar-vision", "__probar-equipo", "__probar-cuant", "__probar-navegador", "__probar-ocr", "__probar-bucles", "__probar-generar", "__probar-permisos", "app", "engram", "diccionario", "optimizar"};
         bool conocida = false;
         for (const char * o : kOrdenes) conocida |= a.orden == o;
@@ -4113,6 +4113,12 @@ int main(int argc, char ** argv) {
     }
     if (a.orden == "perfil" || a.orden == "perfiles") return cmd_perfil(a);
     if (a.orden == "claves" || a.orden == "api" || a.orden == "apikeys") return cmd_claves(a);
+    if (a.orden == "__cpu-ik") {  // (el instalador rápido: qué copia de ik_llama.cpp con CUDA va mejor en esta CPU)
+        const char * const de512[] = {"AVX512F", "AVX512BW", "AVX512DQ", "AVX512VL", "AVX512VNNI", "AVX512VBMI"};
+        const bool si512 = std::all_of(std::begin(de512), std::end(de512), [](const char * m) { return cpu_tiene(m); });
+        std::printf("%s\n", si512 ? "avx512" : cpu_tiene("AVX2") && cpu_tiene("FMA") && cpu_tiene("F16C") ? "avx2" : "no");
+        return 0;
+    }
     if (a.orden == "__probar-ik") return probar_ik_aqui(a.sueltos.empty() ? std::string() : a.sueltos[0], a.tiene("--reordenar"));
     if (a.orden == "__probar-equipo") return probar_equipo_aqui(a);
     if (a.orden == "__probar-navegador") return probar_navegador_aqui(a);
