@@ -8,10 +8,14 @@ on:
     paths: ["src/**", "nucleo/**", "lector-ik/**", "ik-servidor/**", "app/**", "panel/**", "plugins/**", "plantillas/**", "cmake/**", "CMakeLists.txt",
             "instalar.ps1", "instalar-web.ps1", "paquete/**", ".github/workflows/paquetes.yml"]
   workflow_dispatch:
+    inputs:
+      run:
+        description: "Publicar lo que ya compiló esta ejecución (su número), sin volver a compilar"
+        default: ""
 permissions:
   contents: read
 concurrency:
-  group: paquetes-${{ github.ref }}
+  group: paquetes-${{ github.ref }}-${{ github.event_name }}
   cancel-in-progress: true
 defaults:
   run:
@@ -22,6 +26,7 @@ env:
 jobs:
   # 🌋 Magnitude: solo cambia cuando cambia su commit fijado, así que se compila una vez y se guarda en la caché.
   magnitude:
+    if: ${{ !inputs.run }}
     runs-on: windows-latest
     timeout-minutes: 150
     steps:
@@ -53,6 +58,7 @@ jobs:
           if-no-files-found: error
 
   programa:
+    if: ${{ !inputs.run }}
     runs-on: windows-latest
     timeout-minutes: 150
     steps:
@@ -60,7 +66,14 @@ jobs:
         run: |
           git clone "https://github.com/$env:REPO" repo
           git -C repo checkout --detach "${{ github.sha }}"
+      # (si el código no cambió —solo el instalador o los textos—, vale lo que ya se compiló)
+      - uses: actions/cache@v5
+        id: cache
+        with:
+          path: repo/build/bin/Release
+          key: programa-windows-x64-${{ hashFiles('repo/src/**', 'repo/nucleo/**', 'repo/lector-ik/**', 'repo/ik-servidor/**', 'repo/app/**', 'repo/panel/**', 'repo/plugins/**', 'repo/plantillas/**', 'repo/terceros/**', 'repo/cmake/**', 'repo/CMakeLists.txt', 'repo/paquete/**') }}-v1
       - name: Compilar el programa, el lector ik y el servidor ik (para cualquier CPU con AVX2)
+        if: steps.cache.outputs.cache-hit != 'true'
         run: |
           Set-Location repo
           cmake -S . -B build -A x64 -DCMAKE_BUILD_TYPE=Release -DCECE_UNIVERSAL=ON -DCECE_IK_NATIVO=OFF
@@ -72,6 +85,7 @@ jobs:
             if ($LASTEXITCODE -ne 0) { exit 1 }
           }
       - name: Otra copia de ik_llama.cpp para las CPU con AVX-512
+        if: steps.cache.outputs.cache-hit != 'true'
         run: |
           Set-Location repo
           $ik = "$PWD/build/lector-ik/ik_llama.cpp"
@@ -83,6 +97,7 @@ jobs:
             if ($LASTEXITCODE -ne 0) { exit 1 }
           }
       - name: Vulkan, las bibliotecas de Visual C++ y las licencias
+        if: steps.cache.outputs.cache-hit != 'true'
         run: |
           Set-Location repo
           $bin = "build/bin/Release"
@@ -111,10 +126,12 @@ jobs:
 
   publicar:
     needs: [magnitude, programa]
+    if: ${{ !cancelled() && (inputs.run || (needs.magnitude.result == 'success' && needs.programa.result == 'success')) }}
     runs-on: windows-latest
     timeout-minutes: 60
     permissions:
       contents: write
+      actions: read
     steps:
       - name: Código y modelos de prueba
         run: |
@@ -128,10 +145,14 @@ jobs:
         with:
           name: programa
           path: p/bin
+          run-id: ${{ inputs.run || github.run_id }}
+          github-token: ${{ github.token }}
       - uses: actions/download-artifact@v5
         with:
           name: magnitude
           path: p/bin
+          run-id: ${{ inputs.run || github.run_id }}
+          github-token: ${{ github.token }}
       - name: El paquete arranca y pasa las pruebas
         run: |
           foreach ($f in "cece-local-ai-run.exe", "cece-app.exe", "cece-magnitude.exe", "cece_ik.dll", "cece-ik-servidor.exe", "avx512/cece_ik.dll", "avx512/cece-ik-servidor.exe", "LICENSE-magnitude.txt") {
@@ -164,6 +185,7 @@ jobs:
   # ⏱ En una máquina limpia, como lo haría un usuario con una NVIDIA y sin el CUDA Toolkit.
   instalar:
     needs: publicar
+    if: ${{ !cancelled() && needs.publicar.result == 'success' }}
     runs-on: windows-latest
     timeout-minutes: 25
     steps:
