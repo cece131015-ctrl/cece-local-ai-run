@@ -123,7 +123,7 @@ inline int cpu_take(const CpuBusRates& r, double blob, int n, const std::vector<
 }  // namespace cece::prefill
 // ==================================================================================================================================================
 
-static const char * kVersion = "5.0.0";
+static const char * kVersion = "5.1.0";
 static bool g_verbose = false;
 
 // ------------------------------------------------------------------ argumentos
@@ -355,7 +355,7 @@ struct Ajuste {
 };
 static const Ajuste kAjustes[] = {
     {"motor", "--motor", "auto|externo|cece|mixto|ik|magnitude|magnitude-solo|llama", "engine (mixto or cece: ik_llama.cpp reads and the own engine writes; ik: ik_llama.cpp reads and writes everything; magnitude: the three, Magnitude for what doesn't fit in fast memory and mixed for what fits; magnitude-solo: Magnitude alone; llama: llama.cpp, the backup)"},
-    {"magnitude", "--magnitude", "auto|no", "🌋 Magnitude for the models it can run (Engram ones and those the own engine can't); no: ik_llama.cpp"},
+    {"magnitude", "--magnitude", "auto|no", "🌋 Magnitude by itself for what doesn't fit in GPU + RAM, Engram models and those the own engine can't run; no: never"},
     {"engram", "--sin-engram", "si/no", "📖 Engram dictionary: learns from your chats, code and documents and suggests text to any model"},
     {"leer", "--leer", "ik|cece|auto", "who reads the prompt for the own engine (ik: ik_llama.cpp, the default)"},
     {"modo", "--modo", "chat|agente", "chat: talk; agente: the AI controls the whole computer to code and test"},
@@ -707,22 +707,24 @@ static OpcionesCece opciones_cece(const Args & a, const InfoModelo * m = nullptr
         }
         const int en_ram = total - en_gpu;
         double bytes_ram = en_ram * por_experto;
-        if (e && ram > 0 && bytes_ram > ram) {
-            notas += fmt(" · %d fit in RAM: the rest will be read from the SSD", std::clamp((int) (ram / por_experto), 0, en_ram));
-            bytes_ram = ram;
-        }
+        // (con muy poca RAM, `ram` es 0: tampoco caben, aunque el núcleo siempre guarda unos cuantos)
+        const bool no_caben = e && e->ram_libre > 0 && bytes_ram > ram;
+        if (no_caben) bytes_ram = ram;
         // Sin gráfica y con los expertos holgados en la RAM, el núcleo los lee directamente del archivo (sin cocina ni
         // adivino, que aquí solo añadirían trabajo): es lo más rápido.  Si no, la cocina guarda los que quepan (+3 %
         // por el relleno de cada experto, para que quepan todos los que se calcularon).
         const bool holgados = en_gpu == 0 && e && (double) m->bytes_expertos < 0.5 * (double) e->ram_libre;
         // Si no caben todos en la RAM, el tamaño lo decide el núcleo (0 = automático), que ya sabe lo que ocupa la K/V.
-        const bool no_caben = e && ram > 0 && en_ram * por_experto > ram;
         o.ram_expertos_gb = holgados || no_caben ? 0 : std::max(0.25, bytes_ram * 1.03 / GiB);
         if (en_gpu > 0) o.vram_gb = (densos + en_gpu * por_experto + margen) / GiB;
         // Sin gráfica dedicada no se apaga la GPU del núcleo: puede usar una integrada o su propio Vulkan para lo denso.
+        const std::string donde = no_caben ? fmt("%d: the most used in RAM, the rest from the SSD", en_ram)
+                                           : fmt("%d in RAM (%s)", en_ram, gb((uint64_t) bytes_ram).c_str());
         if (en_gpu > 0)
-            std::printf("%sExperts per layer: %d on the GPU (%s of VRAM with the dense part) · %d in RAM (%s)%s%s\n", TENUE, en_gpu,
-                        gb((uint64_t) (o.vram_gb * GiB)).c_str(), en_ram, gb((uint64_t) bytes_ram).c_str(), notas.c_str(), RESET);
+            std::printf("%sExperts per layer: %d on the GPU (%s of VRAM with the dense part) · %s%s%s\n", TENUE, en_gpu,
+                        gb((uint64_t) (o.vram_gb * GiB)).c_str(), donde.c_str(), notas.c_str(), RESET);
+        else if (no_caben)
+            std::printf("%sExperts per layer: %s%s%s\n", TENUE, donde.c_str(), notas.c_str(), RESET);
         else
             std::printf("%sExperts per layer: all %d in RAM (%s)%s%s\n", TENUE, en_ram, gb((uint64_t) bytes_ram).c_str(),
                         notas.c_str(), RESET);
@@ -1334,7 +1336,7 @@ static NivelPensar nivel_pensar(const Args & a, bool avisar) {
     if (a.tiene("--pensar")) {
         const std::string n = minus(a.str("--pensar"));
         if (NivelPensar::valido(n)) nivel.nombre = n;
-        else if (avisar) std::printf("%s⚠ --think accepts %s; using «alto» (high)%s\n", AMARILLO, NivelPensar::kNiveles, RESET);
+        else if (avisar) std::printf("%s⚠ --think accepts %s; using high%s\n", AMARILLO, NivelPensar::kNiveles, RESET);
     }
     nivel.entrada = (int) std::max(0.0, a.num("--entrada", 0));
     nivel.salida = (int) std::max(0.0, a.num("--salida", 0));
@@ -1409,17 +1411,19 @@ static void avisar_precision(const Args & a) {
         std::printf("%s⚠ --precision %s doesn't exist (normal or strict): using normal.%s\n", AMARILLO, v.c_str(), RESET);
 }
 
-// ⚡ ¿Lo ejecuta ik_llama.cpp entero (su servidor)?  --motor ik lo pide; en auto, va con lo que el motor propio aún no
-// sabe ejecutar (o con visión), antes que llama.cpp.  llama.cpp queda de respaldo (y para --precision estricta).
+// ⚡ ¿Lo ejecuta ik_llama.cpp entero (su servidor)?  --motor ik lo pide; con los demás (auto, mixto, cece, magnitude), va con
+// lo que el motor propio aún no sabe ejecutar (o con visión), antes que llama.cpp.  llama.cpp queda de respaldo (y para
+// --precision estricta).
 static bool usar_motor_ik(const Args & a, const InfoModelo & m, bool avisar = true) {
-    const std::string q = a.tiene("--motor") ? minus(a.str("--motor")) : "auto";
-    if (q != "auto" && q != "ik" && q != "ik_llama.cpp" && q != "ik_llama") return false;
+    const std::string q = minus(a.str("--motor", "auto"));
+    if (q == "llama" || q == "llama.cpp") return false;
+    const bool pedido = q == "ik" || q == "ik_llama.cpp" || q == "ik_llama";
     std::string por_que;
     if (!ik_servidor_disponible(&por_que)) {
-        if (q != "auto" && avisar) std::printf("%s⚠ ik_llama.cpp: %s → going on with another engine.%s\n", AMARILLO, por_que.c_str(), RESET);
+        if (pedido && avisar) std::printf("%s⚠ ik_llama.cpp: %s → going on with another engine.%s\n", AMARILLO, por_que.c_str(), RESET);
         return false;
     }
-    if (q != "auto") return true;
+    if (pedido) return true;
     return !motor_cece_sabe(m) || agente_con_vision(a, m);
 }
 
@@ -1427,7 +1431,7 @@ static bool usar_motor_ik(const Args & a, const InfoModelo & m, bool avisar = tr
 // el motor propio no sabe ejecutar, con los modelos que traen tabla Engram (la deja en el SSD como diccionario) y con
 // visión, siempre que Magnitude sepa esa arquitectura.
 // 🌋 --motor magnitude: el modo Magnitude, con los tres motores.  Magnitude ejecuta lo que no cabe en la memoria rápida
-// (gráfica + RAM: él reparte el modelo entre la gráfica, la RAM y el SSD), lo que has an Engram table, lo que el propio aún
+// (gráfica + RAM: él reparte el modelo entre la gráfica, la RAM y el SSD), lo que trae tabla Engram, lo que el propio aún
 // no sabe y la visión; si cabe, ik_llama.cpp lee el prompt y el motor propio escribe.  --motor magnitude-solo: solo él.
 static bool magnitude_solo(const Args & a) {
     const std::string q = minus(a.str("--motor", "auto"));
@@ -1438,15 +1442,57 @@ static bool pide_magnitude(const Args & a) {
     return q == "magnitude" || q == "mag" || q == "magnitud" || magnitude_solo(a);
 }
 inline uint64_t g_vram_libre = 0;  // (la gráfica libre del equipo detectado, para el modo Magnitude)
+// Se pregunta varias veces al abrir un modelo: la misma respuesta para todas, aunque la RAM libre baile entre medias.
+inline std::mutex g_mu_sitio;
+inline std::map<std::string, bool> g_sitio;
+inline bool g_hay_gpu = false;
+static void medir_sitio_otra_vez(const Equipo & e) {  // (al abrir cada modelo)
+    std::lock_guard<std::mutex> l(g_mu_sitio);
+    g_vram_libre = e.memoria_unificada ? 0 : e.vram_libre();
+    g_hay_gpu = !e.gpus.empty() || std::getenv("CECE_PRUEBA_SIN_SITIO");
+    g_sitio.clear();
+}
 // ¿Cabe entero (sin la tabla Engram) en la memoria rápida libre (gráfica + RAM), con un 10 % de margen?
 static bool cabe_en_memoria_rapida(const InfoModelo & m) {
     if (std::getenv("CECE_PRUEBA_SIN_SITIO")) return false;  // (solo pruebas: como si no cupiera)
+    const std::string clave = m.archivos.empty() ? m.nombre : ruta_txt(m.archivos[0]);
+    std::lock_guard<std::mutex> l(g_mu_sitio);
+    if (const auto it = g_sitio.find(clave); it != g_sitio.end()) return it->second;
     uint64_t total = 0, libre = 0;
     leer_ram(total, libre);
     if (libre == 0) return true;  // (no se sabe: como si cupiera)
-    return (double) (m.bytes_total - m.bytes_tablas) <= ((double) libre + (double) g_vram_libre) * 0.9;
+    const bool cabe = (double) (m.bytes_total - m.bytes_tablas) <= ((double) libre + (double) g_vram_libre) * 0.9;
+    g_sitio[clave] = cabe;
+    return cabe;
+}
+// 🌋 El modo Magnitude se activa solo: si el modelo no cabe en la gráfica y la RAM, lo ejecuta Magnitude, con cualquier motor
+// elegido que no sea «cece», «llama» o uno externo.  Magnitude trae los expertos del SSD con una gráfica; los pesos densos (y,
+// sin gráfica, todo) los necesita en la memoria.  Con lo demás siguen el motor propio (guarda en la RAM los expertos más
+// usados y lee del SSD los otros) e ik_llama.cpp (con mmap).  «cece settings magnitude no» lo apaga.
+static bool magnitude_por_sitio(const Args & a, const InfoModelo & m, bool avisar = false) {
+    const std::string q = minus(a.str("--motor", "auto"));
+    const bool vale = q == "auto" || q == "mixto" || q == "ik" || q == "ik_llama.cpp" || q == "ik_llama" || (pide_magnitude(a) && !magnitude_solo(a));
+    if (!vale || minus(a.str("--magnitude", "auto")) == "no" || cabe_en_memoria_rapida(m)) return false;
+    const std::string pide = gb(m.bytes_total - m.bytes_tablas);
+    std::string por_que;
+    if (!magnitude_sabe(m.arch)) por_que = "Magnitude can't run «" + m.arch + "» yet";
+    else if (!m.es_moe() && !m.engram) por_que = "Magnitude needs this kind of model (without experts) whole in memory";
+    else if (!g_hay_gpu) por_que = "without a graphics card Magnitude needs it whole in RAM";
+    else magnitude_disponible(&por_que);
+    if (!por_que.empty()) {
+        const bool propio = motor_cece_sabe(m) && q.rfind("ik", 0) != 0;
+        if (avisar)
+            std::printf("%s🌋 The model (%s) doesn't fit in the free GPU + RAM and %s → %s, reading from the SSD what doesn't fit.%s\n", TENUE, pide.c_str(),
+                        por_que.c_str(), !propio ? "ik_llama.cpp" : "ik_llama.cpp reads the prompt and the own engine writes", RESET);
+        return false;
+    }
+    if (avisar)
+        std::printf("%s🌋 The model (%s) doesn't fit in the free GPU + RAM → Magnitude mode: it splits it across GPU, RAM and SSD.%s\n", TENUE,
+                    pide.c_str(), RESET);
+    return true;
 }
 static bool usar_motor_magnitude(const Args & a, const InfoModelo & m, bool avisar = true) {
+    if (magnitude_por_sitio(a, m)) return true;
     const std::string q = minus(a.str("--motor", "auto"));
     if (q != "auto" && !pide_magnitude(a)) return false;
     if (minus(a.str("--magnitude", "auto")) == "no") return false;
@@ -1462,8 +1508,7 @@ static bool usar_motor_magnitude(const Args & a, const InfoModelo & m, bool avis
     }
     if (magnitude_solo(a)) return true;
     const bool lo_necesita = !motor_cece_sabe(m) || m.engram || agente_con_vision(a, m);
-    if (q == "auto") return lo_necesita;
-    return lo_necesita || !cabe_en_memoria_rapida(m);  // 🌋 modo Magnitude (los tres)
+    return lo_necesita;  // (y si no cabe: magnitude_por_sitio, arriba)
 }
 
 static OpcionesMagnitude opciones_magnitude(const Args & a) {
@@ -1513,10 +1558,11 @@ static const char * nombre_motor_local(const Args & a, const InfoModelo & m) {
 static bool usar_motor_cece(const Args & a, const InfoModelo & m) {
     const std::string q = a.tiene("--motor") ? minus(a.str("--motor")) : "auto";
     if (q == "llama" || q == "llama.cpp" || q == "ik" || q == "ik_llama.cpp" || q == "ik_llama" || magnitude_solo(a)) return false;
+    if (magnitude_por_sitio(a, m)) return false;  // (ya se dijo al cargarlo)
     if (pide_magnitude(a) && usar_motor_magnitude(a, m, false)) {
         std::printf("%s🌋 Magnitude mode: %s → Magnitude runs it (GPU + RAM + SSD).%s\n", TENUE,
                     m.engram ? "has an Engram table" : !motor_cece_sabe(m) ? "the own engine can't run it yet"
-                                                    : agente_con_vision(a, m) ? "with vision" : "it doesn't fit in fast memory",
+                                                    : "with vision",
                     RESET);
         return false;
     }
@@ -1534,7 +1580,7 @@ static bool usar_motor_cece(const Args & a, const InfoModelo & m) {
     if (sabe && !m.mmproj.empty() && !a.tiene("--sin-vision") && minus(a.str("--vision", "auto")) == "auto")
         std::printf("%s👁 It has vision (%s), but the own engine writes and can't see images yet (cece settings vision si: see, slower).%s\n",
                     TENUE, ruta_txt(m.mmproj.filename()).c_str(), RESET);
-    if (pide_magnitude(a) && sabe)
+    if (pide_magnitude(a) && sabe && cabe_en_memoria_rapida(m))
         std::printf("%s🌋 Magnitude mode: it fits in fast memory → ik_llama.cpp reads the prompt and the own engine writes.%s\n", TENUE, RESET);
     if ((q == "cece" || q == "mixto" || pide_magnitude(a)) && !sabe)
         std::printf("%s⚠ The own engine can't run «%s» yet: using %s.%s\n", AMARILLO, m.arch.c_str(), nombre_motor_local(a, m), RESET);
@@ -1587,7 +1633,7 @@ static bool cargar_magnitude(MotorMagnitude & motor, const Args & a, const InfoM
         if (a.tiene("--temp")) { motor.muestreo.temp = (float) a.num("--temp", 0.7); motor.muestreo.temp_usuario = true; motor.rehacer_muestreo(); }
         return true;
     }
-    std::printf("%s⚠ %s → going on with %s%s\n", AMARILLO, err.c_str(), ik_servidor_disponible() ? "ik_llama.cpp" : "llama.cpp", RESET);
+    std::printf("%s⚠ %s → going on with another engine%s\n", AMARILLO, err.c_str(), RESET);
     return false;
 }
 
@@ -1716,6 +1762,11 @@ static int cmd_chat(Args a, const Equipo & e) {
         }
         std::printf("%s⚠ %s → going on with another engine%s\n", AMARILLO, err.c_str(), RESET);
     }
+    if (magnitude_por_sitio(a, m, true)) {
+        MotorMagnitude mm;
+        if (cargar_magnitude(mm, a, m, e, plan)) return conversar(mm, a, m, e, plan, chat, id);
+        a.v["--magnitude"] = "no";  // no pudo: los otros dos (el propio, con los expertos en el SSD, o ik_llama.cpp)
+    }
     if (usar_motor_cece(a, m)) {
         MotorCece motor;
         std::string err;
@@ -1731,7 +1782,7 @@ static int cmd_chat(Args a, const Equipo & e) {
         }
         // Cualquier modelo: si el motor propio no puede con este, siguen Magnitude, ik_llama.cpp y llama.cpp.
         std::printf("%s⚠ %s → going on with %s%s\n", AMARILLO, err.c_str(), nombre_motor_local(a, m), RESET);
-        if (magnitude_disponible() && magnitude_sabe(m.arch)) {
+        if (magnitude_disponible() && magnitude_sabe(m.arch) && minus(a.str("--magnitude", "auto")) != "no") {
             MotorMagnitude mm;
             if (cargar_magnitude(mm, a, m, e, plan)) return conversar(mm, a, m, e, plan, chat, id);
         }
@@ -1932,7 +1983,7 @@ static int conversar(M & motor, const Args & a, const InfoModelo & m, const Equi
         const uint64_t maximo = m.contexto_entrenado;
         const uint32_t alcanzable = maximo > 0 ? (uint32_t) std::min<uint64_t>(hace_falta, maximo) : hace_falta;
         const std::string reabrir = nivel.personalizado() ? fmt("--entrada %d --salida %d", nivel.entrada, nivel.salida)
-                                                          : "--pensar " + nivel.nombre;
+                                                          : "--think " + nivel.en_ingles();
         const std::string por_que = hay + 512 >= alcanzable ? fmt("the model accepts at most %llu", (unsigned long long) maximo)
                                     : alcanzable <= ctx_pedido ? std::string("free memory doesn't allow more")
                                     : fmt("the chat was opened with %u; open it with %s to get up to %u, if memory allows", hay,
@@ -1946,14 +1997,14 @@ static int conversar(M & motor, const Args & a, const InfoModelo & m, const Equi
                         AMARILLO, hay, por_que.c_str(), nivel.entrada, nivel.salida, nivel.presupuesto(), RESET);
         } else {
             std::printf("%s  ⚠ %s needs about %u context tokens and there are %u (%s): it will think as far as it fits.%s\n", AMARILLO,
-                        nivel.nombre.c_str(), hace_falta, hay, por_que.c_str(), RESET);
+                        nivel.en_ingles().c_str(), hace_falta, hay, por_que.c_str(), RESET);
         }
     };    // 🧠 Memoria a largo plazo: común a todos los modelos y chats (--sin-memoria la desactiva en esta sesión).
     const bool con_memoria = !a.tiene("--sin-memoria");
     std::vector<DatoMemoria> memoria = con_memoria ? cargar_memoria() : std::vector<DatoMemoria>{};
     std::printf("\n%s💬 %s%s · context %u · 💭 %s: %s · %s/help%s for the commands\n", NEGRITA,
                 m.nombre.empty() ? ruta_txt(m.archivos.at(0).filename()).c_str() : m.nombre.c_str(),
-                RESET, motor.contexto(), nivel.nombre.c_str(), nivel.explicar().c_str(), CIAN, RESET);
+                RESET, motor.contexto(), nivel.en_ingles().c_str(), nivel.explicar().c_str(), CIAN, RESET);
     avisar_contexto();
     // 🤖 Modo agente: la IA controla el equipo entero (pantalla, ratón, teclado, ventanas, apps, terminal y archivos) para
     // programar y probar, sin pedir permiso; solo puede hacerte preguntas.  Para pararla: Ctrl+C o el ratón a la esquina
@@ -2262,9 +2313,9 @@ static int conversar(M & motor, const Args & a, const InfoModelo & m, const Equi
                     }
                     nivel = nuevo;
                     max_tokens = max_pedido > 0 ? max_pedido : nivel.max_salida();
-                    std::printf("%s✓ Reasoning %s: %s.%s\n", VERDE, n.c_str(), nivel.explicar().c_str(), RESET);
+                    std::printf("%s✓ Reasoning %s: %s.%s\n", VERDE, nivel.en_ingles().c_str(), nivel.explicar().c_str(), RESET);
                     avisar_contexto();
-                } else std::printf("%sUse /pensar %s (now: %s).%s\n", AMARILLO, NivelPensar::kNiveles, nivel.nombre.c_str(), RESET);
+                } else std::printf("%sUse /think %s (now: %s).%s\n", AMARILLO, NivelPensar::kNiveles, nivel.en_ingles().c_str(), RESET);
             }
             else if (cmd == "/temp") { motor.muestreo.temp = (float) std::atof(arg.c_str()); motor.muestreo.temp_usuario = true; motor.rehacer_muestreo(); std::printf("%s✓ temperature %.2f%s\n", VERDE, motor.muestreo.temp, RESET); }
             else if (cmd == "/plan") {
@@ -2945,6 +2996,27 @@ static int cmd_bench(Args a, const Equipo & e) {
     Plan plan = planificar_para(a, m, e, o, sin_medir);
     avisar_precision(a);
     instalar_ctrl_c();
+    // (cada uno devuelve el código de salida, o -1 si no pudo cargar el modelo y le toca al siguiente)
+    const auto con_magnitude = [&]() -> int {
+        MotorMagnitude motor;
+        if (!cargar_magnitude(motor, a, m, e, plan)) return -1;
+        g_callado = true;
+        const int r = medir_con(motor, a, n_prompt, n_gen, reps);
+        g_callado = false;
+        return r;
+    };
+    const auto con_ik = [&]() -> int {
+        MotorIk motor;
+        if (!cargar_ik(motor, a, m, e, plan)) return -1;
+        g_callado = true;
+        const int r = medir_con(motor, a, n_prompt, n_gen, reps);
+        g_callado = false;
+        return r;
+    };
+    if (magnitude_por_sitio(a, m, true)) {
+        if (const int r = con_magnitude(); r >= 0) return r;
+        a.v["--magnitude"] = "no";
+    }
     if (usar_motor_cece(a, m)) {
         MotorCece motor;
         if (motor.cargar(m, plan, err, opciones_cece(a, &m, &e))) {
@@ -2956,29 +3028,20 @@ static int cmd_bench(Args a, const Equipo & e) {
             if (!motor.estadisticas().empty()) std::printf("   %s%s%s\n", TENUE, motor.estadisticas().c_str(), RESET);
             return r;
         }
-        std::printf("%s⚠ %s → going on with llama.cpp%s\n", AMARILLO, err.c_str(), RESET);
+        std::printf("%s⚠ %s → going on with %s%s\n", AMARILLO, err.c_str(), nombre_motor_local(a, m), RESET);
         err.clear();
+        if (magnitude_disponible() && magnitude_sabe(m.arch) && minus(a.str("--magnitude", "auto")) != "no")
+            if (const int r = con_magnitude(); r >= 0) return r;
+        if (ik_servidor_disponible())
+            if (const int r = con_ik(); r >= 0) return r;
     } else {
         bool probar_ik = usar_motor_ik(a, m);
         if (usar_motor_magnitude(a, m)) {
-            MotorMagnitude motor;
-            if (cargar_magnitude(motor, a, m, e, plan)) {
-                g_callado = true;
-                const int r = medir_con(motor, a, n_prompt, n_gen, reps);
-                g_callado = false;
-                return r;
-            }
+            if (const int r = con_magnitude(); r >= 0) return r;
             probar_ik = ik_tras_magnitude(a, m);
         }
-        if (probar_ik) {
-            MotorIk motor;
-            if (cargar_ik(motor, a, m, e, plan)) {
-                g_callado = true;
-                const int r = medir_con(motor, a, n_prompt, n_gen, reps);
-                g_callado = false;
-                return r;
-            }
-        }
+        if (probar_ik)
+            if (const int r = con_ik(); r >= 0) return r;
     }
     if (sin_medir) plan = planificar(m, e, o);  // ahora sí lo ejecuta llama.cpp: con sus medidas
     imprimir_plan(m, e, plan);
@@ -4174,7 +4237,7 @@ int main(int argc, char ** argv) {
     for (auto & x : partir(a.str("--gpu"), ',')) if (!recortar(x).empty()) pref.solo.push_back(std::atoi(x.c_str()));
     pref.sin_gpu = a.tiene("--cpu") || minus(bks) == "cpu";
     Equipo e = detectar_equipo(pref);
-    g_vram_libre = e.memoria_unificada ? 0 : e.vram_libre();
+    medir_sitio_otra_vez(e);
     if (g_perfil) {
         limitar_equipo(e, *g_perfil);
         if (a.orden == "chat" || a.orden == "bench" || a.orden == "analizar") anunciar_perfil();

@@ -63,16 +63,16 @@ struct Vk {
         if (vkGetInstanceProcAddr) return true;
 #if defined(_WIN32)
         HMODULE h = LoadLibraryA("vulkan-1.dll");
-        if (!h) { err = "no está vulkan-1.dll (falta el controlador de la gráfica con Vulkan)"; return false; }
+        if (!h) { err = "vulkan-1.dll isn't there (the GPU driver with Vulkan is missing)"; return false; }
         lib = h;
         vkGetInstanceProcAddr = (PFN_vkGetInstanceProcAddr) (void *) GetProcAddress(h, "vkGetInstanceProcAddr");
 #else
         const char * nombres[] = {"libvulkan.so.1", "libvulkan.so", "libvulkan.dylib", "libvulkan.1.dylib", "libMoltenVK.dylib"};
         for (const char * n : nombres) if ((lib = dlopen(n, RTLD_NOW | RTLD_LOCAL))) break;
-        if (!lib) { err = "no está libvulkan (falta el controlador de la gráfica con Vulkan)"; return false; }
+        if (!lib) { err = "libvulkan isn't there (the GPU driver with Vulkan is missing)"; return false; }
         vkGetInstanceProcAddr = (PFN_vkGetInstanceProcAddr) dlsym(lib, "vkGetInstanceProcAddr");
 #endif
-        if (!vkGetInstanceProcAddr) { err = "Vulkan incompleto"; return false; }
+        if (!vkGetInstanceProcAddr) { err = "incomplete Vulkan"; return false; }
 #define CARGA(f) f = (PFN_##f) vkGetInstanceProcAddr(nullptr, #f);
         CECE_VK_GLOBALES(CARGA)
 #undef CARGA
@@ -114,7 +114,7 @@ VkInstance crear_instancia(std::string & err) {
 #endif
     VkInstance inst = VK_NULL_HANDLE;
     if (v.vkCreateInstance(&ci, nullptr, &inst) != VK_SUCCESS) {
-        err = "no se pudo iniciar Vulkan (¿controlador antiguo?)";
+        err = "couldn't start Vulkan (old driver?)";
         return VK_NULL_HANDLE;
     }
     v.instancia(inst);
@@ -182,7 +182,7 @@ std::vector<InfoGpu> listar_gpus_vulkan(std::string * error) {
     if (n) v.vkEnumeratePhysicalDevices(inst, &n, pds.data());
     for (uint32_t i = 0; i < n; ++i) r.push_back(describir(pds[i], (int) i));
     v.vkDestroyInstance(inst, nullptr);
-    if (r.empty() && error) *error = "Vulkan no ve ninguna gráfica";
+    if (r.empty() && error) *error = "Vulkan doesn't see any GPU";
     return r;
 }
 
@@ -281,9 +281,9 @@ struct Cocinero::Impl {
         si.commandBufferCount = 1;
         si.pCommandBuffers = &cb;
         v.vkResetFences(dev, 1, &valla);
-        if (v.vkQueueSubmit(cola, 1, &si, valla) != VK_SUCCESS) throw std::runtime_error("la gráfica rechazó el trabajo");
+        if (v.vkQueueSubmit(cola, 1, &si, valla) != VK_SUCCESS) throw std::runtime_error("the GPU rejected the job");
         if (v.vkWaitForFences(dev, 1, &valla, VK_TRUE, 60ull * 1000000000ull) != VK_SUCCESS)
-            throw std::runtime_error("la gráfica no respondió (¿controlador colgado?)");
+            throw std::runtime_error("the GPU didn't answer (driver hung?)");
     }
     // Un descriptor con los tres búferes (pesos, entrada y salida: estos dos, el de intercambio).
     VkDescriptorSet descriptor(VkBuffer pesos) {
@@ -293,7 +293,7 @@ struct Cocinero::Impl {
         ai.descriptorPool = pool;
         ai.descriptorSetCount = 1;
         ai.pSetLayouts = &dsl;
-        if (v.vkAllocateDescriptorSets(dev, &ai, &ds) != VK_SUCCESS) throw std::runtime_error("la gráfica no da más descriptores");
+        if (v.vkAllocateDescriptorSets(dev, &ai, &ds) != VK_SUCCESS) throw std::runtime_error("the GPU has no more descriptors");
         VkDescriptorBufferInfo bi[3] = {{pesos, 0, VK_WHOLE_SIZE}, {intercambio.b, 0, VK_WHOLE_SIZE}, {intercambio.b, 0, VK_WHOLE_SIZE}};
         VkWriteDescriptorSet wr[3] {};
         for (int k = 0; k < 3; ++k) {
@@ -351,7 +351,7 @@ std::unique_ptr<Cocinero> Cocinero::crear(int indice, uint64_t limite_vram, std:
     std::vector<VkPhysicalDevice> pds(n);
     if (n) v.vkEnumeratePhysicalDevices(d.inst, &n, pds.data());
     if (n == 0) {
-        err = "Vulkan no ve ninguna gráfica";
+        err = "Vulkan doesn't see any GPU";
         return nullptr;
     }
     int elegido = indice;
@@ -379,7 +379,7 @@ std::unique_ptr<Cocinero> Cocinero::crear(int indice, uint64_t limite_vram, std:
     for (uint32_t i = 0; i < nf; ++i)
         if (fams[i].queueFlags & VK_QUEUE_COMPUTE_BIT) { d.familia = i; break; }
     if (d.familia == UINT32_MAX) {
-        err = "la gráfica no tiene cola de cálculo";
+        err = "the GPU has no compute queue";
         return nullptr;
     }
     const float prioridad = 1.0f;
@@ -396,7 +396,7 @@ std::unique_ptr<Cocinero> Cocinero::crear(int indice, uint64_t limite_vram, std:
     di.ppEnabledExtensionNames = dext;
 #endif
     if (v.vkCreateDevice(d.pd, &di, nullptr, &d.dev) != VK_SUCCESS) {
-        err = "no se pudo abrir la gráfica con Vulkan";
+        err = "couldn't open the GPU with Vulkan";
         return nullptr;
     }
     v.dispositivo(d.dev);
@@ -460,7 +460,7 @@ std::unique_ptr<Cocinero> Cocinero::crear(int indice, uint64_t limite_vram, std:
     VkFenceCreateInfo fi {VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
     v.vkCreateFence(d.dev, &fi, nullptr, &d.valla);
     if (!d.crear_bufer(d.intercambio, 64ull << 20, true) || !d.crear_bufer(d.escala, 64ull << 20, true)) {
-        err = "no hay memoria para los búferes de intercambio con la gráfica";
+        err = "no memory for the GPU exchange buffers";
         return nullptr;
     }
     // Presupuesto de VRAM: lo pedido, o el 85% menos 512 MB para el escritorio.
@@ -669,7 +669,7 @@ void Cocinero::matvec(const std::vector<Tarea> & tareas) {
             continue;
         }
         const uint64_t n = (uint64_t) (t.n_tok - 1) * t.ld_x + cols;
-        if (pos + n > cap) throw std::runtime_error("entrada demasiado grande para la gráfica");
+        if (pos + n > cap) throw std::runtime_error("input too large for the GPU");
         std::memcpy(base + pos, t.x, n * 4);
         x_off[i] = pos;
         ya[t.x] = pos;
@@ -679,11 +679,11 @@ void Cocinero::matvec(const std::vector<Tarea> & tareas) {
         const Tarea & t = tareas[i];
         const int64_t filas = t.filas < 0 ? t.w->ne[1] - t.r0 : t.filas;
         const uint64_t n = (uint64_t) (t.n_tok - 1) * t.ld_y + t.r0 + filas;
-        if (pos + n > cap) throw std::runtime_error("salida demasiado grande para la gráfica");
+        if (pos + n > cap) throw std::runtime_error("output too large for the GPU");
         y_off[i] = pos;
         pos += (n + 63) & ~63ull;
     }
-    if (tareas.size() > d_->max_sets) throw std::runtime_error("demasiadas tareas en un envío");
+    if (tareas.size() > d_->max_sets) throw std::runtime_error("too many tasks in one submit");
     v.vkResetDescriptorPool(d_->dev, d_->pool, 0);
     d_->empezar();
     d_->barrera(VK_ACCESS_HOST_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT, VK_PIPELINE_STAGE_HOST_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT);
@@ -760,7 +760,7 @@ void Cocinero::ffn(const std::vector<TareaFfn> & tareas, const std::vector<Subid
     if (pos > cap || tareas.size() * 4 > d_->max_sets) {  // no cabe: en dos envíos (las subidas, en el primero)
         if (tareas.size() == 1) {  // una sola con muchos tokens (leer el prompt): por mitades de tokens
             const TareaFfn & t = tareas[0];
-            if (t.m <= 1) throw std::runtime_error("FFN demasiado grande para la gráfica");
+            if (t.m <= 1) throw std::runtime_error("FFN too large for the GPU");
             TareaFfn a = t, b = t;
             a.m = t.m / 2;
             b.m = t.m - a.m;

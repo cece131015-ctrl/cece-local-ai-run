@@ -50,6 +50,18 @@
 namespace cece {
 namespace movil {
 
+// 🛡️ Si en Windows Cece corre como administrador, lo que llegue del móvil no puede controlar el PC (consola, apps, agentes):
+// sería control de administrador por la Wi-Fi.  La biblioteca y el chat siguen.  CECE_MOVIL_ADMIN=1 lo permite.
+inline bool sin_control() {
+#if defined(_WIN32)
+    static const bool si = es_administrador() && entorno("CECE_MOVIL_ADMIN") != "1";
+    return si;
+#else
+    return false;
+#endif
+}
+inline const char * const kSinControl = "off while Cece runs as administrator on the PC: open Cece normally to use it from the phone";
+
 using json = nlohmann::json;
 
 inline fs::path carpeta() { return carpeta_usuario() / "movil"; }
@@ -881,7 +893,14 @@ class ServidorMovil {
         srv_.Delete(R"(/api/chats/([A-Za-z0-9._-]{1,120}))", [this](const httplib::Request & q, httplib::Response & r) { pasar(q, r); });
         srv_.Get(R"(/api/captura/([A-Za-z0-9_\-]+\.(png|jpg|gif|bmp|webp)))", [this](const httplib::Request & q, httplib::Response & r) { pasar(q, r); });
         for (const char * p : {"/api/chat", "/api/descargas", "/api/modelos/cargar", "/api/modelos/defecto", "/api/respuesta", "/api/permiso"})
-            srv_.Post(p, [this](const httplib::Request & q, httplib::Response & r) { pasar(q, r); });
+            srv_.Post(p, [this](const httplib::Request & q, httplib::Response & r) {
+                if (sin_control() && (q.path == "/api/permiso" || q.path == "/api/chat")) {
+                    const json j = json::parse(q.body, nullptr, false);
+                    const bool con_agente = !j.is_object() || (j.contains("agente") && !(j["agente"].is_string() && j["agente"].get<std::string>().empty()) && !j["agente"].is_null());
+                    if (q.path == "/api/permiso" || con_agente) return mal(r, 403, kSinControl);
+                }
+                pasar(q, r);
+            });
 
         // 📱 Lo propio del móvil.
         srv_.Get("/api/movil/yo", [this](const httplib::Request & q, httplib::Response & r) {
@@ -908,6 +927,7 @@ class ServidorMovil {
             responder(r, a);
         });
         srv_.Post("/api/movil/abrir", [](const httplib::Request & q, httplib::Response & r) {
+            if (sin_control()) return mal(r, 403, kSinControl);
             const json j = json::parse(q.body, nullptr, false);
             const std::string que = j.is_object() ? j.value("abrir", "") : "";
             if (recortar(que).empty()) return mal(r, 400, "missing what to open");
@@ -921,6 +941,7 @@ class ServidorMovil {
             responder(r, {{"ok", true}});
         });
         srv_.Post("/api/movil/consola", [this](const httplib::Request & q, httplib::Response & r) {
+            if (sin_control()) return mal(r, 403, kSinControl);
             const json j = json::parse(q.body, nullptr, false);
             if (!j.is_object() || recortar(j.value("orden", "")).empty()) return mal(r, 400, "the command is missing");
             responder(r, consola(token_de(q), j.value("orden", ""), j.value("shell", "powershell")));

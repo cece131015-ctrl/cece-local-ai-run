@@ -111,7 +111,7 @@ struct cece_ik {
         }
         uint32_t ve = 0, capas = 0;
         if (!c.leer(ve) || !c.leer(capas) || capas == 0) return fallo("capas");
-        if (ve != 0 && ve != 2) return fallo("V traspuesta");
+        if (ve != 0 && ve != 2) return fallo("transposed V");
         std::vector<int32_t> k_t(capas, -1), v_t(capas, -1), s_t(capas, -1);
         std::vector<uint64_t> k_f(capas, 0), v_f(capas, 0), s_f(capas, 0);
         datos_k.assign(capas, nullptr);
@@ -123,21 +123,21 @@ struct cece_ik {
                 uint64_t & f = lado == 0 ? k_f[il] : v_f[il];
                 if (!c.leer(t) || !c.leer(f)) return fallo("tipo");
                 if (t < 0) { f = 0; continue; }  // capa sin K/V (recurrente)
-                if (t != GGML_TYPE_F16 && t != GGML_TYPE_F32) return fallo("tipo de caché");
+                if (t != GGML_TYPE_F16 && t != GGML_TYPE_F32) return fallo("cache type");
                 const uint8_t * d = c.tomar((size_t) celdas * f);
                 if (!d) return fallo("datos");
                 (lado == 0 ? datos_k : datos_v)[il] = d;
             }
         uint32_t qnext = 0;
-        if (!c.leer(qnext) || qnext > 1) return fallo("estado recurrente");
+        if (!c.leer(qnext) || qnext > 1) return fallo("recurrent state");
         const uint8_t * ini_cola = c.p - 4;
         if (qnext == 1) {
             for (uint32_t il = 0; il < capas; ++il) {
                 uint32_t filas = 0;
-                if (!c.leer(s_t[il]) || !c.leer(s_f[il]) || !c.leer(filas)) return fallo("estado recurrente");
+                if (!c.leer(s_t[il]) || !c.leer(s_f[il]) || !c.leer(filas)) return fallo("recurrent state");
                 if (s_t[il] < 0 || filas == 0) continue;
-                if (s_t[il] != GGML_TYPE_F32 || filas != 1) return fallo("estado recurrente raro");
-                if (!(datos_s[il] = c.tomar((size_t) s_f[il]))) return fallo("estado recurrente");
+                if (s_t[il] != GGML_TYPE_F32 || filas != 1) return fallo("odd recurrent state");
+                if (!(datos_s[il] = c.tomar((size_t) s_f[il]))) return fallo("recurrent state");
             }
             ini_cola = c.p;  // (la ventana de convolución "estándar" de otros modelos, el indexador…: va tal cual)
         }
@@ -174,7 +174,7 @@ cece_ik * cece_ik_abrir(const char * ruta, int n_ctx, int hilos, int lote, int o
         mp.repack_tensors = reordenar;
         mp.flash_attn = true;
         ik->modelo = llama_model_load_from_file(ruta, mp);
-        if (!ik->modelo) { poner_err("ik_llama.cpp no pudo abrir el modelo"); delete ik; return nullptr; }
+        if (!ik->modelo) { poner_err("ik_llama.cpp couldn't open the model"); delete ik; return nullptr; }
         ik->recurrente = llama_model_has_recurrent(ik->modelo);
         llama_context_params cp = llama_context_default_params();
         cp.n_ctx = (uint32_t) std::max(512, n_ctx);
@@ -192,7 +192,7 @@ cece_ik * cece_ik_abrir(const char * ruta, int n_ctx, int hilos, int lote, int o
         cp.n_threads = cp.n_threads_batch = (uint32_t) h;
         ik->ctx = llama_init_from_model(ik->modelo, cp);
         if (!ik->ctx) {
-            poner_err("ik_llama.cpp no pudo crear su contexto");
+            poner_err("ik_llama.cpp couldn't create its context");
             llama_free_model(ik->modelo);
             delete ik;
             return nullptr;
@@ -204,7 +204,7 @@ cece_ik * cece_ik_abrir(const char * ruta, int n_ctx, int hilos, int lote, int o
         poner_err(e.what());
         return nullptr;
     } catch (...) {
-        poner_err("error desconocido");
+        poner_err("unknown error");
         return nullptr;
     }
 }
@@ -278,14 +278,14 @@ int cece_ik_leer(cece_ik * ik, const int32_t * prompt, int desde, int hasta, con
 
 // Comprueba que la caché del motor propio y la de ik miden lo mismo en cada capa.
 static bool cuadra(cece_ik * ik, int n_capas, const int64_t * dk, const int64_t * dv, const int64_t * nconv, const int64_t * nssm) {
-    if ((uint32_t) n_capas != ik->n_capas) return ik->fallo("capas distintas");
+    if ((uint32_t) n_capas != ik->n_capas) return ik->fallo("different layers");
     for (int il = 0; il < n_capas; ++il) {
         const int64_t ek = ik->tk[il] < 0 ? 0 : (int64_t) ik->fk[il] / por_elemento(ik->tk[il]);
         const int64_t ev = ik->v_estado != 0 || ik->tv[il] < 0 ? 0 : (int64_t) ik->fv[il] / por_elemento(ik->tv[il]);
-        if (ek != dk[il] || ev != dv[il]) return ik->fallo("tamaño de K/V distinto");
+        if (ek != dk[il] || ev != dv[il]) return ik->fallo("different K/V size");
         const int64_t es = ik->ts[il] < 0 ? 0 : (int64_t) ik->fs[il] / 4;
         const int64_t ns = (nconv ? nconv[il] : 0) + (nssm ? nssm[il] : 0);
-        if (es != ns) return ik->fallo("tamaño del estado recurrente distinto");
+        if (es != ns) return ik->fallo("different recurrent-state size");
     }
     return true;
 }
@@ -305,11 +305,11 @@ int cece_ik_copiar(cece_ik * ik, int desde, int hasta, int n_capas, float * cons
             if (dv[il] && !a_float(ik->tv[il], ik->datos_v[il] + i * ik->fv[il], v[il] + (size_t) p * dv[il], dv[il])) return ik->fallo("tipo"), 3;
         }
     }
-    if (copiadas != hasta - desde) return ik->fallo("faltan posiciones"), 4;
+    if (copiadas != hasta - desde) return ik->fallo("positions are missing"), 4;
     // El estado recurrente del final (el motor propio lo guarda con la ventana por pasos: [paso][canal]).
     for (int il = 0; il < n_capas; ++il) {
         if (!nconv || !nconv[il]) continue;
-        if (!ik->datos_s[il] || ventana <= 0) return ik->fallo("falta el estado recurrente"), 5;
+        if (!ik->datos_s[il] || ventana <= 0) return ik->fallo("the recurrent state is missing"), 5;
         const float * s = (const float *) ik->datos_s[il];
         const int64_t canales = nconv[il] / ventana;
         for (int64_t ch = 0; ch < canales; ++ch)
@@ -370,7 +370,7 @@ int cece_ik_poner(cece_ik * ik, const int32_t * prompt, int hasta, int n_capas, 
         b.insert(b.end(), ik->cola.begin(), ik->cola.end());
         if (llama_state_seq_set_data(ik->ctx, b.data(), b.size(), 0, 0) != b.size()) {
             ik->olvidar();
-            ik->motivo = "no aceptó la caché";
+            ik->motivo = "it didn't accept the cache";
             return 3;
         }
         ik->en_cache.assign(prompt, prompt + hasta);
@@ -387,6 +387,6 @@ void cece_ik_olvidar(cece_ik * ik) {
     if (ik) ik->olvidar();
 }
 int cece_ik_en_cache(const cece_ik * ik) { return ik ? (int) ik->en_cache.size() : 0; }
-const char * cece_ik_motivo(const cece_ik * ik) { return ik ? ik->motivo.c_str() : "sin abrir"; }
+const char * cece_ik_motivo(const cece_ik * ik) { return ik ? ik->motivo.c_str() : "not open"; }
 
 }  // extern "C"

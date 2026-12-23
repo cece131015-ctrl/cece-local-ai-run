@@ -268,7 +268,8 @@ def probar_movil(env, ia_clave):
             so.bind(("127.0.0.1", 0))
             puertos.append(so.getsockname()[1])
     pc, mv = f"http://127.0.0.1:{puertos[0]}", f"http://127.0.0.1:{puertos[1]}"
-    env = dict(env, OPENAI_API_KEY=ia_clave)
+    # (las máquinas de GitHub con Windows corren como administrador: ahí el móvil no controla el PC salvo que se diga)
+    env = dict(env, OPENAI_API_KEY=ia_clave, CECE_MOVIL_ADMIN="1")
     proc = subprocess.Popen([PROGRAMA, "servir", "--puerto", str(puertos[0]), "--movil-puerto", str(puertos[1]), "--sin-revisar", "--sin-color"],
                             stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env=env)
     registro = []
@@ -401,6 +402,59 @@ def probar_movil(env, ia_clave):
             pedir(pc + "/api/movil/quitar", {"id": disp[0]["id"]}, cab=tok)
         c, _, _ = pedir(mv + "/api/movil/yo", cab=yo)
         comprobar("móvil: quitado desde el panel del PC, ya no entra", 0 if disp and c == 401 else 1, f"{len(disp)} vinculados · yo={c}", 0)
+    finally:
+        proc.terminate()
+        try:
+            proc.wait(timeout=30)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+
+
+def probar_movil_admin(env):
+    """🛡 En Windows, con Cece abierto como administrador, el móvil no controla el PC: ni consola, ni apps, ni agentes."""
+    import ctypes, socket, threading, urllib.error, urllib.request
+    if not ctypes.windll.shell32.IsUserAnAdmin():
+        return
+    puertos = []
+    for _ in range(2):
+        with socket.socket() as so:
+            so.bind(("127.0.0.1", 0))
+            puertos.append(so.getsockname()[1])
+    pc, mv = f"http://127.0.0.1:{puertos[0]}", f"http://127.0.0.1:{puertos[1]}"
+    env = {k: v for k, v in env.items() if k != "CECE_MOVIL_ADMIN"}
+    proc = subprocess.Popen([PROGRAMA, "servir", "--puerto", str(puertos[0]), "--movil-puerto", str(puertos[1]), "--sin-revisar", "--sin-color"],
+                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env=env)
+    registro = []
+    threading.Thread(target=lambda: registro.extend(l.decode("utf-8", "replace") for l in proc.stdout), daemon=True).start()
+
+    def pedir(url, cuerpo=None, cab=None):
+        q = urllib.request.Request(url, data=json.dumps(cuerpo).encode() if cuerpo is not None else None,
+                                   headers={"Content-Type": "application/json", **(cab or {})})
+        try:
+            with urllib.request.urlopen(q, timeout=60) as r:
+                return r.status, r.read().decode("utf-8", "replace"), r.headers
+        except urllib.error.HTTPError as e:
+            return e.code, e.read().decode("utf-8", "replace"), e.headers
+        except Exception as e:  # noqa: BLE001
+            return 0, str(e), {}
+
+    try:
+        for _ in range(240):
+            if proc.poll() is not None or pedir(pc + "/health")[0] == 200:
+                break
+            time.sleep(0.5)
+        m = re.search(r'const TOKEN = "([^"]+)"', pedir(pc + "/")[1])
+        est = json.loads(pedir(pc + "/api/movil", cab={"X-Cece-Token": m.group(1) if m else ""})[1] or "{}")
+        g = re.search(r"cece_movil=([A-Za-z0-9]+)", str(pedir(mv + "/movil/vincular", {"codigo": est.get("codigo", ""), "nombre": "admin"})[2].get("Set-Cookie")))
+        yo = {"Cookie": "cece_movil=" + (g.group(1) if g else "")}
+        r = {"biblioteca": pedir(mv + "/api/movil/biblioteca", cab=yo)[0],
+             "consola": pedir(mv + "/api/movil/consola", {"orden": "echo no"}, yo)[0],
+             "abrir": pedir(mv + "/api/movil/abrir", {"abrir": "https://example.com"}, yo)[0],
+             "agente": pedir(mv + "/api/chat", {"mensaje": "hola", "agente": "operador"}, yo)[0],
+             "permiso": pedir(mv + "/api/permiso", {"id": "x", "si": True}, yo)[0]}
+        ok = r["biblioteca"] == 200 and all(r[k] == 403 for k in ("consola", "abrir", "agente", "permiso"))
+        comprobar("móvil: con Cece como administrador, sin consola, apps ni agentes", 0 if ok else 1, json.dumps(r) + "\n" + "".join(registro)[-800:],
+                  0, ["Cece runs as administrator"])
     finally:
         proc.terminate()
         try:
@@ -899,6 +953,8 @@ def main():
     probar_agente(env_api)
     probar_navegador(ENV)
     probar_movil(env_api, CLAVE)
+    if WIN:
+        probar_movil_admin(env_api)
     probar_claves_api(env_api)
     # 🎨📁 El agente crea y maneja archivos en cualquier sitio y genera imágenes, PDF, vídeos y voz (y por API, con la de prueba).
     c, s = correr([PROGRAMA, "__probar-generar", "--sin-color"], timeout=600, env=env_api)
@@ -923,6 +979,8 @@ def main():
         ["trying «xhigh»", "esfuerzo=xhigh"])
     api("API: razonamiento pasado del nivel → se cierra y responde", ["chat", "deepseek:ds-piensa-mucho", "--pensar", "bajo"],
         ["reasoning closed", "respuesta tras cerrar el razonamiento"])
+    api("API: --max se respeta aunque se lo coma el razonamiento", ["chat", "deepseek:ds-piensa-mucho", "--pensar", "alto", "--max", "300"],
+        ["raise --max"], no_espera=["reasoning closed"])
     api("API: dos turnos (Kimi recibe su razonamiento)", ["chat", "kimi:kimi-k3"], ["turnos=2 razones=1"], entrada="hola\notra\n")
     api("API: continuar el chat", ["chat", "--continuar", "1"], ["Kimi", "turnos=3 razones=2"], entrada="sigue\n")
     # 🗜 Compactación (como Hermes Agent): lo antiguo lo resume el modelo y después solo va el último intercambio.
@@ -1083,9 +1141,9 @@ def main():
         p("chat, llama.cpp", ["chat", "llama-moe", "--motor", "llama", "--max", "6", "--sin-revisar"], ["tok/s"], entrada="hola\n")
         # 💭 Niveles de razonamiento: personalizado (entrada y salida) y cambiar de nivel en el chat.
         p("chat: pensar personalizado", ["chat", "llama-moe", "--motor", "cece", "--max", "4", "--sin-revisar", "--entrada", "1000",
-          "--salida", "800"], ["personalizado: 1000 input tokens and 800 output"], entrada="hola\n")
+          "--salida", "800"], ["custom: 1000 input tokens and 800 output"], entrada="hola\n")
         p("chat: /pensar max y personalizado", ["chat", "llama-moe", "--motor", "cece", "--max", "4", "--sin-revisar", "--pensar", "bajo"],
-          ["bajo: reasons up to 1024", "Reasoning max: reasons up to 56000", "Reasoning personalizado"],
+          ["low: reasons up to 1024", "Reasoning max: reasons up to 56000", "Reasoning custom"],
           entrada="/pensar max\n/pensar personalizado 2000 3000\nhola\n")
         p("chat, reparto de expertos", ["chat", "llama-moe", "--motor", "cece", "--max", "4", "--sin-revisar", "--expertos-gpu", "2"],
           ["Experts per layer", "tok/s"], entrada="hola\n")
@@ -1134,7 +1192,7 @@ def main():
             largo = " ".join(f"dato{i} es importante para la prueba de compactar" for i in range(25))
             p("motor propio: la conversación se compacta sola", ["chat", "prueba-moe-F16", "--motor", "cece", "--contexto", "2048",
               "--max", "24", "--sin-revisar", "--sin-pensar"], ["Chat compacted", "compaction no. 1"],
-              entrada="".join(f"mensaje {i} {largo}\n" for i in range(9)), no_espera=["el mensaje no cabe", "se olvidaron"], timeout=1800)
+              entrada="".join(f"mensaje {i} {largo}\n" for i in range(9)), no_espera=["the message doesn't fit", "were forgotten"], timeout=1800)
             # 🤖 Modo agente con el motor propio (el modelo de prueba no pide herramientas: responde y espera).
             p("motor propio: --modo agente", ["chat", "prueba-moe-F16", "--motor", "cece", "--max", "4", "--sin-revisar", "--modo", "agente"],
               ["Agent mode", "corner", "tok/s", "Chat saved"], entrada="hola\n", no_espera=["doesn't exist"])
@@ -1260,6 +1318,9 @@ def main():
                 p("ik entero: lo que el propio no sabe lo intenta ik_llama.cpp y, si no puede, llama.cpp", ["chat", "phi3-dense", "--max", "4",
                   "--sin-revisar", "--sin-plugins", "--sin-memoria"], ["runs it", "going on with llama.cpp", "tok/s"],
                   entrada="hola\n", timeout=600)
+                rc, s = correr([PROGRAMA, "chat", "prueba-moe-F16", "--motor", "ik", "--magnitude", "no", "--max", "4", "--sin-revisar",
+                                "--sin-plugins", "--sin-memoria", "--sin-color"], entrada="hola\n", env=dict(ENV, CECE_PRUEBA_SIN_SITIO="1"), timeout=600)
+                comprobar("ik entero: si el modelo no cabe, sin copiarlo en la RAM", rc, s, 0, ["ik_llama.cpp b08153a", "from the SSD", "tok/s"])
             import socket, urllib.request
             # 🌋 Magnitude.  Si no está compilado, --motor magnitude sigue con otro motor.  Su conexión se prueba con uno falso
             # (pruebas/magnitude_falso.py) que se arranca y contesta como su motor; solo en Linux y macOS (en Windows un
@@ -1300,16 +1361,36 @@ def main():
                 rc, s = correr(orden_3, entrada="hola\n", env=env_m, timeout=600)
                 comprobar("magnitude (los tres): si cabe, ik_llama.cpp lee y el propio escribe", rc, s, 0,
                           ["Magnitude mode: it fits in fast memory", "own engine", "tok/s"], no_espera=["Magnitude (reads and writes)"])
+                env_s = dict(env_m, CECE_PRUEBA_SIN_SITIO="1")
                 orden_3[2] = "llama-moe"
-                rc, s = correr(orden_3, entrada="hola\n", env=dict(env_m, CECE_PRUEBA_SIN_SITIO="1"), timeout=600)
-                comprobar("magnitude (los tres): si no cabe, Magnitude", rc, s, 0,
-                          ["doesn't fit in fast memory", "Magnitude (reads and writes)"])
+                for motor in ("magnitude", "auto", "mixto", "ik"):  # 🌋 se activa solo, con cualquiera de estos
+                    orden_3[4] = motor
+                    rc, s = correr(orden_3, entrada="hola\n", env=env_s, timeout=600)
+                    comprobar(f"si no cabe, Magnitude solo (--motor {motor})", rc, s, 0,
+                              ["doesn't fit in the free GPU + RAM → Magnitude mode", "Magnitude (reads and writes)", "magnitude: hola"])
+                orden_3[2], orden_3[4] = "prueba-moe-F16", "cece"  # (pedido a mano: se respeta)
+                rc, s = correr(orden_3, entrada="hola\n", env=env_s, timeout=600)
+                comprobar("si no cabe, --motor cece se respeta", rc, s, 0, ["own engine", "tok/s"], no_espera=["Magnitude mode", "Magnitude (reads"])
+                orden_3[4] = "auto"
+                rc, s = correr(orden_3 + ["--magnitude", "no"], entrada="hola\n", env=env_s, timeout=600)
+                comprobar("si no cabe, con «magnitude no» sigue el propio", rc, s, 0, ["own engine", "tok/s"], no_espera=["Magnitude mode", "Magnitude (reads"])
+                orden_3[2] = "llama-moe"
+                rc, s = correr(orden_3, entrada="hola\n", env=dict(env_s, MAGNITUDE_FALSO_FALLA="1"), timeout=600)
+                comprobar("si no cabe y Magnitude no puede, sigue el propio", rc, s, 0,
+                          ["→ Magnitude mode", "Magnitude couldn't load the model", "own engine", "tok/s"])
+                orden_3[2] = "prueba-moe-F16"
+                rc, s = correr(orden_3, entrada="hola\n", env=env_s, timeout=600)
+                comprobar("si no cabe y Magnitude no sabe la arquitectura, lo dice y sigue el propio", rc, s, 0,
+                          ["doesn't fit in the free GPU + RAM and Magnitude can't run", "the own engine writes, reading from the SSD", "own engine", "tok/s"], no_espera=["Magnitude (reads"])
+                orden_b = [PROGRAMA, "bench", "llama-moe", "--prompt", "16", "--gen", "8", "--rep", "1", "--sin-color"]
+                rc, s = correr(orden_b, env=env_s, timeout=600)
+                comprobar("si no cabe, bench mide Magnitude", rc, s, 0, ["→ Magnitude mode", "Magnitude (reads and writes)"])
                 # Con «servir»: la API local le pasa las peticiones.
                 with socket.socket() as so:
                     so.bind(("127.0.0.1", 0))
                     pm = so.getsockname()[1]
-                pr = subprocess.Popen([PROGRAMA, "servir", "llama-moe", "--motor", "magnitude-solo", "--puerto", str(pm), "--sin-revisar",
-                                       "--sin-color"], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env=env_m)
+                pr = subprocess.Popen([PROGRAMA, "servir", "llama-moe", "--puerto", str(pm), "--sin-revisar",
+                                       "--sin-color"], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env=env_s)
                 salida_m = []
                 threading.Thread(target=lambda: salida_m.extend(l.decode("utf-8", "replace") for l in pr.stdout), daemon=True).start()
                 r_m = ""
@@ -1335,7 +1416,7 @@ def main():
                     except subprocess.TimeoutExpired:
                         pr.kill()
                 comprobar("magnitude: servir (API local → Magnitude)", 0, r_m + "\n" + "".join(salida_m)[-1500:], 0,
-                          ["magnitude: desde la API", "Magnitude (reads and writes)"])
+                          ["magnitude: desde la API", "→ Magnitude mode", "Magnitude (reads and writes)"])
             # 📖 Diccionario Engram con un modelo: lo que escribió se aprende y, la segunda vez, se le propone (solo borradores
             # del diccionario: --especulativa mtp y el modelo no tiene MTP).  El texto tiene que salir igual.
             def respuesta(t):
@@ -1396,7 +1477,7 @@ def main():
             p("config reiniciar (2)", ["config", "reiniciar"], ["Factory settings"])
             # 🔮 Adivino (con la cocina de expertos a la fuerza): dice cuánto acierta, temprano y afinado.
             p("adivino: estadísticas", ["bench", "prueba-moe-F16", "--motor", "cece", "--leer", "cece", "--prompt", "16", "--gen", "24", "--rep", "1",
-              "--sin-revisar", "--sin-especulativa", "--ram-expertos", "0.01"], ["adivino por token", "afinado", "mean"], timeout=900)
+              "--sin-revisar", "--sin-especulativa", "--ram-expertos", "0.01"], ["predictor per token", "refined", "mean"], timeout=900)
         # ⚡ Híbrido (capas DeltaNet recurrentes + atención) con tokenizador de verdad: la especulativa va sola también
         # aquí (al fallar, el estado recurrente vuelve atrás) y el texto es el mismo que sin ella.
         hibr = m / "hibrido-prueba-F16.gguf"

@@ -86,10 +86,14 @@ Before changing a file it keeps a copy (`….before-cece`). Running it twice cha
 
 ## Engine
 
-- **⚡ Which engine.** See the README table. `--engine magnitude` uses Magnitude only for what doesn't fit in fast memory
-  (GPU + RAM) and the mixed engine for the rest; `--engine magnitude-solo` uses Magnitude alone. ik_llama.cpp starts with
-  its lossless fast paths (`-mqkv`, and `-muge` for MoE); if a model refuses them it starts again without
-  (`CECE_IK_SIN_ATAJOS=1` turns them off). Logs: `registros/ik-servidor.log`, `registros/magnitude.log`.
+- **⚡ Which engine.** See the README table. A model that doesn't fit in the free GPU + RAM (10 % margin, measured when loading
+  it) goes to Magnitude by itself with `auto`, `mixto`, `magnitude` and `ik`, if it has experts or an Engram table and there's a
+  graphics card; otherwise ik_llama.cpp and the own engine run it from the SSD. `cece`, `llama` and `magnitude-solo` are
+  respected as they are. ik_llama.cpp starts with its lossless fast paths (`-mqkv`, and `-muge` for MoE); if a model refuses
+  them, or it doesn't fit in RAM (they copy it there), it starts without (`CECE_IK_SIN_ATAJOS=1` turns them off).
+- **📦 Containers (Linux).** The memory limit of the container (cgroup v1 and v2) counts as the computer's RAM.
+- **✂ `max_tokens` is a limit**, also when the reasoning uses it up: the answer ends with `length`.
+- **📝 Logs:** `registros/ik-servidor.log`, `registros/magnitude.log`.
 - **📖 Engram dictionary.** What clients write, the model's answers, agent tool results and documents are learned in
   `engram/` and any model uses it as a draft. `cece settings engram no` turns it off.
 - **🧠 Per-chat context cache.** Each chat keeps its K/V memory in RAM while another one is served; when it comes back,
@@ -130,7 +134,7 @@ Before changing a file it keeps a copy (`….before-cece`). Running it twice cha
 **🤖 The `operador` agent** (built in, with `equipo`) is agent mode in the panel. By default it doesn't ask for permission;
 with `cece settings permissions ask` the panel (or the phone) asks before each action. With `ask` and `admin` it can also run
 administrator commands, each one confirmed in the system's own prompt on the PC (none if Cece was opened as administrator;
-the phone server stays off in that case). To stop it: mouse to the top-left corner.
+the phone then has no console, apps or agents; `CECE_MOVIL_ADMIN=1` allows them). To stop it: mouse to the top-left corner.
 
 🔐 = the panel asks first («Yes», «Yes to all» or «No») unless the agent has `"aprobar": "auto"`. Running code is **not**
 isolated from the rest of the computer: it runs as your user.

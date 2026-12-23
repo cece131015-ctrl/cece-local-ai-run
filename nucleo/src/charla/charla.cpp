@@ -121,7 +121,7 @@ Charla::Charla(const fs::path & ruta, const OpcionesCharla & o) {
             const int cabe = (int) std::max<uint64_t>(2048, o.ram_kv_max / por_token / 1024 * 1024);
             if (cabe < n_ctx_) {
                 char b[200];
-                std::snprintf(b, sizeof b, "contexto de %d tokens en vez de %d: su memoria (%.1f GB) no cabe en la RAM libre",
+                std::snprintf(b, sizeof b, "context of %d tokens instead of %d: its memory (%.1f GB) doesn't fit in the free RAM",
                               cabe, n_ctx_, (double) n_ctx_ * (double) por_token / 1e9);
                 aviso_contexto_ = b;
                 n_ctx_ = cabe;
@@ -218,8 +218,8 @@ Charla::Charla(const fs::path & ruta, const OpcionesCharla & o) {
                 if (quiero > tope) {
                     if (pedido) {
                         char b[240];
-                        std::snprintf(b, sizeof b, "caché de expertos de %.1f GB en vez de %.1f: el resto de la RAM libre hace falta para "
-                                                   "los pesos densos, la memoria del contexto y el cálculo", tope / 1073741824.0, pedido / 1073741824.0);
+                        std::snprintf(b, sizeof b, "expert cache of %.1f GB instead of %.1f: the rest of the free RAM is needed for "
+                                                   "the dense weights, the context memory and the computation", tope / 1073741824.0, pedido / 1073741824.0);
                         aviso_memoria_ = b;
                     }
                     pedido = tope;
@@ -250,7 +250,7 @@ Charla::Charla(const fs::path & ruta, const OpcionesCharla & o) {
             vram_densos_ = m_->usar_gpus(cs, reserva);
             if (cocina_) cocina_->usar_gpu(cocinero_principal_, cocinero_principal_->libre(), m_->hilos().n());
         } else if (!o.gpus.empty() || o.gpu >= 0 || !aviso_gpu_.empty()) {
-            if (aviso_gpu_.empty()) aviso_gpu_ = "no se pudo usar la gráfica";
+            if (aviso_gpu_.empty()) aviso_gpu_ = "couldn't use the GPU";
         }
     }
     rng_.seed(std::random_device{}());
@@ -284,24 +284,24 @@ Charla::~Charla() {
 }
 
 std::string Charla::descripcion() const {
-    std::string s = std::string("motor propio · ") + nombre_arq(m_->hp().arq) + " · CPU " + simd_activo() + " · " +
-                    std::to_string(m_->hilos().n()) + " hilos";
+    std::string s = std::string("own engine · ") + nombre_arq(m_->hp().arq) + " · CPU " + simd_activo() + " · " +
+                    std::to_string(m_->hilos().n()) + " threads";
     if (cocinero_principal_) {
         char b[512];
         std::string nombres;
         for (auto & c : cocineros_) nombres += (nombres.empty() ? "" : " + ") + c->gpu().nombre;
-        std::snprintf(b, sizeof b, " · %s %s (Vulkan): %.2f GB de pesos densos", cocineros_.size() > 1 ? "GPUs" : "GPU",
+        std::snprintf(b, sizeof b, " · %s %s (Vulkan): %.2f GB of dense weights", cocineros_.size() > 1 ? "GPUs" : "GPU",
                       nombres.c_str(), vram_densos_ / 1073741824.0);
         s += b;
         if (cocina_ && cocina_->huecos_gpu() > 0) {
-            s += ", " + std::to_string(cocina_->huecos_gpu()) + " expertos en VRAM";
-            s += " · los activos se turnan";
+            s += ", " + std::to_string(cocina_->huecos_gpu()) + " experts in VRAM";
+            s += " · the active ones take turns";
         }
     }
     if (cocina_)
-        s += " · cocina: " + std::to_string(cocina_->huecos()) + " expertos en RAM (" +
+        s += " · expert cache: " + std::to_string(cocina_->huecos()) + " experts in RAM (" +
              std::to_string((int) (cocina_->huecos() * (double) cocina_->bytes_por_experto() / 1048576.0)) + " MB)" +
-             (m_->adivino() ? " + adivino" : "");
+             (m_->adivino() ? " + predictor" : "");
     return s;
 }
 
@@ -933,7 +933,7 @@ ResultadoCharla Charla::responder(const std::vector<MensajeCharla> & historial, 
         try {
             prompt = tok_->tokenizar(renderizar(h, sistema, pensar), true);
         } catch (const std::exception & e) {
-            r.error = std::string("plantilla del modelo: ") + e.what();
+            r.error = std::string("model template: ") + e.what();
             return r;
         }
         int reserva = std::max(256, max_tokens > 0 ? max_tokens : n_ctx_ / 4);
@@ -946,7 +946,7 @@ ResultadoCharla Charla::responder(const std::vector<MensajeCharla> & historial, 
     }
     r.olvidados = olvidados;
     if ((int) prompt.size() >= n_ctx_) {
-        r.error = "el mensaje no cabe en el contexto";
+        r.error = "the message doesn't fit in the context";
         return r;
     }
     // Lectura del prompt (lo que no estaba ya en memoria).
@@ -1187,13 +1187,13 @@ bool LoteCharla::admitir(Hueco & h, Pedido * p) {
     try {
         prompt = ch_.tok_->tokenizar(ch_.renderizar(t.historial, t.sistema, t.pensar), true);
     } catch (const std::exception & e) {
-        p->r.error = std::string("plantilla del modelo: ") + e.what();
+        p->r.error = std::string("model template: ") + e.what();
         return false;
     }
     const int reserva = std::max(64, t.max_tokens > 0 ? std::min(t.max_tokens, ctx_hueco_ / 2) : ctx_hueco_ / 4);
     if ((int) prompt.size() + reserva > ctx_hueco_) {
-        p->r.error = "el mensaje no cabe en el contexto de cada conversación del lote (" + std::to_string(ctx_hueco_) +
-                     " tokens; sube --contexto o baja --paralelo)";
+        p->r.error = "the message doesn't fit in the context of each conversation in the batch (" + std::to_string(ctx_hueco_) +
+                     " tokens; raise --context or lower --parallel)";
         return false;
     }
     if (h.st.n_ctx != ctx_hueco_) h.st = ch_.m_->nuevo_estado(ctx_hueco_), h.en_memoria.clear();
@@ -1399,7 +1399,7 @@ void LoteCharla::bucle() {
                 return false;
             });
             if (salir_) {
-                for (auto * p : cola_) { p->r.error = "el modelo se descargó"; p->hecho = true; }
+                for (auto * p : cola_) { p->r.error = "the model was unloaded"; p->hecho = true; }
                 cola_.clear();
                 cv_hecho_.notify_all();
                 return;

@@ -138,7 +138,7 @@ struct Estado {
     // Que quepan `tokens` posiciones (crece si hace falta; nunca pasa de n_ctx).
     void reservar(int tokens) {
         if (tokens <= cap) return;
-        if (tokens > n_ctx) throw std::runtime_error("no cabe en el contexto");
+        if (tokens > n_ctx) throw std::runtime_error("it doesn't fit in the context");
         int nueva = std::max(tokens, cap + std::max(256, cap / 2));
         nueva = std::min(n_ctx, (nueva + 255) / 256 * 256);
         for (size_t il = 0; il < k.size(); ++il) {

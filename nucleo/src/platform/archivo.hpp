@@ -41,13 +41,13 @@ class Archivo {
 #if defined(_WIN32)
         h_ = CreateFileW(ruta.wstring().c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING,
                          FILE_ATTRIBUTE_NORMAL | FILE_FLAG_RANDOM_ACCESS, nullptr);
-        if (h_ == INVALID_HANDLE_VALUE) throw std::runtime_error("no se puede abrir " + ruta.string());
+        if (h_ == INVALID_HANDLE_VALUE) throw std::runtime_error("can't open " + ruta.string());
         LARGE_INTEGER t;
         GetFileSizeEx(h_, &t);
         tam_ = (uint64_t) t.QuadPart;
 #else
         fd_ = ::open(ruta.c_str(), O_RDONLY);
-        if (fd_ < 0) throw std::runtime_error("no se puede abrir " + ruta.string());
+        if (fd_ < 0) throw std::runtime_error("can't open " + ruta.string());
         struct stat st {};
         fstat(fd_, &st);
         tam_ = (uint64_t) st.st_size;
@@ -60,11 +60,11 @@ class Archivo {
         if (tam_ == 0) return nullptr;
 #if defined(_WIN32)
         map_ = CreateFileMappingW(h_, nullptr, PAGE_READONLY, 0, 0, nullptr);
-        if (!map_) throw std::runtime_error("no se puede mapear " + ruta_.string());
+        if (!map_) throw std::runtime_error("can't map " + ruta_.string());
         base_ = (const uint8_t *) MapViewOfFile(map_, FILE_MAP_READ, 0, 0, 0);
 #else
         void * p = mmap(nullptr, tam_, PROT_READ, MAP_SHARED, fd_, 0);
-        if (p == MAP_FAILED) throw std::runtime_error("no se puede mapear " + ruta_.string());
+        if (p == MAP_FAILED) throw std::runtime_error("can't map " + ruta_.string());
         base_ = (const uint8_t *) p;
 #endif
         return base_;

@@ -6,6 +6,7 @@
 #include "prefill/cpu_split.hpp"
 
 #include "../kernels/vulkan/cocinero.hpp"
+#include "../platform/cgrupo.hpp"
 #include "adivino/page_cache_drop.hpp"
 
 #include <fstream>
@@ -76,6 +77,8 @@ uint64_t ram_libre_bytes() {
         return (uint64_t) (vm.free_count + vm.inactive_count + vm.purgeable_count) * (uint64_t) pagina;
     return 0;
 #else
+    uint64_t lim = 0, lib = UINT64_MAX;
+    memoria_cgrupo(lim, lib);  // 📦 (en un contenedor con un límite de memoria, la suya)
     FILE * f = std::fopen("/proc/meminfo", "r");
     if (f) {
         char linea[256];
@@ -83,7 +86,7 @@ uint64_t ram_libre_bytes() {
         while (std::fgets(linea, sizeof linea, f))
             if (std::sscanf(linea, "MemAvailable: %llu kB", &kb) == 1) break;
         std::fclose(f);
-        if (kb) return kb * 1024ull;
+        if (kb) return std::min<uint64_t>(kb * 1024ull, lib);
     }
     return (uint64_t) sysconf(_SC_AVPHYS_PAGES) * (uint64_t) sysconf(_SC_PAGESIZE);
 #endif
@@ -93,36 +96,36 @@ uint64_t ram_libre_bytes() {
 std::string EstadisticasCocina::resumen() const {
     char b[512];
     std::snprintf(b, sizeof b,
-                  "expertos pedidos %llu: ya en RAM %.1f%% (esperando a un pasaplatos %llu, leídos al momento %llu) · "
-                  "traídos del SSD %llu (%.1f MB, %.0f ms leyendo) · esperas %.0f ms · adivino: acierta %.1f%% de lo que "
-                  "adivina y adivina el %.1f%% de lo elegido",
+                  "experts asked for %llu: already in RAM %.1f%% (waiting for a reader %llu, read on the spot %llu) · "
+                  "from the SSD %llu (%.1f MB, %.0f ms reading) · waits %.0f ms · predictor: right on %.1f%% of what "
+                  "it guesses and it guesses %.1f%% of what is chosen",
                   (unsigned long long) pedidos, acierto_ram(), (unsigned long long) esperados,
                   (unsigned long long) leidos_al_momento, (unsigned long long) traidos, bytes_traidos / 1048576.0, ms_leyendo,
                   ms_esperando, precision_adivino(), cobertura_adivino());
     std::string r = b;
-    if (cancelados) r += " · " + std::to_string(cancelados) + " mal adivinados no se leyeron";
+    if (cancelados) r += " · " + std::to_string(cancelados) + " wrong guesses weren't read";
     if (gpu_pedidos) {
         std::snprintf(b, sizeof b,
-                      " · gráfica: %.1f%% ya estaban en la VRAM, %llu subidos desde la RAM (%.1f MB, %.0f ms), %llu calculados en la "
-                      "CPU a la vez",
+                      " · GPU: %.1f%% were already in VRAM, %llu uploaded from RAM (%.1f MB, %.0f ms), %llu computed on the "
+                      "CPU at the same time",
                       100.0 * gpu_ya / gpu_pedidos, (unsigned long long) gpu_subidos, bytes_a_gpu / 1048576.0, ms_subiendo,
                       (unsigned long long) gpu_a_cpu);
         r += b;
         if (prompt_gpu + prompt_cpu) {
-            std::snprintf(b, sizeof b, " · prompt (reparto del prompt): %llu a la gráfica, %llu a la CPU",
+            std::snprintf(b, sizeof b, " · prompt (prompt split): %llu to the GPU, %llu to the CPU",
                           (unsigned long long) prompt_gpu, (unsigned long long) prompt_cpu);
             r += b;
         }
         if (adelantados) {
-            std::snprintf(b, sizeof b, " · 🔮 el adivino subió %llu por adelantado (%llu copiados antes de tiempo, %llu se usaron)",
+            std::snprintf(b, sizeof b, " · 🔮 the predictor uploaded %llu in advance (%llu copied early, %llu were used)",
                           (unsigned long long) adelantados, (unsigned long long) adelantados_copiados, (unsigned long long) adelantados_usados);
             r += b;
         }
-        std::snprintf(b, sizeof b, " · turnos en %s", cece_turnos_motor());
+        std::snprintf(b, sizeof b, " · turns in %s", cece_turnos_motor());
         r += b;
     }
     if (devuelto_al_sistema) {
-        std::snprintf(b, sizeof b, " · %.0f MB de caché de archivos devueltos al sistema", devuelto_al_sistema / 1048576.0);
+        std::snprintf(b, sizeof b, " · %.0f MB of file cache given back to the system", devuelto_al_sistema / 1048576.0);
         r += b;
     }
     return r;
@@ -178,7 +181,7 @@ Cocina::Cocina(Modelo & m, uint64_t presupuesto, int hilos) : m_(m) {
             bytes_total_ += r.bytes;
         }
     }
-    if (bytes_hueco_ == 0) throw std::runtime_error("este modelo no tiene expertos");
+    if (bytes_hueco_ == 0) throw std::runtime_error("this model has no experts");
     // Si los expertos no caben en la RAM, la copia que guarda la caché de archivos del sistema sobra (ya están en
     // la del ayudante) y solo empuja a otros fuera: se devuelve según se lee (page_cache_drop externo).
     if ((double) bytes_total_ > 0.8 * (double) ram_libre_bytes()) cece::adivino::arena_cache_drop_flag().store(true);
@@ -191,7 +194,7 @@ Cocina::Cocina(Modelo & m, uint64_t presupuesto, int hilos) : m_(m) {
     n = std::max<uint64_t>(n, (uint64_t) std::max(8, 4 * max_k));
     huecos_.resize((size_t) n);
     memoria_ = reservar(n * bytes_hueco_);
-    if (!memoria_) throw std::runtime_error("no hay RAM para la caché de expertos");
+    if (!memoria_) throw std::runtime_error("no RAM for the expert cache");
     for (size_t i = 0; i < n; ++i) huecos_[i].datos = memoria_ + i * bytes_hueco_;
     if (hilos <= 0) hilos = 4;
     for (int i = 0; i < hilos; ++i) pasaplatos_.emplace_back([this] { bucle_pasaplatos(); });
@@ -638,7 +641,7 @@ void Cocina::traer(int ih) {
     for (int i = 0; i < r.n; ++i) {
         const Trozo & t = r.t[i];
         Archivo & ar = m_.gguf().archivo(t.archivo);
-        if (!ar.leer(t.desplazamiento, p, t.bytes)) throw std::runtime_error("no se pudo leer un experto del disco");
+        if (!ar.leer(t.desplazamiento, p, t.bytes)) throw std::runtime_error("couldn't read an expert from the disk");
         if (cece::adivino::page_cache_drop::enabled()) cece::adivino::page_cache_drop::drop_range(ar.fd(), t.desplazamiento, t.bytes);
         p += (t.bytes + 63) / 64 * 64;
     }
@@ -829,7 +832,7 @@ VistaExperto Cocina::pedir(int capa, int e) {
         for (int i = 0; i < r.n; ++i) {
             const Trozo & t = r.t[i];
             if (!m_.gguf().archivo(t.archivo).leer(t.desplazamiento, p, t.bytes))
-                throw std::runtime_error("no se pudo leer un experto del disco");
+                throw std::runtime_error("couldn't read an expert from the disk");
             p += (t.bytes + 63) / 64 * 64;
         }
         return vista(capa, e, buf.data());

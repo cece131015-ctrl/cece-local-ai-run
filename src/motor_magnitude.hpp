@@ -12,6 +12,7 @@
 
 #include "motor_ik.hpp"
 
+#include <regex>
 #include <set>
 #include <string>
 #include <vector>
@@ -101,7 +102,7 @@ class MotorMagnitude : public MotorLocal {
             }
             if (r == -4) return false;
             if (r == -2) { parar(); err = "loading interrupted"; return false; }
-            const std::string por_que = cola_registro(registro_);
+            const std::string por_que = motivo(cola_registro(registro_, 1));
             parar();
             const std::string pq = minus(por_que);
             const bool no_lo_lee = contiene(pq, "architecture") || contiene(pq, "is not \"") || contiene(pq, "unsupported") ||
@@ -120,6 +121,14 @@ class MotorMagnitude : public MotorLocal {
     }
 
   private:
+    // Su última línea dice qué pasó.  Si es de memoria, en GB y con palabras.
+    static std::string motivo(std::string l) {
+        if (const std::string p = "magnitude-engine: "; l.rfind(p, 0) == 0) l = l.substr(p.size());
+        std::smatch x;
+        if (std::regex_search(l, x, std::regex("([0-9]{4,18}) bytes are required but ([0-9]{1,18}) are available")))
+            return "it needs " + gb(std::stoull(x[1])) + " of memory and there are " + gb(std::stoull(x[2])) + " free";
+        return l;
+    }
     bool gpu_ = false;
 };
 

@@ -137,7 +137,7 @@ struct Tabla {
     KernelTipo k[64];
     KernelBloque b[64];
     bool avx2 = false, avx512 = false;
-    const char * simd = "genérico";
+    const char * simd = "generic";
     Tabla() {
         cece_ggml_iniciar_tablas();
         const bool avx2 = hay_avx2();

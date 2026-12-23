@@ -114,7 +114,7 @@ void descuantizar(Tipo t, const void * src, float * dst, int64_t n) {
         case Tipo::IQ1_M: cece_dequantize_row_iq1_m(src, dst, n); return;
         case Tipo::IQ4_NL: cece_dequantize_row_iq4_nl(src, dst, n); return;
         case Tipo::IQ4_XS: cece_dequantize_row_iq4_xs(src, dst, n); return;
-        default: throw std::runtime_error(std::string("formato de pesos no soportado: ") + info_tipo(t).nombre);
+        default: throw std::runtime_error(std::string("unsupported weight format: ") + info_tipo(t).nombre);
     }
 }
 

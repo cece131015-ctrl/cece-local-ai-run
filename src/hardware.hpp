@@ -5,6 +5,7 @@
 // usa el mejor backend de cada fabricante.  Las velocidades de la RAM y del enlace RAM→GPU se miden (equipo.json).
 #pragma once
 
+#include "../nucleo/src/platform/cgrupo.hpp"
 #include "util.hpp"
 
 #include "ggml-alloc.h"
@@ -247,6 +248,9 @@ inline void leer_ram(uint64_t & total, uint64_t & libre) {
         if (k == "MemTotal:") total = v * 1024;
         else if (k == "MemAvailable:") libre = v * 1024;
     }
+    // 📦 En un contenedor con un límite de memoria, la suya.
+    uint64_t lim = 0, lib = 0;
+    if (nucleo::memoria_cgrupo(lim, lib)) { total = std::min(total, lim); libre = std::min(libre, std::max<uint64_t>(lib, 1)); }
 #endif
 }
 

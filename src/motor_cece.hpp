@@ -298,8 +298,8 @@ class MotorCece {
     // En una línea: quién lee y quién escribe (para el registro de «servir» y la app).
     std::string resumen_lectura() const {
         if (lector_ && (modo_leer_ == "ik" || modo_leer_ == "auto"))
-            return std::string(" · 🔀 lee ") + lector_->nombre() + (modo_leer_ == "auto" ? " (or the own engine, the faster)" : "") +
-                   ", the own engine writes";
+            return std::string(" · 🔀 ") + lector_->nombre() + (modo_leer_ == "auto" ? " (or the own engine, the faster)" : "") +
+                   " reads, the own engine writes";
         return " · the own engine reads and writes" + (nota_leer_.empty() ? std::string() : " (" + nota_leer_ + ")");
     }
 

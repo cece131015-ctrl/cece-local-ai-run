@@ -119,8 +119,14 @@ class _Manejador(http.server.BaseHTTPRequestHandler):
         self._sse()
         if piensa and not cierre:
             veces = 3000 if "piensa-mucho" in m else 3
-            for i in range(veces):
+            corto = "piensa-mucho" in m and tope and tope <= 1000  # (--max: el tope se acaba mientras aún razona)
+            for i in range(tope // 4 if corto else veces):
                 self._dato({"choices": [{"index": 0, "delta": {"reasoning_content": f"pienso {i}. "}}]})
+            if corto:
+                self._dato({"choices": [{"index": 0, "delta": {}, "finish_reason": "length"}]})
+                self._dato({"choices": [], "usage": {"prompt_tokens": 11, "completion_tokens": tope}})
+                self.wfile.write(b"data: [DONE]\n\n")
+                return
         eco = f"eco: modelo={m} esfuerzo={esf} thinking={(c.get('thinking') or {}).get('type')} tope={tope} turnos={turnos} razones={razones}"
         eco += _adjuntos_openai(c.get("messages", []))
         if cierre:

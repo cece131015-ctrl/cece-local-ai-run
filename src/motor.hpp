@@ -257,8 +257,8 @@ struct NivelPensar {
     std::string nombre = "alto";  // no, bajo, medio, alto, extra, max, xmax, personalizado o un número de tokens
     int entrada = 0, salida = 0;  // personalizado: tokens para leer y para escribir (0: sin elegir)
     static constexpr int kBajo = 1024, kMedio = 4096, kAlto = 12000, kExtra = 20000, kMax = 56000;
-    static constexpr const char * kNiveles = "no, bajo (1024), medio (4096), alto (12000), extra (20000), max (56000), xmax, "
-                                             "personalizado (custom: --input N --output N) or a number of tokens";
+    static constexpr const char * kNiveles = "no, low (1024), medium (4096), high (12000), extra (20000), max (56000), xmax, "
+                                             "custom (--input N --output N) or a number of tokens";
     static bool es_numero(const std::string & n) {
         return !n.empty() && n.size() < 8 && std::all_of(n.begin(), n.end(), [](char c) { return c >= '0' && c <= '9'; });
     }
@@ -301,6 +301,10 @@ struct NivelPensar {
     static bool valido(const std::string & n) {
         return n == "no" || n == "bajo" || n == "medio" || n == "alto" || n == "extra" || n == "max" || n == "xmax" ||
                n == "personalizado" || es_numero(n);
+    }
+    // Su nombre para enseñarlo (dentro se guarda en español: es lo que ya hay en los ajustes de cada uno).
+    std::string en_ingles() const {
+        return nombre == "bajo" ? "low" : nombre == "medio" ? "medium" : nombre == "alto" ? "high" : personalizado() ? "custom" : nombre;
     }
     // Lo que significa el nivel, para mostrarlo.
     std::string explicar() const {

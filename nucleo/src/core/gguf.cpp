@@ -24,7 +24,7 @@ class Lector {
     }
     std::string texto() {
         const uint64_t n = leer<uint64_t>();
-        if (n > (1ull << 30)) throw std::runtime_error("GGUF dañado (texto demasiado largo)");
+        if (n > (1ull << 30)) throw std::runtime_error("damaged GGUF (text too long)");
         std::string s(n, '\0');
         traer(s.data(), n);
         return s;
@@ -42,9 +42,9 @@ class Lector {
         while (n > 0) {
             if (pos_ < buf_ini_ || pos_ >= buf_ini_ + buf_.size()) {
                 const uint64_t quedan = a_.tam() > pos_ ? a_.tam() - pos_ : 0;
-                if (quedan == 0) throw std::runtime_error("GGUF cortado");
+                if (quedan == 0) throw std::runtime_error("truncated GGUF");
                 buf_.resize((size_t) std::min<uint64_t>(quedan, 1 << 20));
-                if (!a_.leer(pos_, buf_.data(), buf_.size())) throw std::runtime_error("no se pudo leer el GGUF");
+                if (!a_.leer(pos_, buf_.data(), buf_.size())) throw std::runtime_error("couldn't read the GGUF");
                 buf_ini_ = pos_;
             }
             const uint64_t off = pos_ - buf_ini_;
@@ -76,12 +76,12 @@ Valor leer_valor(Lector & l, uint32_t tipo) {
             v.clase = Valor::Clase::Lista;
             const uint32_t sub = l.leer<uint32_t>();
             const uint64_t n = l.leer<uint64_t>();
-            if (n > (1ull << 28)) throw std::runtime_error("GGUF dañado (lista demasiado larga)");
+            if (n > (1ull << 28)) throw std::runtime_error("damaged GGUF (list too long)");
             v.lista.reserve((size_t) n);
             for (uint64_t k = 0; k < n; ++k) v.lista.push_back(leer_valor(l, sub));
             break;
         }
-        default: throw std::runtime_error("GGUF: tipo de valor desconocido " + std::to_string(tipo));
+        default: throw std::runtime_error("GGUF: unknown value type " + std::to_string(tipo));
     }
     return v;
 }
@@ -110,7 +110,7 @@ void Gguf::leer_parte(const fs::path & ruta, int idx) {
     const uint32_t magia = l.leer<uint32_t>();
     if (magia != 0x46554747u) throw std::runtime_error(ruta.string() + " no es un GGUF");
     const uint32_t version = l.leer<uint32_t>();
-    if (version < 2 || version > 3) throw std::runtime_error("versión de GGUF no soportada: " + std::to_string(version));
+    if (version < 2 || version > 3) throw std::runtime_error("unsupported GGUF version: " + std::to_string(version));
     const uint64_t n_tensores = l.leer<uint64_t>();
     const uint64_t n_claves = l.leer<uint64_t>();
     for (uint64_t k = 0; k < n_claves; ++k) {
@@ -126,20 +126,20 @@ void Gguf::leer_parte(const fs::path & ruta, int idx) {
         InfoTensor t;
         t.nombre = l.texto();
         t.n_dims = (int) l.leer<uint32_t>();
-        if (t.n_dims < 1 || t.n_dims > 4) throw std::runtime_error("tensor con dimensiones raras: " + t.nombre);
+        if (t.n_dims < 1 || t.n_dims > 4) throw std::runtime_error("tensor with odd dimensions: " + t.nombre);
         for (int d = 0; d < t.n_dims; ++d) t.ne[d] = (int64_t) l.leer<uint64_t>();
         t.tipo = (Tipo) l.leer<uint32_t>();
         t.desplazamiento = l.leer<uint64_t>();
         t.archivo = idx;
         const InfoTipo & it = info_tipo(t.tipo);
-        if (it.bloque == 0) throw std::runtime_error("formato de tensor desconocido en " + t.nombre);
+        if (it.bloque == 0) throw std::runtime_error("unknown tensor format in " + t.nombre);
         t.bytes = (uint64_t) bytes_fila(t.tipo, t.ne[0]) * (uint64_t) (t.ne[1] * t.ne[2] * t.ne[3]);
         nuevos.push_back(std::move(t));
     }
     const uint64_t inicio_datos = (l.pos() + alineacion - 1) / alineacion * alineacion;
     for (auto & t : nuevos) {
         t.desplazamiento += inicio_datos;
-        if (t.desplazamiento + t.bytes > a->tam()) throw std::runtime_error("el archivo está incompleto: falta " + t.nombre);
+        if (t.desplazamiento + t.bytes > a->tam()) throw std::runtime_error("the file is incomplete: missing " + t.nombre);
         indice_[t.nombre] = tensores_.size();
         tensores_.push_back(std::move(t));
     }

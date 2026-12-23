@@ -137,21 +137,6 @@ inline Permisos permisos_agente() {
     }
 }
 
-// ¿Este programa ya corre como administrador?
-inline bool es_administrador() {
-#if defined(_WIN32)
-    HANDLE t = nullptr;
-    if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &t)) return false;
-    TOKEN_ELEVATION e{};
-    DWORD n = 0;
-    const bool si = GetTokenInformation(t, TokenElevation, &e, sizeof e, &n) && e.TokenIsElevated;
-    CloseHandle(t);
-    return si;
-#else
-    return geteuid() == 0;
-#endif
-}
-
 // Lo que solo mira (no cambia nada): no pide permiso.
 inline bool accion_pasiva(const std::string & n, const jsonv & a) {
     if (n == "esperar" || n == "pantalla" || n == "leer_pantalla" || n == "preguntar" || n == "leer_archivo" ||

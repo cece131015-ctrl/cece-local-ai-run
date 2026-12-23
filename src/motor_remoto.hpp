@@ -677,21 +677,22 @@ class MotorRemoto {
         std::string texto = s.texto, razon = s.razon;
 
         // Cierre: el razonamiento llegó a su presupuesto (o se comió el tope sin llegar a responder): el modelo responde ya.
+        // Si el tope lo puso el usuario (--max, max_tokens), se respeta: el cierre solo gasta lo que quede.
         const bool truncada = s.fin == "length" || s.fin == "max_tokens" || s.fin == "MAX_TOKENS";
-        if (s.error.empty() && !s.parada && (s.cortada_por_presupuesto || (truncada && texto.empty()))) {
+        if (s.error.empty() && !s.parada && (s.cortada_por_presupuesto || (truncada && texto.empty() && !q.tope_del_usuario))) {
             if (en_razon) { std::printf("%s", RESET); en_razon = false; }
             std::printf("\n%s   ✂ reasoning closed (%s): answering with what was thought%s\n\n", TENUE,
-                        s.cortada_por_presupuesto ? ("nivel " + nivel.nombre + ", " + std::to_string(nivel.presupuesto()) + " tokens").c_str()
+                        s.cortada_por_presupuesto ? ("level " + nivel.en_ingles() + ", " + std::to_string(nivel.presupuesto()) + " tokens").c_str()
                                                   : "the token limit ran out", RESET);
             Peticion c = q;
             c.ret = Retoques{};
             c.ret.cierre = true;
             c.tope = std::min(maximo, std::max(1024, reserva));
-            c.tope_del_usuario = false;
+            if (q.tope_del_usuario) c.tope = std::clamp(q.tope - (tok_out > 0 ? tok_out : est_tokens(razon.size())), 1, c.tope);
             std::string nota = "[System note] Your private reasoning was cut when it reached the thinking limit. ";
             if (!razon.empty()) {
                 const std::string cola = razon.size() > 24000 ? razon.substr(razon.size() - 24000) : razon;
-                nota += "This is what you had thought so far:\n<reasoning>\n" + cola + "\n</razonamiento>\n";
+                nota += "This is what you had thought so far:\n<reasoning>\n" + cola + "\n</reasoning>\n";
             }
             nota += "Finish now: answer the user with the best you have, without reasoning further.";
             c.sistema = q.sistema.empty() ? nota : q.sistema + "\n\n" + nota;

@@ -246,14 +246,12 @@ class Servidor {
         std::printf("   %sAPI key%s        %s\n", NEGRITA, RESET, o_.clave.empty() ? "none (this computer only)" : "required (Authorization: Bearer … or x-api-key)");
         // 📱 El móvil por la Wi-Fi (un servidor aparte, en la red de casa; sin vincular no deja hacer nada).
 #if defined(_WIN32)
-        // 🛡️ Abierto como administrador, el móvil no se enciende: su consola y sus tareas también serían de administrador.
-        const bool sin_movil = a_.tiene("--sin-movil") || es_administrador();
-        if (sin_movil && !a_.tiene("--sin-movil"))
-            std::printf("   %s🛡️  Cece runs as administrator: the phone server stays off (its console would be an administrator one).%s\n", AMARILLO, RESET);
-#else
-        const bool sin_movil = a_.tiene("--sin-movil");
+        // 🛡️ Abierto como administrador, el móvil no controla el PC (ver movil::sin_control).
+        if (!a_.tiene("--sin-movil") && movil::sin_control())
+            std::printf("   %s🛡️  Cece runs as administrator: from the phone, the library and the chat work, but not the console, the apps or the "
+                        "agents (they would be administrator too).%s\n", AMARILLO, RESET);
 #endif
-        if (!sin_movil) {
+        if (!a_.tiene("--sin-movil")) {
             movil::ServidorMovil::Opciones mo;
             mo.puerto = (int) a_.num("--movil-puerto", 8090);
             mo.puerto_panel = o_.puerto;
@@ -543,7 +541,7 @@ class Servidor {
         }
         if (!g_perfil) {
             refrescar_memoria(e_ahora_);
-            g_vram_libre = e_ahora_.memoria_unificada ? 0 : e_ahora_.vram_libre();
+            medir_sitio_otra_vez(e_ahora_);
         }
         const InfoModelo m = leer_gguf(archivo);
         if (!m.ok) { err = m.error; return nullptr; }
@@ -561,6 +559,11 @@ class Servidor {
                 return x;
             }
         }
+        if (magnitude_por_sitio(a, m, true)) {  // 🌋 no cabe en la gráfica y la RAM
+            auto y = std::make_unique<Adaptador<MotorMagnitude>>("magnitude");
+            if (cargar_magnitude(y->m, a, m, e_ahora_, plan)) { y->desc = y->m.descripcion(); y->fijar_base(); return y; }
+            a.v["--magnitude"] = "no";
+        }
         if (usar_motor_cece(a, m)) {
             auto x = std::make_unique<Adaptador<MotorCece>>("cece");
             if (x->m.cargar(m, plan, err, opciones_cece(a, &m, &e_ahora_))) {
@@ -574,7 +577,7 @@ class Servidor {
             }
             std::printf("%s⚠ %s → going on with %s%s\n", AMARILLO, err.c_str(), nombre_motor_local(a, m), RESET);
             err.clear();
-            if (magnitude_disponible() && magnitude_sabe(m.arch)) {
+            if (magnitude_disponible() && magnitude_sabe(m.arch) && minus(a.str("--magnitude", "auto")) != "no") {
                 auto y = std::make_unique<Adaptador<MotorMagnitude>>("magnitude");
                 if (cargar_magnitude(y->m, a, m, e_ahora_, plan)) { y->desc = y->m.descripcion(); y->fijar_base(); return y; }
             }

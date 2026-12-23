@@ -266,7 +266,8 @@ inline std::string cola_registro(const fs::path & f, size_t lineas = 6, bool sol
         size_t j = t.find('\n', i);
         if (j == std::string::npos) j = t.size();
         const std::string l = recortar(t.substr(i, j - i));
-        if (!l.empty()) v.push_back(l);
+        const bool rutina = contiene(l, " INFO ") || contiene(l, " DEBUG ") || contiene(l, " TRACE ");  // (no dicen qué pasó)
+        if (!l.empty() && !rutina) v.push_back(l);
         i = j + 1;
     }
     // Primero las líneas con «error»: son las que dicen qué pasó.
@@ -447,7 +448,12 @@ class MotorIk : public MotorLocal {
                 if (y.gpu == x.gpu && y.esp == x.esp && y.dicc == x.dicc && y.rapido == x.rapido) return;
             intentos.push_back(x);
         };
-        const bool atajos = !std::getenv("CECE_IK_SIN_ATAJOS");
+        // 💾 Esos atajos copian los pesos en la RAM (ik_llama.cpp apaga el mmap).  Si el modelo no cabe, no van: con mmap,
+        // lo que no cabe se lee del SSD; sin él, el sistema se quedaría sin memoria.
+        const double sitio = (double) e.ram_libre + (hay_gpu ? (double) e.vram_libre() : 0.0);
+        en_ssd_ = std::getenv("CECE_PRUEBA_SIN_SITIO") ||
+                  (e.ram_libre > 0 && (double) m.bytes_total * 1.05 + 1.5e9 + (double) cache_mb * 1048576.0 > sitio);
+        const bool atajos = !en_ssd_ && !std::getenv("CECE_IK_SIN_ATAJOS");
         anadir({hay_gpu, o.especulativa, !corpus.empty(), atajos});
         anadir({hay_gpu, o.especulativa, !corpus.empty(), false});
         anadir({hay_gpu, o.especulativa, false, false});
@@ -507,13 +513,13 @@ class MotorIk : public MotorLocal {
         }
         conectar(proveedor_ik());
         desc_ = "ik_llama.cpp b08153a (reads and writes) · " + m.arch + " · " + m.tipo_principal + " · context " + std::to_string(ctx_) +
-                (gpu_ ? " · GPU + RAM" : " · CPU") + (espec_.empty() ? "" : " · speculative " + espec_) +
+                (gpu_ ? " · GPU + RAM" : " · CPU") + (en_ssd_ ? " · what doesn't fit, from the SSD" : "") + (espec_.empty() ? "" : " · speculative " + espec_) +
                 (vision_ ? " · 👁 sees images" : "") + (m.engram ? " · 📖 Engram on the SSD" : "");
         return true;
     }
 
   private:
-    bool gpu_ = false;
+    bool gpu_ = false, en_ssd_ = false;
 
     // El corpus para su borrador por sufijos: lo más reciente del diccionario (64 KB), en JSON (una lista de textos).
     static fs::path preparar_corpus_ik() {

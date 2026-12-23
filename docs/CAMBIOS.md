@@ -2,6 +2,26 @@
 
 Newest first. Back to the [README](../README.md). (Entries before 4.10 are kept in Spanish, as they were written.)
 
+## 🌋 5.1: Magnitude mode by itself when the model doesn't fit · fixes
+
+- **🌋 The model doesn't fit in GPU + RAM → Magnitude mode, without choosing it** (`auto`, `mixto`, `magnitude` and `ik`; chat,
+  server, app and `bench`). Magnitude runs it if it has experts or an Engram table and there's a graphics card. If it can't
+  (unknown architecture, no experts, no graphics card or a failed load), ik_llama.cpp reads and the own engine writes, with
+  what doesn't fit on the SSD, and Cece says why. Off: `cece settings magnitude no`.
+- **🐛 `ik` with a model bigger than the RAM:** its fast paths copied the whole model to RAM and the system could run out of
+  memory. Now they're only used if it fits; otherwise it reads from the SSD.
+- **🐛 `--max` / `max_tokens` was ignored** by `ik`, Magnitude and the API models when the reasoning used it up (24 tokens
+  asked, 4,028 written). It's a limit again.
+- **🐛 Containers with a memory limit (Docker, Linux):** Cece counted the whole computer's RAM and the system could kill it.
+- **🐛 With very little free RAM** it said that all the experts were in RAM; `bench` skipped Magnitude and ik_llama.cpp when the
+  own engine couldn't load a model; `mixto` with a model the own engine doesn't know went to llama.cpp instead of ik_llama.cpp;
+  Magnitude's errors now say what happened («it needs 1.5 GB of memory and there are 0.6 GB free»).
+- **📱 Cece as administrator on Windows:** the phone server works again for the library and the chat; the console, the apps and
+  the agents stay off from the phone.
+- **🌍** The own engine's messages and the thinking levels, in English.
+- **🧪 Checked** with a real memory limit: a 1 GB model with experts in 750 MB of RAM (21.5 tok/s) and a 600 MB one without them in
+  330 MB. Not checked: Magnitude with a real graphics card (there's none here).
+
 ## 🚀 5.0: the agent as administrator · ⚡ faster on CPUs without AVX-512 · 🎮 more free VRAM · fixes
 
 - **🔐 `cece settings permissions ask|free|admin`** (replaces 4.11's `censure`, whose name promised something else): what the

@@ -606,6 +606,21 @@ inline int ejecutar(const std::vector<std::string> & args) {
 }
 
 // ------------------------------------------------------------------ carpeta de datos
+// ¿Este programa ya corre como administrador?
+inline bool es_administrador() {
+#if defined(_WIN32)
+    HANDLE t = nullptr;
+    if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &t)) return false;
+    TOKEN_ELEVATION e{};
+    DWORD n = 0;
+    const bool si = GetTokenInformation(t, TokenElevation, &e, sizeof e, &n) && e.TokenIsElevated;
+    CloseHandle(t);
+    return si;
+#else
+    return geteuid() == 0;
+#endif
+}
+
 // CECE_HOME manda; si no: %LOCALAPPDATA%\cece-local-ai, ~/Library/Application Support/cece-local-ai o
 // $XDG_DATA_HOME|~/.local/share/cece-local-ai.
 inline fs::path carpeta_datos() {

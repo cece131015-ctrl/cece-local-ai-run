@@ -171,7 +171,7 @@ Modelo::~Modelo() {
 
 void Modelo::leer_hparams() {
     const std::string a = g_->arquitectura();
-    if (!arq_soportada(a, &hp_.arq)) throw std::runtime_error("el motor propio aún no sabe ejecutar '" + a + "'");
+    if (!arq_soportada(a, &hp_.arq)) throw std::runtime_error("the own engine can't run '" + a + "'");
     auto k = [&](const char * s) { return a + "." + s; };
     Hparams & h = hp_;
     h.n_embd = (int) g_->entero(k("embedding_length"));
@@ -287,7 +287,7 @@ Peso Modelo::peso(const std::string & nombre, bool obligatorio) {
     Peso p;
     const InfoTensor * t = g_->tensor(nombre);
     if (!t) {
-        if (obligatorio) throw std::runtime_error("falta el tensor " + nombre);
+        if (obligatorio) throw std::runtime_error("missing tensor " + nombre);
         return p;
     }
     p.tipo = t->tipo;
@@ -316,7 +316,7 @@ void Modelo::leer_pesos() {
     if (h.n_vocab == 0) hp_.n_vocab = (int) salida_.ne[1];
     hp_.rope_factores = vector("rope_freqs.weight", false);
     if (g_->tensor("blk.0.ffn_norm_ada_down.weight"))
-        throw std::runtime_error("este modelo (Voxtral en tiempo real) aún no lo sabe ejecutar el motor propio");
+        throw std::runtime_error("the own engine can't run this model (real-time Voxtral) yet");
     capas_.resize((size_t) h.n_capas);
     for (int il = 0; il < h.n_capas; ++il) {
         Capa & c = capas_[il];
@@ -480,7 +480,7 @@ int Modelo::expertos_borrador() const {
 }
 
 int32_t Modelo::borrador(Estado & st, int32_t token, const std::vector<int32_t> & candidatos, float * prob) {
-    if (candidatos.empty()) throw std::runtime_error("borrador sin candidatos");
+    if (candidatos.empty()) throw std::runtime_error("draft without candidates");
     struct Volver {
         Modelo & m;
         ~Volver() { m.en_borrador_ = false; m.cand_borr_ = nullptr; }
@@ -561,7 +561,7 @@ Rope Modelo::rope_capa(int) const {
 // ---------------------------------------------------------------------------------------------------------------
 void Modelo::evaluar(Estado & st, const int32_t * tokens, int n, std::vector<float> & logits, bool todos) {
     const Hparams & h = hp_;
-    if (st.n_pos + n > st.n_ctx) throw std::runtime_error("no cabe en el contexto");
+    if (st.n_pos + n > st.n_ctx) throw std::runtime_error("it doesn't fit in the context");
     st.reservar(st.n_pos + n);
     const int64_t E = h.n_embd;
     fuente_->nuevo_paso();
@@ -574,7 +574,7 @@ void Modelo::evaluar(Estado & st, const int32_t * tokens, int n, std::vector<flo
     }
     std::vector<float> x((size_t) (n * E)), hn((size_t) (n * E)), sal((size_t) (n * E));
     for (int t = 0; t < n; ++t) {
-        if (tokens[t] < 0 || tokens[t] >= tok_embd_.ne[1]) throw std::runtime_error("token fuera del vocabulario");
+        if (tokens[t] < 0 || tokens[t] >= tok_embd_.ne[1]) throw std::runtime_error("token outside the vocabulary");
         fila_f32(tok_embd_, tokens[t], x.data() + t * E);
     }
     for (int il = 0; il < h.n_capas; ++il) {
@@ -672,7 +672,7 @@ void Modelo::evaluar_lote(const std::vector<Estado *> & sts, const int32_t * tok
     } marca(en_lote_);
     std::vector<float> x((size_t) (n * E)), hn((size_t) (n * E)), sal((size_t) (n * E));
     for (int t = 0; t < n; ++t) {
-        if (tokens[t] < 0 || tokens[t] >= tok_embd_.ne[1]) throw std::runtime_error("token fuera del vocabulario");
+        if (tokens[t] < 0 || tokens[t] >= tok_embd_.ne[1]) throw std::runtime_error("token outside the vocabulary");
         fila_f32(tok_embd_, tokens[t], x.data() + t * E);
     }
     for (int il = 0; il < h.n_capas; ++il) {
@@ -1095,7 +1095,7 @@ void Modelo::deltanet(int il, Estado & st, const float * hn, int n, float * sal)
     const int hk = h.ssm_estado, nk = h.ssm_grupos, nv = h.ssm_dt_rango, hv = h.ssm_interno / nv, Kc = h.ssm_conv;
     const int canales = h.ssm_interno + 2 * nk * hk;
     const int64_t E = h.n_embd;
-    if (hk != hv) throw std::runtime_error("DeltaNet con tamaños de cabeza distintos (no soportado)");
+    if (hk != hv) throw std::runtime_error("DeltaNet with different head sizes (not supported)");
     std::vector<float> qkv((size_t) n * canales), z((size_t) n * h.ssm_interno), beta((size_t) n * nv), alfa((size_t) n * nv);
     const int r = nv / nk;  // cabezas v por cada cabeza q/k
     if (c.ssm_in.vacio()) {
@@ -1562,8 +1562,8 @@ std::string Modelo::resumen_adivino() {
     margen_medio = pistas_.margen.empty() ? 2.0 : margen_medio / (double) pistas_.margen.size();
     char b[480];
     std::snprintf(b, sizeof b,
-                  "adivino por token: temprano %.1f%% (%.1f expertos, acierta %.1f%%), afinado %.2f%% (%.1f, acierta %.1f%%), juntos "
-                  "%.2f%% (acierta %.1f%%) · margen medio %.2f",
+                  "predictor per token: early %.1f%% (%.1f experts, right %.1f%%), refined %.2f%% (%.1f, right %.1f%%), together "
+                  "%.2f%% (right %.1f%%) · mean margin %.2f",
                   pc(pistas_.en[kTemprano], pistas_.elegidos), pistas_.n_pred[kTemprano] / m, pc(pistas_.en[kTemprano], pistas_.n_pred[kTemprano]),
                   pc(pistas_.en[kAfinado], pistas_.elegidos), pistas_.n_pred[kAfinado] / m, pc(pistas_.en[kAfinado], pistas_.n_pred[kAfinado]),
                   pc(pistas_.en_union, pistas_.elegidos), pc(pistas_.en_union, pistas_.n_union), margen_medio);

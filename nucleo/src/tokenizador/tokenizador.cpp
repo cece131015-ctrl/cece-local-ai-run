@@ -39,12 +39,12 @@ struct Par {
 Tokenizador::Tokenizador(const Gguf & g) {
     const std::string modelo = g.texto("tokenizer.ggml.model");
     if (modelo != "gpt2" && modelo != "llama")
-        throw std::runtime_error("tokenizador '" + modelo + "' aún no soportado por el motor propio");
+        throw std::runtime_error("tokenizer '" + modelo + "' not supported by the own engine yet");
     spm_ = modelo == "llama";
     pre_ = g.texto("tokenizer.ggml.pre", "default");
     plantilla_ = g.texto("tokenizer.chat_template");
     const Valor * t = g.clave("tokenizer.ggml.tokens");
-    if (!t) throw std::runtime_error("el GGUF no trae vocabulario");
+    if (!t) throw std::runtime_error("the GGUF has no vocabulary");
     tokens_.reserve(t->lista.size());
     for (const auto & v : t->lista) tokens_.push_back(v.s);
     tipos_.assign(tokens_.size(), NORMAL);

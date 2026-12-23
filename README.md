@@ -9,7 +9,7 @@
 Own C++ engine · OpenAI- and Anthropic-compatible API · web panel · agent that drives the computer · Windows, macOS, Linux, ARM64 and Android
 
 [![Tests](https://github.com/cece131015-ctrl/cece-local-ai-run/actions/workflows/pruebas.yml/badge.svg)](https://github.com/cece131015-ctrl/cece-local-ai-run/actions/workflows/pruebas.yml)
-![Version](https://img.shields.io/badge/version-5.0.0-blue)
+![Version](https://img.shields.io/badge/version-5.1.0-blue)
 ![Systems](https://img.shields.io/badge/Windows%20%7C%20macOS%20%7C%20Linux%20%7C%20ARM64%20%7C%20Android-informational)
 [![License](https://img.shields.io/badge/license-MIT-green)](LICENSE)
 
@@ -82,10 +82,19 @@ flowchart LR
 | Engine (`cece settings motor …`) | Who reads the prompt | Who writes the answer |
 |---|---|---|
 | **`mixto`** ⭐ (mixed) | ⚡ ik_llama.cpp | 🧠 own engine |
-| **`magnitude`** 🌋 | ⚡ ik_llama.cpp + 🧠 own engine when the model fits in GPU/RAM · 🌋 Magnitude when it doesn't | |
+| **`magnitude`** 🌋 | The three engines: like `mixto`, plus 🌋 Magnitude for models with an Engram table or vision | |
 | **`magnitude-solo`** | 🌋 Magnitude (GPU + RAM + SSD, Engram table on the SSD) | 🌋 Magnitude |
 | **`ik`** | ⚡ full ik_llama.cpp | ⚡ full ik_llama.cpp |
 | **`cece`** | ⚡ ik_llama.cpp (🧠 own engine with `--reader cece`) | 🧠 own engine |
+
+**🌋 The model doesn't fit in GPU + RAM? Nothing to choose:** with `auto`, `mixto`, `magnitude` or `ik`, Cece picks by itself:
+
+| The model that doesn't fit | Runs with |
+|---|---|
+| With experts (MoE) or an Engram table, and you have a graphics card | 🌋 Magnitude (GPU + RAM + SSD) |
+| Magnitude doesn't know it or can't load it, it has no experts, or there's no graphics card | ⚡ ik_llama.cpp reads + 🧠 own engine writes, with the rest on the SSD |
+
+`cece settings magnitude no` turns it off. It works, but the SSD is much slower than the RAM: expect fewer tok/s.
 
 Models the own engine can't run yet (Gemma 4, Phi…) go to the full ik_llama.cpp (`cece-ik-servidor`). **llama.cpp is
 only a backup** for a model nobody else can open.
@@ -193,7 +202,7 @@ Full details (routes, security, agents, tools): [docs/SERVIDOR.md](docs/SERVIDOR
 | **`ask`** | yes | each command that needs it, always with the system's own prompt |
 
 The model is the same in all three and keeps its original behavior. In the app and the panel, `admin` shows the Windows
-prompt with each administrator command; to skip that, open Cece with «Run as administrator» (the phone server stays off then).
+prompt with each administrator command; to skip that, open Cece with «Run as administrator» (the phone then keeps the library and the chat, without console, apps or agents).
 
 ```bash
 cece agent                        # 🤖 (same as: cece chat --mode agent)

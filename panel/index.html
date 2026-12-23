@@ -572,7 +572,7 @@ const MOTORES = [
   ["mixto", "Mixed: ik_llama.cpp + cece", "ik_llama.cpp reads the prompt, the cece engine writes the reply."],
   ["cece", "cece engine", "The cece engine writes; who reads the prompt is chosen below."],
   ["ik", "ik_llama.cpp", "ik_llama.cpp reads and writes everything (its own server)."],
-  ["magnitude", "Magnitude mode", "Three engines: Magnitude for models that don't fit in VRAM + RAM (it uses the SSD) or have Engram tables; if it fits, ik_llama.cpp reads and cece writes."],
+  ["magnitude", "Magnitude mode", "Three engines: ik_llama.cpp reads and cece writes; Magnitude runs models with Engram tables or vision. (What doesn't fit in VRAM + RAM goes to Magnitude with any engine.)"],
   ["magnitude-solo", "Magnitude only", "Magnitude reads and writes everything (GPU + RAM + SSD)."],
   ["llama", "llama.cpp (backup)", "Only for models ik_llama.cpp can't open."],
   ["externo", "External engine", "Your own engine server, if you set one up."]];
