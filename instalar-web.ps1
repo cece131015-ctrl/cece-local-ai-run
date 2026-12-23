@@ -134,7 +134,7 @@
                     }
                 } else { Write-Host "⚠ Couldn't download CUDA: your NVIDIA goes with Vulkan." -ForegroundColor Yellow }
             }
-            Write-Host "✓ Downloaded in $([int]$reloj.Elapsed.TotalSeconds) s: installing…" -ForegroundColor Green
+            Write-Host "⚡ Downloaded in $([int]$reloj.Elapsed.TotalSeconds) s: installing…" -ForegroundColor Green
             Push-Location "$tmp\cece"
             try { & "$tmp\cece\instalar.ps1" -Hecho $bin | Out-Host } finally { Pop-Location }
             if (-not (Test-Path (Join-Path $raiz "bin\cece-local-ai-run.exe"))) { return $false }
