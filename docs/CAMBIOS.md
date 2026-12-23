@@ -9,6 +9,7 @@ Newest first. Back to the [README](../README.md). (Entries before 4.10 are kept 
   CUDA (no CUDA Toolkit needed). If the download fails, it builds it as before; `$env:CECE_COMPILAR = "1"` chooses that.
 - **🧠 ik_llama.cpp comes in two copies,** AVX2 and AVX-512, and Cece uses the best one for your CPU.
 - **🐛 `LNK1181: cudart_static.lib`:** the installer failed in a window opened before installing CUDA, or by another program.
+- **🔋 Laptops that switch the NVIDIA off on battery:** the installer brings CUDA anyway; it's used when the card is back.
 - **🏎️ Speculative writing** stays always on, in every engine.
 
 ## 🔧 5.1.1: installing with CUDA in a reasonable time

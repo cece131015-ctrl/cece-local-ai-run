@@ -107,7 +107,12 @@
             # 🎮 Con una NVIDIA: CUDA (la compilan los autores de llama.cpp para esta misma versión).
             $gpus = @()
             try { $gpus = @(Get-CimInstance Win32_VideoController | ForEach-Object { $_.Name }) } catch {}
-            if (($gpus -match "NVIDIA") -or $env:CECE_PRUEBA_NVIDIA) {
+            # (muchos portátiles apagan la NVIDIA con la batería y Windows deja de verla: su driver sigue ahí)
+            $apagada = -not ($gpus -match "NVIDIA") -and (Test-Path "$env:SystemRoot\System32\nvcuda.dll")
+            if ($apagada) {
+                Write-Host "  Your NVIDIA is off now (laptops do it on battery): I install CUDA anyway. Plug in the charger to use it." -ForegroundColor Yellow
+            }
+            if (($gpus -match "NVIDIA") -or $apagada -or $env:CECE_PRUEBA_NVIDIA) {
                 Write-Host "⬇  Downloading CUDA for your NVIDIA…"
                 if ((Bajar $de.cuda.url "$tmp\cuda.zip" $de.cuda.sha256) -and (Sacar "$tmp\cuda.zip" $bin "ggml-cuda.dll")) {
                     # Sus bibliotecas: las del CUDA Toolkit o las de otra instalación de Cece, si están; si no, se bajan.
