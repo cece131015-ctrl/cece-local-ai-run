@@ -305,6 +305,13 @@ $hayNvidia = $gpus | Where-Object { $_ -match "NVIDIA|GeForce|RTX|Quadro" }
 $hayAmd = $gpus | Where-Object { $_ -match "AMD|Radeon" }
 $hayIntel = $gpus | Where-Object { $_ -match "Intel.*Arc|Arc\(TM\)|Intel.*Graphics" }
 Write-Host "GPUs: $($gpus -join ' · ')"
+# Una NVIDIA que Windows ha parado (código 43 y parecidos) no la puede usar ningún programa: mejor saberlo antes.
+$parada = @()
+try { $parada = @(Get-CimInstance Win32_VideoController | Where-Object { $_.Name -match "NVIDIA" -and $_.ConfigManagerErrorCode -ne 0 }) } catch {}
+if ($parada.Count -gt 0) {
+    Write-Host "⚠ Windows has stopped your $($parada[0].Name) (code $($parada[0].ConfigManagerErrorCode)): no program can use it now." -ForegroundColor Yellow
+    Write-Host "  Restart the PC; if it's still like this, reinstall the NVIDIA driver. The install goes on." -ForegroundColor Yellow
+}
 
 function VulkanSdk {
     if ($env:VULKAN_SDK) { return $env:VULKAN_SDK }
@@ -324,6 +331,24 @@ function CudaPath {
     $m = [Environment]::GetEnvironmentVariable("CUDA_PATH", "Machine")
     if ($m -and (Test-Path "$m\bin\nvcc.exe")) { $env:CUDA_PATH = $m; return $m }
     return $null
+}
+# ⚡ Las generaciones de NVIDIA de este PC, para compilar CUDA solo para ellas («120a-real» en una RTX 50).  Sin decirlo,
+# llama.cpp lo compila para ocho y tarda horas.  Vacío: no se sabe (o este CUDA no la conoce) y va para todas, como antes.
+function ArquitecturasCuda($nombres, $soportadas) {
+    $r = @()
+    foreach ($n in $nombres) {
+        if ($n -notmatch "NVIDIA|GeForce|RTX|Quadro") { continue }
+        $a = switch -Regex ($n) {
+            "Blackwell|RTX\s*50\d\d"                                { "120a"; break }
+            "\bAda\b|RTX\s*40\d\d"                                      { "89"; break }
+            "RTX\s*30\d\d|RTX\s*A\d{3,4}|RTX\s*2050|MX570"         { "86"; break }
+            "RTX\s*20\d\d|GTX\s*16\d\d|Quadro RTX|MX4[5]0|\bT\d{3,4}\b" { "75"; break }
+            default                                                 { "" }
+        }
+        if (-not $a -or $soportadas -notcontains "compute_$($a.TrimEnd('a'))") { return "" }
+        if ($r -notcontains "$a-real") { $r += "$a-real" }
+    }
+    return ($r -join ";")
 }
 $cudaOk = [bool](CudaPath)
 # ⚡ Con una NVIDIA, CUDA: llama.cpp y ik_llama.cpp usan la gráfica (ik_llama.cpp no tiene Vulkan).  Se instala con winget
@@ -366,11 +391,27 @@ if (VulkanSdk) {
 }
 
 $flags = @("-DCMAKE_BUILD_TYPE=Release")
+$trabajos = [Environment]::ProcessorCount   # (con CUDA, según la RAM)
 # On ARM64, MSVC can only build the CPU part for this machine (GGML_NATIVE): always native there.
 if ($Nativo -or $esArm) { $flags += "-DCECE_UNIVERSAL=OFF"; $flags += "-DGGML_NATIVE=ON" } else { $flags += "-DCECE_UNIVERSAL=ON" }
 if ($lista -contains "cuda") {
     if (-not $cudaOk) { Falta "the CUDA Toolkit" "winget install Nvidia.CUDA (12.8 or newer for the RTX 50)" }
-    $flags += "-DGGML_CUDA=ON"   # sin arquitectura fija: RTX 20, 30, 40 y 50
+    $flags += "-DGGML_CUDA=ON"
+    # CECE_CUDA_TODAS=1: para todas las generaciones (una copia que sirva en otros PC; tarda horas).
+    $arqs = ""
+    if (-not $env:CECE_CUDA_TODAS) {
+        $sop = @()
+        try { $sop = @(& "$env:CUDA_PATH\bin\nvcc.exe" --list-gpu-arch | ForEach-Object { "$_".Trim() }) } catch {}
+        $arqs = ArquitecturasCuda $gpus $sop
+    }
+    if ($arqs) { Bien "CUDA only for this PC's NVIDIA ($arqs): much faster to build" }
+    else { Write-Host "  CUDA for every NVIDIA generation: building it can take hours." -ForegroundColor DarkGray }
+    if ($arqs) { $flags += "-DCMAKE_CUDA_ARCHITECTURES=$arqs" } else { $flags += "-UCMAKE_CUDA_ARCHITECTURES" }
+    # Cada archivo de CUDA puede pedir más de 1 GB: con pocos GB por núcleo, menos a la vez (si no, el PC se queda sin RAM).
+    try {
+        $gbRam = (Get-CimInstance Win32_ComputerSystem).TotalPhysicalMemory / 1GB
+        $script:trabajos = [Math]::Max(2, [Math]::Min([Environment]::ProcessorCount, [int][Math]::Floor($gbRam / 2)))
+    } catch {}
 }
 if ($lista -contains "vulkan") {
     if (-not (ConseguirVulkan)) { Falta "the Vulkan SDK" "winget install KhronosGroup.VulkanSDK" }
@@ -405,7 +446,7 @@ Remove-Item $registro -ErrorAction SilentlyContinue
 function Compilar {
     $antes = $ErrorActionPreference
     $ErrorActionPreference = "Continue"   # cmake escribe avisos por stderr y no deben cortar el script
-    cmake --build build --config Release -j 2>&1 | ForEach-Object { $l = "$_"; if ($l -eq 'System.Management.Automation.RemoteException') { '' } else { $l } } | Tee-Object -FilePath $registro -Append | Out-Host
+    cmake --build build --config Release -j $trabajos 2>&1 | ForEach-Object { $l = "$_"; if ($l -eq 'System.Management.Automation.RemoteException') { '' } else { $l } } | Tee-Object -FilePath $registro -Append | Out-Host
     $codigo = $LASTEXITCODE
     $ErrorActionPreference = $antes
     return $codigo
@@ -460,7 +501,7 @@ if (-not (Test-Path "$bin\cece-local-ai-run.exe")) { Falta "cece-local-ai-run.ex
 Write-Host "Building the ik_llama.cpp reader (it reads the prompt; the first time it downloads ik_llama.cpp and takes a while)…" -ForegroundColor Cyan
 $antes = $ErrorActionPreference
 $ErrorActionPreference = "Continue"
-cmake --build build --config Release --target cece-ik -j 2>&1 | ForEach-Object { $l = "$_"; if ($l -eq 'System.Management.Automation.RemoteException') { '' } else { $l } } | Tee-Object -FilePath $registro -Append | Out-Host
+cmake --build build --config Release --target cece-ik -j $trabajos 2>&1 | ForEach-Object { $l = "$_"; if ($l -eq 'System.Management.Automation.RemoteException') { '' } else { $l } } | Tee-Object -FilePath $registro -Append | Out-Host
 $codigoIk = $LASTEXITCODE
 $ErrorActionPreference = $antes
 if ($codigoIk -eq 0 -and (Test-Path "$bin\cece_ik.dll")) { Bien "ik_llama.cpp reader ready (cece_ik.dll)" }
@@ -470,7 +511,7 @@ else { Write-Host "⚠ The ik_llama.cpp reader couldn't be built: the own engine
 Write-Host "Building the full ik_llama.cpp (the engine for the models the own engine can't run yet; it takes a while)…" -ForegroundColor Cyan
 $antes = $ErrorActionPreference
 $ErrorActionPreference = "Continue"
-cmake --build build --config Release --target cece-ik-servidor -j 2>&1 | ForEach-Object { $l = "$_"; if ($l -eq 'System.Management.Automation.RemoteException') { '' } else { $l } } | Tee-Object -FilePath $registro -Append | Out-Host
+cmake --build build --config Release --target cece-ik-servidor -j $trabajos 2>&1 | ForEach-Object { $l = "$_"; if ($l -eq 'System.Management.Automation.RemoteException') { '' } else { $l } } | Tee-Object -FilePath $registro -Append | Out-Host
 $codigoIkS = $LASTEXITCODE
 $ErrorActionPreference = $antes
 if ($codigoIkS -eq 0 -and (Test-Path "$bin\cece-ik-servidor.exe")) { Bien "Full ik_llama.cpp ready (cece-ik-servidor.exe)" }

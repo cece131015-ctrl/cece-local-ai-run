@@ -2,6 +2,13 @@
 
 Newest first. Back to the [README](../README.md). (Entries before 4.10 are kept in Spanish, as they were written.)
 
+## 🔧 5.1.1: installing with CUDA in a reasonable time
+
+- **⚡ CUDA is built only for your NVIDIA** (`120a-real` on an RTX 50). Before, it was built for eight generations: on a laptop with
+  an RTX 5060 and 16 GB of RAM it wasn't finished after three hours. `CECE_CUDA_TODAS=1` builds them all, as before.
+- **🧠 Fewer files at once with CUDA,** according to the RAM: with 16 at a time a 16 GB PC ran out of it.
+- **⚠ The Windows installer warns** if Windows has stopped the NVIDIA (code 43), since no program can use it like that.
+
 ## 🌋 5.1: Magnitude mode by itself when the model doesn't fit · fixes
 
 - **🌋 The model doesn't fit in GPU + RAM → Magnitude mode, without choosing it** (`auto`, `mixto`, `magnitude` and `ik`; chat,

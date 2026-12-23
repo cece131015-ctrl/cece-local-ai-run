@@ -342,10 +342,33 @@ else
   else
     IFS=',' read -r -a lista <<< "$pedido"
   fi
+  # ⚡ CUDA solo para la NVIDIA de este equipo («120a-real» en una RTX 50): para todas las generaciones tarda horas.
+  # CECE_CUDA_TODAS=1 la compila para todas (una copia que sirva en otros equipos).
+  arq_cuda() {
+    local caps soportadas c a r=""
+    [[ -z "${CECE_CUDA_TODAS:-}" ]] || return 0
+    caps="$(nvidia-smi --query-gpu=compute_cap --format=csv,noheader 2>/dev/null | tr -d ' .\r')" || return 0
+    soportadas="$(nvcc --list-gpu-arch 2>/dev/null)" || return 0
+    for c in $caps; do
+      [[ "$c" =~ ^[0-9]+$ ]] || return 0
+      grep -qx "compute_$c" <<< "$soportadas" || return 0
+      a="$c"; [[ "$a" != 12? ]] || a="${a}a"
+      [[ ";$r;" == *";$a-real;"* ]] || r+="${r:+;}$a-real"
+    done
+    echo "$r"
+  }
+  flags_cuda() {
+    local a
+    a="$(arq_cuda)"
+    flags+=(-DGGML_CUDA=ON)
+    if [[ -n "$a" ]]; then flags+=("-DCMAKE_CUDA_ARCHITECTURES=$a"); echo "✓ CUDA only for this computer's NVIDIA ($a): much faster to build"
+    else flags+=(-UCMAKE_CUDA_ARCHITECTURES); echo "  CUDA for every NVIDIA generation: building it can take hours."; fi
+    con_cuda=1
+  }
   for b in ${lista[@]+"${lista[@]}"}; do
     case "$b" in
-      cuda)   export PATH="/usr/local/cuda/bin:$PATH"; flags+=(-DGGML_CUDA=ON) ;;  # RTX 20, 30, 40 y 50
-      nvdriver) export PATH="/usr/local/cuda/bin:$PATH"; flags+=(-DGGML_CUDA=ON); nvdriver_pedido=1 ;;  # CUDA sobre nvdriver
+      cuda)   export PATH="/usr/local/cuda/bin:$PATH"; flags_cuda ;;
+      nvdriver) export PATH="/usr/local/cuda/bin:$PATH"; flags_cuda; nvdriver_pedido=1 ;;  # CUDA sobre nvdriver
       vulkan) flags+=(-DGGML_VULKAN=ON) ;;
       hip)    command -v hipconfig >/dev/null || falta ROCm "https://rocm.docs.amd.com"
               HIPCXX="$(hipconfig -l)/clang"; HIP_PATH="$(hipconfig -R)"; export HIPCXX HIP_PATH; flags+=(-DGGML_HIP=ON) ;;
@@ -375,6 +398,10 @@ echo "👨‍🍳 Building cece-local-ai-run (${con_gpu}cpu). The first time it 
 cmake -S . -B build "${flags[@]}"
 nucleos="$(getconf _NPROCESSORS_ONLN 2>/dev/null || sysctl -n hw.ncpu 2>/dev/null || echo 4)"
 [[ $termux == 1 && $nucleos -gt 2 ]] && nucleos=2   # (un móvil se queda sin memoria compilando con más a la vez)
+if [[ "${con_cuda:-0}" == 1 && -r /proc/meminfo ]]; then   # (cada archivo de CUDA puede pedir más de 1 GB)
+  tope="$(awk '/^MemTotal/ {n = int($2 / 2097152); print (n < 2 ? 2 : n)}' /proc/meminfo)"
+  if [[ "$nucleos" -gt "$tope" ]]; then nucleos="$tope"; fi
+fi
 cmake --build build --config Release -j "$nucleos"
 
 # 🔀 Lector ik_llama.cpp: lee el prompt más rápido en la CPU y el motor propio escribe.  Biblioteca aparte: si no se puede

@@ -123,7 +123,7 @@ inline int cpu_take(const CpuBusRates& r, double blob, int n, const std::vector<
 }  // namespace cece::prefill
 // ==================================================================================================================================================
 
-static const char * kVersion = "5.1.0";
+static const char * kVersion = "5.1.1";
 static bool g_verbose = false;
 
 // ------------------------------------------------------------------ argumentos

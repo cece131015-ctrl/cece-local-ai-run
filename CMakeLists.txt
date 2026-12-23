@@ -125,6 +125,22 @@ if(CECE_IK)
   if(NOT _ik_hilos OR _ik_hilos LESS 1)
     set(_ik_hilos 2)
   endif()
+  set(_ik_arqs "")
+  if(GGML_CUDA)
+    # Para las mismas generaciones de NVIDIA que llama.cpp (con | en vez de ;: es un solo argumento).
+    if(CMAKE_CUDA_ARCHITECTURES)
+      string(REPLACE ";" "|" _ik_arqs "-DCMAKE_CUDA_ARCHITECTURES=${CMAKE_CUDA_ARCHITECTURES}")
+    endif()
+    # Compilar CUDA gasta más de 1 GB por archivo: según la RAM.
+    cmake_host_system_information(RESULT _ik_ram QUERY TOTAL_PHYSICAL_MEMORY)  # MB
+    math(EXPR _ik_tope "${_ik_ram} / 2048")
+    if(_ik_tope LESS 2)
+      set(_ik_tope 2)
+    endif()
+    if(_ik_hilos GREATER _ik_tope)
+      set(_ik_hilos ${_ik_tope})
+    endif()
+  endif()
   if(CMAKE_CONFIGURATION_TYPES)  # Visual Studio: el programa queda en bin/Release
     set(_ik_salida ${CMAKE_BINARY_DIR}/bin/Release)
   else()
@@ -149,9 +165,10 @@ if(CECE_IK)
     set(_ik_cuda ON)
   endif()
   ExternalProject_Add(cece-ik-servidor
+    LIST_SEPARATOR |
     SOURCE_DIR ${CMAKE_CURRENT_SOURCE_DIR}/ik-servidor
     BINARY_DIR ${CMAKE_BINARY_DIR}/ik-servidor
-    CMAKE_ARGS -DCMAKE_BUILD_TYPE=Release -DCECE_IK_SALIDA=${_ik_salida} -DCECE_IK_NATIVO=${CECE_IK_NATIVO} -DCECE_IK_CUDA=${_ik_cuda}
+    CMAKE_ARGS -DCMAKE_BUILD_TYPE=Release -DCECE_IK_SALIDA=${_ik_salida} -DCECE_IK_NATIVO=${CECE_IK_NATIVO} -DCECE_IK_CUDA=${_ik_cuda} ${_ik_arqs}
                -DCECE_IK_DIR=${CMAKE_BINARY_DIR}/lector-ik/ik_llama.cpp
                -DCMAKE_C_COMPILER=${CMAKE_C_COMPILER} -DCMAKE_CXX_COMPILER=${CMAKE_CXX_COMPILER}
     BUILD_COMMAND ${CMAKE_COMMAND} --build <BINARY_DIR> --config Release --target cece-ik-servidor --parallel ${_ik_hilos}
