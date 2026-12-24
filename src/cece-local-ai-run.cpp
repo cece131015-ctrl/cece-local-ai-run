@@ -125,7 +125,7 @@ inline int cpu_take(const CpuBusRates& r, double blob, int n, const std::vector<
 }  // namespace cece::prefill
 // ==================================================================================================================================================
 
-static const char * kVersion = "5.4.0";
+static const char * kVersion = "5.4.1";
 static bool g_verbose = false;
 
 // ------------------------------------------------------------------ argumentos
@@ -1682,6 +1682,10 @@ static bool abrible(Args & a, const InfoModelo & m, std::string & err) {
 // ⚡ Carga con ik_llama.cpp.  false: no pudo (y dice por qué); sigue llama.cpp.
 static bool cargar_ik(MotorIk & motor, const Args & a, const InfoModelo & m, const Equipo & e, const Plan & plan) {
     std::string err;
+    if (const std::string por = MotorIk::no_puede(m); !por.empty()) {
+        std::printf("%s   (ik_llama.cpp can't run this model yet: %s)%s\n", TENUE, por.c_str(), RESET);
+        return false;
+    }
     std::printf("\n%s⚡ ik_llama.cpp:%s starting its server on this computer (it reads and writes the whole model)…\n", NEGRITA, RESET);
     { std::string nada; (void) asegurar_borrador(a, m, false, nada); }
     if (motor.cargar(m, plan, e, err, opciones_ik(a))) {
@@ -1697,6 +1701,10 @@ static bool cargar_ik(MotorIk & motor, const Args & a, const InfoModelo & m, con
 // 🌋 Carga con Magnitude.  false: no pudo (y dice por qué); sigue ik_llama.cpp o llama.cpp.
 static bool cargar_magnitude(MotorMagnitude & motor, const Args & a, const InfoModelo & m, const Equipo & e, const Plan & plan) {
     std::string err;
+    if (const std::string por = MotorMagnitude::no_puede(m); !por.empty()) {
+        std::printf("%s   (Magnitude can't run this model yet: %s)%s\n", TENUE, por.c_str(), RESET);
+        return false;
+    }
     std::printf("\n%s🌋 Magnitude:%s starting its server on this computer (it splits the model across GPU, RAM and SSD)…\n", NEGRITA, RESET);
     { std::string nada; (void) asegurar_borrador(a, m, false, nada); }
     if (motor.cargar(m, plan, e, err, opciones_magnitude(a))) {
@@ -4330,7 +4338,7 @@ int main(int argc, char ** argv) {
         static const char * kOrdenes[] = {"chat", "chats", "bench", "analizar", "instalar", "install", "buscar", "modelos", "equipo",
                                           "graficas", "gráficas", "controladores", "actualizar", "update", "usar", "desinstalar",
                                           "perfil", "perfiles", "plugins", "plugin", "config", "configurar", "ajustes",
-                                          "completar", "comprimir", "cuantizar", "claves", "api", "apikeys", "__probar-ik", "__cpu-ik", "servir", "serve",
+                                          "completar", "comprimir", "cuantizar", "claves", "api", "apikeys", "__probar-ik", "__cpu-ik", "__ik", "servir", "serve",
                                           "servidor", "integrar", "integraciones", "claves-api", "agente", "agent", "__probar-vision", "__probar-internet", "__probar-vivo", "__probar-equipo", "__probar-cuant", "__probar-navegador", "__probar-ocr", "__probar-bucles", "__probar-generar", "__probar-permisos", "app", "engram", "diccionario", "optimizar", "dflash"};
         bool conocida = false;
         for (const char * o : kOrdenes) conocida |= a.orden == o;
@@ -4369,6 +4377,10 @@ int main(int argc, char ** argv) {
         const char * const de512[] = {"AVX512F", "AVX512BW", "AVX512DQ", "AVX512VL", "AVX512VNNI", "AVX512VBMI"};
         const bool si512 = std::all_of(std::begin(de512), std::end(de512), [](const char * m) { return cpu_tiene(m); });
         std::printf("%s\n", si512 ? "avx512" : cpu_tiene("AVX2") && cpu_tiene("FMA") && cpu_tiene("F16C") ? "avx2" : "no");
+        return 0;
+    }
+    if (a.orden == "__ik") {  // (el instalador rápido: qué versión de ik_llama.cpp espera el programa)
+        std::printf("%s\n", kIkVersion);
         return 0;
     }
     if (a.orden == "__probar-ik") return probar_ik_aqui(a.sueltos.empty() ? std::string() : a.sueltos[0], a.tiene("--reordenar"));

@@ -75,7 +75,7 @@ jobs:
         run: |
           New-Item -ItemType Directory -Force q | Out-Null
           Move-Item sal/cece-ik-servidor.exe q/cece-ik-servidor-cuda.exe
-          Set-Content q/cece-ik-servidor-cuda.gpu "cuda"
+          Set-Content q/cece-ik-servidor-cuda.gpu "cuda ${{ steps.codigo.outputs.marca }}"
           $n = "ik-cuda-${{ matrix.gpu }}-${{ matrix.cpu }}-windows-x64"
           Push-Location q; & "$env:SystemRoot\System32\tar.exe" -a -cf "../$n.zip" cece-ik-servidor-cuda.exe cece-ik-servidor-cuda.gpu; Pop-Location
           Set-Content "$n.zip.sha256" "$((Get-FileHash "$n.zip" -Algorithm SHA256).Hash.ToLower())  $n.zip"

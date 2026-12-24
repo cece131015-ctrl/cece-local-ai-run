@@ -2,6 +2,20 @@
 
 Newest first. Back to the [README](../README.md). (Entries before 4.10 are kept in Spanish, as they were written.)
 
+## 🔧 5.4.1: Muse Glimmer 1.5 opens · an engine's error isn't repeated
+
+- **🐛 Muse Glimmer 1.5 didn't open** in Magnitude («token_embd.weight must be a matrix») nor in ik_llama.cpp («unknown projector
+  type», «Parser Error: Expected %}»), and ended up in llama.cpp, without vision. Both engines are updated to the versions
+  that know it: Magnitude 0.3.51 (which also brings its DFlash-2) and ik_llama.cpp `a65eac8`.
+- **👁 If an engine only fails with the model's vision,** the model opens in that engine without vision, instead of losing the
+  speculative writing first and the engine later.
+- **📝 What an engine can't read is said once.** Before, each time you opened the model it went through all the attempts again,
+  with the CPU too. Now Cece remembers it and goes straight to the next engine, until a new version of that engine arrives.
+- **📦 ik_llama.cpp with CUDA** is published apart and takes a couple of hours more: the installer says so and doesn't mix versions, and
+  if yours is still the previous one and can't read a model, the new one opens it with the CPU.
+- **🔧 Updating a compiled Cece kept the old ik_llama.cpp** (CMake's cache held its version). Now it takes the new one.
+- **💭 Models that can't stop reasoning** (Muse Glimmer) reason as little as they can with «no», instead of as much as they can.
+
 ## 🎥 5.4: live screen · DFlash-2 for each model
 
 - **🎥 «Live» is now live.** Before, each message carried a screenshot. Now Cece watches the screen all the time (about 7 looks a

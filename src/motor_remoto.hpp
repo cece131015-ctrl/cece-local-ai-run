@@ -314,8 +314,11 @@ inline json cuerpo_openai(const Proveedor & p, const Peticion & q) {
         // muestreo va siempre (es el del modelo, no el de un proveedor) y se reutiliza lo ya leído del prompt.
         // (Qwen4 y otras plantillas nuevas también entienden «reasoning_effort»: low, medium o high)
         j["chat_template_kwargs"] = {{"enable_thinking", piensa}};
-        if (piensa)
+        if (piensa) {
             if (const std::string e = esfuerzo_para(p, q, q.modelo); !e.empty()) j["chat_template_kwargs"]["reasoning_effort"] = e;
+        } else if (!q.esfuerzos.empty() && !q.ret.sin_esfuerzo) {  // (Muse Glimmer no se apaga y, sin decir nada, razona al máximo)
+            j["chat_template_kwargs"]["reasoning_effort"] = q.esfuerzos.front();
+        }
         j["temperature"] = q.temp;
         j["top_p"] = q.top_p;
         j["top_k"] = q.top_k;

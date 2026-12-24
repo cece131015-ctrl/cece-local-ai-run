@@ -163,7 +163,14 @@
                     }
                     if ($gen -and $cpu -in "avx2", "avx512") {
                         $ik = "ik-cuda-$gen-$cpu-windows-x64.zip"
-                        if (Bajar "$web/$ik.sha256" "$tmp\sha" "" -Callado) {
+                        # Solo si es de la misma version que espera el programa (tras cambiar de version, tarda unas horas en estar).
+                        $quiere = "$(& "$bin\cece-local-ai-run.exe" __ik 2>$null)".Trim()
+                        $hay = ""
+                        if (Bajar "$web/$($ik -replace '\.zip$', '.txt')" "$tmp\ikv" "" -Callado) { $hay = "$(Get-Content "$tmp\ikv" -Raw)".Trim() }
+                        if ($quiere -match '^[0-9a-f]{7}$' -and $hay -and -not $hay.StartsWith($quiere)) {
+                            Write-Host "⚠ ik_llama.cpp for your NVIDIA isn't published yet for this version (it takes about 2 hours)." -ForegroundColor Yellow
+                            Write-Host "  Meanwhile it uses the CPU, and Magnitude uses your graphics card. Run this installer again later to add it."
+                        } elseif (Bajar "$web/$ik.sha256" "$tmp\sha" "" -Callado) {
                             $sha = ((Get-Content "$tmp\sha" -Raw) -split "\s+")[0]
                             if (Bajar "$web/$ik" "$tmp\ik.zip" $sha) { Sacar "$tmp\ik.zip" $bin | Out-Null }
                         }

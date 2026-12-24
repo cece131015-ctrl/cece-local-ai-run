@@ -181,7 +181,7 @@ endif()
 # la tabla Engram de Qwen4 y DeepSeek V4.1 en el SSD.  Programa aparte (cece-magnitude) compilado con Rust (cargo) del
 # commit fijado; los instaladores lo compilan con «--target cece-magnitude» y, si falla, esos modelos los ejecuta
 # ik_llama.cpp.
-set(CECE_MAGNITUDE_COMMIT 20d05144044702b535f4528afbf113a5d35c6740)
+set(CECE_MAGNITUDE_COMMIT e441222d95fdab3e89e2978448a4201a21900a30)
 if(CMAKE_CONFIGURATION_TYPES)
   set(_mag_salida ${CMAKE_BINARY_DIR}/bin/Release)
 else()

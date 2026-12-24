@@ -64,6 +64,24 @@ inline bool ik_servidor_con_gpu() {
     return fs::exists(p, ec);
 }
 
+inline constexpr const char * kIkVersion = "a65eac8";  // (el commit de lector-ik/ e ik-servidor/)
+
+// 📦 El de CUDA se publica aparte y tarda más: tras actualizar puede quedar el de la versión anterior.  Sirve igual para lo que ya
+// sabía; si no puede con un modelo, está el nuevo con la CPU.  Devuelve ese, o vacío si no hace falta.
+inline fs::path ik_servidor_mas_nuevo() {
+    if (!entorno("CECE_IK_SERVIDOR").empty() || !ik_servidor_con_gpu()) return {};
+    const fs::path usa = ruta_servidor_ik();
+    fs::path marca = usa;
+    marca.replace_extension(".gpu");
+    std::string t;
+    if (!contiene(ruta_txt(usa.filename()), "-cuda") || (leer_archivo(marca, t) && contiene(t, kIkVersion))) return {};
+    std::error_code ec;
+    const std::string n = "cece-ik-servidor" + ruta_txt(usa.extension());
+    for (const fs::path & d : {carpeta_ik(), carpeta_del_programa()})
+        if (fs::exists(d / n, ec)) return d / n;
+    return {};
+}
+
 inline bool ik_servidor_disponible(std::string * por_que = nullptr) {
     std::error_code ec;
     if (fs::exists(ruta_servidor_ik(), ec)) return true;
@@ -302,6 +320,31 @@ class MotorLocal : public MotorRemoto {
   public:
     ~MotorLocal() { proc_.parar(); }
 
+    // 📝 Lo que un motor no sabe leer de un modelo no cambia hasta que cambia el motor (o el archivo): se apunta y la próxima
+    // vez se pasa directamente al siguiente motor, sin repetir los intentos ni el error.  (A la semana se vuelve a probar, por
+    // si fue otra cosa.)
+    static fs::path nota_de(const InfoModelo & m, const char * motor) {
+        return carpeta_datos() / "perfiles" / ruta(ruta_txt(m.archivos.at(0).stem()) + "." + motor + ".no.json");
+    }
+    static std::string recordar(const InfoModelo & m, const char * motor, const char * version, const char * clave) {
+        std::string t;
+        if (leer_archivo(nota_de(m, motor), t)) try {
+            const auto j = nlohmann::json::parse(t);
+            if (j.value("version", std::string()) == version && j.value("bytes", (uint64_t) 0) == m.bytes_total &&
+                (long long) std::time(nullptr) - j.value("cuando", 0LL) < 7 * 86400) return j.value(clave, std::string());
+        } catch (const std::exception &) {}
+        return "";
+    }
+    static void apuntar_no(const InfoModelo & m, const char * motor, const char * version, const char * clave, const std::string & por) {
+        nlohmann::json j = {{"version", version}, {"bytes", m.bytes_total}, {"cuando", (long long) std::time(nullptr)}};
+        for (const char * k : {"modelo", "vision"})
+            if (const std::string ya = recordar(m, motor, version, k); !ya.empty()) j[k] = ya;
+        j[clave] = por;
+        std::error_code ec;
+        fs::create_directories(nota_de(m, motor).parent_path(), ec);
+        (void) escribir_archivo(nota_de(m, motor), j.dump(2, ' ', false, nlohmann::json::error_handler_t::replace));
+    }
+
     // Si el servidor se cerró (falta de memoria, por ejemplo), se vuelve a arrancar antes de responder.
     template <class... A>
     auto responder(A &&... a) {
@@ -434,6 +477,8 @@ class MotorLocal : public MotorRemoto {
 // ⚡ ik_llama.cpp entero, en este equipo.
 class MotorIk : public MotorLocal {
   public:
+    // ¿Ya se vio que esta versión no puede con este modelo?  Por qué, o vacío.
+    static std::string no_puede(const InfoModelo & m) { return recordar(m, "ik", kIkVersion, "modelo"); }
     bool cargar(const InfoModelo & m, const Plan & p, const Equipo & e, std::string & err, const OpcionesIk & o = {}) {
         if (!ik_servidor_disponible(&err)) return false;
         muestreo_de_familia(muestreo, m.arch);  // 🔁 (Qwen: presence_penalty 1.5 contra los bucles)
@@ -467,6 +512,7 @@ class MotorIk : public MotorLocal {
         enum Adivino { NINGUNO = 0, MTP = 1, DFLASH = 2 };
         const int con_mtp = o.especulativa && m.capas_mtp > 0 ? MTP : NINGUNO, mejor_esp = dflash.empty() ? con_mtp : (int) DFLASH;
         struct Intento { bool gpu; int esp; bool dicc, rapido; };
+        bool con_vision = o.vision && !m.mmproj.empty() && recordar(m, "ik", kIkVersion, "vision").empty();
         std::vector<Intento> intentos;
         auto anadir = [&](Intento x) {
             for (const auto & y : intentos)
@@ -489,6 +535,7 @@ class MotorIk : public MotorLocal {
         anadir({hay_gpu, con_mtp, false, false});
         anadir({hay_gpu, NINGUNO, false, false});
         anadir({false, NINGUNO, false, false});
+        fs::path programa = ruta_servidor_ik(), otro = ik_servidor_mas_nuevo();
         for (size_t intento = 0; intento < intentos.size(); ++intento) {
             const bool con_gpu = intentos[intento].gpu, con_dicc = intentos[intento].dicc;
             const int con_esp = intentos[intento].esp;
@@ -507,8 +554,10 @@ class MotorIk : public MotorLocal {
                 // 📖 La tabla Engram (Qwen4, DeepSeek V4.1…) es un diccionario enorme: se queda en el SSD (mmap) y se lee
                 // solo la fila de cada n-grama; nunca en la VRAM.
                 if (m.engram) { args.push_back("-ot"); args.push_back("per_layer_token_embd=CPU"); }
+            } else {  // (nada en la gráfica: el borrador tampoco)
+                args.insert(args.end(), {"-ngl", "0", "-ngld", "0"});
             }
-            vision_ = o.vision && !m.mmproj.empty() && intento + 1 < intentos.size();
+            vision_ = con_vision && intento + 1 < intentos.size();
             if (vision_) { args.push_back("--mmproj"); args.push_back(ruta_txt(m.mmproj)); }
             espec_.clear();
             // (el diccionario primero: propone solo cuando lo escrito coincide; si no, la cabeza MTP)
@@ -533,7 +582,7 @@ class MotorIk : public MotorLocal {
                         espec_.empty() ? "" : (" · speculative " + espec_).c_str(), vision_ ? " · 👁 vision" : "", RESET);
             std::fflush(stdout);
             fase_ = std::string("⚡ Opening the model with ik_llama.cpp") + (en_ssd_ ? " (what doesn't fit is read from the SSD)" : "");
-            const int r = arrancar(ruta_servidor_ik(), args, 5, o.espera_s, err);
+            const int r = arrancar(programa, args, 5, o.espera_s, err);
             if (r == 1) { gpu_ = con_gpu; break; }
             if (r == -4) return false;
             if (r == -2) { parar(); err = "loading interrupted"; return false; }
@@ -541,9 +590,28 @@ class MotorIk : public MotorLocal {
             parar();
             // Si no sabe leer el modelo (arquitectura o tokenizador que no conoce), no sirve probar de otra manera.
             const std::string pq = minus(por_que);
-            const bool no_lo_lee = contiene(pq, "unknown model architecture") || contiene(pq, "unknown tokenizer") ||
+            if (!otro.empty() && r == -1 && (contiene(pq, "unknown") || contiene(pq, "chat template") || contiene(pq, "chat_templates") || contiene(pq, "error loading model"))) {
+                std::printf("%s   ⚠ Your ik_llama.cpp with CUDA is from an older version and can't read this model: the new one opens it with the CPU. "
+                            "Run the installer again to update it.%s\n", AMARILLO, RESET);
+                programa = otro;
+                otro.clear();
+                for (auto & x : intentos) x.gpu = false;
+                --intento;
+                continue;
+            }
+            // 👁 Si lo que no entiende es la visión del modelo, se abre sin ella: lo demás no tiene la culpa.
+            if (vision_ && r == -1 && (contiene(pq, "clip_init") || contiene(pq, "projector") || contiene(pq, "mmproj") || contiene(pq, "mtmd"))) {
+                std::printf("%s   👁 ik_llama.cpp can't use this model's vision (%s): opening it without vision%s\n", AMARILLO, cortar(por_que, 160).c_str(), RESET);
+                if (contiene(pq, "unknown projector")) apuntar_no(m, "ik", kIkVersion, "vision", cortar(por_que, 200));
+                con_vision = false;
+                --intento;
+                continue;
+            }
+            const bool plantilla = contiene(pq, "chat template") || contiene(pq, "common_chat_templates_init");
+            const bool no_lo_lee = contiene(pq, "unknown model architecture") || contiene(pq, "unknown tokenizer") || plantilla ||
                                    contiene(pq, "error loading model vocabulary") || contiene(pq, "error loading model architecture") ||
                                    contiene(pq, "invalid magic") || contiene(pq, "failed to read magic");
+            if (no_lo_lee && r == -1) apuntar_no(m, "ik", kIkVersion, "modelo", plantilla ? "it can't read its chat template" : cortar(por_que, 200));
             if (intento + 1 >= intentos.size() || r == -3 || no_lo_lee) {
                 err = "ik_llama.cpp couldn't load the model" + (por_que.empty() ? std::string() : ": " + por_que) + " (log: " + ruta_txt(registro_) + ")";
                 return false;
@@ -567,7 +635,7 @@ class MotorIk : public MotorLocal {
             intento = s - 1;
         }
         conectar(proveedor_ik());
-        desc_ = "ik_llama.cpp b08153a (reads and writes) · " + m.arch + " · " + m.tipo_principal + " · context " + std::to_string(ctx_) +
+        desc_ = "ik_llama.cpp " + std::string(kIkVersion) + " (reads and writes) · " + m.arch + " · " + m.tipo_principal + " · context " + std::to_string(ctx_) +
                 (gpu_ ? " · GPU + RAM" : " · CPU") + (en_ssd_ ? " · what doesn't fit, from the SSD" : "") + (espec_.empty() ? "" : " · speculative " + espec_) +
                 (vision_ ? " · 👁 sees images" : "") + (m.engram ? " · 📖 Engram on the SSD" : "");
         return true;

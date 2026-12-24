@@ -5,7 +5,8 @@
 cmake_minimum_required(VERSION 3.18)
 project(cece_ik_servidor C CXX)
 
-set(CECE_IK_COMMIT "b08153acfd660798cb90ec386212e51d27a6a2c9" CACHE STRING "commit de ik_llama.cpp")
+# (variable normal y no de la caché: al actualizar sobre una compilación ya hecha, la caché se quedaba con el commit viejo)
+set(CECE_IK_COMMIT "a65eac818097b5ce67045726c7c1c2fda6c354e9")
 set(CECE_IK_DIR "" CACHE PATH "carpeta con ik_llama.cpp ya descargado (opcional)")
 option(CECE_IK_NATIVO "núcleos para esta CPU (-march=native); OFF: AVX2" ON)
 option(CECE_IK_AVX512 "sin CECE_IK_NATIVO: con AVX-512 (VNNI y VBMI) en vez de AVX2" OFF)
@@ -80,7 +81,7 @@ add_dependencies(cece-ik-servidor llama-server)
 # Marca junto al programa: con CUDA, el programa le pasa -ngl y --fit (sin ella, va solo con la CPU).
 if(CECE_IK_CUDA)
   add_custom_command(TARGET cece-ik-servidor POST_BUILD
-    COMMAND ${CMAKE_COMMAND} -E echo "cuda" > ${CECE_IK_SALIDA}/cece-ik-servidor.gpu)
+    COMMAND ${CMAKE_COMMAND} -E echo "cuda ${CECE_IK_COMMIT}" > ${CECE_IK_SALIDA}/cece-ik-servidor.gpu)
 else()
   add_custom_command(TARGET cece-ik-servidor POST_BUILD
     COMMAND ${CMAKE_COMMAND} -E rm -f ${CECE_IK_SALIDA}/cece-ik-servidor.gpu)

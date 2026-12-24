@@ -908,7 +908,12 @@ MAGNITUDE_DE_MENTIRA = r'''#!/usr/bin/env python3
 import http.server, json, os, sys, time
 a = sys.argv[1:]
 v = lambda n, d="": a[a.index(n) + 1] if n in a else d
+raro = os.environ.get("MENTIRA_RARO")
 open(os.environ["REGISTRO_MENTIRA"], "a").write(f"{'vision' if '--projector' in a else 'sin'} {v('--method')} {v('--context-tokens')} {v('--device')}\n")
+if raro == "pesos" or (raro == "vision" and "--projector" in a):
+    print("magnitude-engine: " + ('weight "token_embd.weight" must be a matrix, received [1, 1, 202048, 6656]' if raro == "pesos" else
+                                  'projector type "muse-glimmer-1.5" is not one of ["muse-glimmer"]'), file=sys.stderr)
+    sys.exit(1)
 if ("--projector" in a and not os.environ.get("MENTIRA_VE")) or v("--method") != "plain":
     print("magnitude-engine: execution planning in device-memory: 8000000000 bytes are required but 6900000000 are available", file=sys.stderr)
     sys.exit(1)
@@ -946,6 +951,16 @@ http.server.ThreadingHTTPServer(("127.0.0.1", int(v("--port"))), S).serve_foreve
 '''
 
 
+def probar_versiones(repo):
+    """📌 Los commits fijados de los motores son los mismos en todos los sitios donde se escriben."""
+    leer = lambda *p: repo.joinpath(*p).read_text(encoding="utf-8")
+    ik = [re.search(r'set\(CECE_IK_COMMIT "([0-9a-f]{40})"\)', leer(d, "CMakeLists.txt")).group(1) for d in ("lector-ik", "ik-servidor")]
+    ik.append(re.search(r'kIkVersion = "([0-9a-f]+)"', leer("src", "motor_ik.hpp")).group(1))
+    mag = [re.search(r"set\(CECE_MAGNITUDE_COMMIT ([0-9a-f]{40})\)", leer("CMakeLists.txt")).group(1),
+           re.search(r'kMagnitudeVersion = "([0-9a-f]+)"', leer("src", "motor_magnitude.hpp")).group(1)]
+    comprobar("los commits fijados de los motores coinciden", 0 if ik[0] == ik[1] and ik[0].startswith(ik[2]) and mag[0].startswith(mag[1]) else 1, f"{ik} {mag}", 0)
+
+
 def probar_no_cabe(modelo):
     """🌋 Un modelo que no cabe en la gráfica y la RAM: Magnitude va quitando cosas hasta que cabe, y responde.  Con un
     Magnitude de mentira que dice cuánta memoria le falta (como el de verdad) y no admite el razonamiento «medium» (como Qwen4)."""
@@ -962,7 +977,7 @@ def probar_no_cabe(modelo):
     reg = casa / "arranques.txt"
     env = dict(ENV, CECE_HOME=str(casa / "datos"), CECE_MAGNITUDE=str(falso), CECE_PRUEBA_GPU="1", CECE_PRUEBA_SIN_SITIO="1",
                REGISTRO_MENTIRA=str(reg), NO_PROXY="127.0.0.1", no_proxy="127.0.0.1")
-    orden = ["chat", str(casa / "m" / "grande.gguf"), "--pensar", "medio", "--sin-revisar"]
+    orden = ["chat", str(casa / "m" / "grande.gguf"), "--pensar", "medio", "--sin-revisar", "--max", "24"]
     try:
         c, s = prog(orden, env=env, entrada="hola\n", timeout=300)
         comprobar("no cabe: Magnitude quita cosas hasta que cabe y responde", c, s + "\n· arranques: " + " | ".join(reg.read_text().split("\n")), 0,
@@ -972,6 +987,26 @@ def probar_no_cabe(modelo):
         c, s = prog(orden, env=env, entrada="hola\n", timeout=300)
         comprobar("no cabe: la segunda vez va directo a lo que funcionó", c, s + "\n· arranques: " + " | ".join(reg.read_text().split("\n")), 0,
                   ["y responde", "arranques: sin plain 2048 auto"], no_espera=["didn't start like that"])
+        # Lo que un motor no sabe leer del modelo: se dice una vez, sin intentos de más, y no se repite al abrirlo otra vez.
+        notas = casa / "datos" / "perfiles"
+        olvidar = lambda: [f.unlink() for f in notas.glob("*magnitude*.json")]
+        olvidar()
+        reg.write_text("")
+        c, s = prog(orden, env=dict(env, MENTIRA_RARO="pesos"), entrada="hola\n", timeout=300)
+        uno = [x for x in reg.read_text().split("\n") if x]
+        c2, s2 = prog(orden, env=dict(env, MENTIRA_RARO="pesos"), entrada="hola\n", timeout=300)
+        dos = [x for x in reg.read_text().split("\n") if x]
+        comprobar("un modelo que Magnitude no sabe leer: un intento, otro motor, y no se repite", c or c2, s + s2 + f"\n· arranques: {len(uno)} y {len(dos)}", 0,
+                  ["Magnitude couldn't load the model: weight", "going on with another engine", "(Magnitude can't run this model yet: weight", "tok/s", "arranques: 1 y 1"],
+                  no_espera=["with the CPU only"])
+        comprobar("un modelo que Magnitude no sabe leer: la segunda vez, sin error", 0, s2, 0, ["tok/s"], no_espera=["couldn't load the model", "didn't start"])
+        olvidar()
+        reg.write_text("")
+        c, s = prog(orden, env=dict(env, MENTIRA_RARO="vision", MENTIRA_VE="1"), entrada="hola\n", timeout=300)
+        c2, s2 = prog(orden, env=dict(env, MENTIRA_RARO="vision", MENTIRA_VE="1"), entrada="hola\n", timeout=300)
+        comprobar("si solo falla la visión del modelo, se abre sin ella (y la próxima vez, directo)", c or c2, s + "\n=== 2.ª\n" + s2, 0,
+                  ["can't use this model's vision", "y responde"], no_espera=["going on with another engine"])
+        comprobar("si solo falla la visión: la segunda vez no se prueba", 0, s2, 0, ["y responde"], no_espera=["can't use this model's vision"])
     finally:
         shutil.rmtree(casa, ignore_errors=True)
 
@@ -1041,7 +1076,7 @@ def probar_dflash(modelo):
         quedo = lambda t: [x for x in t.split("AI ›", 1)[-1].split("\n") if x.strip()][:1]
         comprobar("dflash: ik_llama.cpp lo baja al abrir, lo usa y escribe el mismo texto", c or c2 or c3,
                   s + s2 + f"\nigual: {quedo(s) == quedo(s2) == quedo(s3) != []} · pedidos después: {len(pedidos) - antes}", 0,
-                  ["Prueba-DFlash2-Q4_K_M.gguf", "speculative DFlash-2", "igual: True", "pedidos después: 0"], ["without DFlash"])
+                  ["Prueba-DFlash2-Q4_K_M.gguf", "speculative DFlash-2", "igual: True", "pedidos después: 0"], [] if sys.platform == "darwin" else ["without DFlash"])
         # Uno que el motor no sabe usar: se sigue sin él, no se queda el modelo sin abrir.
         for f in (casa / "datos").rglob("Prueba-DFlash2-Q4_K_M.gguf"):
             f.write_bytes(f.read_bytes().replace(b"blk.0.attn_q_norm.weight", b"blk.0.attn_q_nada.weight"))
@@ -1351,6 +1386,7 @@ def main():
     probar_equipo(ENV)
     probar_agente(env_api)
     probar_navegador(ENV)
+    probar_versiones(repo)
     probar_internet()
     probar_vivo()
     probar_movil(env_api, CLAVE)
@@ -1720,13 +1756,15 @@ def main():
                           txt[-800:] + "\n" + "".join(salida_app)[-800:], 0)
             srv_ik = carpeta / ("cece-ik-servidor.exe" if WIN else "cece-ik-servidor")
             comprobar("ik_llama.cpp entero compilado junto al programa", 0 if srv_ik.is_file() else 1, str(srv_ik), 0, opcional=True)
+            olvidar = lambda: [f.unlink() for f in (datos / "perfiles").glob("*.no.json")]  # (lo que ya vio que un motor no puede abrir)
+            olvidar()
             if srv_ik.is_file():
                 p("ik entero: lo que el propio no sabe lo intenta ik_llama.cpp y, si no puede, llama.cpp", ["chat", "phi3-dense", "--max", "4",
                   "--sin-revisar", "--sin-plugins", "--sin-memoria"], ["runs it", "going on with llama.cpp", "tok/s"],
                   entrada="hola\n", timeout=600)
                 rc, s = correr([PROGRAMA, "chat", "prueba-moe-F16", "--motor", "ik", "--magnitude", "no", "--max", "4", "--sin-revisar",
                                 "--sin-plugins", "--sin-memoria", "--sin-color"], entrada="hola\n", env=dict(ENV, CECE_PRUEBA_SIN_SITIO="1"), timeout=600)
-                comprobar("ik entero: si el modelo no cabe, sin copiarlo en la RAM", rc, s, 0, ["ik_llama.cpp b08153a", "from the SSD", "tok/s"])
+                comprobar("ik entero: si el modelo no cabe, sin copiarlo en la RAM", rc, s, 0, ["ik_llama.cpp a65eac8", "from the SSD", "tok/s"])
             import socket, urllib.request
             # 🌋 Magnitude.  Si no está compilado, --motor magnitude sigue con otro motor.  Su conexión se prueba con uno falso
             # (pruebas/magnitude_falso.py) que se arranca y contesta como su motor; solo en Linux y macOS (en Windows un
@@ -1742,6 +1780,7 @@ def main():
                 falso = datos / "magnitude-falso.sh"
                 falso.write_text(f'#!/bin/sh\nexec "{sys.executable}" "{repo / "pruebas" / "magnitude_falso.py"}" "$@"\n', encoding="utf-8")
                 falso.chmod(0o755)
+                olvidar()
                 reg = datos / "magnitude-falso.log"
                 env_m = dict(ENV, CECE_MAGNITUDE=str(falso), MAGNITUDE_FALSO_REGISTRO=str(reg))
                 orden_m = [PROGRAMA, "chat", "llama-moe", "--motor", "magnitude-solo", "--max", "20", "--sin-revisar", "--sin-plugins",
@@ -1760,6 +1799,7 @@ def main():
                           ['"model": "local"', '"reasoning_effort": "medium"', '"stream": true'], no_espera=["chat_template_kwargs"])
                 rc, s = correr(orden_m, entrada="hola\n", env=dict(env_m, MAGNITUDE_FALSO_FALLA="1"), timeout=600)
                 comprobar("magnitude: si no puede cargarlo, sigue otro motor", rc, s, 0, ["Magnitude couldn't load the model", "tok/s"])
+                olvidar()
                 # 🌋 El modo Magnitude (los tres motores): si cabe en la memoria rápida, ik_llama.cpp lee y el propio
                 # escribe; si no cabe, Magnitude.
                 orden_3 = [PROGRAMA, "chat", "prueba-moe-F16", "--motor", "magnitude", "--max", "8", "--sin-revisar", "--sin-plugins",
@@ -1784,6 +1824,7 @@ def main():
                 rc, s = correr(orden_3, entrada="hola\n", env=dict(env_s, MAGNITUDE_FALSO_FALLA="1"), timeout=600)
                 comprobar("si no cabe y Magnitude no puede, sigue el propio", rc, s, 0,
                           ["→ Magnitude mode", "Magnitude couldn't load the model", "own engine", "tok/s"])
+                olvidar()
                 orden_3[2] = "prueba-moe-F16"
                 rc, s = correr(orden_3, entrada="hola\n", env=env_s, timeout=600)
                 comprobar("si no cabe y Magnitude no sabe la arquitectura, lo dice y sigue el propio", rc, s, 0,

@@ -57,8 +57,13 @@ struct OpcionesMagnitude {
     int espera_s = 3600;       // la primera vez afina los núcleos para tu chip: puede tardar
 };
 
+inline constexpr const char * kMagnitudeVersion = "e441222";  // (0.3.51: el commit de CMakeLists.txt)
+
 class MotorMagnitude : public MotorLocal {
   public:
+    // ¿Ya se vio que esta versión no puede con este modelo?  Por qué, o vacío.
+    static std::string no_puede(const InfoModelo & m) { return recordar(m, "magnitude", kMagnitudeVersion, "modelo"); }
+
     bool cargar(const InfoModelo & m, const Plan & p, const Equipo & e, std::string & err, const OpcionesMagnitude & o = {}) {
         if (!magnitude_disponible(&err)) return false;
         muestreo_de_familia(muestreo, m.arch);  // 🔁 (Qwen: presence_penalty 1.5 contra los bucles)
@@ -74,7 +79,7 @@ class MotorMagnitude : public MotorLocal {
         // menos contexto.  Con la gráfica solo necesita en la memoria lo que no son expertos: los demás los trae del SSD.  Con la
         // CPU necesita el modelo entero en la RAM: si no cabe, ni se intenta.
         struct Intento { bool gpu, vision, esp; uint32_t ctx; };
-        const bool hay_vision = o.vision && !m.mmproj.empty(), hay_esp = o.especulativa && (!dflash.empty() || m.capas_mtp > 0);
+        const bool hay_vision = o.vision && !m.mmproj.empty() && recordar(m, "magnitude", kMagnitudeVersion, "vision").empty(), hay_esp = o.especulativa && (!dflash.empty() || m.capas_mtp > 0);
         const uint64_t pesos = m.bytes_total - m.bytes_tablas;
         const bool cabe_en_ram = e.ram_libre == 0 || (double) pesos * 1.05 + 1.0e9 <= (double) e.ram_libre;
         const uint32_t ctx_pedido = ctx_;
@@ -91,6 +96,8 @@ class MotorMagnitude : public MotorLocal {
             anadir({true, ver, false, ctx_pedido});
             for (const uint32_t c : {32768u, 8192u})  // (por debajo ya no ahorra casi nada)
                 if (ctx_pedido > c) anadir({true, ver, false, c});
+            anadir({true, false, false, ctx_pedido});  // (mejor sin ver que sin abrirse)
+            if (ctx_pedido > 8192) anadir({true, false, false, 8192});
         }
         if (cabe_en_ram) {
             if (!hay_gpu) anadir({false, hay_vision, hay_esp, ctx_pedido});
@@ -108,7 +115,7 @@ class MotorMagnitude : public MotorLocal {
         if (std::string t; leer_archivo(nota, t)) try {
             const auto j = nlohmann::json::parse(t);
             const uint64_t antes = j.value("libre", (uint64_t) 0), faltaba = j.value("falta", (uint64_t) 0);
-            if (j.value("ctx_pedido", 0u) == ctx_pedido && j.value("borrador", std::string()) == ruta_txt(dflash.filename()) && j.value("vision_pedida", false) == hay_vision && j.value("gpu", false) == hay_gpu) {
+            if (j.value("version", std::string()) == kMagnitudeVersion && j.value("ctx_pedido", 0u) == ctx_pedido && j.value("borrador", std::string()) == ruta_txt(dflash.filename()) && j.value("vision_pedida", false) == hay_vision && j.value("obligada", false) == o.vision_obligada && j.value("gpu", false) == hay_gpu) {
                 if (faltaba > 0 && libre < antes + faltaba) {
                     err = "it needs " + gb(faltaba) + " more of free memory (close other programs to use Magnitude with this model)";
                     return false;
@@ -121,9 +128,10 @@ class MotorMagnitude : public MotorLocal {
         } catch (...) {}
         const auto apuntar = [&](uint64_t falta) {
             fs::create_directories(nota.parent_path(), ec);
-            escribir_archivo(nota, nlohmann::json({{"gpu", hay_gpu}, {"vision_pedida", hay_vision}, {"ctx_pedido", ctx_pedido}, {"libre", libre},
+            escribir_archivo(nota, nlohmann::json({{"version", kMagnitudeVersion}, {"gpu", hay_gpu}, {"vision_pedida", hay_vision}, {"obligada", o.vision_obligada}, {"ctx_pedido", ctx_pedido}, {"libre", libre},
                                                    {"borrador", ruta_txt(dflash.filename())}, {"falta", falta}, {"vision", vision_}, {"esp", !espec_.empty()}, {"ctx", ctx_}}).dump());
         };
+        bool vision_rara = false;  // (no la entiende: no es que falte memoria)
         for (size_t intento = primero; intento < intentos.size(); ++intento) {
             const bool con_gpu = intentos[intento].gpu, con_esp = intentos[intento].esp;
             ctx_ = intentos[intento].ctx;
@@ -175,8 +183,22 @@ class MotorMagnitude : public MotorLocal {
                 --intento;
                 continue;
             }
-            const bool no_lo_lee = contiene(pq, "architecture") || contiene(pq, "is not \"") || contiene(pq, "unsupported") ||
-                                   contiene(pq, "not a gguf") || contiene(pq, "magic");
+            // 👁 Lo que no entiende es la visión del modelo: se abre sin ella.
+            if (vision_ && falta == 0 && r == -1 && (contiene(pq, "projector") || contiene(pq, "mmproj") || contiene(pq, "clip.") ||
+                                                     contiene(pq, "weight \"v.") || contiene(pq, "weight \"mm."))) {
+                std::printf("%s   👁 Magnitude can't use this model's vision (%s): opening it without vision%s\n", AMARILLO, cortar(por_que, 160).c_str(), RESET);
+                apuntar_no(m, "magnitude", kMagnitudeVersion, "vision", cortar(por_que, 200));
+                for (auto & x : intentos) x.vision = false;
+                vision_rara = true;
+                --intento;
+                continue;
+            }
+            // Lo que dice de los pesos o los datos del modelo es igual con la gráfica que con la CPU.
+            const bool no_lo_lee = falta == 0 && (contiene(pq, "architecture") || contiene(pq, "is not \"") || contiene(pq, "unsupported") ||
+                                                  contiene(pq, "not a gguf") || contiene(pq, "magic") || contiene(pq, "weight \"") ||
+                                                  contiene(pq, "weight roles") || contiene(pq, "metadata") ||
+                                                  contiene(pq, "outside the admitted") || contiene(pq, "must be "));
+            if (no_lo_lee && r == -1) apuntar_no(m, "magnitude", kMagnitudeVersion, "modelo", cortar(por_que, 200));
             // Si es por memoria, directo al primer paso que puede ahorrar lo que falta (cada intento tarda unos segundos).
             size_t sig = intento + 1;
             if (falta > 0 && con_gpu && vision_ && sig + 1 < intentos.size() && !intentos[sig].vision && intentos[sig].esp && intentos[sig + 1].gpu) {
@@ -186,6 +208,7 @@ class MotorMagnitude : public MotorLocal {
             // Y si no es por memoria, quitar cosas de una en una no ayuda: lo más simple con la gráfica y, si no, la CPU.
             if (falta == 0 && con_gpu)
                 while (sig < intentos.size() && intentos[sig].gpu && (intentos[sig].esp || intentos[sig].ctx != ctx_)) ++sig;
+            while (vision_rara && sig < intentos.size() && intentos[sig].gpu == con_gpu && intentos[sig].esp == con_esp && intentos[sig].ctx == ctx_) ++sig;  // (sería repetir)
             if (sig >= intentos.size() || r == -3 || no_lo_lee) {
                 if (falta > 0) apuntar(falta);
                 err = "Magnitude couldn't load the model" + (por_que.empty() ? std::string() : ": " + por_que) + " (log: " + ruta_txt(registro_) + ")";
@@ -193,11 +216,11 @@ class MotorMagnitude : public MotorLocal {
             }
             const Intento & x = intentos[sig];
             std::printf("%s   ⚠ Magnitude didn't start like that (%s): trying %s%s\n", AMARILLO, cortar(por_que, 200).c_str(),
-                        !x.gpu ? "with the CPU only" : x.ctx != ctx_ ? "with a shorter context" : !x.esp && con_esp ? "without speculative decoding or vision"
+                        !x.gpu ? "with the CPU only" : x.ctx < ctx_ ? "with a shorter context" : !x.esp && con_esp ? "without speculative decoding or vision"
                                                                                                : "without vision", RESET);
             intento = sig - 1;
         }
-        if (hay_vision && !vision_ && gpu_)
+        if (hay_vision && !vision_ && gpu_ && !vision_rara)
             std::printf("%s   👁 Without vision this time: there isn't enough free memory for it.%s\n", TENUE, RESET);
         conectar(proveedor_magnitude());
         desc_ = "Magnitude (reads and writes) · " + m.arch + " · " + m.tipo_principal + " · context " + std::to_string(ctx_) +
