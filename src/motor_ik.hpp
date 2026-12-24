@@ -276,13 +276,14 @@ class ProcesoHijo {
 
 struct OpcionesIk {
     bool vision = true;        // con su mmproj, si lo tiene
+    bool vision_obligada = false;  // aunque no quepa todo (hay una imagen que mirar, o «--vision always»)
     bool especulativa = true;  // MTP del modelo o borrador DFlash de su carpeta
     bool gpu = true;           // -ngl + --fit (si se compiló con CUDA)
     int espera_s = 3600;       // cargar un modelo grande del disco puede tardar
 };
 
 // Las últimas líneas del registro del servidor (para decir por qué no arrancó).
-inline std::string cola_registro(const fs::path & f, size_t lineas = 6, bool solo_errores = false) {
+inline std::string cola_registro(const fs::path & f, size_t lineas = 6, bool solo_errores = false, size_t hasta = 600) {
     std::string t;
     if (!leer_archivo(f, t)) return "";
     std::vector<std::string> v;
@@ -291,18 +292,23 @@ inline std::string cola_registro(const fs::path & f, size_t lineas = 6, bool sol
         size_t j = t.find('\n', i);
         if (j == std::string::npos) j = t.size();
         const std::string l = recortar(t.substr(i, j - i));
-        const bool rutina = contiene(l, " INFO ") || contiene(l, " DEBUG ") || contiene(l, " TRACE ");  // (no dicen qué pasó)
+        // (Lo que no dice qué pasó: la rutina y que no haya una NVIDIA encendida, que con batería es lo normal.)
+        const bool rutina = contiene(l, " INFO ") || contiene(l, " DEBUG ") || contiene(l, " TRACE ") || contiene(l, "ggml_cuda_init") ||
+                            contiene(l, "ggml_cuda_host_malloc") || contiene(l, "no CUDA-capable device");
         if (!l.empty() && !rutina) v.push_back(l);
         i = j + 1;
     }
+    // Magnitude dice al cerrarse por qué, en una línea suya; lo demás son medidas (que también hablan de «error»).
+    for (size_t k = v.size(); k-- > 0;)
+        if (empieza(v[k], "magnitude-engine: ") && !contiene(v[k], "worker ended")) return cortar(v[k], hasta);
     // Primero las líneas con «error»: son las que dicen qué pasó.
     std::string r;
     for (const auto & l : v)
         if (contiene(minus(l), "error") || contiene(minus(l), "failed") || contiene(minus(l), "unknown model architecture"))
             r += (r.empty() ? "" : " · ") + l;
-    if (!r.empty() || solo_errores) return cortar(r, 600);
+    if (!r.empty() || solo_errores) return cortar(r, hasta);
     for (size_t k = v.size() > lineas ? v.size() - lineas : 0; k < v.size(); ++k) r += (r.empty() ? "" : " · ") + v[k];
-    return cortar(r, 600);
+    return cortar(r, hasta);
 }
 
 inline const Proveedor & proveedor_ik() {
@@ -323,6 +329,7 @@ class MotorLocal : public MotorRemoto {
     // 📝 Lo que un motor no sabe leer de un modelo no cambia hasta que cambia el motor (o el archivo): se apunta y la próxima
     // vez se pasa directamente al siguiente motor, sin repetir los intentos ni el error.  (A la semana se vuelve a probar, por
     // si fue otra cosa.)
+    static constexpr int kNotas = 2;  // (cambia si cambia cómo se decide quién tuvo la culpa: las de antes no valen)
     static fs::path nota_de(const InfoModelo & m, const char * motor) {
         return carpeta_datos() / "perfiles" / ruta(ruta_txt(m.archivos.at(0).stem()) + "." + motor + ".no.json");
     }
@@ -330,14 +337,14 @@ class MotorLocal : public MotorRemoto {
         std::string t;
         if (leer_archivo(nota_de(m, motor), t)) try {
             const auto j = nlohmann::json::parse(t);
-            if (j.value("version", std::string()) == version && j.value("bytes", (uint64_t) 0) == m.bytes_total &&
+            if (j.value("version", std::string()) == version && j.value("notas", 0) == kNotas && j.value("bytes", (uint64_t) 0) == m.bytes_total &&
                 (long long) std::time(nullptr) - j.value("cuando", 0LL) < 7 * 86400) return j.value(clave, std::string());
         } catch (const std::exception &) {}
         return "";
     }
     static void apuntar_no(const InfoModelo & m, const char * motor, const char * version, const char * clave, const std::string & por) {
-        nlohmann::json j = {{"version", version}, {"bytes", m.bytes_total}, {"cuando", (long long) std::time(nullptr)}};
-        for (const char * k : {"modelo", "vision"})
+        nlohmann::json j = {{"version", version}, {"notas", kNotas}, {"bytes", m.bytes_total}, {"cuando", (long long) std::time(nullptr)}};
+        for (const char * k : {"modelo", "vision", "borrador"})
             if (const std::string ya = recordar(m, motor, version, k); !ya.empty()) j[k] = ya;
         j[clave] = por;
         std::error_code ec;
@@ -493,9 +500,22 @@ class MotorIk : public MotorLocal {
             aviso_gpu_ = "ik_llama.cpp runs on the CPU only: to use your NVIDIA, install the CUDA Toolkit (winget install Nvidia.CUDA) and "
                          "run the installer again (or use Magnitude, which uses it without CUDA: --engine magnitude)";
         // Su caché de prompts en la RAM: 8 GB de serie, demasiado con 16 GB.  Un octavo de la RAM, como mucho 4 GB.
-        const uint64_t cache_mb = std::max<uint64_t>(256, std::min<uint64_t>(4096, e.ram_total / 8 / (1024 * 1024)));
+        uint64_t cache_mb = std::max<uint64_t>(256, std::min<uint64_t>(4096, e.ram_total / 8 / (1024 * 1024)));
         // ⚡ DFlash-2 si el modelo tiene el suyo y aquí no va peor con él; si no, su cabeza MTP.
-        const fs::path dflash = o.especulativa && !borrador::leer_nota(m).value("lento", false) ? borrador::instalado(m) : fs::path();
+        fs::path dflash = o.especulativa && !borrador::leer_nota(m).value("lento", false) ? borrador::instalado(m) : fs::path();
+        if (!dflash.empty() && recordar(m, "ik", kIkVersion, "borrador") == ruta_txt(dflash.filename())) dflash.clear();  // (ya se vio que no puede con él)
+        if (std::string pq; !dflash.empty() && !borrador::completar(m, dflash, pq)) {
+            std::printf("%s   ⚠ ik_llama.cpp can't use %s: %s%s\n", AMARILLO, ruta_txt(dflash.filename()).c_str(), pq.c_str(), RESET);
+            dflash.clear();
+        }
+        // 🎮 ¿Cabe entero en la gráfica?  Si no, cada mega de VRAM cuenta: lo que no entra lo calcula la CPU, que es la que frena.
+        const bool gpu_justa = hay_gpu && (double) (m.bytes_total - m.bytes_tablas) * 1.05 + (double) m.kv_token * ctx_ + 1.0e9 > (double) e.vram_libre();
+        // (Medido por turnos con Muse Glimmer 30B en una RTX de 8 GB: el sitio del borrador saca capas de la gráfica y no compensa:
+        // 1,1–3,0 tok/s con él, 2,1–3,6 sin él, y lee la mitad de rápido.  Con «cece dflash MODELO» se usa igualmente.)
+        if (!dflash.empty() && gpu_justa && !m.es_moe() && !borrador::leer_nota(m).value("siempre", false)) {
+            std::printf("%s   ⚡ Without DFlash-2: the model doesn't fit in the graphics card and that space is worth more for the model itself%s\n", TENUE, RESET);
+            dflash.clear();
+        }
         const borrador::Cabecera cab = dflash.empty() ? borrador::Cabecera{} : borrador::leer(dflash);
         // 📖 Tu diccionario Engram, también para ik_llama.cpp: lo más reciente (chats, código, documentos) como corpus de
         // su borrador por sufijos (lo trocea con el tokenizador del modelo).  Pequeño: el árbol vive en la RAM.
@@ -524,6 +544,17 @@ class MotorIk : public MotorLocal {
         const double sitio = (double) e.ram_libre + (hay_gpu ? (double) e.vram_libre() : 0.0);
         en_ssd_ = std::getenv("CECE_PRUEBA_SIN_SITIO") ||
                   (e.ram_libre > 0 && (double) m.bytes_total * 1.05 + 1.5e9 + (double) cache_mb * 1048576.0 > sitio);
+        // 👁 La visión de algunos modelos pesa gigas (Muse Glimmer: 3,9 GB).  Si con ella no cabe todo, primero el texto: se abre con
+        // ella cuando llega una imagen.
+        std::error_code ec_vis;
+        const uint64_t peso_vision = con_vision ? (uint64_t) fs::file_size(m.mmproj, ec_vis) : 0;
+        if (con_vision && !o.vision_obligada && !ec_vis && e.ram_libre > 0 && peso_vision > 1500000000ull &&
+            (double) m.bytes_total * 1.05 + 1.5e9 + (double) peso_vision * 1.1 > sitio) {
+            con_vision = false;
+            std::printf("%s   👁 Without vision for now: it takes %s more and it doesn't fit. If you send an image, the panel opens it with vision "
+                        "(in the terminal: --vision always).%s\n", TENUE, gb(peso_vision).c_str(), RESET);
+        }
+        if (en_ssd_) cache_mb = 256;  // (la RAM, para los pesos)
         const bool atajos = !en_ssd_ && !std::getenv("CECE_IK_SIN_ATAJOS");
         // (ik_llama.cpp no sabe juntar DFlash con el diccionario: con DFlash va él solo)
         if (mejor_esp == DFLASH) {
@@ -551,6 +582,14 @@ class MotorIk : public MotorLocal {
             }
             if (con_gpu) {
                 args.push_back("-ngl"); args.push_back("999"); args.push_back("--fit");
+                // Lo que «--fit» deja libre: algo para el escritorio y sitio para el borrador y la visión, que se cargan después
+                // (él no cuenta con ellos: llenaba la gráfica y el borrador tiraba el servidor).
+                std::error_code ec2;
+                uint64_t aparte = 0;
+                if (con_esp == DFLASH) aparte += (uint64_t) ((double) fs::file_size(dflash, ec2) * 1.05) + 120000000ull;
+                if (con_vision && intento + 1 < intentos.size() && !vision_en_cpu(peso_vision, e)) aparte += (uint64_t) ((double) peso_vision * 1.05) + 500000000ull;
+                args.push_back("--fit-margin"); args.push_back(std::to_string((gpu_justa ? 400 : 1024) + aparte / 1048576));
+                if (gpu_justa) args.insert(args.end(), {"-ctk", "q8_0", "-ctv", "q8_0"});  // (la conversación, en 8 bits: la mitad)
                 // 📖 La tabla Engram (Qwen4, DeepSeek V4.1…) es un diccionario enorme: se queda en el SSD (mmap) y se lee
                 // solo la fila de cada n-grama; nunca en la VRAM.
                 if (m.engram) { args.push_back("-ot"); args.push_back("per_layer_token_embd=CPU"); }
@@ -558,7 +597,10 @@ class MotorIk : public MotorLocal {
                 args.insert(args.end(), {"-ngl", "0", "-ngld", "0"});
             }
             vision_ = con_vision && intento + 1 < intentos.size();
-            if (vision_) { args.push_back("--mmproj"); args.push_back(ruta_txt(m.mmproj)); }
+            if (vision_) {
+                args.push_back("--mmproj"); args.push_back(ruta_txt(m.mmproj));
+                if (con_gpu && vision_en_cpu(peso_vision, e)) args.push_back("--no-mmproj-offload");
+            }
             espec_.clear();
             // (el diccionario primero: propone solo cuando lo escrito coincide; si no, la cabeza MTP)
             if (con_dicc) { args.insert(args.end(), {"--spec-type", etapa_sufijo(corpus)}); espec_ = "📖 dictionary"; }
@@ -568,9 +610,11 @@ class MotorIk : public MotorLocal {
                 // compensa, propone menos o nada.
                 args.insert(args.end(), {"-md", ruta_txt(dflash), "--spec-type", fmt("dflash:n_max=%d", std::clamp(cab.bloque - 1, 1, 7)), "--spec-autotune"});
                 // El de Qwen4 35B lee la entrada de la atención de cada capa, y no todos los archivos lo dicen.
+                std::string del_borrador = con_gpu ? "--fit-margin 100" : "";
                 if (empieza(m.arch, "qwen4") && contiene(normalizar(m.base + m.nombre + ruta_txt(m.archivos[0].filename())), "qwen435b") &&
                     cab.toma != "attn_input" && cab.toma != "output")
-                    args.insert(args.end(), {"--draft-params", "--override-kv " + cab.arch + ".target_tap=str:attn_input"});
+                    del_borrador += (del_borrador.empty() ? "" : " ") + std::string("--override-kv ") + cab.arch + ".target_tap=str:attn_input";
+                if (!del_borrador.empty()) args.insert(args.end(), {"--draft-params", del_borrador});
                 espec_ += (espec_.empty() ? "" : " + ") + std::string(cab.v2 ? "DFlash-2" : "DFlash");
                 if (con_mtp != NINGUNO) nota_dflash_ = borrador::nota(m);  // (tiene otra cosa que probar)
                 propuestos_ = aceptados_ = 0;
@@ -589,7 +633,7 @@ class MotorIk : public MotorLocal {
             const std::string por_que = cola_registro(registro_);
             parar();
             // Si no sabe leer el modelo (arquitectura o tokenizador que no conoce), no sirve probar de otra manera.
-            const std::string pq = minus(por_que);
+            const std::string pq = minus(cola_registro(registro_, 6, false, 20000));  // (entero: la causa puede venir detrás de otros avisos)
             if (!otro.empty() && r == -1 && (contiene(pq, "unknown") || contiene(pq, "chat template") || contiene(pq, "chat_templates") || contiene(pq, "error loading model"))) {
                 std::printf("%s   ⚠ Your ik_llama.cpp with CUDA is from an older version and can't read this model: the new one opens it with the CPU. "
                             "Run the installer again to update it.%s\n", AMARILLO, RESET);
@@ -599,6 +643,10 @@ class MotorIk : public MotorLocal {
                 --intento;
                 continue;
             }
+            // ⚡ El borrador se carga después del modelo: si llegó hasta ahí, la culpa es suya y el modelo está bien.
+            std::string todo;
+            const bool fue_el_borrador = con_esp == DFLASH && leer_archivo(registro_, todo) && contiene(todo, "loading draft model");
+            if (fue_el_borrador && r == -1) apuntar_no(m, "ik", kIkVersion, "borrador", ruta_txt(dflash.filename()));
             // 👁 Si lo que no entiende es la visión del modelo, se abre sin ella: lo demás no tiene la culpa.
             if (vision_ && r == -1 && (contiene(pq, "clip_init") || contiene(pq, "projector") || contiene(pq, "mmproj") || contiene(pq, "mtmd"))) {
                 std::printf("%s   👁 ik_llama.cpp can't use this model's vision (%s): opening it without vision%s\n", AMARILLO, cortar(por_que, 160).c_str(), RESET);
@@ -608,18 +656,15 @@ class MotorIk : public MotorLocal {
                 continue;
             }
             const bool plantilla = contiene(pq, "chat template") || contiene(pq, "common_chat_templates_init");
-            const bool no_lo_lee = contiene(pq, "unknown model architecture") || contiene(pq, "unknown tokenizer") || plantilla ||
-                                   contiene(pq, "error loading model vocabulary") || contiene(pq, "error loading model architecture") ||
-                                   contiene(pq, "invalid magic") || contiene(pq, "failed to read magic");
+            const bool no_lo_lee = !fue_el_borrador && (contiene(pq, "unknown model architecture") || contiene(pq, "unknown tokenizer") || plantilla ||
+                                                        contiene(pq, "error loading model vocabulary") || contiene(pq, "error loading model architecture") ||
+                                                        contiene(pq, "invalid magic") || contiene(pq, "failed to read magic"));
             if (no_lo_lee && r == -1) apuntar_no(m, "ik", kIkVersion, "modelo", plantilla ? "it can't read its chat template" : cortar(por_que, 200));
             if (intento + 1 >= intentos.size() || r == -3 || no_lo_lee) {
                 err = "ik_llama.cpp couldn't load the model" + (por_que.empty() ? std::string() : ": " + por_que) + " (log: " + ruta_txt(registro_) + ")";
                 return false;
             }
-            // ¿Quién tuvo la culpa?  El borrador se carga después del modelo: si llegó hasta ahí, es él, y se quita ya.  Si no
-            // llegó, son los atajos, y no se vuelven a probar.
-            std::string todo;
-            const bool fue_el_borrador = con_esp == DFLASH && leer_archivo(registro_, todo) && contiene(todo, "loading draft model");
+            // Si no fue el borrador, son los atajos, y no se vuelven a probar.
             if (intentos[intento].rapido && !fue_el_borrador)
                 for (size_t k = intento + 1; k < intentos.size(); ++k) intentos[k].rapido = false;
             size_t s = intento + 1;
@@ -643,6 +688,10 @@ class MotorIk : public MotorLocal {
 
   private:
     bool gpu_ = false, en_ssd_ = false;
+
+    // Un proyector de imágenes grande no se come la gráfica: mirar una foto con la CPU cuesta unos segundos; escribir con medio
+    // modelo fuera de la gráfica, siempre.
+    static bool vision_en_cpu(uint64_t peso, const Equipo & e) { return (double) peso > (double) e.vram_libre() * 0.2; }
 
     // El corpus para su borrador por sufijos: lo más reciente del diccionario (64 KB), en JSON (una lista de textos).
     static fs::path preparar_corpus_ik() {

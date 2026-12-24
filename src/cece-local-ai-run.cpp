@@ -125,7 +125,7 @@ inline int cpu_take(const CpuBusRates& r, double blob, int n, const std::vector<
 }  // namespace cece::prefill
 // ==================================================================================================================================================
 
-static const char * kVersion = "5.4.1";
+static const char * kVersion = "5.4.2";
 static bool g_verbose = false;
 
 // ------------------------------------------------------------------ argumentos
@@ -201,6 +201,7 @@ static std::string valor_en_espanol(const std::string & op, const std::string & 
     if (op == "--motor" && (x == "own" || x == "cece-only")) return "cece";
     if (op == "--motor" && (x == "magnitude-only")) return "magnitude-solo";
     if (op == "--leer" && x == "own") return "cece";
+    if (x == "always" && op == "--vision") return "siempre";
     if (x == "yes" && (op == "--vision" || op == "--especulativa")) return "si";
     return v;
 }
@@ -365,7 +366,7 @@ static const Ajuste kAjustes[] = {
     {"permissions", "--permissions", "ask|free|admin", "🔐 what the agent may do on the computer: ask = it asks you before each action; free = it acts without asking, without administrator (default); admin = it acts without asking, as administrator (the system asks you once, at start)"},
     {"optimizar", "--sin-optimizar", "si/no", "🧹 at start, idle programs give back the RAM they don't need (Windows; nothing is closed)"},
     {"cerrar", "--cerrar", "texto", "🧹 programs to close when Cece starts, as with the X: discord,chrome (none by default)"},
-    {"vision", "--vision", "auto|si|no", "👁 auto: the own engine writes (it can't see yet) and the other engines see; si: models with mmproj always see (another engine runs them, slower)"},
+    {"vision", "--vision", "auto|si|siempre|no", "👁 auto: the own engine writes (it can't see yet) and the other engines see; si: models with mmproj always see (another engine runs them, slower)"},
     {"internet", "--internet", "auto|no", "🌐 the chat searches the web, opens pages and looks at images by itself when it needs to"},
     {"buscador", "--buscador", "texto", "🌐 search engine: auto (your browser, in DuckDuckGo) or the address of your own SearXNG (https://…)"},
     {"precision", "--precision", "normal|estricta", "estricta: K/V memory in 16 bits (the exact same text as llama.cpp: engine llama)"},
@@ -1573,13 +1574,14 @@ static int cmd_dflash(const Args & a) {
     const fs::path f = asegurar_borrador(a, m, true, err);
     if (f.empty()) { std::printf("%s✗ %s%s\n", AMARILLO, err.c_str(), RESET); return 1; }
     borrador::apuntar(m, "lento", false);
+    borrador::apuntar(m, "siempre", true);  // (lo pidió: también donde la gráfica va justa)
     std::printf("%s✓ %s%s · it's used by ik_llama.cpp and Magnitude the next time the model opens.\n", VERDE, ruta_txt(f.filename()).c_str(), RESET);
     return 0;
 }
 
 static OpcionesMagnitude opciones_magnitude(const Args & a) {
     OpcionesMagnitude o;
-    o.vision_obligada = vision_pedida(minus(a.str("--vision", "auto")));
+    o.vision_obligada = minus(a.str("--vision", "auto")) == "siempre";
     o.vision = !a.tiene("--sin-vision") && minus(a.str("--vision", "auto")) != "no";
     o.especulativa = !a.tiene("--sin-especulativa") && minus(a.str("--especulativa", "auto")) != "no";
     o.gpu = minus(a.str("--gpu", "auto")) != "no" && minus(a.str("--gpu", "auto")) != "ninguna";
@@ -1588,6 +1590,7 @@ static OpcionesMagnitude opciones_magnitude(const Args & a) {
 
 static OpcionesIk opciones_ik(const Args & a) {
     OpcionesIk o;
+    o.vision_obligada = minus(a.str("--vision", "auto")) == "siempre";
     o.vision = !a.tiene("--sin-vision") && minus(a.str("--vision", "auto")) != "no";
     o.especulativa = !a.tiene("--sin-especulativa") && minus(a.str("--especulativa", "auto")) != "no";
     o.gpu = minus(a.str("--gpu", "auto")) != "no" && minus(a.str("--gpu", "auto")) != "ninguna";
@@ -1703,6 +1706,10 @@ static bool cargar_magnitude(MotorMagnitude & motor, const Args & a, const InfoM
     std::string err;
     if (const std::string por = MotorMagnitude::no_puede(m); !por.empty()) {
         std::printf("%s   (Magnitude can't run this model yet: %s)%s\n", TENUE, por.c_str(), RESET);
+        return false;
+    }
+    if (const std::string por = opciones_magnitude(a).gpu && ik_servidor_disponible() ? MotorMagnitude::no_cabe(m, e) : std::string(); !por.empty()) {
+        std::printf("%s🌋 %s → another engine splits it between the graphics card and the RAM.%s\n", TENUE, por.c_str(), RESET);
         return false;
     }
     std::printf("\n%s🌋 Magnitude:%s starting its server on this computer (it splits the model across GPU, RAM and SSD)…\n", NEGRITA, RESET);

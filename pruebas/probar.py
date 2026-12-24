@@ -915,6 +915,7 @@ if raro == "pesos" or (raro == "vision" and "--projector" in a):
                                   'projector type "muse-glimmer-1.5" is not one of ["muse-glimmer"]'), file=sys.stderr)
     sys.exit(1)
 if ("--projector" in a and not os.environ.get("MENTIRA_VE")) or v("--method") != "plain":
+    print("magnitude-engine: coopmat_attention largest error 0.0001 relative error 0.002", file=sys.stderr)
     print("magnitude-engine: execution planning in device-memory: 8000000000 bytes are required but 6900000000 are available", file=sys.stderr)
     sys.exit(1)
 class S(http.server.BaseHTTPRequestHandler):
@@ -987,6 +988,11 @@ def probar_no_cabe(modelo):
         c, s = prog(orden, env=env, entrada="hola\n", timeout=300)
         comprobar("no cabe: la segunda vez va directo a lo que funcionó", c, s + "\n· arranques: " + " | ".join(reg.read_text().split("\n")), 0,
                   ["y responde", "arranques: sin plain 2048 auto"], no_espera=["didn't start like that"])
+        # Lo que tiene que ir en la gráfica no cabe en ella: Magnitude ni lo intenta (tardaba minutos en cinco intentos).
+        reg.write_text("")
+        c, s = prog(orden, env=dict(env, CECE_PRUEBA_GPU="2"), entrada="hola\n", timeout=300)
+        comprobar("lo fijo no cabe en la gráfica: directo a otro motor, sin intentos", c, s + f"\n· arranques: {len(reg.read_text())}", 0,
+                  ["of this model inside the graphics card", "another engine splits it", "tok/s", "arranques: 0"], no_espera=["didn't start", "Magnitude couldn't"])
         # Lo que un motor no sabe leer del modelo: se dice una vez, sin intentos de más, y no se repite al abrirlo otra vez.
         notas = casa / "datos" / "perfiles"
         olvidar = lambda: [f.unlink() for f in notas.glob("*magnitude*.json")]
@@ -1028,7 +1034,7 @@ def probar_dflash(modelo):
     poner("otro/Prueba-Uncensored-DFlash2-GGUF", "x-DFlash2-Q4_K_M.gguf", bien)
     poner("malo/Prueba-DFlash-GGUF", "Prueba-DFlash-Q4_K_M.gguf", bien)
     poner("bueno/Prueba-DFlash2-GGUF", "Prueba-DFlash2-BF16.gguf", bien)
-    poner("bueno/Prueba-DFlash2-GGUF", "Prueba-DFlash2-Q4_K_M.gguf", bien)
+    poner("bueno/Prueba-DFlash2-GGUF", "Prueba-DFlash2-Q4_K_M.gguf", lambda f: borrador_prueba.hacer(modelo, f, vocabulario=False))  # (como el de Muse Glimmer)
     poner("yo/Junto-GGUF", "dflash-Junto-Q8_0.gguf", lambda f: borrador_prueba.hacer(modelo, f, ancho=128))  # (no es el suyo)
     pedidos = []
 
@@ -1082,6 +1088,8 @@ def probar_dflash(modelo):
             f.write_bytes(f.read_bytes().replace(b"blk.0.attn_q_norm.weight", b"blk.0.attn_q_nada.weight"))
         c, s = correr(orden, entrada="hola\n", timeout=300, env=env)
         comprobar("dflash: si el borrador no vale, se abre sin él", c, s, 0, ["trying without DFlash", "ik_llama.cpp", "tok/s"], ["going on with llama.cpp"])
+        c, s = correr(orden, entrada="hola\n", timeout=300, env=env)
+        comprobar("dflash: y la próxima vez ni se intenta (la culpa es del borrador, no del modelo)", c, s, 0, ["ik_llama.cpp", "tok/s"], ["trying without DFlash", "can't run this model", "speculative DFlash"])
     web.shutdown()
     shutil.rmtree(casa, ignore_errors=True)
 

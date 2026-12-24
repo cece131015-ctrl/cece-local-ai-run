@@ -616,7 +616,7 @@ class Servidor {
         bool en_cat = false;
         if (!resolver_modelo(nombre, archivo, id, en_cat)) { err = "«" + nombre + "» isn't installed"; return nullptr; }
         if (ver_.count(nombre)) {  // 👁 hay una imagen que mirar: con un motor que ve (el propio aún no)
-            a.v["--vision"] = "si";
+            a.v["--vision"] = "siempre";
             const std::string m = minus(a.str("--motor", "auto"));
             if (m == "cece" || m == "mixto") a.v["--motor"] = "ik";
         }

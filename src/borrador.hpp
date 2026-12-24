@@ -16,7 +16,7 @@ namespace cece {
 namespace borrador {
 
 struct Cabecera {
-    bool ok = false, v2 = false;
+    bool ok = false, v2 = false, vocab = false;  // vocab: trae su vocabulario (sin él, ik_llama.cpp no lo abre)
     std::string arch, toma;  // toma: de dónde lee cada capa («attn_input», «output» o vacío si no lo dice)
     int ancho = 0, capa_max = 0, bloque = 0;
 };
@@ -33,6 +33,7 @@ inline Cabecera leer(const fs::path & f) {
     c.ancho = (int) gguf_entero(g, c.arch + ".target_hidden_size", gguf_entero(g, c.arch + ".embedding_length"));
     c.bloque = (int) gguf_entero(g, c.arch + ".block_size");
     c.toma = gguf_texto(g, c.arch + ".target_tap");
+    c.vocab = gguf_find_key(g, "tokenizer.ggml.tokens") >= 0 && gguf_find_key(g, "tokenizer.ggml.model") >= 0;
     if (const int64_t id = gguf_find_key(g, (c.arch + ".target_layers").c_str()); id >= 0 && gguf_get_kv_type(g, id) == GGUF_TYPE_ARRAY) {
         const auto t = gguf_get_arr_type(g, id);
         const void * d = gguf_get_arr_data(g, id);
@@ -54,6 +55,65 @@ inline bool encaja(const InfoModelo & m, const Cabecera & c, std::string * pq = 
     else if (m.capas > 0 && c.capa_max > m.capas - m.capas_mtp) por = fmt("it reads layer %d and this model has %d", c.capa_max, m.capas - m.capas_mtp);
     if (pq) *pq = por;
     return por.empty();
+}
+
+// 📖 Algunos se publican sin vocabulario (es el del modelo grande): se le copia de él, en el mismo archivo.  Los pesos no se tocan:
+// solo se reescribe la cabecera.  true: ya lo tiene.
+inline bool completar(const InfoModelo & m, const fs::path & f, std::string & err) {
+    if (leer(f).vocab) return true;
+    gguf_init_params solo{};
+    solo.no_alloc = true;
+    ggml_context * tensores = nullptr;
+    gguf_init_params con = solo;
+    con.ctx = &tensores;
+    gguf_context * g = gguf_init_from_file(ruta_txt(f).c_str(), con), * t = gguf_init_from_file(ruta_txt(m.archivos.at(0)).c_str(), solo);
+    gguf_context * n = gguf_init_empty();
+    fs::path nuevo = f;
+    nuevo += ".nuevo";
+    bool bien = g != nullptr && t != nullptr && tensores != nullptr;
+    if (bien) {
+        gguf_set_kv(n, t);
+        std::vector<std::string> fuera;
+        for (int64_t i = 0; i < gguf_get_n_kv(n); ++i)
+            if (const std::string k = gguf_get_key(n, i); !empieza(k, "tokenizer.") || k == "tokenizer.chat_template") fuera.push_back(k);
+        for (const auto & k : fuera) gguf_remove_key(n, k.c_str());
+        gguf_set_kv(n, g);  // (lo suyo manda)
+        // Los tensores, en el orden en que están en el archivo: así sus datos se copian tal cual.
+        std::vector<int64_t> orden((size_t) gguf_get_n_tensors(g));
+        for (size_t i = 0; i < orden.size(); ++i) orden[i] = (int64_t) i;
+        std::sort(orden.begin(), orden.end(), [&](int64_t a, int64_t b) { return gguf_get_tensor_offset(g, a) < gguf_get_tensor_offset(g, b); });
+        for (const int64_t i : orden) gguf_add_tensor(n, ggml_get_tensor(tensores, gguf_get_tensor_name(g, i)));
+        for (size_t k = 0; bien && k < orden.size(); ++k) bien = gguf_get_tensor_offset(n, (int64_t) k) == gguf_get_tensor_offset(g, orden[k]);
+        bien = bien && gguf_get_n_tensors(n) > 0 && gguf_find_key(n, "tokenizer.ggml.tokens") >= 0;
+    }
+    std::error_code ec;
+    if (bien) {
+        std::vector<char> cabeza(gguf_get_meta_size(n));
+        gguf_get_meta_data(n, cabeza.data());
+        std::ifstream de(f, std::ios::binary);
+        std::ofstream a(nuevo, std::ios::binary | std::ios::trunc);
+        a.write(cabeza.data(), (std::streamsize) cabeza.size());
+        de.seekg((std::streamoff) gguf_get_data_offset(g));
+        std::vector<char> b(4 << 20);
+        while (de && a) {
+            de.read(b.data(), (std::streamsize) b.size());
+            a.write(b.data(), de.gcount());
+        }
+        bien = de.eof() && (bool) a;
+        a.close();
+        bien = bien && (bool) a;
+    }
+    if (g) gguf_free(g);
+    if (t) gguf_free(t);
+    gguf_free(n);
+    if (tensores) ggml_free(tensores);
+    if (bien) bien = encaja(m, leer(nuevo)) && leer(nuevo).vocab;
+    if (bien) { fs::rename(nuevo, f, ec); bien = !ec; }
+    if (!bien) {
+        fs::remove(nuevo, ec);
+        err = "it comes without its vocabulary and it couldn't be added";
+    }
+    return bien;
 }
 
 // Lo que se sabe del borrador de cada modelo: cuándo se buscó y si aquí iba más lento con él.
@@ -168,7 +228,11 @@ inline fs::path conseguir(const InfoModelo & m, const Pedido & p, std::string & 
         const fs::path destino = dir / ruta(base);
         if (!descargar(repo, f.ruta, destino, f.bytes, err)) return {};
         std::string pq;
-        if (encaja(m, leer(destino), &pq)) return destino;
+        if (encaja(m, leer(destino), &pq)) {
+            std::string nada;
+            (void) completar(m, destino, nada);
+            return destino;
+        }
         err = base + " doesn't fit this model (" + pq + ")";
         std::error_code ec;
         fs::remove(destino, ec);

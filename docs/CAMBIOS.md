@@ -2,6 +2,25 @@
 
 Newest first. Back to the [README](../README.md). (Entries before 4.10 are kept in Spanish, as they were written.)
 
+## 🔧 5.4.2: big models on a small graphics card · updating with Cece open
+
+Found by running Muse Glimmer 1.5 30B (10.7 GB) on a laptop with an 8 GB RTX and 16 GB of RAM:
+
+- **🐛 A drafter without its vocabulary broke the model.** The DFlash-2 of Muse Glimmer is published without it; ik_llama.cpp stopped there and
+  Cece blamed the model, for a week. Now Cece copies the vocabulary from the model into the drafter, and if a drafter fails, only the
+  drafter is dropped.
+- **🏎️ Faster writing when the model doesn't fit in the graphics card:** less spare graphics memory, the conversation in 8 bits, and no drafter
+  when that space is worth more for the model. Measured there in turns, with the laptop also in use: before 1.9 tok/s, now 2.1–3.6,
+  and 1.1–3.0 with the drafter. To use the drafter anyway: `cece dflash MODEL`.
+- **🌋 Magnitude isn't tried when it can't work.** What isn't an expert must fit in the graphics card; if it doesn't, Cece goes straight to an
+  engine that can split it, instead of spending minutes on five attempts. The reason is also the right one now (memory, not a
+  measurement line that says «error»).
+- **👁 A very big vision part (3.9 GB in Muse Glimmer) is only opened when there's an image,** if everything together doesn't fit. Always: `--vision always`.
+- **🔧 If llama.cpp, the last backup, runs out of memory,** it tries with less (conversation in RAM, CPU only, shorter context) instead of giving up.
+- **📦 Updating with Cece open left half the files.** Now the installer changes all or none, also while Cece is open (the open one stays as it
+  was until you open it again), and waits 15 seconds instead of 10 minutes.
+- **✋ Two quick `Esc` to stop the agent** sometimes counted as one. Slow mouse movements now count too.
+
 ## 🔧 5.4.1: Muse Glimmer 1.5 opens · an engine's error isn't repeated
 
 - **🐛 Muse Glimmer 1.5 didn't open** in Magnitude («token_embd.weight must be a matrix») nor in ik_llama.cpp («unknown projector

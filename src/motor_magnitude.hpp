@@ -63,6 +63,14 @@ class MotorMagnitude : public MotorLocal {
   public:
     // ¿Ya se vio que esta versión no puede con este modelo?  Por qué, o vacío.
     static std::string no_puede(const InfoModelo & m) { return recordar(m, "magnitude", kMagnitudeVersion, "modelo"); }
+    // 🧱 Solo los expertos se pueden quedar fuera de la gráfica: lo demás tiene que caber en ella.  Un modelo denso más grande que
+    // la gráfica no arranca por muchos intentos que se hagan (y cada uno tarda).  Por qué no cabe, o vacío.
+    static std::string no_cabe(const InfoModelo & m, const Equipo & e) {
+        const char * prueba = std::getenv("CECE_PRUEBA_GPU");  // (> 1: los MB de una gráfica de mentira)
+        const uint64_t vram = prueba && std::atoll(prueba) > 1 ? (uint64_t) std::atoll(prueba) * 1000000 : e.gpus.empty() ? 0 : e.vram_libre();
+        if (vram == 0 || (double) m.bytes_densos() + (double) std::min<uint64_t>(400000000, vram / 20) <= (double) vram) return "";
+        return "Magnitude needs " + gb(m.bytes_densos()) + " of this model inside the graphics card, and there are " + gb(vram) + " free";
+    }
 
     bool cargar(const InfoModelo & m, const Plan & p, const Equipo & e, std::string & err, const OpcionesMagnitude & o = {}) {
         if (!magnitude_disponible(&err)) return false;
@@ -73,6 +81,7 @@ class MotorMagnitude : public MotorLocal {
         std::error_code ec;
         fs::create_directories(cache, ec);
         fs::path dflash = o.especulativa ? borrador::instalado(m) : fs::path();  // ⚡ el DFlash-2 de este modelo, si lo tiene
+        if (!dflash.empty() && recordar(m, "magnitude", kMagnitudeVersion, "borrador") == ruta_txt(dflash.filename())) dflash.clear();  // (ya se vio que no puede con él)
         const bool hay_gpu = o.gpu && (!e.gpus.empty() || std::getenv("CECE_PRUEBA_GPU"));
         esfuerzos_ = m.esfuerzos;
         // 🪜 De más a menos hasta que quepa: con todo; sin la visión (su proyector ocupa memoria); sin especulativa; con
@@ -83,13 +92,15 @@ class MotorMagnitude : public MotorLocal {
         const uint64_t pesos = m.bytes_total - m.bytes_tablas;
         const bool cabe_en_ram = e.ram_libre == 0 || (double) pesos * 1.05 + 1.0e9 <= (double) e.ram_libre;
         const uint32_t ctx_pedido = ctx_;
+        const std::string no_en_gpu = hay_gpu ? no_cabe(m, e) : std::string();
+        const bool cabe_en_gpu = no_en_gpu.empty();
         std::vector<Intento> intentos;
         const auto anadir = [&](Intento x) {
             for (const auto & y : intentos)
                 if (y.gpu == x.gpu && y.vision == x.vision && y.esp == x.esp && y.ctx == x.ctx) return;
             intentos.push_back(x);
         };
-        if (hay_gpu) {
+        if (hay_gpu && cabe_en_gpu) {
             anadir({true, hay_vision, hay_esp, ctx_pedido});
             const bool ver = hay_vision && o.vision_obligada;
             anadir({true, ver, hay_esp, ctx_pedido});
@@ -100,11 +111,12 @@ class MotorMagnitude : public MotorLocal {
             if (ctx_pedido > 8192) anadir({true, false, false, 8192});
         }
         if (cabe_en_ram) {
-            if (!hay_gpu) anadir({false, hay_vision, hay_esp, ctx_pedido});
+            if (!hay_gpu || !cabe_en_gpu) anadir({false, hay_vision, hay_esp, ctx_pedido});
             anadir({false, hay_vision && o.vision_obligada, false, ctx_pedido});
         }
         if (intentos.empty()) {
-            err = "without a graphics card Magnitude needs the whole model in RAM: " + gb(pesos) + ", and there are " + gb(e.ram_libre) + " free";
+            err = !cabe_en_gpu ? no_en_gpu
+                          : "without a graphics card Magnitude needs the whole model in RAM: " + gb(pesos) + ", and there are " + gb(e.ram_libre) + " free";
             return false;
         }
         // 📝 Lo que funcionó la otra vez va primero, y lo que no cupo no se repite (cada intento tarda), salvo que ahora haya
@@ -174,12 +186,13 @@ class MotorMagnitude : public MotorLocal {
             parar();
             fs::copy_file(registro_, carpeta_datos() / "registros" / fmt("magnitude-%d.log", (int) intento + 1),
                           fs::copy_options::overwrite_existing, ec);  // (el siguiente intento lo pisa)
-            const std::string pq = minus(por_que);
+            const std::string pq = minus(cola_registro(registro_, 6, false, 20000));
             if (con_esp && falta == 0 && !dflash.empty() && r != -3 && (contiene(pq, "draft") || contiene(pq, "dflash"))) {
                 std::printf("%s   ⚠ Magnitude can't use this drafter (%s): trying %s%s\n", AMARILLO, cortar(por_que, 200).c_str(),
                             m.capas_mtp > 0 ? "the model's MTP head" : "without it", RESET);
+                apuntar_no(m, "magnitude", kMagnitudeVersion, "borrador", ruta_txt(dflash.filename()));
                 dflash.clear();
-                intentos[intento].esp = m.capas_mtp > 0;
+                for (auto & x : intentos) x.esp = x.esp && m.capas_mtp > 0;
                 --intento;
                 continue;
             }

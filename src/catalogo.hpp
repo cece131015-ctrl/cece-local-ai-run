@@ -433,7 +433,8 @@ inline bool bajar_a_parte(std::vector<std::string> a, const std::string & url, c
         return e ? 0 : (uint64_t) n;
     };
     // (--speed-*: una conexión muerta que no se cierra cuenta como cortada al minuto)
-    for (const char * x : {"-#", "-C", "-", "--connect-timeout", "30", "--speed-limit", "1000", "--speed-time", "60", "-o"}) a.push_back(x);
+    a.push_back(g_color ? "-#" : "-sS");  // (la barra, solo en una terminal: en un registro son miles de líneas)
+    for (const char * x : {"-C", "-", "--connect-timeout", "30", "--speed-limit", "1000", "--speed-time", "60", "-o"}) a.push_back(x);
     a.push_back(ruta_txt(parte));
     fs::path cabeceras = parte;  // lo que contesta el servidor: para distinguir un 404 de un fallo pasajero
     cabeceras += ".http";

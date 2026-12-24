@@ -390,22 +390,71 @@ class Motor {
             quitar_tipo(p, COMMON_SPECULATIVE_TYPE_DRAFT_MTP);
             model_ = llama_model_load_from_file(ruta_txt(m.archivos.at(0)).c_str(), p.mp);
         }
+        // 🛟 Si la gráfica se queda corta, el modelo no se queda sin abrir: primero la memoria de la conversación en la RAM;
+        // luego todo en la CPU; y al final, menos contexto.
+        const bool habia_gpu = p.mp.n_gpu_layers != 0;
+        const auto solo_cpu = [&]() {
+            if (model_) { llama_model_free(model_); model_ = nullptr; }
+            p.mp.n_gpu_layers = 0;
+            p.mp.load_mode = LLAMA_LOAD_MODE_MMAP;
+            p.cp.moe_cache_size = 0;
+            p.cp.offload_kqv = p.cp.op_offload = false;
+            p.overrides.clear();
+            p.reparto.clear();
+            p.dispositivos.assign(1, nullptr);  // (ninguna)
+            p.gpu_pesos = p.gpu_kv = p.gpu_calculo = p.gpu_cache = 0;
+            p.modo = "CPU only";
+            fijar(p);
+            model_ = llama_model_load_from_file(ruta_txt(m.archivos.at(0)).c_str(), p.mp);
+            return model_ != nullptr;
+        };
+        if (!model_ && habia_gpu && !hay_que_parar()) {
+            if (g_color) std::fprintf(stderr, "\r%60s\r", "");
+            std::printf("%s⚠ It doesn't fit in the graphics card: trying with the CPU%s\n", AMARILLO, RESET);
+            std::fflush(stdout);
+            solo_cpu();
+        }
         if (g_color) std::fprintf(stderr, "\r%60s\r", "");
         if (!model_) { err = "llama.cpp couldn't load the model (not enough memory or an incomplete file?)"; return false; }
 
         recurrente_ = llama_model_is_recurrent(model_) || llama_model_is_hybrid(model_);
         if (p.mtp && recurrente_ && p.cp.n_rs_seq == 0) p.cp.n_rs_seq = (uint32_t) p.borrador;
-        ctx_ = llama_init_from_model(model_, p.cp);
-        if (!ctx_ && p.cp.type_k != GGML_TYPE_F16) {  // algunos backends no admiten KV cuantizado
+        const char * falla = std::getenv("CECE_PRUEBA_SIN_CONTEXTO");  // (pruebas: cuántas veces no hay sitio)
+        int fallos = falla ? std::atoi(falla) : 0;
+        const auto crear = [&]() { ctx_ = fallos-- > 0 ? nullptr : llama_init_from_model(model_, p.cp); return ctx_ != nullptr; };
+        const auto kv_k = p.cp.type_k, kv_v = p.cp.type_v;
+        if (!crear() && p.cp.type_k != GGML_TYPE_F16) {  // algunos backends no admiten KV cuantizado
             p.cp.type_k = p.cp.type_v = GGML_TYPE_F16;
-            ctx_ = llama_init_from_model(model_, p.cp);
+            crear();
         }
         if (!ctx_ && p.cp.moe_cache_size > 0) {
             p.cp.moe_cache_size = 0;
             p.gpu_cache = 0;
-            ctx_ = llama_init_from_model(model_, p.cp);
+            crear();
         }
-        if (!ctx_) { err = "couldn't create the context (try --context 4096)"; return false; }
+        if (!ctx_ && !hay_que_parar()) {
+            p.cp.type_k = kv_k;
+            p.cp.type_v = kv_v;
+            if (habia_gpu && p.mp.n_gpu_layers != 0) {
+                std::printf("%s⚠ The graphics card ran out of memory: the conversation's memory goes to the RAM%s\n", AMARILLO, RESET);
+                std::fflush(stdout);
+                p.cp.offload_kqv = false;
+                p.gpu_kv = 0;
+                if (!crear() && !hay_que_parar()) {
+                    std::printf("%s⚠ It still doesn't fit: everything with the CPU%s\n", AMARILLO, RESET);
+                    std::fflush(stdout);
+                    if (!solo_cpu()) { err = "llama.cpp couldn't load the model (not enough memory?)"; return false; }
+                    crear();
+                }
+            }
+            while (!ctx_ && p.cp.n_ctx > 2048 && !hay_que_parar()) {
+                p.cp.n_ctx = std::max<uint32_t>(2048, p.cp.n_ctx / 2);
+                std::printf("%s⚠ Not enough memory: context %u%s\n", AMARILLO, p.cp.n_ctx, RESET);
+                std::fflush(stdout);
+                crear();
+            }
+        }
+        if (!ctx_) { err = "couldn't create the context: there isn't enough free memory (close other programs or use --context 4096)"; return false; }
         hilos_.unir(ctx_, p.cp.n_threads, p.cp.n_threads_batch);
         vocab_ = llama_model_get_vocab(model_);
         try {

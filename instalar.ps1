@@ -590,14 +590,42 @@ New-Item -ItemType Directory -Force -Path $destino | Out-Null
 # (si estaba abierta, se vuelve a abrir al acabar: la app, el código y el panel quedan al día de una vez)
 $appAbierta = [bool](Get-Process cece-app -ErrorAction SilentlyContinue | Where-Object { $_.Path -like "$destino\*" })
 Get-Process cece-app -ErrorAction SilentlyContinue | Where-Object { $_.Path -like "$destino\*" } | ForEach-Object { $_.CloseMainWindow() | Out-Null }
-# Con cualquier otro Cece abierto (una terminal, «cece serve»…) Windows no deja cambiar sus archivos: se espera a que lo cierres.
-foreach ($i in 1..600) {
+# Si se está cerrando (se actualiza a sí mismo), se le da un momento.  Si está abierto (una terminal, «cece serve»…), da igual.
+foreach ($i in 1..15) {
     $abiertos = @(Get-Process cece-local-ai-run, cece, cece-app, cece-ik-servidor, cece-ik-servidor-cuda, cece-magnitude -ErrorAction SilentlyContinue | Where-Object { $_.Path -like "$destino\*" })
     if ($abiertos.Count -eq 0) { break }
-    if ($i -eq 10) {
-        Write-Host "⏳ Cece is still open ($(($abiertos | ForEach-Object { "$($_.ProcessName), process $($_.Id)" }) -join ' · ')). Close it and this goes on by itself (it waits 10 minutes)…" -ForegroundColor Yellow
-    }
     Start-Sleep 1
+}
+# 📦 Todo o nada.  Windows no deja borrar ni escribir un programa abierto, pero sí cambiarle el nombre: los archivos nuevos se
+# preparan al lado y, uno a uno, el viejo se aparta y el nuevo ocupa su sitio.  Un Cece abierto sigue con los suyos hasta que se
+# cierre.  Si algo falla a mitad (el disco lleno, el antivirus…), se deja todo como estaba.
+function Colocar($de, $a) {
+    $viejos = "$a.viejo"
+    Remove-Item -Recurse -Force "$a.nuevo", $viejos -ErrorAction SilentlyContinue   # (lo que seguía abierto la otra vez)
+    New-Item -ItemType Directory -Force -Path "$a.nuevo", $viejos | Out-Null
+    $nuevos = (Get-Item -LiteralPath "$a.nuevo").FullName
+    $hechos = New-Object System.Collections.ArrayList
+    try {
+        Copy-Item "$de\*" $nuevos -Recurse -Force -ErrorAction Stop
+        foreach ($f in @(Get-ChildItem -LiteralPath $nuevos -Recurse -File)) {
+            $sitio = Join-Path $a $f.FullName.Substring($nuevos.Length + 1)
+            New-Item -ItemType Directory -Force -Path (Split-Path $sitio) | Out-Null
+            $apartado = $null
+            if (Test-Path -LiteralPath $sitio) {
+                $apartado = Join-Path $viejos ([guid]::NewGuid().ToString("N"))
+                [IO.File]::Move($sitio, $apartado)
+            }
+            [void]$hechos.Add(@($sitio, $apartado))
+            [IO.File]::Move($f.FullName, $sitio)
+        }
+    } catch {
+        $fallo = $_
+        for ($k = $hechos.Count - 1; $k -ge 0; $k--) {
+            Remove-Item -LiteralPath $hechos[$k][0] -Force -ErrorAction SilentlyContinue
+            if ($hechos[$k][1]) { try { [IO.File]::Move($hechos[$k][1], $hechos[$k][0]) } catch {} }
+        }
+        throw $fallo
+    } finally { Remove-Item -Recurse -Force $nuevos, $viejos -ErrorAction SilentlyContinue }
 }
 try {
     if ($Hecho) {
@@ -613,14 +641,24 @@ try {
         # Lo recién compilado es para esta CPU y esta gráfica: fuera las copias del instalador rápido, que irían antes.
         Remove-Item -Recurse -Force "$destino\avx512", "$destino\cece-ik-servidor-cuda.*" -ErrorAction SilentlyContinue
     }
-    Copy-Item "$bin\*" $destino -Force -Recurse
+    Colocar $bin $destino
+    if ($abiertos.Count -gt 0) {
+        Write-Host "ℹ You had Cece open (process $(($abiertos | ForEach-Object { $_.Id }) -join ', ')): it keeps running the version from before. Close it and open it again to use the new one." -ForegroundColor Yellow
+    }
 }
-catch { Falta "access to $destino" "Close cece-local-ai-run if it's open and run the installer again. ($($_.Exception.Message))" }
+catch { Falta "access to $destino" "Nothing was changed: the version you had is still there. Close Cece if it's open and run the installer again. ($($_.Exception.Message))" }
 # Alias corto: «cece» hace lo mismo que «cece-local-ai-run» (si ya hay otro programa llamado cece, no se pisa).
 $otro = Get-Command cece -ErrorAction SilentlyContinue | Where-Object { $_.Source -and -not $_.Source.StartsWith($destino, [StringComparison]::OrdinalIgnoreCase) } | Select-Object -First 1
 if ($otro) { Write-Host "  (there's already another «cece» in $($otro.Source): the short alias isn't made)" -ForegroundColor DarkGray }
 else {
-    try { Copy-Item "$destino\cece-local-ai-run.exe" "$destino\cece.exe" -Force; Bien "Short alias: cece (same as cece-local-ai-run)" }
+    try {
+        $solo = Join-Path $env:TEMP "cece-alias"
+        New-Item -ItemType Directory -Force -Path $solo | Out-Null
+        Copy-Item "$destino\cece-local-ai-run.exe" "$solo\cece.exe" -Force
+        Colocar $solo $destino
+        Remove-Item -Recurse -Force $solo -ErrorAction SilentlyContinue
+        Bien "Short alias: cece (same as cece-local-ai-run)"
+    }
     catch { Write-Host "  (couldn't make the cece alias: $($_.Exception.Message))" -ForegroundColor DarkGray }
 }
 if ($lista -contains "cuda") {

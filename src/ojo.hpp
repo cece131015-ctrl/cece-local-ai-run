@@ -25,6 +25,7 @@ class Ojo {
         static Ojo o;
         return o;
     }
+    Ojo() { (void) equipo::estado(); (void) equipo::frenado(); }  // (al cerrar el programa, que duren más que el hilo)
     ~Ojo() {
         salir_ = true;
         if (hilo_.joinable()) hilo_.join();
@@ -191,22 +192,27 @@ class Ojo {
 
     void mirar() {
         int mx = 0, my = 0;
-        int64_t esc = 0;
+        int64_t esc = 0, desde = 0;
         int veces = veces_;
         equipo::posicion(mx, my);
 #if defined(_WIN32)
         (void) GetAsyncKeyState(VK_ESCAPE);
 #endif
-        while (!salir_ && (sesiones_ > 0 || ms() - pedido_ < 6000)) {
+        // Las manos se miran mucho más a menudo que la pantalla: dos Esc rápidos no pueden contar como uno.
+        const auto manos_del_usuario = [&]() {
             const int64_t t0 = ms();
             // ✋ ¿El ratón se movió sin que lo moviera el agente?
             int x = mx, y = my;
             if (equipo::posicion(x, y)) {
                 const bool mio = veces != veces_;  // (lo movió el agente desde la última vez)
                 veces = veces_;
-                if (!manos_ && !mio && t0 > manos_hasta_ && std::abs(x - mx) + std::abs(y - my) > 12) usuario_ = t0;
-                mx = x;
-                my = y;
+                const bool movido = std::abs(x - mx) + std::abs(y - my) > 12;
+                if (!manos_ && !mio && t0 > manos_hasta_ && movido) usuario_ = t0;
+                if (mio || manos_ || movido || t0 - desde >= 150) {  // (se compara con hace un momento: que también cuente moverlo despacio)
+                    mx = x;
+                    my = y;
+                    desde = t0;
+                }
                 if (sesiones_ > 0 && x <= 1 && y <= 1) equipo::frenado() = true;
             }
 #if defined(_WIN32)
@@ -217,6 +223,10 @@ class Ojo {
 #else
             (void) esc;
 #endif
+        };
+        while (!salir_ && (sesiones_ > 0 || ms() - pedido_ < 6000)) {
+            const int64_t t0 = ms();
+            manos_del_usuario();
             equipo::Imagen g;
             std::string err;
             const bool bien = equipo::capturar(g, err);
@@ -236,7 +246,10 @@ class Ojo {
             cv_.notify_all();
             // Unas 7 veces por segundo; menos si mirar cuesta (en macOS y Wayland lo hace otro programa).
             const int64_t coste = ms() - t0, espera = std::clamp<int64_t>(3 * coste, bien ? 110 : 700, 1500);
-            for (int64_t t = 0; t < espera && !salir_; t += 50) equipo::dormir_ms((int) std::min<int64_t>(50, espera - t));
+            for (int64_t t = 0; t < espera && !salir_; t += 30) {
+                equipo::dormir_ms((int) std::min<int64_t>(30, espera - t));
+                manos_del_usuario();
+            }
         }
         andando_ = false;
     }

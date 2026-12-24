@@ -38,7 +38,7 @@ def leer_kv(ruta):
         return r
 
 
-def hacer(modelo, salida, ancho=None, capas=(1, 2, 3), toma=None):
+def hacer(modelo, salida, ancho=None, capas=(1, 2, 3), toma=None, vocabulario=True):
     kv = leer_kv(modelo)
     arch = kv["general.architecture"][0][12:].decode()
     n = ancho or kv[arch + ".embedding_length"][1]
@@ -57,7 +57,7 @@ def hacer(modelo, salida, ancho=None, capas=(1, 2, 3), toma=None):
             "dflash.attention.causal": struct.pack("<IB", 7, 0), "general.alignment": u32(32)}
     if toma: meta["dflash.target_tap"] = txt(toma)
     for c, (b, _) in kv.items():
-        if c.startswith("tokenizer.") and c != "tokenizer.chat_template": meta[c] = b
+        if vocabulario and c.startswith("tokenizer.") and c != "tokenizer.chat_template": meta[c] = b
     meta["tokenizer.ggml.mask_token_id"] = u32(vocab - 1)
     conv = 2 * nucleo * (n // grupo)
     t = {"fc.weight": (n * len(capas), n), "enc.output_norm.weight": (n,), "output_norm.weight": (n,), "selector_predecessor.weight": (rango, vocab),
