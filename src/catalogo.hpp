@@ -59,6 +59,9 @@ inline json catalogo_de_serie() {
   {"id": "qwen4-35b-a3b", "nombre": "Qwen4 35B-A3B", "tipo": "MoE 35B (3B active), 1M context, vision",
    "repo": "unsloth/Qwen4-35B-A3B-GGUF", "alternativas": ["ggml-org/Qwen4-35B-A3B-GGUF"], "buscar": "Qwen4-35B-A3B",
    "nota": "Out on Dec 4, 2026. Optional MTP. From ~21 GB (the lowest quantization) to 62 GB (8 bits)."},
+  {"id": "muse-glimmer-1.5-30b", "nombre": "Muse Glimmer 1.5 30B", "tipo": "30B",
+   "repo": "meta-models/Muse-Glimmer-1.5-30B-GGUF", "alternativas": ["ggml-org/Muse-Glimmer-1.5-30B-GGUF"], "buscar": "Muse-Glimmer-1.5-30B",
+   "nota": "From Meta, with its own DFlash-2 drafter (1.9 GB): it's downloaded with it."},
   {"id": "qwen3.5-35b-a3b", "nombre": "Qwen3.5 35B-A3B", "tipo": "MoE 35B (3B active)",
    "repo": "", "alternativas": [], "buscar": "Qwen3.5-35B-A3B",
    "nota": "Qwen3.5 family: also 27B, 122B-A10B and 397B-A17B (use «search Qwen3.5»)."},
@@ -223,12 +226,20 @@ inline std::vector<std::string> args_curl() {
     return a;
 }
 
+// Con prisa (al abrir un modelo): si la red falla no se insiste, y lo que se quedó a medias sigue otro día por donde iba.
+inline thread_local bool g_con_prisa = false;
+struct PocaPaciencia {
+    explicit PocaPaciencia(bool si) : antes_(g_con_prisa) { g_con_prisa = si; }
+    ~PocaPaciencia() { g_con_prisa = antes_; }
+    bool antes_;
+};
+
 inline bool hf_json(const std::string & url, json & out, std::string & err) {
     const fs::path tmp = carpeta_datos() / "tmp" / fmt("api-%llu.json", (unsigned long long) std::chrono::steady_clock::now().time_since_epoch().count());
     std::error_code ec;
     fs::create_directories(tmp.parent_path(), ec);
     auto a = args_curl();
-    for (const char * x : {"-sS", "--max-time", "60", "-o"}) a.push_back(x);
+    for (const char * x : {"-sS", "--max-time", g_con_prisa ? "12" : "60", "-o"}) a.push_back(x);
     a.push_back(ruta_txt(tmp));
     a.push_back(url);
     const int rc = ejecutar(a);
@@ -401,6 +412,12 @@ inline const Cuant * elegir_cuant(const std::vector<Cuant> & cs, const Equipo & 
             motivo = "none fits in VRAM + RAM: the smallest, and the rest will be read from the SSD";
             return &c;
         }
+    for (const auto & c : cs)
+        if ((double) c.bytes * 1.03 <= (double) disco) {  // (el repo solo lo tiene sin comprimir)
+            desde_ssd = (double) c.bytes > rapida;
+            motivo = "the repo only has it uncompressed";
+            return &c;
+        }
     motivo = fmt("no disk space (%s left)", gb(disco).c_str());
     return nullptr;
 }
@@ -472,6 +489,7 @@ inline bool bajar_a_parte(std::vector<std::string> a, const std::string & url, c
             err = fmt("the download failed (curl %d); run it again to resume", rc);
             return false;
         }
+        if (g_con_prisa && !avanzo) { err = fmt("no connection now (curl %d)", rc); return false; }
         sin_avance = avanzo ? 0 : sin_avance + 1;
         if (sin_avance > 40) {
             err = fmt("no connection for a long time (curl %d); run it again to resume", rc);

@@ -39,6 +39,7 @@ struct ConversacionAgente {
     double tok_s = 0;
     int tokens = 0;
     bool aprobar_auto = false;
+    bool vivo = false;  // 🎥 sesión en directo: ve la pantalla desde el primer momento
     bool web = false;  // 🌐 puede usar internet por su cuenta (el chat del panel y del móvil)
     EmisorSSE * emisor = nullptr;
     std::shared_ptr<std::set<std::string>> permisos;  // herramientas con «sí a todas» en esta conversación

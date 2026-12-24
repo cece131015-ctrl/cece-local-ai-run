@@ -149,7 +149,8 @@ details.razon div{white-space:pre-wrap;font-size:12.5px;border-left:2px solid va
         <label class="chip"><input type="checkbox" id="c-mem" checked> 🧠 memory</label>
         <label class="chip" title="The AI searches the internet, opens pages and looks at images by itself when it needs to"><input type="checkbox" id="c-web" checked> 🌐 web</label>
         <label class="chip"><input type="checkbox" id="c-docs"> 📚 documents</label>
-        <label class="chip" title="Each message carries a fresh screenshot of this computer"><input type="checkbox" id="c-directo"> 🖥 live</label>
+        <label class="chip" title="The AI watches this computer's screen as it happens (no screenshots, nothing is saved) and can use the mouse, the keyboard and your apps"><input type="checkbox" id="c-directo"> 🎥 live</label>
+        <button class="chip" id="c-voz" style="display:none;cursor:pointer" title="Talk to it. Your browser turns your voice into text with its own service (Google in Chrome, Microsoft in Edge)">🎤 voice</button>
         <span class="tenue" id="c-info" style="margin-left:auto"></span>
       </div>
       <div class="mensajes" id="mensajes"><div class="vacio">Type something to start.<br><small>Pick «agent:…» to use tools (code, files, documents) or work with other agents.</small></div></div>
@@ -375,23 +376,30 @@ function pintar(d, texto) {
 function evento(d, html, clase) { const e = document.createElement("div"); e.className = clase || "evento"; e.innerHTML = html; d.querySelector(".cuerpo").appendChild(e); return e; }
 async function enviar() {
   const ta = $("#c-texto"), texto = ta.value.trim();
+  if (controlador && texto && !enMarcha) return;  // (still connecting: the text stays in the box)
+  if (controlador && texto) {  // 🗣 while it answers or works: it reads this and changes course
+    ta.value = "";
+    try { const r = await api("/api/chats/" + encodeURIComponent(enMarcha) + "/decir", {texto}); if (r.ok) return; } catch {}
+    ta.value = texto; return;
+  }
   if (controlador) { if (enMarcha) api("/api/chats/" + encodeURIComponent(enMarcha) + "/parar", {}).catch(() => {}); controlador.abort(); return; }
   if (!texto && !adjuntos.length && !pantallaPedida) return;
   ta.value = "";
   const d0 = burbuja("user", "you");
   pintar(d0, texto);
-  const modelo = $("#c-modelo").value, d = burbuja("assistant", modelo || "AI");
+  const modelo = $("#c-modelo").value; let d = burbuja("assistant", modelo || "AI");
   let acumulado = "";
   const btn = $("#c-enviar"); btn.textContent = "Stop"; controlador = new AbortController();
   const cuerpo = {mensaje: texto, chat: chatId, nivel: $("#c-nivel").value, memoria: $("#c-mem").checked, documentos: $("#c-docs").checked, web: $("#c-web").checked};
   // 📎 Attachments: images (data URL) and files (base64); the screen if «live» is on or 🖥 was pressed.
   cuerpo.imagenes = adjuntos.filter(a => a.imagen).map(a => a.datos);
   cuerpo.archivos = adjuntos.filter(a => !a.imagen).map(a => ({nombre: a.nombre, datos: a.datos}));
-  cuerpo.pantalla = $("#c-directo").checked || pantallaPedida;
+  cuerpo.pantalla = pantallaPedida;
+  cuerpo.vivo = $("#c-directo").checked;
   for (const a of adjuntos) evento(d0, a.imagen ? `<img class="captura" src="${a.datos}">` : "📎 " + esc(a.nombre));
   adjuntos = []; pantallaPedida = false; pintarAdjuntos();
   if (modelo.startsWith("agente:")) cuerpo.agente = modelo.slice(7); else cuerpo.modelo = modelo;
-  const t0 = performance.now();
+  const t0 = performance.now(); let sinLeer = "";
   try {
     const r = await fetch("/api/chat", {method: "POST", headers: {"X-Cece-Token": TOKEN, "Content-Type": "application/json"}, body: JSON.stringify(cuerpo), signal: controlador.signal});
     if (!r.ok) throw new Error((await r.json()).error?.message || r.status);
@@ -406,6 +414,7 @@ async function enviar() {
           if (!l.startsWith("data: ")) continue;
           const ev = JSON.parse(l.slice(6));
           if (ev.tipo === "inicio") enMarcha = ev.chat;
+          else if (ev.tipo === "dicho") { pintar(burbuja("user", "you"), ev.texto); d = burbuja("assistant", modelo || "AI"); acumulado = ""; }
           else if (ev.tipo === "texto") { acumulado += ev.texto; pintar(d, acumulado); }
           else if (ev.tipo === "razon") razon(d).textContent += ev.texto;
           else if (ev.tipo === "estado") { let s = d.querySelector(".estado-carga"); if (ev.texto) { if (!s) { s = evento(d, ""); s.classList.add("estado-carga"); } s.textContent = ev.texto; } else if (s) s.remove(); }
@@ -416,15 +425,50 @@ async function enviar() {
           else if (ev.tipo === "permiso") permiso(d, ev);
           else if (ev.tipo === "aviso") { const e = evento(d, esc(ev.texto)); if (ev.imagen) captura(e, ev.imagen); }
           else if (ev.tipo === "error") evento(d, "✗ " + esc(ev.texto)).style.borderColor = "var(--mal)";
-          else if (ev.tipo === "fin") { chatId = ev.chat; d.querySelector(".quien").textContent = ev.modelo + (ev.tok_s ? " · " + ev.tok_s.toFixed(1) + " tok/s" : "");
+          else if (ev.tipo === "fin") { chatId = ev.chat; sinLeer = ev.sin_leer || ""; d.querySelector(".quien").textContent = ev.modelo + (ev.tok_s ? " · " + ev.tok_s.toFixed(1) + " tok/s" : "");
             $("#c-info").textContent = ev.tokens + " tokens in " + ((performance.now() - t0) / 1000).toFixed(1) + " s"; }
           const z = $("#mensajes"); z.scrollTop = z.scrollHeight;
         }
       }
     }
   } catch (e) { if (e.name !== "AbortError" && !(enMarcha && await esperarChat(enMarcha, d))) evento(d, "✗ " + esc(e.message)); }
-  enMarcha = ""; controlador = null; btn.textContent = "Send"; cargarChat();
+  enMarcha = ""; controlador = null; btn.textContent = "Send"; await cargarChat();
+  if (sinLeer) { $("#c-texto").value = sinLeer; enviar(); }  // (you spoke right as it finished)
 }
+// 🎥 Live: the screen as the AI sees it, moving.  Only new frames travel; they're never saved.
+let vivoNumero = 0;
+async function verVivo() {
+  let caja = $("#vivo");
+  if (!$("#c-directo").checked) { caja?.remove(); return; }
+  if (!caja) {
+    caja = document.createElement("div"); caja.id = "vivo";
+    caja.style.cssText = "position:sticky;top:0;z-index:5;margin:0 0 8px auto;width:min(340px,60%);border:1px solid var(--borde);border-radius:10px;overflow:hidden;background:#000";
+    caja.innerHTML = '<img alt="Your screen, live" style="display:block;width:100%"><div style="font-size:12px;padding:3px 8px;background:var(--panel2);color:var(--tenue)">🔴 live · to stop it: Esc twice, or the mouse in the top-left corner</div>';
+    $("#mensajes").before(caja); vivoNumero = 0;
+    setTimeout(() => { $("#mensajes").scrollTop = 1e9; }, 400);  // (la vista ocupa sitio: que se siga viendo lo último)
+  }
+  try {
+    const r = await fetch("/api/vivo?tras=" + vivoNumero, {headers: {"X-Cece-Token": TOKEN}});
+    if (r.status === 200) {
+      vivoNumero = +r.headers.get("X-Numero");
+      const i = caja.querySelector("img"), u = URL.createObjectURL(await r.blob()); const antes = i.src; i.src = u; if (antes) URL.revokeObjectURL(antes);
+      await new Promise(f => setTimeout(f, 90));
+    } else if (r.status !== 204) { $("#c-directo").checked = false; toast((await r.json()).error?.message || "I can't see the screen", true); }
+  } catch { await new Promise(f => setTimeout(f, 1500)); }
+  verVivo();
+}
+$("#c-directo").onchange = () => { if ($("#c-directo").checked) verVivo(); };
+// 🎤 Voice: what you say goes as a message as soon as you finish the sentence.
+{ const V = window.SpeechRecognition || window.webkitSpeechRecognition, b = $("#c-voz"); let voz = null;
+  if (V) { b.style.display = "";
+    b.onclick = () => {
+      if (voz) { const v = voz; voz = null; v.stop(); b.classList.remove("ac"); return; }
+      voz = new V(); voz.lang = navigator.language || "es-ES"; voz.continuous = true; voz.interimResults = true; b.classList.add("ac");
+      voz.onresult = e => { let t = "", fin = false; for (let i = e.resultIndex; i < e.results.length; i++) { t += e.results[i][0].transcript; fin = e.results[i].isFinal; } $("#c-texto").value = t.trim(); if (fin && t.trim()) enviar(); };
+      voz.onerror = e => { if (e.error === "not-allowed" || e.error === "service-not-allowed" || e.error === "network") { toast("🎤 " + (e.error === "network" ? "the browser's voice service doesn't answer" : "the browser doesn't allow the microphone"), true); voz = null; b.classList.remove("ac"); } };
+      voz.onend = function () { if (voz === this) try { this.start(); } catch {} };
+      voz.start();
+    }; } }
 // 📡 The connection was cut halfway: the answer goes on in Cece.  Wait for it and show the chat whole.
 async function esperarChat(id, d) {
   const s = evento(d, "📡 Connection lost. The answer goes on in Cece: it will show up here when it finishes.");

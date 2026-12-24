@@ -1072,7 +1072,7 @@ class Motor {
         for (size_t k = 0; k < imagenes.size(); ++k) {
             const std::string & f = imagenes[k];
             std::string datos;
-            if (!leer_archivo(ruta(f), datos)) { fallidas.push_back(k); continue; }  // (una captura que ya no está: sin ella)
+            if (!adjuntos::leer_imagen(f, datos)) { fallidas.push_back(k); continue; }  // (una captura que ya no está: sin ella)
             const mtmd_helper_bitmap_wrapper w = mtmd_helper_bitmap_init_from_buf(vis_, (const unsigned char *) datos.data(), datos.size(),
                                                                                    false, mtmd_helper_init_opt_default());
             if (w.video_ctx) mtmd_helper_video_free(w.video_ctx);

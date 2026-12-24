@@ -2,6 +2,24 @@
 
 Newest first. Back to the [README](../README.md). (Entries before 4.10 are kept in Spanish, as they were written.)
 
+## 🎥 5.4: live screen · DFlash-2 for each model
+
+- **🎥 «Live» is now live.** Before, each message carried a screenshot. Now Cece watches the screen all the time (about 7 looks a
+  second, in memory) and the agent always works with what's there at that moment. After each action it waits until the
+  screen settles instead of a fixed time. Nothing is saved: no image files, and none in the chat.
+- **🗣 You can correct it while it works or answers,** typing or with your voice (🎤, with the browser's own speech service): it stops
+  what it was saying, reads you and goes on from there.
+- **✋ You go first:** if you move the mouse, it waits. `Esc` twice (Windows) or the mouse in the top-left corner stops it.
+- **⚡ DFlash-2, the guesser of Muse Glimmer 1.5, for every model that has one.** Each drafter only works with the model it was trained
+  for, so Cece looks for the one of yours (in its own repo or in a separate one), checks that it really fits (width and
+  layers) and downloads it once: when you install a model, or the first time you open it with ik_llama.cpp or Magnitude.
+  The text is the same with and without it. For a model you already have: `cece dflash MODEL`. Off: `cece settings dflash no`.
+- **🔧 With a DFlash drafter, ik_llama.cpp failed to start twice before working:** it doesn't accept a drafter and the dictionary at
+  the same time. Now DFlash goes alone from the first try, ik_llama.cpp measures while it writes how many words are worth
+  guessing, and if the drafter is the one that fails, only the drafter is dropped.
+- **🆕 Muse Glimmer 1.5 30B** in the catalog, with its drafter.
+- **🔧 «No disk space»** was the wrong reason when a repo only has the model uncompressed: now it's installed.
+
 ## 🌐 5.3: internet and images in the chat · answers that aren't cut
 
 - **🌐 Any model searches the internet, opens pages and looks at images by itself** in the normal chat (panel, phone and terminal),

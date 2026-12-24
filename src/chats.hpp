@@ -35,9 +35,8 @@ inline void preparar_imagenes(std::vector<Mensaje> & v, bool ve, size_t max_img 
         std::vector<std::string> quedan;
         size_t fuera = 0;
         for (auto k = it->imagenes.rbegin(); k != it->imagenes.rend(); ++k) {
-            std::error_code ec;
             const bool cap = adjuntos::es_captura(*k);
-            if (!fs::exists(ruta(*k), ec)) continue;
+            if (!adjuntos::existe_imagen(*k)) continue;
             if (ve && (cap ? !captura : adjuntas < max_img)) {
                 quedan.insert(quedan.begin(), *k);
                 if (cap) captura = true;
@@ -102,7 +101,9 @@ inline nlohmann::ordered_json chat_a_json(const Chat & c) {
         if (!m.razonamiento.empty()) x["razonamiento"] = m.razonamiento;
         x["hora"] = m.hora;
         if (m.tok_s > 0) x["tok_s"] = std::round(m.tok_s * 10) / 10;
-        if (!m.imagenes.empty()) x["imagenes"] = m.imagenes;
+        std::vector<std::string> guardadas;  // (lo que vio en directo no se guarda)
+        for (const auto & f : m.imagenes) if (!adjuntos::es_memoria(f)) guardadas.push_back(f);
+        if (!guardadas.empty()) x["imagenes"] = guardadas;
         j["mensajes"].push_back(x);
     }
     return j;

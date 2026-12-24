@@ -11,6 +11,7 @@
 #include "equipo.hpp"
 #include "generar.hpp"
 #include "navegador.hpp"
+#include "ojo.hpp"
 #include "vista.hpp"
 
 #include <cstring>
@@ -163,6 +164,7 @@ class AgenteEquipo {
     bool ve_imagenes = false;
     bool en_directo = true;  // 👁 tras cada acción en la pantalla, una captura nueva (si el modelo ve imágenes)
     int lado = 1280;  // lado mayor de las capturas que ve el modelo
+    bool vivo = false;  // 🎥 en directo: mira la pantalla sin parar y no saca fotos (ver ojo.hpp)
     bool directo() const { return ve_imagenes && en_directo; }
     // 👓 Sin ver imágenes: tras cada acción en la pantalla, la pantalla en texto (elementos y OCR).
     bool directo_texto() const { return !ve_imagenes && en_directo; }
@@ -229,7 +231,12 @@ class AgenteEquipo {
             "- When the task is finished, answer with a short summary of what you did and what you checked, without calling tools.\n"
             "- Answer the user in their language.\n"
             "Working folder: " + ruta_txt(carpeta) + " · today: " + ahora("%Y-%m-%d") + ".";
-        if (directo())
+        if (vivo && ve_imagenes) {
+            s += "\nYou are watching the screen live, like a video call: every message you get carries what is on the screen at that very "
+                 "moment, and after each action you see the result by yourself. Never ask for screenshots: act, look at what you see now, and go "
+                 "on. Be quick: chain the steps you're sure about with «acciones», and write little between actions. The user is at the computer and "
+                 "may talk to you halfway: their latest message is what counts. If they're using the mouse, wait for them.";
+        } else if (directo())
             s += "\nAfter every mouse, keyboard, open or window action you automatically get a fresh screenshot of the result "
                  "(you don't need to call «pantalla» again). «leer_archivo» on an image shows you the image.";
         if (!ve_imagenes)
@@ -247,15 +254,31 @@ class AgenteEquipo {
                 r.texto = "The user didn't allow «" + nombre + "». Respect it: don't try to do the same thing another way.";
                 return r;
             }
-            r = hacer(nombre, a);
+            const uint64_t vista_antes = vivo ? Ojo::uno().numero() : 0;
+            if (vivo && (nombre == "raton" || nombre == "teclado" || nombre == "acciones")) cedido_ = Ojo::uno().ceder(20000);
+            if (vivo) {
+                const Ojo::Manos manos;
+                r = hacer(nombre, a);
+            } else r = hacer(nombre, a);
+            if (cedido_) { r.texto += " (the user was using the mouse: you waited)"; cedido_ = false; }
             // 👁 En directo: lo que pasó en la pantalla tras la acción, sin otra vuelta del modelo.
             const bool en_pantalla = nombre == "raton" || nombre == "teclado" || nombre == "abrir" || nombre == "acciones" ||
                                      (nombre == "ventanas" && a.contains("enfocar"));
             if (directo_texto() && en_pantalla && !empieza(r.texto, "ERROR") && r.texto != "PARADO" && !equipo::frenado().load() && !g_parar.load()) {
-                equipo::dormir_ms(nombre == "abrir" ? 1500 : 200);
+                if (vivo) (void) Ojo::uno().reposar(vista_antes, nombre == "abrir" ? 5000 : 2000);
+                else equipo::dormir_ms(nombre == "abrir" ? 1500 : 200);
                 r.texto += "\n(the screen now)\n" + vista::marcada(vista::en_texto(lado, true, 45, 80));
             }
-            if (directo() && en_pantalla && r.imagen.empty() && !empieza(r.texto, "ERROR") && r.texto != "PARADO" &&
+            // 🎥 La pantalla, cuando se queda quieta; lo que ve el modelo se pone justo antes de que responda (mirar_ahora).
+            if (vivo && ve_imagenes && en_pantalla && !empieza(r.texto, "ERROR") && r.texto != "PARADO" && !equipo::frenado().load() && !g_parar.load()) {
+                const Ojo::Reposo q = Ojo::uno().reposar(vista_antes, nombre == "abrir" ? 5000 : 2000);
+                int mx = 0, my = 0;
+                equipo::posicion(mx, my);
+                equipo::a_captura(mx, my);
+                r.texto += q.cambios == 0 ? "\n[Live view: nothing changed on the screen]" : q.quieta ? "\n[Live view: the screen changed; you see it as it is now]"
+                                                                                                    : "\n[Live view: the screen is still changing]";
+                r.texto += " [mouse at (" + std::to_string(mx) + ", " + std::to_string(my) + ")]";
+            } else if (directo() && en_pantalla && r.imagen.empty() && !empieza(r.texto, "ERROR") && r.texto != "PARADO" &&
                 !equipo::frenado().load() && !g_parar.load()) {
                 equipo::dormir_ms(nombre == "abrir" ? 1500 : 150);
                 int mx = 0, my = 0;
@@ -280,7 +303,17 @@ class AgenteEquipo {
         return r;
     }
 
+    // 🎥 Lo que hay en la pantalla en este momento, para el mensaje que se le va a mandar al modelo («mem:…», o "" si no se ve).
+    std::string mirar_ahora() const {
+        Ojo::Fotograma f;
+        std::string err;
+        if (!vivo || !ve_imagenes || !Ojo::uno().ahora(f, lado, err)) return "";
+        const auto p = equipo::png(f.im);
+        return adjuntos::en_memoria(std::string(p.begin(), p.end()));
+    }
+
   private:
+    bool cedido_ = false;
     std::mutex mu_registro_;
 
     fs::path ruta_de(const std::string & s) const {
@@ -316,6 +349,10 @@ class AgenteEquipo {
     }
 
     std::string guardar_captura(const equipo::Imagen & im) {
+        if (vivo) {
+            const auto p = equipo::png(im);
+            return adjuntos::en_memoria(std::string(p.begin(), p.end()));
+        }
         const fs::path dir = carpeta_usuario() / "agente" / "capturas";
         std::error_code ec;
         fs::create_directories(dir, ec);
@@ -400,6 +437,7 @@ class AgenteEquipo {
             h.ve_imagenes = ve_imagenes;
             h.directo = en_directo;
             h.guardar_png = [this](const std::string & png) {
+                if (vivo) return adjuntos::en_memoria(png);
                 const fs::path dir = carpeta_usuario() / "agente" / "capturas";
                 std::error_code ec;
                 fs::create_directories(dir, ec);
@@ -426,7 +464,7 @@ class AgenteEquipo {
             else if (acc == "clic_medio") ok = equipo::clic(x, y, "medio", 1);
             else if (acc == "arrastrar") ok = equipo::arrastrar(x, y, entero("x2", x), entero("y2", y));
             else { r.texto = "ERROR: unknown mouse action: " + acc; return r; }
-            equipo::dormir_ms(250);  // (que la app reaccione antes de la próxima captura)
+            equipo::dormir_ms(vivo ? 30 : 250);  // (que la app reaccione antes de la próxima captura; en directo, se la mira)
             r.texto = ok ? "Done: " + acc + (x >= 0 ? " en (" + std::to_string(x) + ", " + std::to_string(y) + ")" : std::string()) +
                                (directo() ? "." : ". Take a screenshot to see the result.")
                          : "ERROR: the system didn't allow using the mouse";
@@ -437,8 +475,9 @@ class AgenteEquipo {
             if (t.empty() && k.empty()) { r.texto = "ERROR: text or keys are missing"; return r; }
             std::string err;
             if (!t.empty() && !equipo::escribir(t)) { r.texto = "ERROR: the system didn't allow typing"; return r; }
+            if (vivo) Ojo::teclas_mias(k);
             if (!k.empty() && !equipo::teclas(k, err)) { r.texto = "ERROR: " + err; return r; }
-            equipo::dormir_ms(200);
+            equipo::dormir_ms(vivo ? 30 : 200);
             r.texto = "Done" + (t.empty() ? std::string() : ": typed «" + cortar(t, 80) + "»") + (k.empty() ? std::string() : (t.empty() ? ": " : " y ") + k) + ".";
             return r;
         }

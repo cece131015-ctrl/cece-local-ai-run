@@ -8,6 +8,7 @@
 // Las cifras de memoria no se adivinan: se miden con llama.cpp sin reservar nada (common_fit_measure).
 #pragma once
 
+#include "borrador.hpp"
 #include "gguf_info.hpp"
 #include "hardware.hpp"
 #include "util.hpp"
@@ -459,6 +460,8 @@ inline void imprimir_plan(const InfoModelo & m, const Equipo & e, const Plan & p
     std::printf("%s⏱️  Estimate:%s ≈ %.1f tok/s (approximate) · context %u tokens%s%s\n", NEGRITA, RESET, p.tok_s,
                 p.cp.n_ctx, p.cp.type_k == GGML_TYPE_Q8_0 ? " (8-bit K/V)" : "",
                 p.cp.n_ubatch > 512 ? fmt(" · reads the prompt %u at a time out of %u", p.cp.n_ubatch, p.cp.n_ubatch).c_str() : "");
+    if (const fs::path f = borrador::instalado(m); !f.empty())
+        std::printf("%s⚡ Guesser:%s %s (with ik_llama.cpp and Magnitude)\n", NEGRITA, RESET, borrador::leer(f).v2 ? "DFlash-2" : "DFlash");
     if (!p.tipos_esp.empty()) {
         std::string q;
         for (auto t : p.tipos_esp) {

@@ -892,6 +892,10 @@ class ServidorMovil {
         srv_.Get(R"(/api/chats/([A-Za-z0-9._-]{1,120}))", [this](const httplib::Request & q, httplib::Response & r) { pasar(q, r); });
         srv_.Get(R"(/api/chats/([A-Za-z0-9._-]{1,120})/marcha)", [this](const httplib::Request & q, httplib::Response & r) { pasar(q, r); });
         srv_.Post(R"(/api/chats/([A-Za-z0-9._-]{1,120})/parar)", [this](const httplib::Request & q, httplib::Response & r) { pasar(q, r); });
+        srv_.Post(R"(/api/chats/([A-Za-z0-9._-]{1,120})/decir)", [this](const httplib::Request & q, httplib::Response & r) {
+            if (sin_control()) return mal(r, 403, kSinControl);  // (podría dar órdenes a un agente)
+            pasar(q, r);
+        });
         srv_.Delete(R"(/api/chats/([A-Za-z0-9._-]{1,120}))", [this](const httplib::Request & q, httplib::Response & r) { pasar(q, r); });
         srv_.Get(R"(/api/captura/([A-Za-z0-9_\-]+\.(png|jpg|gif|bmp|webp)))", [this](const httplib::Request & q, httplib::Response & r) { pasar(q, r); });
         for (const char * p : {"/api/chat", "/api/descargas", "/api/modelos/cargar", "/api/modelos/defecto", "/api/respuesta", "/api/permiso"})
@@ -899,7 +903,7 @@ class ServidorMovil {
                 if (sin_control() && (q.path == "/api/permiso" || q.path == "/api/chat")) {
                     const json j = json::parse(q.body, nullptr, false);
                     const bool con_agente = !j.is_object() || (j.contains("agente") && !(j["agente"].is_string() && j["agente"].get<std::string>().empty()) && !j["agente"].is_null());
-                    if (q.path == "/api/permiso" || con_agente) return mal(r, 403, kSinControl);
+                    if (q.path == "/api/permiso" || con_agente || (j.contains("vivo") && j["vivo"] != false)) return mal(r, 403, kSinControl);
                 }
                 pasar(q, r);
             });

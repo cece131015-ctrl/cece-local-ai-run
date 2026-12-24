@@ -67,7 +67,7 @@ class MotorMagnitude : public MotorLocal {
         const fs::path cache = carpeta_datos() / "magnitude";  // núcleos afinados para este equipo (se reutilizan)
         std::error_code ec;
         fs::create_directories(cache, ec);
-        const fs::path dflash = o.especulativa ? buscar_dflash(m) : fs::path();
+        fs::path dflash = o.especulativa ? borrador::instalado(m) : fs::path();  // ⚡ el DFlash-2 de este modelo, si lo tiene
         const bool hay_gpu = o.gpu && (!e.gpus.empty() || std::getenv("CECE_PRUEBA_GPU"));
         esfuerzos_ = m.esfuerzos;
         // 🪜 De más a menos hasta que quepa: con todo; sin la visión (su proyector ocupa memoria); sin especulativa; con
@@ -108,7 +108,7 @@ class MotorMagnitude : public MotorLocal {
         if (std::string t; leer_archivo(nota, t)) try {
             const auto j = nlohmann::json::parse(t);
             const uint64_t antes = j.value("libre", (uint64_t) 0), faltaba = j.value("falta", (uint64_t) 0);
-            if (j.value("ctx_pedido", 0u) == ctx_pedido && j.value("vision_pedida", false) == hay_vision && j.value("gpu", false) == hay_gpu) {
+            if (j.value("ctx_pedido", 0u) == ctx_pedido && j.value("borrador", std::string()) == ruta_txt(dflash.filename()) && j.value("vision_pedida", false) == hay_vision && j.value("gpu", false) == hay_gpu) {
                 if (faltaba > 0 && libre < antes + faltaba) {
                     err = "it needs " + gb(faltaba) + " more of free memory (close other programs to use Magnitude with this model)";
                     return false;
@@ -122,7 +122,7 @@ class MotorMagnitude : public MotorLocal {
         const auto apuntar = [&](uint64_t falta) {
             fs::create_directories(nota.parent_path(), ec);
             escribir_archivo(nota, nlohmann::json({{"gpu", hay_gpu}, {"vision_pedida", hay_vision}, {"ctx_pedido", ctx_pedido}, {"libre", libre},
-                                                   {"falta", falta}, {"vision", vision_}, {"esp", !espec_.empty()}, {"ctx", ctx_}}).dump());
+                                                   {"borrador", ruta_txt(dflash.filename())}, {"falta", falta}, {"vision", vision_}, {"esp", !espec_.empty()}, {"ctx", ctx_}}).dump());
         };
         for (size_t intento = primero; intento < intentos.size(); ++intento) {
             const bool con_gpu = intentos[intento].gpu, con_esp = intentos[intento].esp;
@@ -139,7 +139,7 @@ class MotorMagnitude : public MotorLocal {
             espec_.clear();
             if (con_esp && !dflash.empty()) {
                 args.insert(args.end(), {"--draft", ruta_txt(dflash), "--method", "auto"});
-                espec_ = "DFlash (" + ruta_txt(dflash.filename()) + ")";
+                espec_ = borrador::leer(dflash).v2 ? "DFlash-2" : "DFlash";
             } else if (con_esp && m.capas_mtp > 0) {
                 args.insert(args.end(), {"--method", "auto"});
                 espec_ = "the model's MTP";
@@ -167,6 +167,14 @@ class MotorMagnitude : public MotorLocal {
             fs::copy_file(registro_, carpeta_datos() / "registros" / fmt("magnitude-%d.log", (int) intento + 1),
                           fs::copy_options::overwrite_existing, ec);  // (el siguiente intento lo pisa)
             const std::string pq = minus(por_que);
+            if (con_esp && falta == 0 && !dflash.empty() && r != -3 && (contiene(pq, "draft") || contiene(pq, "dflash"))) {
+                std::printf("%s   ⚠ Magnitude can't use this drafter (%s): trying %s%s\n", AMARILLO, cortar(por_que, 200).c_str(),
+                            m.capas_mtp > 0 ? "the model's MTP head" : "without it", RESET);
+                dflash.clear();
+                intentos[intento].esp = m.capas_mtp > 0;
+                --intento;
+                continue;
+            }
             const bool no_lo_lee = contiene(pq, "architecture") || contiene(pq, "is not \"") || contiene(pq, "unsupported") ||
                                    contiene(pq, "not a gguf") || contiene(pq, "magic");
             // Si es por memoria, directo al primer paso que puede ahorrar lo que falta (cada intento tarda unos segundos).

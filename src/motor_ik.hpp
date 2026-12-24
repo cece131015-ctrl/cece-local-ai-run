@@ -12,6 +12,7 @@
 #include "lector_ik.hpp"
 #include "optimizar.hpp"
 #include "engram.hpp"
+#include "borrador.hpp"
 #include "motor_remoto.hpp"
 #include "plan.hpp"
 
@@ -305,7 +306,9 @@ class MotorLocal : public MotorRemoto {
     template <class... A>
     auto responder(A &&... a) {
         revivir();
-        return MotorRemoto::responder(std::forward<A>(a)...);
+        auto r = MotorRemoto::responder(std::forward<A>(a)...);
+        vigilar_borrador(r.propuestos, r.aceptados);
+        return r;
     }
 
     std::string descripcion() const { return desc_; }
@@ -395,15 +398,18 @@ class MotorLocal : public MotorRemoto {
         return -3;
     }
 
-    // Borrador DFlash en la carpeta del modelo (los repos lo publican como dflash-<modelo>-<cuant>.gguf).
-    static fs::path buscar_dflash(const InfoModelo & m) {
-        std::error_code ec;
-        const fs::path dir = m.archivos.at(0).parent_path().empty() ? fs::path(".") : m.archivos[0].parent_path();
-        for (const auto & f : fs::directory_iterator(dir, ec)) {
-            const std::string n = minus(ruta_txt(f.path().filename()));
-            if (termina(n, ".gguf") && contiene(n, "dflash")) return f.path();
-        }
-        return {};
+    // ⚡ Un borrador que casi nunca acierta hace trabajar de más: se deja de usar la próxima vez que se abra el modelo.
+    void vigilar_borrador(int propuestos, int aceptados) {
+        if (nota_dflash_.empty() || propuestos <= 0) return;
+        propuestos_ += propuestos;
+        aceptados_ += aceptados;
+        if (propuestos_ < 600 || aceptados_ * 10 >= propuestos_) return;
+        std::string t;
+        nlohmann::json j = nlohmann::json::object();
+        if (leer_archivo(nota_dflash_, t)) try { j = nlohmann::json::parse(t); } catch (const std::exception &) {}
+        j["lento"] = true;
+        (void) escribir_archivo(nota_dflash_, j.dump(2));
+        nota_dflash_.clear();
     }
     static bool hay_nvidia(const Equipo & e) {
         for (const auto & g : e.gpus)
@@ -420,6 +426,8 @@ class MotorLocal : public MotorRemoto {
     uint32_t ctx_ = 0;
     bool vision_ = false;
     std::string espec_, aviso_, aviso_gpu_, desc_;
+    fs::path nota_dflash_;  // dónde apuntar que su borrador DFlash no acierta (vacío: no se está usando)
+    long propuestos_ = 0, aceptados_ = 0;
     std::string fase_;  // lo que se cuenta mientras arranca
 };
 
@@ -441,8 +449,9 @@ class MotorIk : public MotorLocal {
                          "run the installer again (or use Magnitude, which uses it without CUDA: --engine magnitude)";
         // Su caché de prompts en la RAM: 8 GB de serie, demasiado con 16 GB.  Un octavo de la RAM, como mucho 4 GB.
         const uint64_t cache_mb = std::max<uint64_t>(256, std::min<uint64_t>(4096, e.ram_total / 8 / (1024 * 1024)));
-        const fs::path dflash = o.especulativa ? buscar_dflash(m) : fs::path();
-        // Tres intentos, de más a menos: con todo; sin especulativa; solo la CPU y lo básico.
+        // ⚡ DFlash-2 si el modelo tiene el suyo y aquí no va peor con él; si no, su cabeza MTP.
+        const fs::path dflash = o.especulativa && !borrador::leer_nota(m).value("lento", false) ? borrador::instalado(m) : fs::path();
+        const borrador::Cabecera cab = dflash.empty() ? borrador::Cabecera{} : borrador::leer(dflash);
         // 📖 Tu diccionario Engram, también para ik_llama.cpp: lo más reciente (chats, código, documentos) como corpus de
         // su borrador por sufijos (lo trocea con el tokenizador del modelo).  Pequeño: el árbol vive en la RAM.
         const fs::path corpus = o.especulativa ? preparar_corpus_ik() : fs::path();
@@ -455,7 +464,9 @@ class MotorIk : public MotorLocal {
         const char * sin_rtr = std::getenv("CECE_IK_SIN_RTR");
         const bool recolocar = !(sin_rtr && *sin_rtr && *sin_rtr != '0') && !m.engram && e.ram_libre > 0 &&
                                (double) m.bytes_total * 1.15 + 1.5e9 + (double) cache_mb * 1048576.0 < (double) e.ram_libre;
-        struct Intento { bool gpu, esp, dicc, rapido; };
+        enum Adivino { NINGUNO = 0, MTP = 1, DFLASH = 2 };
+        const int con_mtp = o.especulativa && m.capas_mtp > 0 ? MTP : NINGUNO, mejor_esp = dflash.empty() ? con_mtp : (int) DFLASH;
+        struct Intento { bool gpu; int esp; bool dicc, rapido; };
         std::vector<Intento> intentos;
         auto anadir = [&](Intento x) {
             for (const auto & y : intentos)
@@ -468,13 +479,19 @@ class MotorIk : public MotorLocal {
         en_ssd_ = std::getenv("CECE_PRUEBA_SIN_SITIO") ||
                   (e.ram_libre > 0 && (double) m.bytes_total * 1.05 + 1.5e9 + (double) cache_mb * 1048576.0 > sitio);
         const bool atajos = !en_ssd_ && !std::getenv("CECE_IK_SIN_ATAJOS");
-        anadir({hay_gpu, o.especulativa, !corpus.empty(), atajos});
-        anadir({hay_gpu, o.especulativa, !corpus.empty(), false});
-        anadir({hay_gpu, o.especulativa, false, false});
-        anadir({hay_gpu, false, false, false});
-        anadir({false, false, false, false});
+        // (ik_llama.cpp no sabe juntar DFlash con el diccionario: con DFlash va él solo)
+        if (mejor_esp == DFLASH) {
+            anadir({hay_gpu, DFLASH, false, atajos});
+            anadir({hay_gpu, DFLASH, false, false});
+        }
+        anadir({hay_gpu, con_mtp, !corpus.empty(), atajos});
+        anadir({hay_gpu, con_mtp, !corpus.empty(), false});
+        anadir({hay_gpu, con_mtp, false, false});
+        anadir({hay_gpu, NINGUNO, false, false});
+        anadir({false, NINGUNO, false, false});
         for (size_t intento = 0; intento < intentos.size(); ++intento) {
-            const bool con_gpu = intentos[intento].gpu, con_esp = intentos[intento].esp, con_dicc = intentos[intento].dicc;
+            const bool con_gpu = intentos[intento].gpu, con_dicc = intentos[intento].dicc;
+            const int con_esp = intentos[intento].esp;
             std::vector<std::string> args = {"-m", ruta_txt(m.archivos.at(0)), "--host", "127.0.0.1", "--port", "0", "-c", std::to_string(ctx_),
                                              "-t", std::to_string(hilos), "-np", "1", "-fa", "on", "--jinja", "--alias", "local",
                                              "--reasoning-format", "deepseek"};
@@ -494,12 +511,21 @@ class MotorIk : public MotorLocal {
             vision_ = o.vision && !m.mmproj.empty() && intento + 1 < intentos.size();
             if (vision_) { args.push_back("--mmproj"); args.push_back(ruta_txt(m.mmproj)); }
             espec_.clear();
-            // (el diccionario primero: propone solo cuando lo escrito coincide; si no, la cabeza MTP o DFlash)
+            // (el diccionario primero: propone solo cuando lo escrito coincide; si no, la cabeza MTP)
             if (con_dicc) { args.insert(args.end(), {"--spec-type", etapa_sufijo(corpus)}); espec_ = "📖 dictionary"; }
-            if (con_esp && !dflash.empty()) {
-                args.insert(args.end(), {"-md", ruta_txt(dflash), "--spec-type", "dflash"});
-                espec_ += (espec_.empty() ? "" : " + ") + std::string("DFlash (") + ruta_txt(dflash.filename()) + ")";
-            } else if (con_esp && m.capas_mtp > 0) {
+            nota_dflash_.clear();
+            if (con_esp == DFLASH) {
+                // Cuántos tokens propone lo va midiendo ik_llama.cpp mientras escribe: si en este equipo (o con este texto) no
+                // compensa, propone menos o nada.
+                args.insert(args.end(), {"-md", ruta_txt(dflash), "--spec-type", fmt("dflash:n_max=%d", std::clamp(cab.bloque - 1, 1, 7)), "--spec-autotune"});
+                // El de Qwen4 35B lee la entrada de la atención de cada capa, y no todos los archivos lo dicen.
+                if (empieza(m.arch, "qwen4") && contiene(normalizar(m.base + m.nombre + ruta_txt(m.archivos[0].filename())), "qwen435b") &&
+                    cab.toma != "attn_input" && cab.toma != "output")
+                    args.insert(args.end(), {"--draft-params", "--override-kv " + cab.arch + ".target_tap=str:attn_input"});
+                espec_ += (espec_.empty() ? "" : " + ") + std::string(cab.v2 ? "DFlash-2" : "DFlash");
+                if (con_mtp != NINGUNO) nota_dflash_ = borrador::nota(m);  // (tiene otra cosa que probar)
+                propuestos_ = aceptados_ = 0;
+            } else if (con_esp == MTP) {
                 args.insert(args.end(), {"--spec-type", "mtp"});
                 espec_ += (espec_.empty() ? "" : " + ") + std::string("the model's MTP");
             }
@@ -522,9 +548,23 @@ class MotorIk : public MotorLocal {
                 err = "ik_llama.cpp couldn't load the model" + (por_que.empty() ? std::string() : ": " + por_que) + " (log: " + ruta_txt(registro_) + ")";
                 return false;
             }
-            const Intento & sig = intentos[intento + 1];
+            // ¿Quién tuvo la culpa?  El borrador se carga después del modelo: si llegó hasta ahí, es él, y se quita ya.  Si no
+            // llegó, son los atajos, y no se vuelven a probar.
+            std::string todo;
+            const bool fue_el_borrador = con_esp == DFLASH && leer_archivo(registro_, todo) && contiene(todo, "loading draft model");
+            if (intentos[intento].rapido && !fue_el_borrador)
+                for (size_t k = intento + 1; k < intentos.size(); ++k) intentos[k].rapido = false;
+            size_t s = intento + 1;
+            const auto repetido = [&](size_t k) {
+                for (size_t q = 0; q < k; ++q)
+                    if (intentos[q].gpu == intentos[k].gpu && intentos[q].esp == intentos[k].esp && intentos[q].dicc == intentos[k].dicc && intentos[q].rapido == intentos[k].rapido) return true;
+                return false;
+            };
+            while (s + 1 < intentos.size() && ((fue_el_borrador && intentos[s].esp == DFLASH) || repetido(s))) ++s;
+            const Intento & sig = intentos[s];
             std::printf("%s   ⚠ ik_llama.cpp didn't start like that (%s): trying %s%s\n", AMARILLO, cortar(por_que, 200).c_str(),
-                        sig.rapido != intentos[intento].rapido ? "without the shortcuts" : sig.dicc != con_dicc ? "without the dictionary" : sig.esp != con_esp ? "without speculative decoding" : "with the CPU only", RESET);
+                        sig.esp != con_esp && con_esp == DFLASH ? (sig.esp == MTP ? "with its MTP head instead of DFlash" : "without DFlash") : sig.rapido != intentos[intento].rapido ? "without the shortcuts" : sig.dicc != con_dicc ? "without the dictionary" : sig.esp != con_esp ? "without speculative decoding" : "with the CPU only", RESET);
+            intento = s - 1;
         }
         conectar(proveedor_ik());
         desc_ = "ik_llama.cpp b08153a (reads and writes) · " + m.arch + " · " + m.tipo_principal + " · context " + std::to_string(ctx_) +

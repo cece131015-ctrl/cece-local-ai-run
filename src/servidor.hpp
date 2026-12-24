@@ -184,6 +184,22 @@ struct EmisorSSE : Emisor {
 struct CorridaChat {
     std::atomic<bool> parar{false};
     uint64_t numero = 0;
+    // 🗣 Lo que le dices mientras trabaja: deja lo que estaba escribiendo, lo lee y sigue con eso.
+    std::atomic<bool> interrumpir{false};
+    std::mutex mu;
+    std::string dicho;
+    void decir(const std::string & t) {
+        std::lock_guard<std::mutex> l(mu);
+        dicho += (dicho.empty() ? "" : "\n") + t;
+        interrumpir = true;
+    }
+    std::string tomar() {
+        std::lock_guard<std::mutex> l(mu);
+        interrumpir = false;
+        std::string t;
+        t.swap(dicho);
+        return t;
+    }
 };
 struct EmisorPanel : EmisorSSE {
     std::shared_ptr<CorridaChat> corrida;
@@ -201,7 +217,7 @@ struct EmisorPanel : EmisorSSE {
     void razon(const std::string & s) override { quitar_estado(); dato({{"tipo", "razon"}, {"texto", s}}); }
     void texto(const std::string & s) override { quitar_estado(); dato({{"tipo", "texto"}, {"texto", s}}); }
     bool vivo() override {
-        if (corrida && corrida->parar) return false;
+        if (corrida && (corrida->parar || corrida->interrumpir)) return false;
         if (EmisorSSE::vivo()) return true;
         ok = false;
         if (!seguir) return false;
@@ -1465,14 +1481,14 @@ class Servidor {
         const std::string nivel = j.value("nivel", "");
         const bool con_memoria = j.value("memoria", true);
         const bool con_docs = j.value("documentos", false);
-        const bool web = j.value("web", true);
-        sse(res, [this, chat, texto, agente, pedido, nivel, con_memoria, con_docs, web, imagenes, adjunto, aviso_adj, con_pantalla](httplib::DataSink & sink) {
+        const bool web = j.value("web", true), vivo = j.value("vivo", false);
+        sse(res, [this, chat, texto, agente, pedido, nivel, con_memoria, con_docs, web, vivo, imagenes, adjunto, aviso_adj, con_pantalla](httplib::DataSink & sink) {
             EmisorPanel em;
             em.sink = &sink;
             em.corrida = std::make_shared<CorridaChat>();
             em.corrida->numero = ++ultima_corrida_;
             em.ultima = &ultima_corrida_;
-            em.seguir = agente.empty();
+            em.seguir = agente.empty() && !vivo;
             em.latir();
             if (!aviso_adj.empty()) em.dato({{"tipo", "aviso"}, {"texto", "⚠ " + aviso_adj}});
             Mensaje u;
@@ -1509,8 +1525,9 @@ class Servidor {
             em.dato({{"tipo", "inicio"}, {"chat", cid}});
             ConversacionAgente conv;
             conv.web = web;
+            conv.vivo = vivo;
             conv.permisos = std::make_shared<std::set<std::string>>();
-            conv.agente = agente;
+            conv.agente = vivo && agente.empty() ? "operador" : agente;  // (en directo, además de ver, actúa)
             conv.modelo = pedido;
             conv.nivel = nivel;
             conv.sistema = sistema_con_memoria(chat->sistema, memoria);
@@ -1529,7 +1546,10 @@ class Servidor {
                 std::lock_guard<std::mutex> l(mu_corridas_);
                 if (const auto it = corridas_.find(cid); it != corridas_.end() && it->second == em.corrida) corridas_.erase(it);
             }
-            em.dato({{"tipo", "fin"}, {"chat", chat->id}, {"modelo", modelo_usado}, {"tok_s", conv.tok_s}, {"tokens", conv.tokens}});
+            jsonv fin = {{"tipo", "fin"}, {"chat", chat->id}, {"modelo", modelo_usado}, {"tok_s", conv.tok_s}, {"tokens", conv.tokens}};
+            // (le hablaste justo cuando acababa: que no se pierda; el panel lo manda como un mensaje más)
+            if (const std::string resto = em.corrida ? recortar(em.corrida->tomar()) : std::string(); !resto.empty()) fin["sin_leer"] = resto;
+            em.dato(fin);
         });
     }
 
@@ -1559,6 +1579,26 @@ class Servidor {
             em.dato({{"tipo", "error"}, {"texto", err}});
             mensajes.pop_back();
             return modelo;
+        }
+        // 🎥 En directo hacen falta ojos: si el modelo los tiene y se abrió sin ellos, se vuelve a abrir (se prueba una vez).
+        if (conv.vivo && mc && mc->motor->local() && !mc->motor->ve_imagenes() && tiene_ojos(modelo)) {
+            const auto apuntado = [&](bool nuevo) {
+                std::lock_guard<std::mutex> l(mu_corridas_);
+                return nuevo ? !sin_ojos_.insert(modelo).second : sin_ojos_.count(modelo) > 0;
+            };
+            if (!apuntado(false)) {
+                mc.reset();
+                contando([&] {
+                    mc = abrir_con_vision(modelo, err);
+                    if (!mc || !mc->motor->ve_imagenes()) apuntado(true);
+                    if (!mc) mc = obtener(modelo, err);
+                });
+                if (!mc) {
+                    em.dato({{"tipo", "error"}, {"texto", err}});
+                    mensajes.pop_back();
+                    return modelo;
+                }
+            }
         }
         const auto ag = conv.agente.empty() ? std::nullopt : agentes_.buscar(conv.agente);
         const std::vector<std::string> permitidas = ag ? ag->herramientas : std::vector<std::string>{};
@@ -1592,6 +1632,20 @@ class Servidor {
         const std::string buscador = cargar_config().value("opciones", jsonv::object()).value("buscador", a_.str("--buscador", "auto"));
         const bool ve = mc->motor->ve_imagenes();
         const long max_rondas = conv.agente.empty() ? 10 : 24;
+        // 🎥 El agente mira la pantalla sin parar: nada de fotos (ni en el disco ni en el chat).
+        std::unique_ptr<Ojo::Sesion> mirando;
+        if (eq) {
+            std::string pq;
+            eq->vivo = equipo::disponible(pq);
+            if (mc->motor->local()) eq->lado = 1024;  // (menos que leer en cada paso)
+            if (eq->vivo) mirando = std::make_unique<Ojo::Sesion>();
+            if (conv.vivo && eq->vivo && !eq->ve_imagenes && !p.mensajes.empty())
+                p.mensajes.back().texto += "\n(the screen now)\n" + vista::marcada(vista::en_texto(eq->lado, true, 45, 80));
+            if (conv.vivo && !eq->vivo) em.dato({{"tipo", "aviso"}, {"texto", "⚠ I can't see the screen of this computer: " + pq}});
+        }
+        auto * panel = dynamic_cast<EmisorPanel *>(&em);
+        const auto tomar_dicho = [&]() { return panel && panel->corrida ? recortar(panel->corrida->tomar()) : std::string(); };
+        const auto hay_dicho = [&]() { return panel && panel->corrida && panel->corrida->interrumpir; };
         // (con «equipo», sin límite de pasos: lo paran el panel, el ratón en la esquina o el vigía si repite sin avanzar)
         VigiaAcciones vigia_acc;
         std::string tarea;
@@ -1610,8 +1664,33 @@ class Servidor {
                 });
                 if (!mc) { em.dato({{"tipo", "error"}, {"texto", err}}); break; }
             }
+            if (eq && eq->vivo && eq->ve_imagenes && !p.mensajes.empty() && p.mensajes.back().rol == "user")
+                if (const std::string f = eq->mirar_ahora(); !f.empty()) {  // lo que hay ahora mismo, no lo que había tras la acción
+                    quitar_capturas(p.mensajes);
+                    p.mensajes.back().imagenes.push_back(f);
+                }
             ResultadoIA x = ejecutar(*mc, p, em);
             mc.reset();  // (mientras van las herramientas, otro agente puede necesitar la memoria)
+            if (const std::string dicho = tomar_dicho(); !dicho.empty()) {  // 🗣 le has dicho algo a mitad: manda eso
+                if (!recortar(x.r.texto).empty()) {
+                    Mensaje ia;
+                    ia.rol = "assistant";
+                    ia.texto = x.r.texto;
+                    ia.hora = ahora();
+                    mensajes.push_back(ia);
+                    p.mensajes.push_back(ia);
+                }
+                Mensaje u;
+                u.rol = "user";
+                u.texto = dicho;
+                u.hora = ahora();
+                mensajes.push_back(u);
+                if (!x.llamadas.empty()) u.texto = "[System note: the actions of your last message were NOT done, because the user spoke] " + u.texto;
+                p.mensajes.push_back(u);
+                tarea = tarea.empty() ? dicho : tarea + "\nThen the user said: " + dicho;
+                em.dato({{"tipo", "dicho"}, {"texto", dicho}});
+                continue;
+            }
             if (!x.r.error.empty() && x.r.texto.empty() && x.llamadas.empty()) { em.dato({{"tipo", "error"}, {"texto", x.r.error}}); break; }
             conv.tok_s = x.r.tok_s;
             conv.tokens += x.r.tokens;
@@ -1639,7 +1718,7 @@ class Servidor {
                     if (!re.imagen.empty()) imagen = re.imagen;
                     parar = parar || re.parar;
                     jsonv ev = {{"tipo", "resultado"}, {"nombre", ll.nombre}, {"texto", cortar(r, 2000)}};
-                    if (!re.imagen.empty()) ev["imagen"] = ruta_txt(ruta(re.imagen).filename());
+                    if (!re.imagen.empty() && !adjuntos::es_memoria(re.imagen)) ev["imagen"] = ruta_txt(ruta(re.imagen).filename());
                     em.dato(ev);
                 } else if (con_web && internet::es_mia(ll.nombre)) {
                     // (como mucho una quinta parte del contexto: ≈ 3 letras por token)
@@ -1658,7 +1737,13 @@ class Servidor {
                     em.dato({{"tipo", "resultado"}, {"nombre", ll.nombre}, {"texto", cortar(r, 2000)}});
                 }
                 resultados += (resultados.empty() ? "" : "\n") + texto_resultado(r);
-                if (parar) break;
+                if (parar || hay_dicho()) break;
+            }
+            std::string dicho_ahora;
+            if (hay_dicho()) {
+                dicho_ahora = tomar_dicho();
+                tarea = tarea.empty() ? dicho_ahora : tarea + "\nThen the user said: " + dicho_ahora;
+                em.dato({{"tipo", "dicho"}, {"texto", dicho_ahora}});
             }
             Engram::global().aprender(resultados, 64);  // 📖 lo que el agente lee (archivos, salidas)
             bool vigia_para = false;
@@ -1681,6 +1766,7 @@ class Servidor {
             Mensaje rm;
             rm.rol = "user";
             rm.texto = resultados;
+            if (!dicho_ahora.empty()) rm.texto += "\n\nThe user says now (this is what counts): " + dicho_ahora;
             rm.hora = ahora();
             if (!imagen.empty()) rm.imagenes = {imagen};
             rm.imagenes.insert(rm.imagenes.end(), web_imagenes.begin(), web_imagenes.end());
@@ -1787,7 +1873,7 @@ class Servidor {
             error_openai(r, codigo, m, codigo == 400 ? "invalid_request_error" : "server_error");
         });
         srv_.set_logger([](const httplib::Request & q, const httplib::Response & r) {
-            if (empieza(q.path, "/api/estado") || empieza(q.path, "/api/descargas")) return;
+            if (empieza(q.path, "/api/estado") || q.path == "/api/vivo" || empieza(q.path, "/api/descargas")) return;
             std::printf("%s%s %s %s → %d%s\n", TENUE, ahora("%H:%M:%S").c_str(), q.method.c_str(), q.path.c_str(), r.status, RESET);
             std::fflush(stdout);
         });
@@ -1903,6 +1989,27 @@ class Servidor {
             responder_json(r, {{"ok", borrar_chat(q.matches[1])}});
         });
         srv_.Post("/api/chat", [this](const httplib::Request & q, httplib::Response & r) { chat_panel(q, r); });
+        // 🎥 La pantalla en directo para el panel: el siguiente fotograma distinto de `tras` (espera a que lo haya).
+        srv_.Get("/api/vivo", [](const httplib::Request & q, httplib::Response & r) {
+            std::string pq;
+            if (!equipo::disponible(pq)) return error_openai(r, 503, pq.empty() ? "I can't see the screen on this computer" : pq);
+            Ojo::Fotograma f;
+            const uint64_t tras = std::strtoull(q.has_param("tras") ? q.get_param_value("tras").c_str() : "0", nullptr, 10);
+            if (!Ojo::uno().siguiente(tras, 5000, f)) { r.status = 204; return; }
+            const auto p = equipo::png(equipo::reducir(f.im, 900));
+            r.set_header("X-Numero", std::to_string(f.numero));
+            r.set_header("Cache-Control", "no-store");
+            r.set_content(std::string(p.begin(), p.end()), "image/png");
+        });
+        // 🗣 Decirle algo mientras responde o trabaja.
+        srv_.Post(R"(/api/chats/([A-Za-z0-9._-]{1,120})/decir)", [this](const httplib::Request & q, httplib::Response & r) {
+            jsonv j;
+            if (!leer_cuerpo(q, j) || recortar(j.value("texto", std::string())).empty()) return error_openai(r, 400, "the text is missing");
+            std::lock_guard<std::mutex> l(mu_corridas_);
+            const auto it = corridas_.find(q.matches[1]);
+            if (it != corridas_.end()) it->second->decir(j.value("texto", std::string()));
+            responder_json(r, {{"ok", it != corridas_.end()}});
+        });
         // 📡 ¿Sigue escribiendo ese chat?  (tras un corte de la conexión)  ⏹ Y pararlo de verdad.
         srv_.Get(R"(/api/chats/([A-Za-z0-9._-]{1,120})/marcha)", [this](const httplib::Request & q, httplib::Response & r) {
             std::lock_guard<std::mutex> l(mu_corridas_);

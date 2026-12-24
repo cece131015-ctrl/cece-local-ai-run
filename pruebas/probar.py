@@ -928,7 +928,8 @@ class S(http.server.BaseHTTPRequestHandler):
         ultimo = c if isinstance(c, str) else " ".join(x.get("text", "") for x in c)
         fotos = 0 if isinstance(c, str) else sum(x["type"] == "image_url" for x in c)
         todo, fin, espera = ["esfuerzo ", str(j.get("reasoning_effort")), " y responde"], "stop", 0
-        if "Your answer was cut" in ultimo: todo = ["cinco seis siete ", "ocho nueve diez y ", "ya está."]
+        if "CAMBIA" in ultimo: todo = ["vale, ", "cambio"]
+        elif "Your answer was cut" in ultimo: todo = ["cinco seis siete ", "ocho nueve diez y ", "ya está."]
         elif "[From the internet" in ultimo: todo = ["La página dice: ", "Hola, señor." if "Hola, señor" in ultimo else "nada"]
         elif "LARGO" in ultimo: todo, fin = ["uno dos tres cuatro cinco ", "seis siete ocho nueve diez"], "length"
         elif "LENTO" in ultimo: todo, espera = [f"trozo{i} " for i in range(24)], 0.25
@@ -954,7 +955,7 @@ def probar_no_cabe(modelo):
     (casa / "m").mkdir()
     shutil.copy(modelo, casa / "m" / "grande.gguf")
     shutil.copy(modelo, casa / "m" / "mmproj-F16.gguf")
-    shutil.copy(modelo, casa / "m" / "dflash-grande.gguf")
+    __import__("borrador_prueba").hacer(modelo, casa / "m" / "dflash-grande.gguf", capas=(1, 2))
     falso = casa / "magnitude"
     falso.write_text(MAGNITUDE_DE_MENTIRA, encoding="utf-8")
     falso.chmod(0o755)
@@ -975,6 +976,123 @@ def probar_no_cabe(modelo):
         shutil.rmtree(casa, ignore_errors=True)
 
 
+def probar_dflash(modelo):
+    """⚡ DFlash-2: se baja solo con el modelo, solo si es el suyo, y si nadie lo publicó se dice y ya está.  Con un Hugging Face
+    de mentira y borradores diminutos.  Devuelve la carpeta de Cece para probarlo con los motores."""
+    import borrador_prueba, urllib.parse
+    casa = pathlib.Path(tempfile.mkdtemp(prefix="cece-dflash-"))
+    hf = casa / "hf"
+    repos = {"yo/Prueba-GGUF": {}, "otro/Prueba-Uncensored-DFlash2-GGUF": {}, "bueno/Prueba-DFlash2-GGUF": {}, "malo/Prueba-DFlash-GGUF": {}, "yo/Junto-GGUF": {}, "yo/Sin-GGUF": {}}
+    def poner(repo, nombre, hacer):
+        (hf / repo).mkdir(parents=True, exist_ok=True)
+        hacer(hf / repo / nombre)
+        repos[repo][nombre] = (hf / repo / nombre).stat().st_size
+    copia = lambda f: shutil.copy(modelo, f)
+    for r in ("yo/Prueba-GGUF", "yo/Junto-GGUF", "yo/Sin-GGUF"): poner(r, r[3:-5] + "-F16.gguf", copia)
+    bien = lambda f: borrador_prueba.hacer(modelo, f)
+    poner("otro/Prueba-Uncensored-DFlash2-GGUF", "x-DFlash2-Q4_K_M.gguf", bien)
+    poner("malo/Prueba-DFlash-GGUF", "Prueba-DFlash-Q4_K_M.gguf", bien)
+    poner("bueno/Prueba-DFlash2-GGUF", "Prueba-DFlash2-BF16.gguf", bien)
+    poner("bueno/Prueba-DFlash2-GGUF", "Prueba-DFlash2-Q4_K_M.gguf", bien)
+    poner("yo/Junto-GGUF", "dflash-Junto-Q8_0.gguf", lambda f: borrador_prueba.hacer(modelo, f, ancho=128))  # (no es el suyo)
+    pedidos = []
+
+    class H(http.server.SimpleHTTPRequestHandler):
+        def log_message(self, *a): pass
+        def do_GET(self):
+            u = urllib.parse.urlparse(self.path)
+            pedidos.append(urllib.parse.unquote(self.path))
+            if u.path == "/api/models":
+                q = urllib.parse.parse_qs(u.query)["search"][0].lower()
+                junto = lambda s: "".join(c for c in s.lower() if c.isalnum())
+                d = [{"id": r, "downloads": 9000 if r.startswith("otro") else 10} for r in repos if junto(q) in junto(r)]
+            elif u.path.startswith("/api/models/"):
+                r = urllib.parse.unquote(u.path[12:])
+                if r not in repos: return self.send_error(404)
+                d = {"siblings": [{"rfilename": n, "size": t} for n, t in repos[r].items()]}
+            else:
+                self.path = urllib.parse.unquote(u.path).replace("/resolve/main", "")
+                return super().do_GET()
+            d = json.dumps(d).encode()
+            self.send_response(200); self.send_header("Content-Length", str(len(d))); self.end_headers(); self.wfile.write(d)
+
+    web = http.server.ThreadingHTTPServer(("127.0.0.1", 0), functools.partial(H, directory=str(hf)))
+    threading.Thread(target=web.serve_forever, daemon=True).start()
+    env = dict(ENV, CECE_HOME=str(casa / "datos"), HF_ENDPOINT=f"http://127.0.0.1:{web.server_address[1]}", NO_PROXY="127.0.0.1", no_proxy="127.0.0.1", CECE_PRUEBA_SIN_ESPERA="1")
+    env.pop("CECE_SIN_DFLASH", None)
+    c, s = prog(["instalar", "hf:yo/Prueba-GGUF", "--si"], env=env, timeout=300)
+    hay = sorted(x.name for x in (casa / "datos").rglob("*DFlash*.gguf"))
+    comprobar("dflash: con el modelo se baja su DFlash-2 (el Q4 del repo bueno, no el de una variante)", c, s + f"\n{hay}", 0,
+              ["Prueba-DFlash2-Q4_K_M.gguf", "Drafter ready", "['Prueba-DFlash2-Q4_K_M.gguf']"], ["Uncensored"])
+    c, s = prog(["instalar", "hf:yo/Junto-GGUF", "--si"], env=env, timeout=300)
+    hay = sorted(x.name for x in (casa / "datos").rglob("*Junto*.gguf"))
+    comprobar("dflash: uno que no es de este modelo no se queda", c, s + f"\n{hay}", 0, ["it's for a model of width 128", "['Junto-F16.gguf']", "Installed."])
+    c, s = prog(["instalar", "hf:yo/Sin-GGUF", "--si"], env=env, timeout=300)
+    c2, s2 = prog(["dflash", "sin-gguf"], env=env, timeout=120)
+    comprobar("dflash: si nadie lo publicó, lo dice y el modelo funciona igual", c, s + s2 + f"\norden: {c2}", 0, ["No DFlash drafter: nobody has published", "Installed.", "orden: 1"])
+    # Un modelo ya instalado sin su borrador: se baja al abrirlo (una vez) y se usa.  El texto es el mismo que sin él.
+    if pathlib.Path(PROGRAMA).with_name("cece-ik-servidor" + (".exe" if os.name == "nt" else "")).is_file():
+        for f in (casa / "datos").rglob("Prueba-DFlash2-Q4_K_M.gguf"): f.unlink()
+        orden = [PROGRAMA, "chat", "prueba-gguf", "--motor", "ik", "--magnitude", "no", "--max", "60", "--temp", "0", "--sin-revisar", "--sin-plugins", "--sin-memoria", "--sin-color"]
+        c, s = correr(orden, entrada="hola\n", timeout=300, env=env)
+        antes = len(pedidos)
+        c2, s2 = correr(orden, entrada="hola\n", timeout=300, env=env)
+        c3, s3 = correr(orden + ["--sin-especulativa"], entrada="hola\n", timeout=300, env=env)
+        quedo = lambda t: [x for x in t.split("AI ›", 1)[-1].split("\n") if x.strip()][:1]
+        comprobar("dflash: ik_llama.cpp lo baja al abrir, lo usa y escribe el mismo texto", c or c2 or c3,
+                  s + s2 + f"\nigual: {quedo(s) == quedo(s2) == quedo(s3) != []} · pedidos después: {len(pedidos) - antes}", 0,
+                  ["Prueba-DFlash2-Q4_K_M.gguf", "speculative DFlash-2", "igual: True", "pedidos después: 0"], ["without DFlash"])
+        # Uno que el motor no sabe usar: se sigue sin él, no se queda el modelo sin abrir.
+        for f in (casa / "datos").rglob("Prueba-DFlash2-Q4_K_M.gguf"):
+            f.write_bytes(f.read_bytes().replace(b"blk.0.attn_q_norm.weight", b"blk.0.attn_q_nada.weight"))
+        c, s = correr(orden, entrada="hola\n", timeout=300, env=env)
+        comprobar("dflash: si el borrador no vale, se abre sin él", c, s, 0, ["trying without DFlash", "ik_llama.cpp", "tok/s"], ["going on with llama.cpp"])
+    web.shutdown()
+    shutil.rmtree(casa, ignore_errors=True)
+
+
+def con_pantalla(env, pagina):
+    """Una pantalla virtual (Xvfb) con Chrome enseñando `pagina`.  Devuelve (env, cerrar) o (None, None)."""
+    chrome = shutil.which("google-chrome") or shutil.which("chromium") or shutil.which("chromium-browser")
+    if platform.system() != "Linux" or not shutil.which("Xvfb") or not chrome:
+        return None, None
+    pantalla = ":%d" % (70 + os.getpid() % 9)
+    x = subprocess.Popen(["Xvfb", pantalla, "-screen", "0", "1280x800x24"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    time.sleep(1.5)
+    env = dict(env, DISPLAY=pantalla)
+    env.pop("WAYLAND_DISPLAY", None)
+    d = pathlib.Path(tempfile.mkdtemp(prefix="cece-vivo-"))
+    (d / "p.html").write_text(pagina, encoding="utf-8")
+    c = subprocess.Popen([chrome, "--no-sandbox", "--no-first-run", "--disable-gpu", f"--user-data-dir={d / 'perfil'}", "--window-position=0,0", "--window-size=1280,800", f"--app=file://{d / 'p.html'}"],
+                         env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+
+    def cerrar():
+        try: os.killpg(c.pid, 15)
+        except OSError: pass
+        c.wait()
+        x.terminate()
+        x.wait()
+        shutil.rmtree(d, ignore_errors=True)
+
+    return env, cerrar
+
+
+def probar_vivo():
+    """🎥 El modo en directo: ve cambiar la pantalla, sabe cuándo se queda quieta, espera si mueves el ratón y no guarda fotos."""
+    casa = tempfile.mkdtemp(prefix="cece-vivo-")
+    env, cerrar = con_pantalla(dict(ENV, CECE_HOME=casa), "<body style='margin:0;font:90px sans-serif'><div id=a>0</div><script>let n = 0; onload = () => { document.title = 'x'; };"
+                               "const t = setInterval(() => { document.body.style.background = `hsl(${n * 47}, 80%, 60%)`; a.textContent = ++n; if (n > 80) clearInterval(t); }, 100);</script>")
+    if not env:
+        return
+    try:
+        time.sleep(4)
+        c, s = prog(["__probar-vivo"], env=env, timeout=60)
+        comprobar("en directo: mira la pantalla sin parar, cede el ratón y no guarda fotos", c, s, 0, ["VIVO BIEN"], ["✗"])
+    finally:
+        cerrar()
+        shutil.rmtree(casa, ignore_errors=True)
+
+
 def probar_charla_panel(modelo):
     """💬 El chat del panel: internet por su cuenta, una respuesta que se corta y sigue sola, la conexión que se va y vuelve,
     parar, y una imagen a un modelo abierto sin visión.  Con el Magnitude de mentira de arriba."""
@@ -983,8 +1101,9 @@ def probar_charla_panel(modelo):
     import base64, http.client
     casa = pathlib.Path(tempfile.mkdtemp(prefix="cece-panel-"))
     (casa / "m").mkdir()
-    for n in ("grande.gguf", "mmproj-F16.gguf", "dflash-grande.gguf"):
+    for n in ("grande.gguf", "mmproj-F16.gguf"):
         shutil.copy(modelo, casa / "m" / n)
+    __import__("borrador_prueba").hacer(modelo, casa / "m" / "dflash-grande.gguf", capas=(1, 2))
     falso = casa / "magnitude"
     falso.write_text(MAGNITUDE_DE_MENTIRA, encoding="utf-8")
     falso.chmod(0o755)
@@ -1000,6 +1119,8 @@ def probar_charla_panel(modelo):
         puerto = x.getsockname()[1]
     env = dict(ENV, CECE_HOME=str(casa / "datos"), CECE_MAGNITUDE=str(falso), CECE_PRUEBA_GPU="1", CECE_PRUEBA_SIN_SITIO="1", MENTIRA_VE="1", CECE_PRUEBA_WEB_LOCAL="1",
                CECE_PRUEBA_CONTEXTO="8192", REGISTRO_MENTIRA=str(casa / "arranques.txt"), NO_PROXY="127.0.0.1", no_proxy="127.0.0.1")
+    pantalla, cerrar = con_pantalla(env, "<body style='background:#357;color:#fff;font:60px sans-serif'>Hola</body>")
+    env = pantalla or env
     prog(["instalar", str(casa / "m" / "grande.gguf"), "--si"], env=env, timeout=300)
     reg = open(casa / "servir.log", "w+", encoding="utf-8")
     serv = subprocess.Popen([PROGRAMA, "servir", "--port", str(puerto), "--sin-movil", "--sin-color"], env=env, stdout=reg, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL)
@@ -1054,6 +1175,24 @@ def probar_charla_panel(modelo):
 
         ev = charla({"mensaje": "LENTO", "nivel": "no"}, token, parar)
         comprobar("panel: el botón de parar la para de verdad", 0, texto(ev) + (" · acabó" if ev[-1]["tipo"] == "fin" else " · sin acabar"), 0, ["trozo1", " · acabó"], ["trozo20"])
+        hablado = []
+
+        def hablar(e):
+            if not hablado and len([x for x in e if x["tipo"] == "texto"]) >= 2:
+                hablado.append(1)
+                pedir("POST", f"/api/chats/{next(x['chat'] for x in e if x['tipo'] == 'inicio')}/decir", {"texto": "CAMBIA de idea"}, token)[1].read()
+            return False
+
+        ev = charla({"mensaje": "LENTO", "nivel": "no"}, token, hablar)
+        comprobar("panel: le hablas a mitad de la respuesta y cambia sobre la marcha", 0, texto(ev) + " " + " ".join(e["tipo"] for e in ev), 0, ["trozo1", "dicho", "vale, cambio"], ["trozo20"])
+        if pantalla:
+            ev = charla({"mensaje": "¿qué hay en mi pantalla?", "nivel": "no", "vivo": True}, token)
+            cid = next(e["chat"] for e in ev if e["tipo"] == "inicio")
+            guardado = json.loads(pedir("GET", f"/api/chats/{cid}", token=token)[1].read())
+            fotos = [str(x) for x in (casa / "datos").rglob("*") if x.suffix in (".png", ".jpg") and x.is_file()]
+            c, r = pedir("GET", "/api/vivo?tras=0", token=token)
+            comprobar("panel: en directo ve la pantalla sin sacar fotos", 0, texto(ev) + " " + json.dumps(guardado, ensure_ascii=False)[:1500] + f" · fotos: {fotos} · vivo: {r.status} {r.read()[:4]}", 0,
+                      ["veo 1 imagen", "fotos: []", "vivo: 200 b'\\x89PNG'"], ["mem:", '"imagenes"'])
         foto = "data:image/png;base64," + base64.b64encode((casa / "foto.png").read_bytes()).decode()
         ev = charla({"mensaje": "¿qué ves?", "nivel": "no", "imagenes": [foto]}, token)
         comprobar("panel: llega una imagen y el modelo se vuelve a abrir con su visión", 0, json.dumps(ev, ensure_ascii=False)[-1200:] + "\n" + (casa / "arranques.txt").read_text(), 0,
@@ -1066,6 +1205,7 @@ def probar_charla_panel(modelo):
         if fallos: print(reg.read()[-5000:])
         reg.close()
         web.shutdown()
+        if cerrar: cerrar()
         shutil.rmtree(casa, ignore_errors=True)
 
 
@@ -1120,7 +1260,7 @@ def main():
     PROGRAMA = a.programa or buscar_programa()
     repo = pathlib.Path(a.repo).resolve()
     datos = pathlib.Path(tempfile.mkdtemp(prefix="cece prueba é "))
-    ENV = dict(os.environ, CECE_HOME=str(datos), PYTHONUTF8="1", PYTHONIOENCODING="utf-8")
+    ENV = dict(os.environ, CECE_HOME=str(datos), PYTHONUTF8="1", PYTHONIOENCODING="utf-8", CECE_SIN_DFLASH="1")
     ENV.pop("CECE_MODELOS", None)
     ENV.pop("CECE_USUARIO", None)
     print(f"Sistema: {platform.platform()} · {platform.machine()} · Python {platform.python_version()}")
@@ -1212,6 +1352,7 @@ def main():
     probar_agente(env_api)
     probar_navegador(ENV)
     probar_internet()
+    probar_vivo()
     probar_movil(env_api, CLAVE)
     if WIN:
         probar_movil_admin(env_api)
@@ -1398,6 +1539,8 @@ def main():
         p("instalar un .gguf propio", ["instalar", str(moe), "--si"], ["Got it"], timeout=900)
         probar_descarga(densa)
         probar_no_cabe(moe)
+        if (m / "prueba-moe-F16.gguf").is_file():
+            probar_dflash(m / "prueba-moe-F16.gguf")
         probar_charla_panel(moe)
         p("analizar", ["analizar", "llama-moe"], ["Kitchen plan"])
         p("chat, motor propio", ["chat", "llama-moe", "--motor", "cece", "--max", "6", "--sin-revisar"], ["tok/s", "Chat saved"], entrada="hola\n")

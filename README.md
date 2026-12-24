@@ -9,7 +9,7 @@
 Own C++ engine · OpenAI- and Anthropic-compatible API · web panel · agent that drives the computer · Windows, macOS, Linux, ARM64 and Android
 
 [![Tests](https://github.com/cece131015-ctrl/cece-local-ai-run/actions/workflows/pruebas.yml/badge.svg)](https://github.com/cece131015-ctrl/cece-local-ai-run/actions/workflows/pruebas.yml)
-![Version](https://img.shields.io/badge/version-5.3.0-blue)
+![Version](https://img.shields.io/badge/version-5.4.0-blue)
 ![Systems](https://img.shields.io/badge/Windows%20%7C%20macOS%20%7C%20Linux%20%7C%20ARM64%20%7C%20Android-informational)
 [![License](https://img.shields.io/badge/license-MIT-green)](LICENSE)
 
@@ -134,7 +134,8 @@ Panel → **Settings** (or `cece settings`):
 | 🏎️ **Repacked weights** (`ik`, CPU) | when the model fits in RAM: **+25 % writing**, +10 % reading (measured: 38 → 48 tok/s) |
 | ⚡ **CPUs without AVX-512** | own AVX2 kernels (Ryzen up to Zen 3, Intel N100/N150…): **+18 % reading, +5 to +18 % writing** (measured) |
 | 🧹 **PC optimizer** (Windows) | at start and before loading a model, idle programs give back the RAM they don't need, and Cece leaves the power-saving mode. Nothing is closed unless you list it |
-| 🏎️ **Speculative writing** | always on: what's **used most in the current task**, the **Engram dictionary** and the model's own **draft** |
+| ⚡ **DFlash-2** | a small helper trained for each model guesses the next words and the model checks them: **same text, fewer steps**. Cece finds the one of your model and downloads it by itself |
+| 🏎️ **Speculative writing** | always on: DFlash-2 if the model has one; if not, the model's own **MTP draft**, the **Engram dictionary** and what's **used most in the current task** |
 | 🎛️ **Right sampling per model** | Qwen 3.x/4 get their recommended sampling (presence penalty 1.5): no more endless repeats |
 | 🔁 **Loop guard** | if a model repeats the same lines (even in numbered lists), it's stopped and a copy is kept |
 
@@ -223,8 +224,21 @@ cece agent --carpeta ~/project    # where it works
 | 🎨 `generar` | **creates images, audio, videos and PDFs** |
 | 📷 `camara` · 🪟 `ventanas` · 🚀 `abrir` | webcam photo · windows · open apps, files and sites |
 
+### 🎥 Live
+
+Turn on **🎥 live** in the panel and the AI **watches your screen as it happens**, like a video, while it works in it.
+
+| | |
+|---|---|
+| 👁 It sees | the screen all the time, also while it acts: it goes on as soon as the app answers, without fixed waits |
+| 🗣 You correct it | type (or say, with 🎤 voice) something while it works: it stops, listens and changes course |
+| ✋ You go first | if you move the mouse, it waits until you finish |
+| 🔒 No photos | frames stay in memory: nothing is saved, neither on the disk nor in the chat |
+
+With a model that can't see, it reads the screen as text. How fast it goes depends on the model and your computer.
+
 > [!WARNING]
-> 🛑 **To stop it:** `Ctrl+C`, or move the mouse to the **top-left corner**. 📝 Everything it does is logged in
+> 🛑 **To stop it:** `Ctrl+C`, `Esc` twice (Windows), or move the mouse to the **top-left corner**. 📝 Everything it does is logged in
 > `UserAndChats/agente/registro-DATE.txt`.
 
 ### 🌐 Internet, by itself
@@ -250,7 +264,7 @@ it; if the model can't see at all, another installed one that can describes it, 
 | `/image photo.png what do you see?` | the image goes to the model |
 | `/file report.pdf` | text, code, PDF or a whole folder, inside the message |
 | `/screen what's wrong here?` | a screenshot, now |
-| `/live` | every message carries a fresh screenshot |
+| `/live` | the AI sees the screen as it is each time you talk to it (nothing is saved) |
 
 ## 📱 Cece on your phone
 
@@ -308,6 +322,7 @@ Keys live in `UserAndChats/claves.json`, readable only by your user. They never 
 | `settings [key value]` | defaults (engine, reader, backend…) |
 | `integrate --auto` · `api-keys` · `keys` | connect coding tools · local API keys · cloud keys |
 | `computer` · `gpus` | what it sees and uses · drivers |
+| `dflash MODEL` | ⚡ download the DFlash-2 of a model you already have |
 | `optimize` | 🧹 free RAM now and see which programs use the graphics card |
 | `update program` | update engine, app and panel |
 

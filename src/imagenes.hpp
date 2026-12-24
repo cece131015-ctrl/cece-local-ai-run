@@ -4,6 +4,9 @@
 
 #include "util.hpp"
 
+#include <deque>
+#include <map>
+#include <mutex>
 #include <string>
 #include <vector>
 
@@ -47,7 +50,45 @@ inline std::string guardar_imagen(const std::string & datos) {
     return escribir_archivo(f, datos) ? ruta_txt(f) : std::string();
 }
 
+// 🎥 Lo que el modelo ve en directo vive solo en la memoria («mem:12»): ni en el disco ni en el chat.  Las últimas 12.
+struct EnMemoria {
+    std::mutex mu;
+    std::map<std::string, std::string> datos;
+    std::deque<std::string> orden;
+    uint64_t n = 0;
+    static EnMemoria & una() {
+        static EnMemoria m;
+        return m;
+    }
+};
+inline bool es_memoria(const std::string & f) { return empieza(f, "mem:"); }
+inline std::string en_memoria(std::string datos) {
+    EnMemoria & m = EnMemoria::una();
+    std::lock_guard<std::mutex> l(m.mu);
+    const std::string id = "mem:" + std::to_string(++m.n);
+    m.datos[id] = std::move(datos);
+    m.orden.push_back(id);
+    while (m.orden.size() > 12) { m.datos.erase(m.orden.front()); m.orden.pop_front(); }
+    return id;
+}
+// Los bytes de una imagen, esté donde esté.
+inline bool leer_imagen(const std::string & f, std::string & datos) {
+    if (!es_memoria(f)) return leer_archivo(ruta(f), datos);
+    EnMemoria & m = EnMemoria::una();
+    std::lock_guard<std::mutex> l(m.mu);
+    const auto it = m.datos.find(f);
+    if (it == m.datos.end()) return false;
+    datos = it->second;
+    return true;
+}
+inline bool existe_imagen(const std::string & f) {
+    if (es_memoria(f)) { std::string d; return leer_imagen(f, d); }
+    std::error_code ec;
+    return fs::exists(ruta(f), ec);
+}
+
 inline bool es_captura(const std::string & ruta_imagen) {
+    if (es_memoria(ruta_imagen)) return true;
     const std::string n = ruta_txt(ruta(ruta_imagen).filename());
     return empieza(n, "pantalla-") || empieza(n, "captura-");
 }

@@ -125,7 +125,7 @@ inline int cpu_take(const CpuBusRates& r, double blob, int n, const std::vector<
 }  // namespace cece::prefill
 // ==================================================================================================================================================
 
-static const char * kVersion = "5.3.0";
+static const char * kVersion = "5.4.0";
 static bool g_verbose = false;
 
 // ------------------------------------------------------------------ argumentos
@@ -182,7 +182,7 @@ static const std::map<std::string, std::string> & alias_opciones() {
         {"--draft", "--borrador"}, {"--no-vision", "--sin-vision"}, {"--no-engram", "--sin-engram"}, {"--no-phone", "--sin-movil"},
         {"--phone-port", "--movil-puerto"}, {"--library", "--biblioteca"}, {"--no-predictor", "--sin-adivino"},
         {"--extra-experts", "--adivino-extra"}, {"--gpu-experts", "--expertos-gpu"}, {"--ram-experts", "--expertos-ram"},
-        {"--no-profile", "--sin-perfil"}, {"--no-mtp", "--sin-mtp"}, {"--measure", "--medir"}, {"--all", "--todos"},
+        {"--no-profile", "--sin-perfil"}, {"--no-mtp", "--sin-mtp"}, {"--no-dflash", "--sin-dflash"}, {"--measure", "--medir"}, {"--all", "--todos"},
         {"--reorder", "--reordenar"}, {"--action", "--accion"}, {"--repetitive", "--repetitivo"}, {"--batch", "--lote"},
         {"--hardware-profile", "--equipo"}, {"--vram-margin", "--margen-vram"}, {"--load", "--carga"}, {"--input", "--entrada"},
         {"--output", "--salida"}, {"--model", "--modelo"}, {"--provider", "--proveedor"}, {"--external-dir", "--externo-dir"},
@@ -208,7 +208,7 @@ static std::string valor_en_espanol(const std::string & op, const std::string & 
 static Args leer_args(const std::vector<std::string> & a) {
     static const char * banderas[] = {"--si", "--verbose", "--sin-color", "--sin-pensar", "--cpu", "--kv-f16", "--elegir",
                                       "--ayuda", "-h", "--help", "--version", "--medir", "--sin-especulativa",
-                                      "--repetitivo", "--sin-mtp", "--sin-adivino", "--sin-revisar", "--sin-perfil", "--sin-memoria", "--sin-plugins", "--todos",
+                                      "--repetitivo", "--sin-mtp", "--sin-dflash", "--sin-adivino", "--sin-revisar", "--sin-perfil", "--sin-memoria", "--sin-plugins", "--todos",
                                       "--reordenar", "--abrir", "--escribir", "--accion", "--sin-vision", "--sin-engram", "--sin-movil",
                                       "--auto", "--rehacer", "--conservar", "--sin-optimizar"};
     Args r;
@@ -270,6 +270,7 @@ static void ayuda() {
         "  bench [model] --a-la-vez 1,2,4,8   🚦 scaling: tok/s with several chats at once (own engine)\n"
         "  %sagent%s [model]   🤖 the AI controls your computer (screen, mouse, keyboard, apps, terminal) to code and test\n"
         "  engram [learn PATH | search TEXT | clear]   📖 a dictionary of your things (chats, code, documents) for every model\n"
+        "  dflash [model]                ⚡ downloads the DFlash-2 drafter of an installed model: same text, written faster\n"
         "  %supdate%s [--all]               updates the catalog; --all adds every DeepSeek, Qwen and Kimi with GGUF\n"
         "  update program                updates cece-local-ai-run (engine, app and panel) and its tools (Git, CMake, Vulkan…)\n"
         "  settings [key value]          default settings (context, engine, reader, think…) · also: config\n"
@@ -390,6 +391,7 @@ static const Ajuste kAjustes[] = {
     {"biblioteca", "--biblioteca", "texto", "folder of the phone library (movies, series, music…)"},
     {"kv", "--kv", "auto|q8|f16", "llama.cpp K/V memory"},
     {"especulativa", "--especulativa", "auto|mtp|ngram|no", "speculative writing"},
+    {"dflash", "--sin-dflash", "si/no", "⚡ download each model's DFlash-2 drafter by itself (it guesses the next words and the model checks them: same text, written faster)"},
     {"borrador", "--borrador", "num", "tokens the speculative draft proposes"},
     {"lote", "--lote", "num", "tokens per chunk when reading the prompt (0 = automatic)"},
     {"carga", "--carga", "auto|mmap|ram|dio", "how the model is loaded"},
@@ -565,9 +567,9 @@ static int cmd_config(const Args & a) {
 static int cmd_completar(const Args & a) {
     const std::string sh = a.sueltos.empty() ? "powershell" : minus(a.sueltos[0]);
     static const char * kOrdenesTab[] = {"chat", "chats", "bench", "analyze", "install", "search", "models", "computer", "gpus", "keys", "api-keys", "integrate",
-                                         "update", "use", "uninstall", "compress", "profile", "plugins", "settings", "completion", "help", "agent", "serve", "app", "engram", "optimize"};
+                                         "update", "use", "uninstall", "compress", "profile", "plugins", "settings", "completion", "help", "agent", "serve", "app", "engram", "optimize", "dflash"};
     static const char * kOtras[] = {"--continuar", "--verbose", "--si", "--prompt", "--gen", "--rep", "--cuant", "--elegir", "--medir",
-                                    "--todos", "--proveedor", "--url", "--externo-dir", "--externo-config", "--margen-vram", "--repetitivo", "--sin-mtp",
+                                    "--todos", "--proveedor", "--url", "--externo-dir", "--externo-config", "--margen-vram", "--repetitivo", "--sin-mtp", "--sin-dflash",
                                     "--a-la-vez", "--cola", "--paralelo", "--carpeta", "--accion", "--kv-f16", "--sin-especulativa", "--version", "--borrar-original", "--sin-vision", "--vision", "--sin-engram", "--magnitude"};
     std::vector<std::string> ordenes(std::begin(kOrdenesTab), std::end(kOrdenesTab)), opciones(std::begin(kOtras), std::end(kOtras)),
         claves;
@@ -1078,6 +1080,19 @@ static Instalado instalar(const std::string & spec_in, const Args & a, const Equ
     const InfoModelo m = leer_gguf(primero);
     if (!m.ok) { std::printf("%s✗ %s%s\n", ROJO, m.error.c_str(), RESET); return res; }
     explicar_modelo(m, e);
+    // ⚡ Su borrador DFlash-2, si alguien lo ha publicado: ik_llama.cpp y Magnitude escriben más rápido con él.
+    if (!a.tiene("--sin-dflash") && !std::getenv("CECE_SIN_DFLASH") && borrador::instalado(m).empty()) {
+        borrador::Pedido p;
+        p.repo = repo;
+        p.otro_nombre = ent->value("buscar", "").empty() ? ent->value("nombre", id) : ent->value("buscar", "");
+        p.todos = &todos;
+        std::string e2;
+        const fs::path f = borrador::conseguir(m, p, e2);
+        if (f.empty()) {
+            std::printf("   %s⚡ No DFlash drafter: %s%s\n", TENUE, e2.c_str(), RESET);
+            borrador::apuntar(m, "no_antes_de", (long long) std::time(nullptr) + (contiene(e2, "nobody") ? 7 * 86400 : 3600));
+        } else std::printf("   %s⚡ Drafter ready: %s%s\n", TENUE, ruta_txt(f.filename()).c_str(), RESET);
+    }
     std::string e_arch;
     const bool soportada = arquitectura_soportada(m, e_arch);
     if (!soportada && !arch_de_borrador(m.arch) && ik_servidor_disponible())
@@ -1515,6 +1530,53 @@ static bool usar_motor_magnitude(const Args & a, const InfoModelo & m, bool avis
     return lo_necesita;  // (y si no cabe: magnitude_por_sitio, arriba)
 }
 
+// ⚡ El borrador DFlash-2 de este modelo: si no está, se busca y se baja (una vez).  `pedido`: lo pidió el usuario (se busca
+// aunque ya se hubiera buscado y aunque pese más).
+static fs::path asegurar_borrador(const Args & a, const InfoModelo & m, bool pedido, std::string & err) {
+    if (const fs::path ya = borrador::instalado(m); !ya.empty()) return ya;
+    std::string repo, nombre;
+    const json cat = cargar_catalogo();
+    for (const auto & x : cat["modelos"])
+        if (x.contains("instalado") && x["instalado"].is_object() && ruta(x["instalado"].value("archivo", "")) == m.archivos.at(0)) {
+            repo = x.value("repo", "");
+            nombre = x.value("buscar", "").empty() ? x.value("nombre", "") : x.value("buscar", "");
+        }
+    const long long hoy = (long long) std::time(nullptr);
+    if (!pedido) {
+        if (a.tiene("--sin-dflash") || a.tiene("--sin-especulativa") || minus(a.str("--especulativa", "auto")) == "no" || std::getenv("CECE_SIN_DFLASH")) return {};
+        if (repo.empty()) return {};  // (un .gguf suelto: solo si se pide con «dflash»)
+        if (hoy < borrador::leer_nota(m).value("no_antes_de", 0LL)) return {};
+    }
+    borrador::Pedido p;
+    p.repo = repo;
+    p.otro_nombre = nombre;
+    p.insistir = pedido;
+    if (!pedido) p.max_bytes = 1ull << 30;
+    p.contar = [](const std::string & t) { if (g_al_cargar) g_al_cargar(t); };
+    const fs::path f = borrador::conseguir(m, p, err);
+    // (si nadie lo ha publicado, se vuelve a mirar en una semana; si falló la red, en una hora)
+    if (f.empty()) borrador::apuntar(m, "no_antes_de", hoy + (contiene(err, "nobody") ? 7 * 86400 : 3600));
+    return f;
+}
+
+static int cmd_dflash(const Args & a) {
+    fs::path archivo;
+    std::string id, err;
+    bool en_cat = false;
+    if (!resolver_modelo(a.sueltos.empty() ? "" : a.sueltos[0], archivo, id, en_cat)) {
+        std::printf("%s✗ I can't find that model. Installed ones: cece-local-ai-run models%s\n", ROJO, RESET);
+        return 1;
+    }
+    const InfoModelo m = leer_gguf(archivo);
+    if (!m.ok) { std::printf("%s✗ %s%s\n", ROJO, m.error.c_str(), RESET); return 1; }
+    std::printf("⚡ DFlash-2 for %s%s%s…\n", NEGRITA, id.c_str(), RESET);
+    const fs::path f = asegurar_borrador(a, m, true, err);
+    if (f.empty()) { std::printf("%s✗ %s%s\n", AMARILLO, err.c_str(), RESET); return 1; }
+    borrador::apuntar(m, "lento", false);
+    std::printf("%s✓ %s%s · it's used by ik_llama.cpp and Magnitude the next time the model opens.\n", VERDE, ruta_txt(f.filename()).c_str(), RESET);
+    return 0;
+}
+
 static OpcionesMagnitude opciones_magnitude(const Args & a) {
     OpcionesMagnitude o;
     o.vision_obligada = vision_pedida(minus(a.str("--vision", "auto")));
@@ -1621,6 +1683,7 @@ static bool abrible(Args & a, const InfoModelo & m, std::string & err) {
 static bool cargar_ik(MotorIk & motor, const Args & a, const InfoModelo & m, const Equipo & e, const Plan & plan) {
     std::string err;
     std::printf("\n%s⚡ ik_llama.cpp:%s starting its server on this computer (it reads and writes the whole model)…\n", NEGRITA, RESET);
+    { std::string nada; (void) asegurar_borrador(a, m, false, nada); }
     if (motor.cargar(m, plan, e, err, opciones_ik(a))) {
         std::printf("   %s%s%s\n", TENUE, motor.descripcion().c_str(), RESET);
         if (!motor.aviso_gpu().empty()) std::printf("   %s💡 %s%s\n", AMARILLO, motor.aviso_gpu().c_str(), RESET);
@@ -1635,6 +1698,7 @@ static bool cargar_ik(MotorIk & motor, const Args & a, const InfoModelo & m, con
 static bool cargar_magnitude(MotorMagnitude & motor, const Args & a, const InfoModelo & m, const Equipo & e, const Plan & plan) {
     std::string err;
     std::printf("\n%s🌋 Magnitude:%s starting its server on this computer (it splits the model across GPU, RAM and SSD)…\n", NEGRITA, RESET);
+    { std::string nada; (void) asegurar_borrador(a, m, false, nada); }
     if (motor.cargar(m, plan, e, err, opciones_magnitude(a))) {
         std::printf("   %s%s%s\n", TENUE, motor.descripcion().c_str(), RESET);
         if (a.tiene("--temp")) { motor.muestreo.temp = (float) a.num("--temp", 0.7); motor.muestreo.temp_usuario = true; motor.rehacer_muestreo(); }
@@ -2026,9 +2090,14 @@ static int conversar(M & motor, const Args & a, const InfoModelo & m, const Equi
     const bool agente = modo == "agente";
     g_programando = agente;  // 🧑‍💻 el agente programa: muestreo de código (sin presence_penalty)
     AgenteEquipo ag;
+    std::unique_ptr<Ojo::Sesion> mirando;  // 🎥 el agente mira la pantalla sin parar, sin sacar fotos
     std::set<std::string> ag_siempre;  // 🔐 «sí a todas» en esta sesión
     if (agente) {
         ag.ve_imagenes = motor.ve_imagenes();
+        std::string pq;
+        ag.vivo = equipo::disponible(pq);
+        if (!std::is_same_v<M, MotorRemoto>) ag.lado = 1024;  // (menos que leer en cada paso)
+        if (ag.vivo) mirando = std::make_unique<Ojo::Sesion>();
         ag.permisos = permisos_agente();
         ag.permiso = [&](const std::string & n, const jsonv & args, bool admin) {
             if (!admin && ag_siempre.count(n)) return true;
@@ -2120,8 +2189,14 @@ static int conversar(M & motor, const Args & a, const InfoModelo & m, const Equi
     };
     auto capturar_pantalla = [&]() -> bool {
         if (!motor.ve_imagenes()) { no_ve(); return false; }
-        std::string err;
-        const std::string f = adjuntos::captura(1280, err);
+        std::string err, f;
+        if (en_directo) {  // 🎥 lo que hay ahora mismo, sin guardar ninguna foto
+            Ojo::Fotograma x;
+            if (Ojo::uno().ahora(x, 1280, err)) {
+                const auto p = equipo::png(x.im);
+                f = adjuntos::en_memoria(std::string(p.begin(), p.end()));
+            }
+        } else f = adjuntos::captura(1280, err);
         if (f.empty()) { std::printf("%s✗ %s%s\n", ROJO, err.c_str(), RESET); return false; }
         quitar_capturas(chat.mensajes);  // (solo la última captura va al modelo)
         pend_img.push_back(f);
@@ -2230,7 +2305,7 @@ static int conversar(M & motor, const Args & a, const InfoModelo & m, const Equi
                 std::string por_que;
                 if (quiero && !equipo::disponible(por_que)) { std::printf("%s✗ I can't see the screen: %s%s\n", ROJO, por_que.c_str(), RESET); continue; }
                 en_directo = quiero;
-                std::printf("%s✓ Live %s%s\n", VERDE, en_directo ? "on: each message carries a fresh screenshot." : "desactivado.", RESET);
+                std::printf("%s✓ Live %s%s\n", VERDE, en_directo ? "on: the AI sees what's on the screen when you talk to it (nothing is saved)." : "off.", RESET);
                 continue;
             } else if (cmd == "/adjuntos") {
                 if (pend_img.empty() && pend_txt.empty()) std::printf("%sNothing is attached for the next message.%s\n", TENUE, RESET);
@@ -2377,6 +2452,14 @@ static int conversar(M & motor, const Args & a, const InfoModelo & m, const Equi
         std::fflush(stdout);
         // 🗜 Si la conversación casi no cabe, se compacta (resumen de lo antiguo) antes de responder.
         compactar_conversacion(motor, chat, sistema_actual(), nivel, max_tokens, false);
+        const auto mirar = [&]() {  // 🎥 (agente en directo) lo que hay en la pantalla justo antes de responder
+            if (!agente || !ag.vivo || !ag.ve_imagenes || chat.mensajes.back().rol != "user") return;
+            if (const std::string f = ag.mirar_ahora(); !f.empty()) {
+                quitar_capturas(chat.mensajes);
+                chat.mensajes.back().imagenes.push_back(f);
+            }
+        };
+        mirar();
         const int olvidados_antes = chat.olvidados;
         const Respuesta r = responder_entero(motor, vista_con_imagenes(chat, motor.ve_imagenes()), sistema_con_resumen(sistema_actual(), chat), nivel, max_tokens, chat.olvidados);
         std::printf("\n");
@@ -2473,6 +2556,7 @@ static int conversar(M & motor, const Args & a, const InfoModelo & m, const Equi
             }
             std::printf("%sAI ›%s ", MAGENTA, RESET);
             std::fflush(stdout);
+            mirar();
             compactar_conversacion(motor, chat, sistema_actual(), nivel, max_tokens, false);
             const Respuesta r2 = responder_entero(motor, vista_con_imagenes(chat, motor.ve_imagenes()), sistema_con_resumen(sistema_actual(), chat), nivel, max_tokens, chat.olvidados);
             std::printf("\n");
@@ -2787,6 +2871,53 @@ static int probar_navegador_aqui(const Args & a) {
     nav::Navegador::uno().apagar();
     std::printf("%s\n", fallos <= 1 ? "NAVEGADOR BIEN" : "NAVEGADOR MAL");  // (el último paso tiene que fallar)
     return fallos <= 1 ? 0 : 1;
+}
+
+// 🎥 Prueba del modo en directo, con una pantalla que cambia sola unos segundos y luego se queda quieta.
+static int probar_vivo_aqui() {
+    int fallos = 0;
+    const auto ver = [&](const char * que, bool bien, const std::string & mas = "") { std::printf("  %s %s%s\n", bien ? "✓" : "✗", que, mas.empty() ? "" : (" · " + mas).c_str()); if (!bien) ++fallos; };
+    std::string err;
+    if (!equipo::disponible(err)) { std::printf("sin pantalla: %s\n", err.c_str()); return 1; }
+    equipo::mover_a(400, 300);
+    const Ojo::Sesion s;
+    Ojo::Fotograma f;
+    const bool la_ve = Ojo::uno().ahora(f, 1024, err);
+    ver("ve la pantalla", la_ve && f.im.ancho == 1024, fmt("%dx%d", f.im.ancho, f.im.alto));
+    uint64_t n = Ojo::uno().numero();
+    int distintos = 0;
+    for (const int64_t t0 = Ojo::ms(); Ojo::ms() - t0 < 2500;) {
+        Ojo::Fotograma g;
+        if (Ojo::uno().siguiente(n, 800, g)) { n = g.numero; ++distintos; }
+    }
+    ver("ve los cambios según pasan", distintos >= 5, fmt("%d en 2,5 s", distintos));
+    std::this_thread::sleep_for(std::chrono::milliseconds(3500));
+    const Ojo::Reposo q = Ojo::uno().reposar(Ojo::uno().numero(), 4000);
+    ver("sabe cuándo se queda quieta", q.quieta && q.ms < 1500, fmt("%d ms", q.ms));
+    AgenteEquipo ag;
+    ag.ve_imagenes = ag.vivo = true;
+    ag.lado = 1024;
+    const std::string m = ag.mirar_ahora();
+    std::string d;
+    ver("lo que ve el modelo está en la memoria", adjuntos::es_memoria(m) && adjuntos::leer_imagen(m, d) && adjuntos::mime(d) == "image/png");
+    { const Ojo::Manos mias; equipo::mover_a(500, 350); }
+    std::this_thread::sleep_for(std::chrono::milliseconds(700));
+    ver("no confunde su ratón con el tuyo", !Ojo::uno().ceder(3000));
+    equipo::mover_a(200, 500);
+    std::this_thread::sleep_for(std::chrono::milliseconds(600));
+    const int64_t t0 = Ojo::ms();
+    const bool cedio = Ojo::uno().ceder(5000);
+    const int cuanto = (int) (Ojo::ms() - t0);
+    ver("si mueves el ratón, espera", cedio && cuanto < 3000, fmt("%d ms", cuanto));
+    const ResultadoEquipo r = ag.ejecutar("raton", {{"accion", "clic"}, {"x", 300}, {"y", 300}});
+    ver("actúa y dice qué pasó, sin foto", r.imagen.empty() && contiene(r.texto, "[Live view:"), cortar(r.texto, 200));
+    std::error_code ec;
+    ver("no hay ninguna foto en el disco", !fs::exists(carpeta_usuario() / "agente" / "capturas", ec) && !fs::exists(adjuntos::carpeta(), ec));
+    equipo::mover_a(0, 0);
+    std::this_thread::sleep_for(std::chrono::milliseconds(900));
+    ver("el ratón en la esquina lo para", equipo::frenado().load());
+    std::printf("%s\n", fallos == 0 ? "VIVO BIEN" : "VIVO MAL");
+    return fallos == 0 ? 0 : 1;
 }
 
 // 🌐 Prueba de internet con las páginas de un servidor de prueba (la dirección base): buscar, leer, imágenes, y que no se
@@ -4200,7 +4331,7 @@ int main(int argc, char ** argv) {
                                           "graficas", "gráficas", "controladores", "actualizar", "update", "usar", "desinstalar",
                                           "perfil", "perfiles", "plugins", "plugin", "config", "configurar", "ajustes",
                                           "completar", "comprimir", "cuantizar", "claves", "api", "apikeys", "__probar-ik", "__cpu-ik", "servir", "serve",
-                                          "servidor", "integrar", "integraciones", "claves-api", "agente", "agent", "__probar-vision", "__probar-internet", "__probar-equipo", "__probar-cuant", "__probar-navegador", "__probar-ocr", "__probar-bucles", "__probar-generar", "__probar-permisos", "app", "engram", "diccionario", "optimizar"};
+                                          "servidor", "integrar", "integraciones", "claves-api", "agente", "agent", "__probar-vision", "__probar-internet", "__probar-vivo", "__probar-equipo", "__probar-cuant", "__probar-navegador", "__probar-ocr", "__probar-bucles", "__probar-generar", "__probar-permisos", "app", "engram", "diccionario", "optimizar", "dflash"};
         bool conocida = false;
         for (const char * o : kOrdenes) conocida |= a.orden == o;
         if (!conocida) {
@@ -4244,6 +4375,7 @@ int main(int argc, char ** argv) {
     if (a.orden == "__probar-equipo") return probar_equipo_aqui(a);
     if (a.orden == "__probar-navegador") return probar_navegador_aqui(a);
     if (a.orden == "__probar-internet") return probar_internet_aqui(a);
+    if (a.orden == "__probar-vivo") return probar_vivo_aqui();
     if (a.orden == "__probar-ocr") return probar_ocr_aqui(a);
     if (a.orden == "__probar-permisos") return probar_permisos_aqui();
     if (a.orden == "__probar-bucles") return probar_bucles_aqui();
@@ -4411,6 +4543,7 @@ int main(int argc, char ** argv) {
         else { json c = cargar_config(); c["modelo"] = id; guardar_config(c); std::printf("%s✓ Default model: %s%s\n", VERDE, id.c_str(), RESET); }
     } else if (a.orden == "desinstalar") rc = cmd_desinstalar(a);
     else if (a.orden == "engram" || a.orden == "diccionario") rc = cmd_engram(a);
+    else if (a.orden == "dflash") rc = cmd_dflash(a);
     else { ayuda(); rc = 1; }
     if (rc != 0 && a.tiene("--datos-de")) {  // (la ventana de administrador se cierra sola: que se pueda leer el error)
         std::printf("\nPress Enter to close this window… ");

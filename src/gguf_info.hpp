@@ -53,6 +53,8 @@ struct InfoModelo {
     bool solo_mtp = false;      // archivo que solo trae la cabeza MTP (se usa junto al modelo, no solo)
     fs::path mtp_aparte;        // cabeza MTP en un archivo aparte (mtp-….gguf en la misma carpeta)
     fs::path mmproj;            // 👁 visión: el proyector de imágenes (mmproj-….gguf en la misma carpeta), si lo hay
+    int ancho = 0;              // tamaño de lo que pasa de una capa a otra (para saber si un borrador DFlash es el suyo)
+    std::string base;           // el modelo del que sale, según el archivo («Qwen4 35B A3B»)
     bool engram = false;        // 📖 trae tabla Engram (n-gramas → filas): Qwen4, DeepSeek V4.1…  Diccionario en el SSD
     std::vector<std::string> esfuerzos;  // niveles de razonamiento que admite su plantilla (vacío: cualquiera)
 
@@ -139,6 +141,8 @@ inline InfoModelo leer_gguf(const fs::path & primero) {
     m.arch = gguf_texto(g0, "general.architecture");
     m.nombre = gguf_texto(g0, "general.name");
     m.etiqueta_tamano = gguf_texto(g0, "general.size_label");
+    m.base = gguf_texto(g0, "general.base_model.0.name");
+    m.ancho = (int) gguf_entero(g0, m.arch + ".embedding_length");
     m.tiene_plantilla = gguf_find_key(g0, "tokenizer.chat_template") >= 0;
     if (m.tiene_plantilla) m.esfuerzos = esfuerzos_de_plantilla(gguf_texto(g0, "tokenizer.chat_template"));
     m.capas = (int) gguf_entero(g0, m.arch + ".block_count");

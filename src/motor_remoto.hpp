@@ -485,6 +485,7 @@ struct Salida {
     bool cortada_por_presupuesto = false;   // se abandonó el razonamiento al llegar al presupuesto
     bool parada = false;                    // Ctrl+C
     bool hubo_datos = false;
+    int propuestos = 0, aceptados = 0;        // tokens del borrador (DFlash, MTP, diccionario) y los que acertó
     double lee_tok_s = 0, escribe_tok_s = 0;  // ⚡ las que mide el servidor local (ik_llama.cpp: «timings»)
 };
 
@@ -661,7 +662,7 @@ class MotorRemoto {
             if (rol == "user" && ve_imagenes())
                 for (const auto & f : mensajes[i].imagenes) {
                     std::string datos;
-                    if (!leer_archivo(ruta(f), datos) || adjuntos::mime(datos).empty()) continue;
+                    if (!adjuntos::leer_imagen(f, datos) || adjuntos::mime(datos).empty()) continue;
                     q.mensajes.back().imagenes.push_back(equipo::base64(std::vector<uint8_t>(datos.begin(), datos.end())));
                     q.mensajes.back().tipos.push_back(adjuntos::mime(datos));
                 }
@@ -746,6 +747,8 @@ class MotorRemoto {
         r.tok_s = r.segundos > 0 ? r.tokens / r.segundos : 0;
         if (s.escribe_tok_s > 0) r.tok_s = s.escribe_tok_s;  // ⚡ el servidor local mide la escritura sola
         if (s.lee_tok_s > 0) r.lectura_tok_s = s.lee_tok_s;
+        r.propuestos = s.propuestos;
+        r.aceptados = s.aceptados;
         if (d_.prov && es_motor_local(d_.prov->id)) {
             // (en tu equipo: el chat ya dice la velocidad)
         } else if (s.error.empty() && !s.parada && (tok_in >= 0 || tok_out >= 0) && !g_callado)
@@ -979,6 +982,8 @@ class MotorRemoto {
                 const json & t = j["timings"];
                 if (t.contains("prompt_per_second") && t["prompt_per_second"].is_number()) s.lee_tok_s = t["prompt_per_second"].get<double>();
                 if (t.contains("predicted_per_second") && t["predicted_per_second"].is_number()) s.escribe_tok_s = t["predicted_per_second"].get<double>();
+                if (t.contains("draft_n") && t["draft_n"].is_number_integer()) s.propuestos = t["draft_n"].get<int>();
+                if (t.contains("draft_n_accepted") && t["draft_n_accepted"].is_number_integer()) s.aceptados = t["draft_n_accepted"].get<int>();
             }
         } else if (d_.prov->forma == FormaApi::Anthropic) {
             const std::string t = cadena(j, "type");
