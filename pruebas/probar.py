@@ -905,11 +905,11 @@ def probar_descarga(modelo):
 
 
 MAGNITUDE_DE_MENTIRA = r'''#!/usr/bin/env python3
-import http.server, json, os, sys
+import http.server, json, os, sys, time
 a = sys.argv[1:]
 v = lambda n, d="": a[a.index(n) + 1] if n in a else d
 open(os.environ["REGISTRO_MENTIRA"], "a").write(f"{'vision' if '--projector' in a else 'sin'} {v('--method')} {v('--context-tokens')} {v('--device')}\n")
-if "--projector" in a or v("--method") != "plain":
+if ("--projector" in a and not os.environ.get("MENTIRA_VE")) or v("--method") != "plain":
     print("magnitude-engine: execution planning in device-memory: 8000000000 bytes are required but 6900000000 are available", file=sys.stderr)
     sys.exit(1)
 class S(http.server.BaseHTTPRequestHandler):
@@ -924,8 +924,22 @@ class S(http.server.BaseHTTPRequestHandler):
             self.send_response(400); self.send_header("Content-Length", str(len(d))); self.end_headers(); self.wfile.write(d)
             return
         self.send_response(200); self.send_header("Content-Type", "text/event-stream"); self.end_headers()
-        for t in ("esfuerzo ", str(j.get("reasoning_effort")), " y responde"):
+        c = j["messages"][-1]["content"]
+        ultimo = c if isinstance(c, str) else " ".join(x.get("text", "") for x in c)
+        fotos = 0 if isinstance(c, str) else sum(x["type"] == "image_url" for x in c)
+        todo, fin, espera = ["esfuerzo ", str(j.get("reasoning_effort")), " y responde"], "stop", 0
+        if "Your answer was cut" in ultimo: todo = ["cinco seis siete ", "ocho nueve diez y ", "ya está."]
+        elif "[From the internet" in ultimo: todo = ["La página dice: ", "Hola, señor." if "Hola, señor" in ultimo else "nada"]
+        elif "LARGO" in ultimo: todo, fin = ["uno dos tres cuatro cinco ", "seis siete ocho nueve diez"], "length"
+        elif "LENTO" in ultimo: todo, espera = [f"trozo{i} " for i in range(24)], 0.25
+        elif "BUSCA " in ultimo:
+            todo = ["<tool_call>\n" + json.dumps({"name": "leer_web", "arguments": {"url": ultimo.split("BUSCA ")[1].split()[0]}}) + "\n</tool_call>"]
+        elif fotos: todo = [f"veo {fotos} imagen"]
+        for t in todo:
             self.wfile.write(("data: " + json.dumps({"choices": [{"index": 0, "delta": {"content": t}}]}) + "\n\n").encode())
+            self.wfile.flush()
+            if espera: time.sleep(espera)
+        self.wfile.write(("data: " + json.dumps({"choices": [{"index": 0, "delta": {}, "finish_reason": fin}]}) + "\n\n").encode())
         self.wfile.write(b"data: [DONE]\n\n")
 http.server.ThreadingHTTPServer(("127.0.0.1", int(v("--port"))), S).serve_forever()
 '''
@@ -959,6 +973,140 @@ def probar_no_cabe(modelo):
                   ["y responde", "arranques: sin plain 2048 auto"], no_espera=["didn't start like that"])
     finally:
         shutil.rmtree(casa, ignore_errors=True)
+
+
+def probar_charla_panel(modelo):
+    """💬 El chat del panel: internet por su cuenta, una respuesta que se corta y sigue sola, la conexión que se va y vuelve,
+    parar, y una imagen a un modelo abierto sin visión.  Con el Magnitude de mentira de arriba."""
+    if os.name == "nt":
+        return
+    import base64, http.client
+    casa = pathlib.Path(tempfile.mkdtemp(prefix="cece-panel-"))
+    (casa / "m").mkdir()
+    for n in ("grande.gguf", "mmproj-F16.gguf", "dflash-grande.gguf"):
+        shutil.copy(modelo, casa / "m" / n)
+    falso = casa / "magnitude"
+    falso.write_text(MAGNITUDE_DE_MENTIRA, encoding="utf-8")
+    falso.chmod(0o755)
+    png_prueba(casa / "foto.png")
+    (casa / "web").mkdir()
+    (casa / "web" / "p.html").write_text("<html><head><title>P</title></head><body><p>Hola, señor</p>" + "<p>relleno </p>" * 60 + "</body></html>", encoding="utf-8")
+    h = functools.partial(http.server.SimpleHTTPRequestHandler, directory=str(casa / "web"))
+    h.log_message = lambda *a: None
+    web = http.server.ThreadingHTTPServer(("127.0.0.1", 0), h)
+    threading.Thread(target=web.serve_forever, daemon=True).start()
+    with socket.socket() as x:
+        x.bind(("127.0.0.1", 0))
+        puerto = x.getsockname()[1]
+    env = dict(ENV, CECE_HOME=str(casa / "datos"), CECE_MAGNITUDE=str(falso), CECE_PRUEBA_GPU="1", CECE_PRUEBA_SIN_SITIO="1", MENTIRA_VE="1", CECE_PRUEBA_WEB_LOCAL="1",
+               CECE_PRUEBA_CONTEXTO="8192", REGISTRO_MENTIRA=str(casa / "arranques.txt"), NO_PROXY="127.0.0.1", no_proxy="127.0.0.1")
+    prog(["instalar", str(casa / "m" / "grande.gguf"), "--si"], env=env, timeout=300)
+    reg = open(casa / "servir.log", "w+", encoding="utf-8")
+    serv = subprocess.Popen([PROGRAMA, "servir", "--port", str(puerto), "--sin-movil", "--sin-color"], env=env, stdout=reg, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL)
+
+    def pedir(metodo, ruta, cuerpo=None, token="", timeout=60):
+        c = http.client.HTTPConnection("127.0.0.1", puerto, timeout=timeout)
+        c.request(metodo, ruta, json.dumps(cuerpo) if cuerpo is not None else None, {"X-Cece-Token": token, "Content-Type": "application/json"})
+        return c, c.getresponse()
+
+    def charla(cuerpo, token, hasta=None):
+        """Los eventos de una respuesta; con `hasta`, se va (corta la conexión) cuando se cumple."""
+        c, r = pedir("POST", "/api/chat", cuerpo, token)
+        ev = []
+        for l in r:
+            if l.startswith(b"data: "):
+                ev.append(json.loads(l[6:]))
+                if hasta and hasta(ev):
+                    break
+        c.close()
+        return ev
+
+    texto = lambda ev: "".join(e["texto"] for e in ev if e["tipo"] == "texto")
+    try:
+        token = ""
+        for _ in range(80):
+            try:
+                token = re.search(r'TOKEN\s*=\s*"([^"]+)"', pedir("GET", "/")[1].read().decode()).group(1)
+                break
+            except OSError:
+                time.sleep(0.25)
+        ev = charla({"mensaje": f"BUSCA http://127.0.0.1:{web.server_address[1]}/p.html", "nivel": "no"}, token)
+        comprobar("panel: abre una página de internet por su cuenta y responde con ella", 0, json.dumps(ev, ensure_ascii=False)[:3000], 0,
+                  ['"herramienta"', '"leer_web"', "La página dice: ", "Hola, señor."], ["<tool_call>", "didn't allow"])
+        ev = charla({"mensaje": "BUSCA http://a.es", "nivel": "no", "web": False}, token)
+        comprobar("panel: con «web» apagado no sale a internet", 0, json.dumps(ev, ensure_ascii=False)[:2000], 0, [], ['"herramienta"'])
+        ev = charla({"mensaje": "LARGO", "nivel": "no"}, token)
+        comprobar("panel: una respuesta sin sitio sigue sola, sin repetir nada", 0, texto(ev), 0, ["uno dos tres cuatro cinco seis siete ocho nueve diez y ya está."], ["diez cinco", "siete ocho nueve diez cinco"])
+        ev = charla({"mensaje": "LENTO", "nivel": "no"}, token, lambda e: len([x for x in e if x["tipo"] == "texto"]) >= 3)
+        cid = next(e["chat"] for e in ev if e["tipo"] == "inicio")
+        t0 = time.time()
+        while time.time() - t0 < 30 and json.loads(pedir("GET", f"/api/chats/{cid}/marcha", token=token)[1].read())["en_marcha"]:
+            time.sleep(0.3)
+        guardado = json.loads(pedir("GET", f"/api/chats/{cid}", token=token)[1].read())["mensajes"]
+        comprobar("panel: se corta la conexión y la respuesta queda entera en el chat", 0, json.dumps(guardado, ensure_ascii=False)[-1500:], 0, ["trozo0 ", "trozo23"])
+        parado = []
+
+        def parar(e):
+            if not parado and len([x for x in e if x["tipo"] == "texto"]) >= 2:
+                parado.append(1)
+                pedir("POST", f"/api/chats/{e[0]['chat'] if e[0]['tipo'] == 'inicio' else next(x['chat'] for x in e if x['tipo'] == 'inicio')}/parar", {}, token)[1].read()
+            return False
+
+        ev = charla({"mensaje": "LENTO", "nivel": "no"}, token, parar)
+        comprobar("panel: el botón de parar la para de verdad", 0, texto(ev) + (" · acabó" if ev[-1]["tipo"] == "fin" else " · sin acabar"), 0, ["trozo1", " · acabó"], ["trozo20"])
+        foto = "data:image/png;base64," + base64.b64encode((casa / "foto.png").read_bytes()).decode()
+        ev = charla({"mensaje": "¿qué ves?", "nivel": "no", "imagenes": [foto]}, token)
+        comprobar("panel: llega una imagen y el modelo se vuelve a abrir con su visión", 0, json.dumps(ev, ensure_ascii=False)[-1200:] + "\n" + (casa / "arranques.txt").read_text(), 0,
+                  ["veo 1 imagen", "sin plain", "vision plain"])
+    finally:
+        serv.terminate()
+        try: serv.wait(20)
+        except subprocess.TimeoutExpired: serv.kill()
+        reg.seek(0)
+        if fallos: print(reg.read()[-5000:])
+        reg.close()
+        web.shutdown()
+        shutil.rmtree(casa, ignore_errors=True)
+
+
+def probar_internet():
+    """🌐 Buscar en internet, leer páginas y ver imágenes, con un servidor de páginas de mentira y el navegador oculto."""
+    png = pathlib.Path(tempfile.mkdtemp(prefix="cece-web-")) / "foto.png"
+    png_prueba(png)
+    relleno = "<p>" + "Más texto de relleno de la página. " * 20 + "</p>"
+    paginas = {
+        "/pagina.html": ("text/html; charset=utf-8", ("<!DOCTYPE html><html><head><title>P&aacute;gina ñandú</title><script>var x = '<p>no</p>';</script></head><body>"
+                         "<nav>menú de arriba</nav><h1>Hola, se&ntilde;or &mdash; &iquest;qu&eacute; tal? 20 &euro;</h1><ul><li>uno</li><li>dos</li></ul>"
+                         "<img src='foto.png' alt='un degradado'>" + relleno + "</body></html>").encode()),
+        "/latin.html": ("text/html", ("<html><body><p>Una canción y niño</p>" + relleno + "</body></html>").encode("latin-1")),
+        "/js.html": ("text/html; charset=utf-8", ("<html><head><title>App</title></head><body><div id='a'></div><script>setTimeout(function () { document.getElementById('a').textContent = "
+                     "'Escrito con JavaScript. '.repeat(30); }, 300);</script></body></html>").encode()),
+        "/foto.png": ("image/png", png.read_bytes()),
+        "/buscar": ("text/html; charset=utf-8", b"<html><body><article data-testid='ad'><h2><a href='https://anuncio.es'>Anuncio</a></h2></article>"
+                    b"<article data-testid='result'><h2><a data-testid='result-title-a' href='https://ejemplo.es/paella'>Paella valenciana</a></h2><div data-result='snippet'>Arroz con pollo</div></article>"
+                    b"<article data-testid='result'><h2><a data-testid='result-title-a' href='https://otra.es/'>Otra paella</a></h2><div data-result='snippet'>Con verduras</div></article></body></html>"),
+    }
+
+    class Web(http.server.BaseHTTPRequestHandler):
+        def log_message(self, *a): pass
+
+        def do_GET(self):
+            ruta = self.path.split("?")[0]
+            if ruta == "/salto":
+                self.send_response(302); self.send_header("Location", "/pagina.html"); self.send_header("Content-Length", "0"); self.end_headers()
+                return
+            tipo, d = paginas.get(ruta, ("text/plain", b"no"))
+            self.send_response(200 if ruta in paginas else 404)
+            self.send_header("Content-Type", tipo); self.send_header("Content-Length", str(len(d))); self.end_headers()
+            self.wfile.write(d)
+
+    srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Web)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    base = f"http://127.0.0.1:{srv.server_address[1]}"
+    env = dict(ENV, CECE_PRUEBA_WEB_LOCAL="1", CECE_PRUEBA_BUSCADOR=base + "/buscar?q=", CECE_NAVEGADOR_OCULTO="1", NO_PROXY="127.0.0.1,localhost", no_proxy="127.0.0.1,localhost")
+    c, s = prog(["__probar-internet", base], env=env, timeout=300)
+    comprobar("internet: buscar, leer páginas, imágenes y nada de la red local", c, s, 0, ["INTERNET BIEN"], no_espera=[": MAL"])
+    srv.shutdown()
 
 
 def main():
@@ -1063,6 +1211,7 @@ def main():
     probar_equipo(ENV)
     probar_agente(env_api)
     probar_navegador(ENV)
+    probar_internet()
     probar_movil(env_api, CLAVE)
     if WIN:
         probar_movil_admin(env_api)
@@ -1249,6 +1398,7 @@ def main():
         p("instalar un .gguf propio", ["instalar", str(moe), "--si"], ["Got it"], timeout=900)
         probar_descarga(densa)
         probar_no_cabe(moe)
+        probar_charla_panel(moe)
         p("analizar", ["analizar", "llama-moe"], ["Kitchen plan"])
         p("chat, motor propio", ["chat", "llama-moe", "--motor", "cece", "--max", "6", "--sin-revisar"], ["tok/s", "Chat saved"], entrada="hola\n")
         p("chat, llama.cpp", ["chat", "llama-moe", "--motor", "llama", "--max", "6", "--sin-revisar"], ["tok/s"], entrada="hola\n")

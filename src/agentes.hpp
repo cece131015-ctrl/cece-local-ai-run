@@ -39,6 +39,7 @@ struct ConversacionAgente {
     double tok_s = 0;
     int tokens = 0;
     bool aprobar_auto = false;
+    bool web = false;  // 🌐 puede usar internet por su cuenta (el chat del panel y del móvil)
     EmisorSSE * emisor = nullptr;
     std::shared_ptr<std::set<std::string>> permisos;  // herramientas con «sí a todas» en esta conversación
 };
@@ -68,6 +69,13 @@ inline const std::vector<InfoHerramienta> & herramientas_programa() {
          R"J({"type":"object","properties":{"consulta":{"type":"string"},"cuantos":{"type":"integer"}},"required":["consulta"]})J", false},
         {"recordar", "Saves a fact in the user's long-term memory (shared by all chats and models).",
          R"J({"type":"object","properties":{"dato":{"type":"string"}},"required":["dato"]})J", false},
+        {"buscar_web", "Searches the internet and returns titles, addresses and summaries. For news, prices, weather, sport, versions, people or any fact "
+                       "that may have changed or that you aren't sure about.",
+         R"J({"type":"object","properties":{"consulta":{"type":"string","description":"what to search, in a few words"},"cuantos":{"type":"integer","description":"how many results (6)"}},"required":["consulta"]})J", false},
+        {"leer_web", "Opens a web page (or a PDF) from the internet and returns its text and the addresses of its images.",
+         R"J({"type":"object","properties":{"url":{"type":"string","description":"https://…"},"desde":{"type":"integer","description":"character to go on from, if the page was long"}},"required":["url"]})J", false},
+        {"ver_imagen", "Downloads an image from the internet so that you can look at it (and shows it to the user).",
+         R"J({"type":"object","properties":{"url":{"type":"string","description":"address of the image"}},"required":["url"]})J", false},
         {"delegar", "Gives a sub-task to another specialised agent and returns its answer.",
          R"J({"type":"object","properties":{"agente":{"type":"string"},"tarea":{"type":"string"}},"required":["agente","tarea"]})J", false},
     };

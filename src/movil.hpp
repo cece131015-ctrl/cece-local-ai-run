@@ -890,6 +890,8 @@ class ServidorMovil {
         for (const char * p : {"/api/estado", "/api/modelos", "/api/cuants", "/api/descargas", "/api/chats", "/api/agentes"})
             srv_.Get(p, [this](const httplib::Request & q, httplib::Response & r) { pasar(q, r); });
         srv_.Get(R"(/api/chats/([A-Za-z0-9._-]{1,120}))", [this](const httplib::Request & q, httplib::Response & r) { pasar(q, r); });
+        srv_.Get(R"(/api/chats/([A-Za-z0-9._-]{1,120})/marcha)", [this](const httplib::Request & q, httplib::Response & r) { pasar(q, r); });
+        srv_.Post(R"(/api/chats/([A-Za-z0-9._-]{1,120})/parar)", [this](const httplib::Request & q, httplib::Response & r) { pasar(q, r); });
         srv_.Delete(R"(/api/chats/([A-Za-z0-9._-]{1,120}))", [this](const httplib::Request & q, httplib::Response & r) { pasar(q, r); });
         srv_.Get(R"(/api/captura/([A-Za-z0-9_\-]+\.(png|jpg|gif|bmp|webp)))", [this](const httplib::Request & q, httplib::Response & r) { pasar(q, r); });
         for (const char * p : {"/api/chat", "/api/descargas", "/api/modelos/cargar", "/api/modelos/defecto", "/api/respuesta", "/api/permiso"})

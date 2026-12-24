@@ -55,7 +55,7 @@ pre.salida{background:#000;color:#cfe3cf;border-radius:10px;padding:10px;white-s
 <section class="vista activa" id="v-chat">
   <div class="fila" style="margin-bottom:6px"><select id="chat-modelo"></select><button class="sec" id="b-nuevo" style="flex:0 0 auto">New</button></div>
   <div id="mensajes"></div>
-  <div class="fila" style="position:sticky;bottom:72px;background:var(--fondo);padding-top:6px"><textarea id="t-chat" rows="1" placeholder="Type…"></textarea><button id="b-enviar">➤</button></div>
+  <div class="fila" style="position:sticky;bottom:72px;background:var(--fondo);padding-top:6px"><label class="boton sec" style="flex:0 0 auto" title="Photo">📷<input type="file" id="foto" accept="image/*" multiple style="display:none"></label><textarea id="t-chat" rows="1" placeholder="Type…"></textarea><button id="b-enviar">➤</button></div>
 </section>
 
 <section class="vista" id="v-tareas">
@@ -145,12 +145,49 @@ function ver(v) {
 }
 
 // ---------------------------------------------------------------- chat y tareas (la misma conversación por SSE)
-var chatId = "", tareaId = "";
+var chatId = "", tareaId = "", enMarcha = "", fotosChat = [];
+// 📡 The phone went to sleep or lost the Wi-Fi halfway: the answer goes on in the PC.  Wait for it and show it whole.
+async function esperarChat(id, d, alAcabar) {
+  var s = evento(d, "📡 Connection lost. The answer goes on in the PC: it will show up here when it finishes.");
+  for (var fallos = 0; fallos < 400;) {
+    await new Promise(function (r) { setTimeout(r, 2500); });
+    try {
+      var m = await api("/api/chats/" + encodeURIComponent(id) + "/marcha"); fallos = 0;
+      if (m.en_marcha) continue;
+      var c = await api("/api/chats/" + encodeURIComponent(id)), u = c.mensajes[c.mensajes.length - 1];
+      s.parentNode.removeChild(s);
+      if (!u || u.rol !== "assistant") return false;
+      d.querySelector(".t").textContent = u.texto; d.querySelector(".quien").textContent = c.modelo || "";
+      if (alAcabar) alAcabar(id);
+      return true;
+    } catch (e) { fallos++; }
+  }
+  return false;
+}
+// 📷 A photo, small enough to send (1600 px, JPEG).
+function reducir(f) {
+  return new Promise(function (bien, mal) {
+    var i = new Image(), u = URL.createObjectURL(f);
+    i.onload = function () {
+      var k = Math.min(1, 1600 / Math.max(i.width, i.height)), c = document.createElement("canvas");
+      c.width = Math.round(i.width * k); c.height = Math.round(i.height * k);
+      c.getContext("2d").drawImage(i, 0, 0, c.width, c.height); URL.revokeObjectURL(u); bien(c.toDataURL("image/jpeg", 0.88));
+    };
+    i.onerror = function () { URL.revokeObjectURL(u); mal(new Error("that image can't be read")); };
+    i.src = u;
+  });
+}
+$("#foto").onchange = async function () {
+  var fs = Array.prototype.slice.call(this.files); this.value = "";
+  for (var i = 0; i < fs.length; i++) try { fotosChat.push(await reducir(fs[i])); } catch (e) { toast(e.message, true); }
+  if (fotosChat.length) { toast("📷 " + fotosChat.length + (fotosChat.length === 1 ? " photo" : " photos") + " with your next message"); $("#t-chat").focus(); }
+};
 async function conversar(caja, texto, opciones, alAcabar) {
   var yo = document.createElement("div"); yo.className = "msg yo"; yo.textContent = texto; caja.appendChild(yo);
   var d = document.createElement("div"); d.className = "msg ia"; d.innerHTML = '<div class="razon"></div><div class="t">…</div><span class="quien"></span>'; caja.appendChild(d);
+  (opciones.imagenes || []).forEach(function (f) { var i = document.createElement("img"); i.src = f; i.style.cssText = "max-width:100%;border-radius:10px;margin-top:6px;display:block"; yo.appendChild(i); });
   d.scrollIntoView({block: "end"});
-  var cuerpo = {mensaje: texto};
+  var cuerpo = {mensaje: texto}; enMarcha = "";
   for (var k in opciones) cuerpo[k] = opciones[k];
   var acumulado = "";
   try {
@@ -168,11 +205,12 @@ async function conversar(caja, texto, opciones, alAcabar) {
         bloque.split("\n").forEach(function (l) {
           if (l.indexOf("data:") !== 0) return;
           var ev; try { ev = JSON.parse(l.slice(5)); } catch (e) { return; }
-          if (ev.tipo === "texto") { acumulado += ev.texto; d.querySelector(".t").textContent = acumulado; }
+          if (ev.tipo === "inicio") enMarcha = ev.chat;
+          else if (ev.tipo === "texto") { acumulado += ev.texto; d.querySelector(".t").textContent = acumulado; }
           else if (ev.tipo === "razon") d.querySelector(".razon").textContent += ev.texto;
           else if (ev.tipo === "estado") { var s = d.querySelector(".estado-carga"); if (ev.texto) { if (!s) { s = evento(d, ""); s.className += " estado-carga"; } s.textContent = ev.texto; } else if (s) s.parentNode.removeChild(s); }
           else if (ev.tipo === "herramienta") { evento(d, "🔧 " + ev.nombre + " " + JSON.stringify(ev.args).slice(0, 200)); acumulado = ""; }
-          else if (ev.tipo === "resultado") evento(d, "↩ " + String(ev.texto || "").slice(0, 400));
+          else if (ev.tipo === "resultado") { var re = evento(d, "↩ " + String(ev.texto || "").slice(0, 400)); if (ev.imagen) { var im = document.createElement("img"); im.src = "/api/captura/" + ev.imagen; im.style.cssText = "max-width:100%;border-radius:10px;display:block"; re.appendChild(im); } }
           else if (ev.tipo === "aviso") evento(d, ev.texto);
           else if (ev.tipo === "pregunta") pregunta(d, ev);
           else if (ev.tipo === "permiso") permiso(d, ev);
@@ -182,7 +220,8 @@ async function conversar(caja, texto, opciones, alAcabar) {
       }
       d.scrollIntoView({block: "end"});
     }
-  } catch (e) { evento(d, "✗ " + e.message).style.borderColor = "var(--mal)"; }
+  } catch (e) { if (!(enMarcha && !opciones.agente && await esperarChat(enMarcha, d, alAcabar))) evento(d, "✗ " + e.message).style.borderColor = "var(--mal)"; else return; }
+  enMarcha = "";
   if (!d.querySelector(".t").textContent || d.querySelector(".t").textContent === "…") d.querySelector(".t").textContent = acumulado || "";
 }
 function evento(d, t) { var e = document.createElement("div"); e.className = "ev"; e.textContent = t; d.insertBefore(e, d.querySelector(".t")); return e; }
@@ -200,10 +239,14 @@ function permiso(d, ev) {
     p.appendChild(b);
   });
 }
-$("#b-enviar").onclick = function () {
-  var t = $("#t-chat").value.trim(); if (!t) return; $("#t-chat").value = "";
+var respondiendo = false;
+$("#b-enviar").onclick = async function () {
+  if (respondiendo) { if (enMarcha) api("/api/chats/" + encodeURIComponent(enMarcha) + "/parar", {}).catch(function () {}); return; }  // ■
+  var t = $("#t-chat").value.trim(); if (!t && !fotosChat.length) return; $("#t-chat").value = "";
   var o = {chat: chatId}; if ($("#chat-modelo").value) o.modelo = $("#chat-modelo").value;
-  conversar($("#mensajes"), t, o, function (id) { chatId = id; });
+  if (fotosChat.length) { o.imagenes = fotosChat; fotosChat = []; }
+  respondiendo = true; this.textContent = "■";
+  try { await conversar($("#mensajes"), t || "What do you see?", o, function (id) { chatId = id; }); } finally { respondiendo = false; $("#b-enviar").textContent = "➤"; }
 };
 $("#b-nuevo").onclick = function () { chatId = ""; $("#mensajes").innerHTML = ""; };
 $("#b-tarea").onclick = function () {

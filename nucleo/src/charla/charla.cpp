@@ -989,6 +989,7 @@ ResultadoCharla Charla::responder(const std::vector<MensajeCharla> & historial, 
     // 💭 Sin presupuesto se piensa todo lo que haga falta; solo si el contexto se va a acabar se cierra el razonamiento
     // para que quepa la respuesta (si no, se cortaría a medias y sin responder).
     const int sitio_respuesta = std::max(256, n_ctx_ / 8);
+    bool acabo = false;  // (el modelo dio la respuesta por terminada)
     while (r.tokens < limite && st_.n_pos < n_ctx_ - 1) {
         int32_t t;
         if (!forzados.empty()) {
@@ -1015,7 +1016,7 @@ ResultadoCharla Charla::responder(const std::vector<MensajeCharla> & historial, 
                     forzados.erase(forzados.begin());
                 }
             }
-            if (tok_->es_fin(t) && !muestreo.ignorar_fin) break;
+            if (tok_->es_fin(t) && !muestreo.ignorar_fin) { acabo = true; break; }
         }
         ++r.tokens;
         r.huella = (r.huella ^ (uint64_t) (uint32_t) t) * 1099511628211ull;
@@ -1034,6 +1035,7 @@ ResultadoCharla Charla::responder(const std::vector<MensajeCharla> & historial, 
         }
         avanzar(t, lg, r);
     }
+    r.cortada = !acabo && !r.parada && st_.n_pos >= n_ctx_ - 1 && r.tokens < limite;
     cerrar_borrador();  // lo propuesto que quedó sin confirmar no cuenta (ni en la caché ni en el estado recurrente)
     if (!utf8_pend.empty()) sep.meter(utf8_pend, emitir);
     sep.terminar(emitir);
@@ -1368,7 +1370,11 @@ void LoteCharla::paso() {
             h->utf8_pend.erase(0, listo);
         }
         if (!h->seguir) { r.parada = true; terminar(*h); continue; }
-        if (r.tokens >= h->limite || h->st.n_pos >= ctx_hueco_ - 1) { terminar(*h); continue; }
+        if (r.tokens >= h->limite || h->st.n_pos >= ctx_hueco_ - 1) {
+            r.cortada = t.max_tokens <= 0 || r.tokens < h->limite;
+            terminar(*h);
+            continue;
+        }
         sts.push_back(&h->st);
         toks.push_back(tok);
         siguen.push_back(h);

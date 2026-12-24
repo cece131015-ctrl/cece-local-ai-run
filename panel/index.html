@@ -147,6 +147,7 @@ details.razon div{white-space:pre-wrap;font-size:12.5px;border-left:2px solid va
           <option value="medio">medium</option><option value="alto">high</option><option value="extra">extra</option><option value="max">max</option>
         </select>
         <label class="chip"><input type="checkbox" id="c-mem" checked> 🧠 memory</label>
+        <label class="chip" title="The AI searches the internet, opens pages and looks at images by itself when it needs to"><input type="checkbox" id="c-web" checked> 🌐 web</label>
         <label class="chip"><input type="checkbox" id="c-docs"> 📚 documents</label>
         <label class="chip" title="Each message carries a fresh screenshot of this computer"><input type="checkbox" id="c-directo"> 🖥 live</label>
         <span class="tenue" id="c-info" style="margin-left:auto"></span>
@@ -324,7 +325,7 @@ function metricas(c) {
 setInterval(() => { if ($("#v-inicio").classList.contains("activa")) estado(); }, 1500);
 
 // ---------- chat
-let chatId = "", controlador = null;
+let chatId = "", controlador = null, enMarcha = "";
 async function cargarChat() {
   try {
     const [mods, chats] = await Promise.all([api("/api/modelos"), api("/api/chats")]);
@@ -374,7 +375,7 @@ function pintar(d, texto) {
 function evento(d, html, clase) { const e = document.createElement("div"); e.className = clase || "evento"; e.innerHTML = html; d.querySelector(".cuerpo").appendChild(e); return e; }
 async function enviar() {
   const ta = $("#c-texto"), texto = ta.value.trim();
-  if (controlador) { controlador.abort(); return; }
+  if (controlador) { if (enMarcha) api("/api/chats/" + encodeURIComponent(enMarcha) + "/parar", {}).catch(() => {}); controlador.abort(); return; }
   if (!texto && !adjuntos.length && !pantallaPedida) return;
   ta.value = "";
   const d0 = burbuja("user", "you");
@@ -382,7 +383,7 @@ async function enviar() {
   const modelo = $("#c-modelo").value, d = burbuja("assistant", modelo || "AI");
   let acumulado = "";
   const btn = $("#c-enviar"); btn.textContent = "Stop"; controlador = new AbortController();
-  const cuerpo = {mensaje: texto, chat: chatId, nivel: $("#c-nivel").value, memoria: $("#c-mem").checked, documentos: $("#c-docs").checked};
+  const cuerpo = {mensaje: texto, chat: chatId, nivel: $("#c-nivel").value, memoria: $("#c-mem").checked, documentos: $("#c-docs").checked, web: $("#c-web").checked};
   // 📎 Attachments: images (data URL) and files (base64); the screen if «live» is on or 🖥 was pressed.
   cuerpo.imagenes = adjuntos.filter(a => a.imagen).map(a => a.datos);
   cuerpo.archivos = adjuntos.filter(a => !a.imagen).map(a => ({nombre: a.nombre, datos: a.datos}));
@@ -404,7 +405,8 @@ async function enviar() {
         for (const l of bloque.split("\n")) {
           if (!l.startsWith("data: ")) continue;
           const ev = JSON.parse(l.slice(6));
-          if (ev.tipo === "texto") { acumulado += ev.texto; pintar(d, acumulado); }
+          if (ev.tipo === "inicio") enMarcha = ev.chat;
+          else if (ev.tipo === "texto") { acumulado += ev.texto; pintar(d, acumulado); }
           else if (ev.tipo === "razon") razon(d).textContent += ev.texto;
           else if (ev.tipo === "estado") { let s = d.querySelector(".estado-carga"); if (ev.texto) { if (!s) { s = evento(d, ""); s.classList.add("estado-carga"); } s.textContent = ev.texto; } else if (s) s.remove(); }
           else if (ev.tipo === "herramienta") { evento(d, "🔧 <b>" + esc(ev.nombre) + "</b> " + esc(JSON.stringify(ev.args))); acumulado = ""; }
@@ -420,8 +422,17 @@ async function enviar() {
         }
       }
     }
-  } catch (e) { if (e.name !== "AbortError") evento(d, "✗ " + esc(e.message)); }
-  controlador = null; btn.textContent = "Send"; cargarChat();
+  } catch (e) { if (e.name !== "AbortError" && !(enMarcha && await esperarChat(enMarcha, d))) evento(d, "✗ " + esc(e.message)); }
+  enMarcha = ""; controlador = null; btn.textContent = "Send"; cargarChat();
+}
+// 📡 The connection was cut halfway: the answer goes on in Cece.  Wait for it and show the chat whole.
+async function esperarChat(id, d) {
+  const s = evento(d, "📡 Connection lost. The answer goes on in Cece: it will show up here when it finishes.");
+  for (let fallos = 0; fallos < 200 && controlador && !controlador.signal.aborted;) {
+    await new Promise(r => setTimeout(r, 2500));
+    try { const m = await api("/api/chats/" + encodeURIComponent(id) + "/marcha"); fallos = 0; if (!m.en_marcha) { await abrirChat(id); return true; } } catch { fallos++; }
+  }
+  s.remove(); return false;
 }
 // 📎 Attachments for the next message: images and files (button, drag or paste) and the screen.
 let adjuntos = [], pantallaPedida = false;

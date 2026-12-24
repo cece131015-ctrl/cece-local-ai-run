@@ -45,6 +45,7 @@ struct PeticionIA {
     std::vector<Mensaje> mensajes; // user / assistant
     std::vector<HerramientaAPI> herramientas;
     bool sin_herramientas = false; // tool_choice "none"
+    bool solo_web = false;         // sus herramientas son solo las de internet (una charla normal, no un agente que programa)
     std::string nivel;             // vacío: el de siempre
     int max_tokens = 0;
     double temp = -1, top_p = -1;

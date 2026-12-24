@@ -634,6 +634,7 @@ class MotorRemoto {
         q.esfuerzos = esfuerzos_;
         const int reserva = nivel.personalizado() ? nivel.respuesta_personalizada() : 4096;
         const int maximo = d_.prov->max_salida;
+        const bool aqui = es_motor_local(d_.prov->id);  // (en este equipo no cuesta dinero: el tope es el contexto)
         if (max_tokens > 0) { q.tope = max_tokens; q.tope_del_usuario = true; }
         else if (!nivel.activo()) q.tope = std::min(maximo, 16000);
         else if (q.presupuesto >= 0) q.tope = std::min(maximo, q.presupuesto + reserva);
@@ -641,7 +642,9 @@ class MotorRemoto {
         q.tope = std::min(q.tope, maximo);
 
         // Lo que se manda: el historial desde `olvidados`; si no cabe en la entrada que toca, se olvidan los más antiguos.
-        const int limite_entrada = nivel.personalizado() ? nivel.entrada : std::max(2048, (int) ctx_ - q.tope - 1024);
+        // (en este equipo, como mucho medio contexto para la respuesta: con uno pequeño, el historial también tiene que caber)
+        const int limite_entrada = nivel.personalizado() ? nivel.entrada
+                                                         : std::max(std::min(2048, (int) ctx_ / 2), (int) ctx_ - (aqui ? std::min(q.tope, (int) ctx_ / 2) : q.tope) - (aqui ? (int) ctx_ / 16 : 1024));
         olvidados = std::clamp(olvidados, 0, std::max(0, (int) mensajes.size() - 1));
         auto coste = [&](size_t desde) {
             int t = est_tokens(sistema.size());
@@ -665,6 +668,13 @@ class MotorRemoto {
         }
         r.olvidados = olvidados;
         if (q.mensajes.empty()) { r.error = "there's nothing to send"; return r; }
+        // ✂️ La respuesta no se corta por un número: en este equipo puede ocupar todo lo que queda del contexto y, por API, el
+        // máximo del modelo.  (Los tokens del prompt son una estimación; si se queda sin sitio, continuar.hpp la sigue.)
+        const auto lo_que_queda = [&](int tope) {
+            if (max_tokens > 0 || nivel.personalizado()) return tope;
+            return aqui ? std::max(tope, (int) ctx_ - coste((size_t) olvidados)) : std::max(tope, std::min(maximo, 32000));
+        };
+        q.tope = lo_que_queda(q.tope);
 
         g_parar = false;
         g_generando = true;
@@ -698,7 +708,7 @@ class MotorRemoto {
             Peticion c = q;
             c.ret = Retoques{};
             c.ret.cierre = true;
-            c.tope = std::min(maximo, std::max(1024, reserva));
+            c.tope = lo_que_queda(std::min(maximo, std::max(1024, reserva)));
             if (q.tope_del_usuario) c.tope = std::clamp(q.tope - (tok_out > 0 ? tok_out : est_tokens(razon.size())), 1, c.tope);
             std::string nota = "[System note] Your private reasoning was cut when it reached the thinking limit. ";
             if (!razon.empty()) {
@@ -714,8 +724,13 @@ class MotorRemoto {
             if (s.tok_out >= 0 && s2.tok_out >= 0) tok_out += s2.tok_out;
             s.parada = s2.parada;
             r.razon_recortada = s.cortada_por_presupuesto;
-        } else if (s.error.empty() && !s.parada && truncada && !(q.tope_del_usuario && es_motor_local(d_.prov->id))) {
-            s.error = fmt("the answer reached the limit of %d tokens (raise --max or the level)", q.tope);
+            r.cortada = s2.fin == "length" || s2.fin == "max_tokens" || s2.fin == "MAX_TOKENS";
+        } else if (s.error.empty() && !s.parada && truncada) {
+            r.cortada = true;
+        }
+        if (r.cortada && (q.tope_del_usuario || nivel.personalizado())) {  // (el límite lo pusiste tú)
+            r.cortada = false;
+            if (!aqui) s.error = fmt("the answer reached the limit of %d tokens (raise --max or the level)", q.tope);
         }
         if (en_razon) std::printf("%s", RESET);
         g_generando = false;

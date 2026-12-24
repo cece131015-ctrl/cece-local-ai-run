@@ -16,7 +16,9 @@
 #include "agentes.hpp"
 #include "api_ia.hpp"
 #include "claves_api.hpp"
+#include "continuar.hpp"
 #include "integrar.hpp"
+#include "internet.hpp"
 #include "monitor.hpp"
 #include "movil.hpp"
 #include "optimizar.hpp"
@@ -160,16 +162,77 @@ struct Emisor {
 // Escribe eventos SSE (text/event-stream) al cliente.
 struct EmisorSSE : Emisor {
     httplib::DataSink * sink = nullptr;
-    bool ok = true;
+    std::atomic<bool> ok{true};
+    std::mutex mu_envio;  // (el chat del panel escribe también desde el hilo del latido)
+    std::atomic<int64_t> ultimo{0};
     void enviar(const std::string & datos) {
+        std::lock_guard<std::mutex> l(mu_envio);
         if (!ok) return;
         ok = sink->write(datos.data(), datos.size());
+        ultimo = segundos_unix();
     }
     void evento(const char * nombre, const jsonv & d) {
         enviar(std::string("event: ") + nombre + "\ndata: " + d.dump(-1, ' ', false, jsonv::error_handler_t::replace) + "\n\n");
     }
     void dato(const jsonv & d) { enviar("data: " + d.dump(-1, ' ', false, jsonv::error_handler_t::replace) + "\n\n"); }
     bool vivo() override { return ok && sink->is_writable(); }
+};
+
+// El chat del panel y del móvil.  📡 Si se corta la conexión (el móvil se bloquea, cambias de Wi-Fi, cierras la pestaña), la
+// respuesta sigue aquí hasta acabar y se guarda en el chat: al volver, está entera.  La para el botón de parar, otro mensaje
+// nuevo o 20 minutos sin nadie.  Un agente que maneja el ordenador, no: sin nadie delante, se para.
+struct CorridaChat {
+    std::atomic<bool> parar{false};
+    uint64_t numero = 0;
+};
+struct EmisorPanel : EmisorSSE {
+    std::shared_ptr<CorridaChat> corrida;
+    const std::atomic<uint64_t> * ultima = nullptr;  // el número del último mensaje que llegó al panel
+    bool seguir = false;                              // puede acabar sin nadie al otro lado
+    std::atomic<bool> con_estado{false}, fin{false};
+    std::atomic<int64_t> pensando{0};                 // desde cuándo se espera el primer token
+    int64_t sin_nadie = 0;
+    std::thread latido;
+
+    void quitar_estado() {
+        pensando = 0;
+        if (con_estado.exchange(false)) dato({{"tipo", "estado"}, {"texto", ""}});
+    }
+    void razon(const std::string & s) override { quitar_estado(); dato({{"tipo", "razon"}, {"texto", s}}); }
+    void texto(const std::string & s) override { quitar_estado(); dato({{"tipo", "texto"}, {"texto", s}}); }
+    bool vivo() override {
+        if (corrida && corrida->parar) return false;
+        if (EmisorSSE::vivo()) return true;
+        ok = false;
+        if (!seguir) return false;
+        const int64_t ya = segundos_unix();
+        if (sin_nadie == 0) {
+            sin_nadie = ya;
+            std::printf("%s📡 The panel went away: the answer goes on, and it will be in the chat.%s\n", TENUE, RESET);
+        }
+        return ya - sin_nadie < 20 * 60 && !(ultima && corrida && ultima->load() != corrida->numero);
+    }
+    // 💓 Cada pocos segundos: que se vea que trabaja (leer un mensaje largo puede tardar) y que la conexión no se duerma.
+    void latir() {
+        ultimo = segundos_unix();
+        latido = std::thread([this] {
+            for (int i = 0; !fin; ++i) {
+                std::this_thread::sleep_for(std::chrono::milliseconds(250));
+                if (i % 8 != 0 || fin) continue;
+                const int64_t ya = segundos_unix(), desde = pensando;
+                if (desde > 0 && ya - desde >= 4) {
+                    con_estado = true;
+                    dato({{"tipo", "estado"}, {"texto", "⏳ Reading the conversation… " + std::to_string(ya - desde) + " s"}});
+                    if (pensando == 0) quitar_estado();
+                } else if (ya - ultimo >= 15) enviar(": ping\n\n");
+            }
+        });
+    }
+    void acabar() {
+        fin = true;
+        if (latido.joinable()) latido.join();
+    }
+    ~EmisorPanel() override { acabar(); }
 };
 
 
@@ -321,6 +384,11 @@ class Servidor {
 
     std::mutex mu_pool_;
     std::map<std::string, std::shared_ptr<ModeloCargado>> cargados_;
+    std::set<std::string> ver_;  // 👁 modelos que hay que abrir con su visión (llegó una imagen)
+    std::set<std::string> sin_ojos_;  // los que no pudieron (no se intenta con cada mensaje)
+    std::mutex mu_corridas_;
+    std::map<std::string, std::shared_ptr<CorridaChat>> corridas_;  // 📡 respuestas del panel en marcha, por chat
+    std::atomic<uint64_t> ultima_corrida_{0};
     std::string error_carga_;
 
     std::mutex mu_desc_;
@@ -531,6 +599,11 @@ class Servidor {
         std::string id;
         bool en_cat = false;
         if (!resolver_modelo(nombre, archivo, id, en_cat)) { err = "«" + nombre + "» isn't installed"; return nullptr; }
+        if (ver_.count(nombre)) {  // 👁 hay una imagen que mirar: con un motor que ve (el propio aún no)
+            a.v["--vision"] = "si";
+            const std::string m = minus(a.str("--motor", "auto"));
+            if (m == "cece" || m == "mixto") a.v["--motor"] = "ik";
+        }
         // 🧹 La memoria de ahora, no la de cuando se abrió Cece: el reparto del modelo cuenta con ella.
         if (!a.tiene("--sin-optimizar")) {
             const auto t = std::chrono::steady_clock::now();
@@ -684,6 +757,7 @@ class Servidor {
         optimizar::despierto();
         preparar_imagenes(p.mensajes, mc.motor->ve_imagenes());  // 👁 si no ve imágenes, una nota en su lugar
         const bool con_herr = !p.herramientas.empty() && !p.sin_herramientas;
+        if (auto * ep = dynamic_cast<EmisorPanel *>(&em)) ep->pensando = segundos_unix();
         std::string sistema = p.sistema;
         if (con_herr) sistema += (sistema.empty() ? "" : "\n\n") + bloque_herramientas(p.herramientas);
         NivelPensar nivel;
@@ -732,9 +806,9 @@ class Servidor {
             }
             g_destino = &destino;
             g_parar_hilo = false;
-            g_programando = con_herr;  // 🧑‍💻 con herramientas (agente, VS Code, Claude Code…): muestreo de código
+            g_programando = con_herr && !p.solo_web;  // 🧑‍💻 con herramientas (agente, VS Code, Claude Code…): muestreo de código
             int olvidados = 0;
-            x.r = mc.motor->responder(p.mensajes, sistema, nivel, p.max_tokens, olvidados);
+            x.r = responder_entero(*mc.motor, p.mensajes, sistema, nivel, p.max_tokens, olvidados);
             g_programando = false;
             // 📖 Lo último que escribiste y lo que respondió, al diccionario Engram (para todos los modelos).
             for (size_t i = p.mensajes.size(); i-- > 0;)
@@ -759,6 +833,7 @@ class Servidor {
         }
         monitor_.activas--;
         --mc.en_cola;
+        if (auto * ep = dynamic_cast<EmisorPanel *>(&em)) ep->quitar_estado();
         filtro.terminar([&](const std::string & t) { if (!t.empty()) em.texto(t); });
         std::string texto = x.r.texto;
         if (cortar_en_paradas(texto, p.paradas) || parado_por_parada) x.parada = filtro.parada();
@@ -816,6 +891,103 @@ class Servidor {
         });
     }
 
+    // ---------------------------------------------------------------- 👁 imágenes para cualquier modelo
+    bool tiene_ojos(const std::string & modelo) {
+        if (a_.tiene("--sin-vision") || minus(a_.str("--vision", "auto")) == "no") return false;  // (la apagaste tú)
+        fs::path archivo;
+        std::string id;
+        bool en_cat = false;
+        if (!resolver_modelo(modelo, archivo, id, en_cat)) return false;
+        InfoModelo m;
+        m.archivos = {archivo};
+        return !buscar_mmproj(m).empty();
+    }
+    std::shared_ptr<ModeloCargado> abrir_con_vision(const std::string & modelo, std::string & err) {
+        {
+            std::lock_guard<std::mutex> l(mu_pool_);
+            if (ver_.insert(modelo).second) cargados_.erase(modelo);
+        }
+        auto mc = obtener(modelo, err);
+        if (mc && mc->motor->ve_imagenes()) return mc;
+        std::lock_guard<std::mutex> l(mu_pool_);
+        ver_.erase(modelo);
+        return mc;
+    }
+
+    // Llega una imagen y el motor abierto no ve.  Por este orden: 1) el mismo modelo, abierto otra vez con su visión; 2) otro
+    // modelo instalado que sí ve se la describe; 3) el texto que se lee en ella (OCR).  La descripción se guarda junto a la
+    // imagen: no se repite.
+    void asegurar_vision(std::shared_ptr<ModeloCargado> & mc, const std::string & modelo, PeticionIA & p, std::string & err) {
+        bool hay = false;
+        for (const auto & m : p.mensajes) hay = hay || !m.imagenes.empty();
+        if (!hay || !mc || mc->motor->ve_imagenes()) return;
+        const auto nota = [](const std::string & f) { return ruta(f + ".txt"); };
+        std::vector<std::string> faltan;
+        for (const auto & m : p.mensajes)
+            for (const auto & f : m.imagenes) {
+                std::error_code ec;
+                if (fs::exists(ruta(f), ec) && !fs::exists(nota(f), ec)) faltan.push_back(f);
+            }
+        if (faltan.size() > 4) faltan.erase(faltan.begin(), faltan.end() - 4);
+        if (!faltan.empty() && mc->motor->local()) {
+            const auto probado = [&](bool apuntar) {
+                std::lock_guard<std::mutex> l(mu_corridas_);
+                return apuntar ? !sin_ojos_.insert(modelo).second : sin_ojos_.count(modelo) > 0;
+            };
+            if (tiene_ojos(modelo) && !probado(false)) {
+                std::printf("%s👁 There's an image: opening %s again with its vision%s\n", TENUE, modelo.c_str(), RESET);
+                mc.reset();
+                mc = abrir_con_vision(modelo, err);
+                if (mc && mc->motor->ve_imagenes()) return;
+                probado(true);
+                if (!mc && !(mc = obtener(modelo, err))) return;
+            }
+            std::string otro;
+            for (const auto & m : cargar_catalogo()["modelos"])
+                if (otro.empty() && m.contains("instalado") && m.value("id", "") != modelo && tiene_ojos(m.value("id", ""))) otro = m.value("id", "");
+            if (!otro.empty()) {
+                std::printf("%s👁 %s can't see: %s looks at the image for it%s\n", TENUE, modelo.c_str(), otro.c_str(), RESET);
+                mc.reset();
+                std::string e2;
+                if (auto o = abrir_con_vision(otro, e2); o && o->motor->ve_imagenes()) {
+                    for (const auto & f : faltan) {
+                        Mensaje q;
+                        q.rol = "user";
+                        q.texto = "Describe this image in detail for someone who can't see it: what there is, where, colors, people's actions, and every text "
+                                  "in it copied exactly. Just the description.";
+                        q.imagenes = {f};
+                        NivelPensar no;
+                        no.nombre = "no";
+                        int olv = 0;
+                        DestinoTrozo callado = [](const std::string &, bool) { return true; };
+                        std::lock_guard<std::mutex> l(o->mu);
+                        g_destino = &callado;
+                        const Respuesta r = o->motor->responder({q}, "", no, 900, olv);
+                        g_destino = nullptr;
+                        if (!r.texto.empty()) escribir_archivo(nota(f), "[👁 The image, described by " + otro + ": " + r.texto + "]");
+                    }
+                }
+                if (!(mc = obtener(modelo, err))) return;
+            }
+            for (const auto & f : faltan) {
+                std::error_code ec;
+                if (fs::exists(nota(f), ec)) continue;
+                std::string e2, t;
+                for (const auto & l : vista::ocr_png(ruta(f), e2)) t += l.texto + "\n";
+                if (!recortar(t).empty()) escribir_archivo(nota(f), "[👁 This model can't see images. Text read in the image (OCR):\n" + cortar(t, 6000) + "]");
+            }
+        }
+        for (auto & m : p.mensajes) {
+            std::vector<std::string> quedan;
+            for (const auto & f : m.imagenes) {
+                std::string t;
+                if (leer_archivo(nota(f), t)) m.texto += "\n" + t;
+                else quedan.push_back(f);
+            }
+            m.imagenes = quedan;
+        }
+    }
+
     // ---------------------------------------------------------------- las API
     // Prepara una petición: modelo, motor cargado y agente (si se pidió uno).  false si ya respondió con un error.
     bool preparar(PeticionIA & p, std::shared_ptr<ModeloCargado> & mc, std::string & modelo_real, std::string & err) {
@@ -825,6 +997,7 @@ class Servidor {
         if (modelo_real.empty()) { err = "no model is installed (install one from the panel or with: cece-local-ai-run install …)"; return false; }
         if (!nota.empty()) std::printf("%s   %s → %s (%s)%s\n", TENUE, p.modelo.c_str(), modelo_real.c_str(), nota.c_str(), RESET);
         mc = obtener(modelo_real, err);
+        if (mc) asegurar_vision(mc, modelo_real, p, err);
         if (!mc) { ++errores_; return false; }
         ++peticiones_;
         // 🚥 Sobrecarga: si ya hay demasiadas en marcha o esperando con este modelo, mejor decirlo que hacer esperar
@@ -1292,12 +1465,15 @@ class Servidor {
         const std::string nivel = j.value("nivel", "");
         const bool con_memoria = j.value("memoria", true);
         const bool con_docs = j.value("documentos", false);
-        sse(res, [this, chat, texto, agente, pedido, nivel, con_memoria, con_docs, imagenes, adjunto, aviso_adj, con_pantalla](httplib::DataSink & sink) {
-            struct E : EmisorSSE {
-                void razon(const std::string & s) override { dato({{"tipo", "razon"}, {"texto", s}}); }
-                void texto(const std::string & s) override { dato({{"tipo", "texto"}, {"texto", s}}); }
-            } em;
+        const bool web = j.value("web", true);
+        sse(res, [this, chat, texto, agente, pedido, nivel, con_memoria, con_docs, web, imagenes, adjunto, aviso_adj, con_pantalla](httplib::DataSink & sink) {
+            EmisorPanel em;
             em.sink = &sink;
+            em.corrida = std::make_shared<CorridaChat>();
+            em.corrida->numero = ++ultima_corrida_;
+            em.ultima = &ultima_corrida_;
+            em.seguir = agente.empty();
+            em.latir();
             if (!aviso_adj.empty()) em.dato({{"tipo", "aviso"}, {"texto", "⚠ " + aviso_adj}});
             Mensaje u;
             u.rol = "user";
@@ -1323,7 +1499,16 @@ class Servidor {
                 if (que > 0 && memoria_anadir(memoria, dato) && guardar_memoria(memoria)) em.dato({{"tipo", "aviso"}, {"texto", "🧠 Noted in memory"}});
                 else if (que < 0 && memoria_quitar_texto(memoria, dato) > 0 && guardar_memoria(memoria)) em.dato({{"tipo", "aviso"}, {"texto", "🧠 Forgotten"}});
             }
+            // Se guarda ya: si algo falla o te vas, la pregunta no se pierde.
+            guardar_chat(*chat);
+            const std::string cid = chat->id;
+            {
+                std::lock_guard<std::mutex> l(mu_corridas_);
+                corridas_[cid] = em.corrida;
+            }
+            em.dato({{"tipo", "inicio"}, {"chat", cid}});
             ConversacionAgente conv;
+            conv.web = web;
             conv.permisos = std::make_shared<std::set<std::string>>();
             conv.agente = agente;
             conv.modelo = pedido;
@@ -1338,7 +1523,12 @@ class Servidor {
             }
             const std::string modelo_usado = correr_agente(conv, chat->mensajes, em);
             chat->modelo = agente.empty() ? modelo_usado : "agente:" + agente;
+            if (chat->mensajes.empty()) { borrar_chat(cid); chat->id.clear(); }  // (era nuevo y no se pudo ni empezar)
             guardar_chat(*chat);
+            {
+                std::lock_guard<std::mutex> l(mu_corridas_);
+                if (const auto it = corridas_.find(cid); it != corridas_.end() && it->second == em.corrida) corridas_.erase(it);
+            }
             em.dato({{"tipo", "fin"}, {"chat", chat->id}, {"modelo", modelo_usado}, {"tok_s", conv.tok_s}, {"tokens", conv.tokens}});
         });
     }
@@ -1388,15 +1578,36 @@ class Servidor {
             p.sistema = eq->instrucciones() + "\n\n" + p.sistema;
             conv.aprobar_auto = !eq->pregunta_antes();
         }
+        // 🌐 Internet, sin preguntar cada vez (el botón «web» del chat; ajuste «internet»).
+        const char * ctx_prueba = std::getenv("CECE_PRUEBA_CONTEXTO");
+        const uint32_t ctx = ctx_prueba ? (uint32_t) std::atoi(ctx_prueba) : mc->motor->contexto();
+        const bool con_web = conv.web && ctx >= 4096 && minus(a_.str("--internet", "auto")) != "no" &&
+                             cargar_config().value("opciones", jsonv::object()).value("internet", std::string("auto")) != "no";
+        if (con_web) {
+            for (const auto & h : internet::herramientas())
+                if (std::none_of(p.herramientas.begin(), p.herramientas.end(), [&](const HerramientaAPI & x) { return x.nombre == h.nombre; })) p.herramientas.push_back(h);
+            p.sistema = internet::instrucciones() + (p.sistema.empty() ? "" : "\n\n" + p.sistema);
+            p.solo_web = conv.agente.empty();
+        }
+        const std::string buscador = cargar_config().value("opciones", jsonv::object()).value("buscador", a_.str("--buscador", "auto"));
+        const bool ve = mc->motor->ve_imagenes();
+        const long max_rondas = conv.agente.empty() ? 10 : 24;
         // (con «equipo», sin límite de pasos: lo paran el panel, el ratón en la esquina o el vigía si repite sin avanzar)
         VigiaAcciones vigia_acc;
         std::string tarea;
         for (auto it = mensajes.rbegin(); it != mensajes.rend(); ++it)
             if (it->rol == "user" && it->texto.find("<tool_response>") == std::string::npos) { tarea = it->texto; break; }
         bool bucle_antes = false;
-        for (long ronda = 0; eq || ronda < 8; ++ronda) {
+        for (long ronda = 0; eq || ronda < max_rondas; ++ronda) {
+            if (!eq && ronda == max_rondas - 1 && ronda > 0) {  // la última: que no se quede a medias, que responda con lo que tiene
+                p.sin_herramientas = true;
+                p.sistema += "\n\n[Notice] There are no more tool calls: answer the user now with what you have.";
+            }
             if (!mc) {
-                contando([&] { mc = obtener(modelo, err); });
+                contando([&] {
+                    mc = obtener(modelo, err);
+                    if (mc) asegurar_vision(mc, modelo, p, err);
+                });
                 if (!mc) { em.dato({{"tipo", "error"}, {"texto", err}}); break; }
             }
             ResultadoIA x = ejecutar(*mc, p, em);
@@ -1404,6 +1615,7 @@ class Servidor {
             if (!x.r.error.empty() && x.r.texto.empty() && x.llamadas.empty()) { em.dato({{"tipo", "error"}, {"texto", x.r.error}}); break; }
             conv.tok_s = x.r.tok_s;
             conv.tokens += x.r.tokens;
+            if (x.r.cortada) em.dato({{"tipo", "aviso"}, {"texto", "✂️ The answer ran out of room: write «continue» and it goes on."}});
             if (x.r.bucle) em.dato({{"tipo", "aviso"}, {"texto", "🔁 Stopped: it kept repeating the same thing (one copy is kept)."}});
             Mensaje ia;
             ia.rol = "assistant";
@@ -1416,6 +1628,7 @@ class Servidor {
             p.mensajes.push_back(ia);
             if (x.llamadas.empty() || !em.vivo()) break;
             std::string resultados, imagen;
+            std::vector<std::string> web_imagenes;
             bool parar = false;
             for (const auto & ll : x.llamadas) {
                 em.dato({{"tipo", "herramienta"}, {"nombre", ll.nombre}, {"args", ll.args}});
@@ -1428,6 +1641,18 @@ class Servidor {
                     jsonv ev = {{"tipo", "resultado"}, {"nombre", ll.nombre}, {"texto", cortar(r, 2000)}};
                     if (!re.imagen.empty()) ev["imagen"] = ruta_txt(ruta(re.imagen).filename());
                     em.dato(ev);
+                } else if (con_web && internet::es_mia(ll.nombre)) {
+                    // (como mucho una quinta parte del contexto: ≈ 3 letras por token)
+                    const internet::Salida x2 = internet::ejecutar(ll.nombre, ll.args, ve || tiene_ojos(modelo), buscador, std::clamp<size_t>((size_t) ctx * 3 / 5, 2000, 24000));
+                    r = x2.texto;
+                    jsonv ev = {{"tipo", "resultado"}, {"nombre", ll.nombre}, {"texto", cortar(r, 700)}};
+                    if (!x2.imagen.empty()) {
+                        ev["imagen"] = ruta_txt(ruta(x2.imagen).filename());
+                        web_imagenes.push_back(x2.imagen);
+                    }
+                    em.dato(ev);
+                } else if (conv.agente.empty()) {
+                    r = "ERROR: there's no tool «" + ll.nombre + "».";
                 } else {
                     r = herramientas_ejecutar(ll.nombre, ll.args, conv, permitidas);
                     em.dato({{"tipo", "resultado"}, {"nombre", ll.nombre}, {"texto", cortar(r, 2000)}});
@@ -1458,6 +1683,7 @@ class Servidor {
             rm.texto = resultados;
             rm.hora = ahora();
             if (!imagen.empty()) rm.imagenes = {imagen};
+            rm.imagenes.insert(rm.imagenes.end(), web_imagenes.begin(), web_imagenes.end());
             mensajes.push_back(rm);
             p.mensajes.push_back(rm);
             if (eq) {  // 🧹 solo la última vista de la pantalla y de la página
@@ -1677,6 +1903,17 @@ class Servidor {
             responder_json(r, {{"ok", borrar_chat(q.matches[1])}});
         });
         srv_.Post("/api/chat", [this](const httplib::Request & q, httplib::Response & r) { chat_panel(q, r); });
+        // 📡 ¿Sigue escribiendo ese chat?  (tras un corte de la conexión)  ⏹ Y pararlo de verdad.
+        srv_.Get(R"(/api/chats/([A-Za-z0-9._-]{1,120})/marcha)", [this](const httplib::Request & q, httplib::Response & r) {
+            std::lock_guard<std::mutex> l(mu_corridas_);
+            responder_json(r, {{"en_marcha", corridas_.count(q.matches[1]) > 0}});
+        });
+        srv_.Post(R"(/api/chats/([A-Za-z0-9._-]{1,120})/parar)", [this](const httplib::Request & q, httplib::Response & r) {
+            std::lock_guard<std::mutex> l(mu_corridas_);
+            const auto it = corridas_.find(q.matches[1]);
+            if (it != corridas_.end()) it->second->parar = true;
+            responder_json(r, {{"ok", it != corridas_.end()}});
+        });
         srv_.Get("/api/config", [this](const httplib::Request &, httplib::Response & r) { responder_json(r, config_json()); });
         srv_.Post("/api/config", [this](const httplib::Request & q, httplib::Response & r) {
             jsonv j;

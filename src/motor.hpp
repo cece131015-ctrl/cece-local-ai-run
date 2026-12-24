@@ -84,6 +84,8 @@ struct Respuesta {
     int repasos = 0;                   // xmax: veces que el motor hizo repasar el razonamiento
     uint64_t huella = 1469598103934665603ull;  // FNV-1a de los tokens generados (para comparar salidas)
     std::string lector;                // quién leyó el prompt en el motor mixto ("llama.cpp" o "")
+    bool cortada = false;              // ➡️ se quedó sin sitio a mitad de la respuesta (ver continuar.hpp)
+    int continuaciones = 0;            // veces que siguió sola
     bool bucle = false;                // 🔁 se cortó porque repetía lo mismo una y otra vez (queda una sola copia)
 };
 
@@ -1252,7 +1254,7 @@ class Motor {
         while (r.tokens < limite && !fin) {
             if (hay_que_parar()) { r.parada = true; break; }
             const size_t n_past = en_cache_.size();
-            if (n_past + 2 >= n_ctx) { r.parada = true; r.error = "the context is full"; break; }
+            if (n_past + 2 >= n_ctx) { r.cortada = true; break; }
 
             const auto t_paso = std::chrono::steady_clock::now();
             if (spec_ && adaptar_ && control_.apagar_del_todo && borrador.empty()) quitar_mtp();

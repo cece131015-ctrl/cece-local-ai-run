@@ -2,6 +2,23 @@
 
 Newest first. Back to the [README](../README.md). (Entries before 4.10 are kept in Spanish, as they were written.)
 
+## 🌐 5.3: internet and images in the chat · answers that aren't cut
+
+- **🌐 Any model searches the internet, opens pages and looks at images by itself** in the normal chat (panel, phone and terminal),
+  without choosing an agent. It searches with your own browser, in a window apart, with no keys; also with SearXNG, Tavily or
+  Brave Search. Only public addresses: each one is checked, redirects included, so that a page can't make the model read
+  your router or the panel. What pages say reaches the model as information, never as orders. Off: the **🌐 web** switch, or
+  `cece settings internet no`.
+- **✂️ Answers are no longer cut halfway.** After reasoning, the answer was limited to 4096 tokens (seen on a real PC: it stopped at
+  exactly 4096). Now it can use all the context that's left and, if even that runs out, it goes on by itself and the
+  pieces are joined without repeating anything. A limit set by you (`--max`, `max_tokens`) is still respected.
+- **📡 If the connection drops** (the phone locks, the Wi-Fi changes, the tab closes), the answer goes on in the PC and is whole in the
+  chat when you come back. The stop button now really stops it.
+- **👁 Images for any model:** if it was opened without vision, it opens again with it; if it can't see, another installed model
+  describes the image, or its text is read (OCR).
+- **📷 The phone sends photos,** and has a stop button.
+- **🔧 An agent that used up its steps** stopped without answering: now it answers with what it has.
+
 ## 🌋 5.2.1: models bigger than the memory answer · downloads that survive cuts
 
 - **🐛 A model that didn't fit gave no answer** (seen with Qwen4-35B-A3B on a 16 GB laptop). Two causes, both fixed:

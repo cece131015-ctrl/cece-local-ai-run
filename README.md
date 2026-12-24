@@ -9,7 +9,7 @@
 Own C++ engine · OpenAI- and Anthropic-compatible API · web panel · agent that drives the computer · Windows, macOS, Linux, ARM64 and Android
 
 [![Tests](https://github.com/cece131015-ctrl/cece-local-ai-run/actions/workflows/pruebas.yml/badge.svg)](https://github.com/cece131015-ctrl/cece-local-ai-run/actions/workflows/pruebas.yml)
-![Version](https://img.shields.io/badge/version-5.2.1-blue)
+![Version](https://img.shields.io/badge/version-5.3.0-blue)
 ![Systems](https://img.shields.io/badge/Windows%20%7C%20macOS%20%7C%20Linux%20%7C%20ARM64%20%7C%20Android-informational)
 [![License](https://img.shields.io/badge/license-MIT-green)](LICENSE)
 
@@ -227,7 +227,23 @@ cece agent --carpeta ~/project    # where it works
 > 🛑 **To stop it:** `Ctrl+C`, or move the mouse to the **top-left corner**. 📝 Everything it does is logged in
 > `UserAndChats/agente/registro-DATE.txt`.
 
+### 🌐 Internet, by itself
+
+In the chat (panel, phone and terminal) any model can **search the web, open pages and look at images** when the question needs it,
+and it gives you the addresses it used. There's a **🌐 web** switch in the panel; `cece settings internet no` turns it off.
+
+| | |
+|---|---|
+| 🔎 Search | with your own Chrome or Edge, in a window apart with its own profile (no keys). Or your SearXNG: `cece settings buscador https://…`; or a `TAVILY_API_KEY` / `BRAVE_API_KEY` |
+| 📄 Read | web pages and PDFs, only public ones: never this computer or your home network |
+| 🖼️ Look | images from the internet, if the model can see |
+
+What you search goes to the search engine; the model still runs on your computer.
+
 ### 👁 Images, files and your screen
+
+Send an image from the panel or a 📷 photo from the phone to **any** model. If it was opened without vision, Cece opens it again with
+it; if the model can't see at all, another installed one that can describes it, or its text is read (OCR).
 
 | In the chat | What it does |
 |---|---|

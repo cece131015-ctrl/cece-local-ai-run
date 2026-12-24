@@ -51,6 +51,7 @@ inline const Proveedor & proveedor_magnitude() {
 
 struct OpcionesMagnitude {
     bool vision = true;        // con su proyector (mmproj), si lo tiene
+    bool vision_obligada = false;  // no quitarla aunque falte memoria (hay una imagen que mirar)
     bool especulativa = true;  // MTP del modelo o un borrador DFlash de su carpeta (Magnitude elige: --method auto)
     bool gpu = true;           // --device auto; si no, la CPU
     int espera_s = 3600;       // la primera vez afina los núcleos para tu chip: puede tardar
@@ -85,14 +86,15 @@ class MotorMagnitude : public MotorLocal {
         };
         if (hay_gpu) {
             anadir({true, hay_vision, hay_esp, ctx_pedido});
-            anadir({true, false, hay_esp, ctx_pedido});
-            anadir({true, false, false, ctx_pedido});
+            const bool ver = hay_vision && o.vision_obligada;
+            anadir({true, ver, hay_esp, ctx_pedido});
+            anadir({true, ver, false, ctx_pedido});
             for (const uint32_t c : {32768u, 8192u})  // (por debajo ya no ahorra casi nada)
-                if (ctx_pedido > c) anadir({true, false, false, c});
+                if (ctx_pedido > c) anadir({true, ver, false, c});
         }
         if (cabe_en_ram) {
             if (!hay_gpu) anadir({false, hay_vision, hay_esp, ctx_pedido});
-            anadir({false, false, false, ctx_pedido});
+            anadir({false, hay_vision && o.vision_obligada, false, ctx_pedido});
         }
         if (intentos.empty()) {
             err = "without a graphics card Magnitude needs the whole model in RAM: " + gb(pesos) + ", and there are " + gb(e.ram_libre) + " free";

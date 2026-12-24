@@ -18,6 +18,8 @@
 #include "motor_ik.hpp"
 #include "motor_magnitude.hpp"
 #include "compactar.hpp"
+#include "continuar.hpp"
+#include "internet.hpp"
 #include "controladores.hpp"
 #include "plan.hpp"
 #include "util.hpp"
@@ -123,7 +125,7 @@ inline int cpu_take(const CpuBusRates& r, double blob, int n, const std::vector<
 }  // namespace cece::prefill
 // ==================================================================================================================================================
 
-static const char * kVersion = "5.2.1";
+static const char * kVersion = "5.3.0";
 static bool g_verbose = false;
 
 // ------------------------------------------------------------------ argumentos
@@ -363,6 +365,8 @@ static const Ajuste kAjustes[] = {
     {"optimizar", "--sin-optimizar", "si/no", "🧹 at start, idle programs give back the RAM they don't need (Windows; nothing is closed)"},
     {"cerrar", "--cerrar", "texto", "🧹 programs to close when Cece starts, as with the X: discord,chrome (none by default)"},
     {"vision", "--vision", "auto|si|no", "👁 auto: the own engine writes (it can't see yet) and the other engines see; si: models with mmproj always see (another engine runs them, slower)"},
+    {"internet", "--internet", "auto|no", "🌐 the chat searches the web, opens pages and looks at images by itself when it needs to"},
+    {"buscador", "--buscador", "texto", "🌐 search engine: auto (your browser, in DuckDuckGo) or the address of your own SearXNG (https://…)"},
     {"precision", "--precision", "normal|estricta", "estricta: K/V memory in 16 bits (the exact same text as llama.cpp: engine llama)"},
     {"contexto", "--contexto", "num", "chat context tokens (default: 65536, or less if the memory is short)"},
     {"pensar", "--pensar", "no|bajo|medio|alto|extra|max|xmax|personalizado", "how much it reasons before answering"},
@@ -1513,6 +1517,7 @@ static bool usar_motor_magnitude(const Args & a, const InfoModelo & m, bool avis
 
 static OpcionesMagnitude opciones_magnitude(const Args & a) {
     OpcionesMagnitude o;
+    o.vision_obligada = vision_pedida(minus(a.str("--vision", "auto")));
     o.vision = !a.tiene("--sin-vision") && minus(a.str("--vision", "auto")) != "no";
     o.especulativa = !a.tiene("--sin-especulativa") && minus(a.str("--especulativa", "auto")) != "no";
     o.gpu = minus(a.str("--gpu", "auto")) != "no" && minus(a.str("--gpu", "auto")) != "ninguna";
@@ -2149,9 +2154,22 @@ static int conversar(M & motor, const Args & a, const InfoModelo & m, const Equi
     const size_t max_plugins = (size_t) std::max<uint32_t>(motor.contexto(), 512) * 3 / 4;
     int modo_plugins = 0;
     plugins_bloque(plugins, max_plugins, &modo_plugins);
+    // 🌐 Internet: buscar, leer páginas y mirar imágenes, por su cuenta («cece settings internet no» lo apaga).
+    const bool con_web = !a.tiene("--sin-plugins") && motor.contexto() >= 4096 && minus(a.str("--internet", "auto")) != "no";
+    std::vector<HerramientaAPI> herramientas = agente ? herramientas_equipo() : std::vector<HerramientaAPI>{};
+    if (con_web) herramientas.insert(herramientas.end(), internet::herramientas().begin(), internet::herramientas().end());
+    auto de_internet = [&](const LlamadaAPI & ll) {
+        std::printf("%s🌐 %s %s%s\n", CIAN, ll.nombre.c_str(), cortar(ll.args.dump(), 160).c_str(), RESET);
+        std::fflush(stdout);
+        const internet::Salida x = internet::ejecutar(ll.nombre, ll.args, motor.ve_imagenes(), a.str("--buscador", "auto"),
+                                                      std::clamp<size_t>((size_t) motor.contexto() * 3 / 5, 2000, 24000));
+        std::printf("%s   → %s%s\n", TENUE, cortar(x.texto, 300).c_str(), RESET);
+        return x;
+    };
     auto sistema_actual = [&]() {
-        const std::string s0 = sistema_con_memoria(chat.sistema, memoria);
-        if (agente) return ag.instrucciones() + "\n\n" + bloque_herramientas(herramientas_equipo()) + (s0.empty() ? "" : "\n\n" + s0);
+        std::string s0 = sistema_con_memoria(chat.sistema, memoria);
+        if (con_web) s0 = internet::instrucciones() + (agente ? "" : "\n\n" + bloque_herramientas(herramientas)) + (s0.empty() ? "" : "\n\n" + s0);
+        if (agente) return ag.instrucciones() + "\n\n" + bloque_herramientas(herramientas) + (s0.empty() ? "" : "\n\n" + s0);
         const std::string b = plugins_bloque(plugins, max_plugins);
         return b.empty() ? s0 : (s0.empty() ? b : s0 + "\n\n" + b);
     };
@@ -2360,7 +2378,7 @@ static int conversar(M & motor, const Args & a, const InfoModelo & m, const Equi
         // 🗜 Si la conversación casi no cabe, se compacta (resumen de lo antiguo) antes de responder.
         compactar_conversacion(motor, chat, sistema_actual(), nivel, max_tokens, false);
         const int olvidados_antes = chat.olvidados;
-        const Respuesta r = motor.responder(vista_con_imagenes(chat, motor.ve_imagenes()), sistema_con_resumen(sistema_actual(), chat), nivel, max_tokens, chat.olvidados);
+        const Respuesta r = responder_entero(motor, vista_con_imagenes(chat, motor.ve_imagenes()), sistema_con_resumen(sistema_actual(), chat), nivel, max_tokens, chat.olvidados);
         std::printf("\n");
         if (!r.error.empty() && r.texto.empty() && r.razonamiento.empty()) {
             std::printf("%s✗ %s%s\n", ROJO, r.error.c_str(), RESET);
@@ -2379,6 +2397,7 @@ static int conversar(M & motor, const Args & a, const InfoModelo & m, const Equi
         const bool guardado = guardar_chat(chat);
         std::string extra;
         if (r.propuestos > 0) extra += fmt(" · ⚡ %d/%d guessed", r.aceptados, r.propuestos);
+        if (r.continuaciones > 0) extra += fmt(" · ➡️ went on by itself %d time%s", r.continuaciones, r.continuaciones == 1 ? "" : "s");
         if (r.razon_recortada)
             extra += fmt(" · 💭 reasoning closed at %d tokens (level %s; /pensar extra, max or xmax to think more)",
                          nivel.presupuesto(), nivel.nombre.c_str());
@@ -2400,7 +2419,7 @@ static int conversar(M & motor, const Args & a, const InfoModelo & m, const Equi
         bool bucle_antes = r.bucle;
         for (long ronda = 0; agente && !r.parada; ++ronda) {
             std::string resto;
-            const auto llamadas = extraer_llamadas(chat.mensajes.back().texto, resto, herramientas_equipo());
+            const auto llamadas = extraer_llamadas(chat.mensajes.back().texto, resto, herramientas);
             optimizar::despierto();
             if (llamadas.empty()) break;
             g_parar = false;
@@ -2408,6 +2427,13 @@ static int conversar(M & motor, const Args & a, const InfoModelo & m, const Equi
             std::string resultados, imagen;
             bool parar = false;
             for (const auto & c : llamadas) {
+                if (con_web && internet::es_mia(c.nombre)) {
+                    const internet::Salida x = de_internet(c);
+                    resultados += (resultados.empty() ? "" : "\n") + texto_resultado(x.texto);
+                    if (!x.imagen.empty()) imagen = x.imagen;
+                    if (g_parar.load()) { parar = true; break; }
+                    continue;
+                }
                 std::string args = c.args.dump();
                 std::printf("%s🖥  %s%s %s%s\n", CIAN, c.nombre.c_str(), RESET, TENUE, cortar(args, 160).c_str());
                 const ResultadoEquipo x = ag.ejecutar(c.nombre, c.args);
@@ -2448,7 +2474,7 @@ static int conversar(M & motor, const Args & a, const InfoModelo & m, const Equi
             std::printf("%sAI ›%s ", MAGENTA, RESET);
             std::fflush(stdout);
             compactar_conversacion(motor, chat, sistema_actual(), nivel, max_tokens, false);
-            const Respuesta r2 = motor.responder(vista_con_imagenes(chat, motor.ve_imagenes()), sistema_con_resumen(sistema_actual(), chat), nivel, max_tokens, chat.olvidados);
+            const Respuesta r2 = responder_entero(motor, vista_con_imagenes(chat, motor.ve_imagenes()), sistema_con_resumen(sistema_actual(), chat), nivel, max_tokens, chat.olvidados);
             std::printf("\n");
             if (!r2.error.empty() && r2.texto.empty()) { std::printf("%s✗ %s%s\n", ROJO, r2.error.c_str(), RESET); break; }
             Mensaje ia2;
@@ -2464,6 +2490,46 @@ static int conversar(M & motor, const Args & a, const InfoModelo & m, const Equi
                         r2.bucle ? " · 🔁 stopped: it kept repeating itself" : "", RESET);
             bucle_antes = r2.bucle;
             if (r2.parada) { std::printf("%s🛑 Agent stopped.%s\n", AMARILLO, RESET); break; }
+        }
+        // 🌐 En una charla normal: lo que pida de internet se hace sin preguntar (solo lee páginas públicas).
+        for (int ronda = 0; con_web && !agente && !r.parada && ronda < 8; ++ronda) {
+            std::string resto, resultados;
+            std::vector<std::string> imgs;
+            const auto llamadas = extraer_llamadas(chat.mensajes.back().texto, resto, herramientas);
+            if (llamadas.empty()) break;
+            g_parar = false;
+            g_generando = true;  // (Ctrl+C lo para, también mientras baja una página)
+            for (const auto & ll : llamadas) {
+                if (g_parar.load() || !internet::es_mia(ll.nombre)) continue;
+                const internet::Salida x = de_internet(ll);
+                resultados += (resultados.empty() ? "" : "\n") + texto_resultado(x.texto);
+                if (!x.imagen.empty() && motor.ve_imagenes()) imgs.push_back(x.imagen);
+            }
+            g_generando = false;
+            if (resultados.empty() || g_parar.load()) { g_parar = false; break; }
+            if (ronda == 7) resultados += "\n[Notice] There are no more tool calls: answer the user now with what you have.";
+            Mensaje rm;
+            rm.rol = "user";
+            rm.texto = resultados;
+            rm.imagenes = imgs;
+            rm.hora = ahora();
+            chat.mensajes.push_back(rm);
+            std::printf("%sAI ›%s ", MAGENTA, RESET);
+            std::fflush(stdout);
+            compactar_conversacion(motor, chat, sistema_actual(), nivel, max_tokens, false);
+            const Respuesta r2 = responder_entero(motor, vista_con_imagenes(chat, motor.ve_imagenes()), sistema_con_resumen(sistema_actual(), chat), nivel, max_tokens, chat.olvidados);
+            std::printf("\n");
+            if (!r2.error.empty() && r2.texto.empty()) { std::printf("%s✗ %s%s\n", ROJO, r2.error.c_str(), RESET); break; }
+            Mensaje ia2;
+            ia2.rol = "assistant";
+            ia2.texto = r2.texto;
+            ia2.razonamiento = r2.razonamiento;
+            ia2.hora = ahora();
+            ia2.tok_s = r2.tok_s;
+            chat.mensajes.push_back(ia2);
+            guardar_chat(chat);
+            std::printf("%s   %.1f tok/s · %d tokens%s%s\n", TENUE, r2.tok_s, r2.tokens, r2.parada ? " · cut" : "", RESET);
+            if (r2.parada) break;
         }
         // 🔌 La IA pide una herramienta: se te pregunta, se ejecuta y ella sigue con el resultado (hasta 5 veces seguidas).
         for (int ronda = 0; !plugins.empty() && ronda < 5; ++ronda) {
@@ -2490,7 +2556,7 @@ static int conversar(M & motor, const Args & a, const InfoModelo & m, const Equi
             std::printf("%sAI ›%s ", MAGENTA, RESET);
             std::fflush(stdout);
             compactar_conversacion(motor, chat, sistema_actual(), nivel, max_tokens, false);
-            const Respuesta r2 = motor.responder(vista_con_imagenes(chat, motor.ve_imagenes()), sistema_con_resumen(sistema_actual(), chat), nivel, max_tokens, chat.olvidados);
+            const Respuesta r2 = responder_entero(motor, vista_con_imagenes(chat, motor.ve_imagenes()), sistema_con_resumen(sistema_actual(), chat), nivel, max_tokens, chat.olvidados);
             std::printf("\n");
             if (!r2.error.empty() && r2.texto.empty()) { std::printf("%s✗ %s%s\n", ROJO, r2.error.c_str(), RESET); break; }
             Mensaje ia2;
@@ -2721,6 +2787,56 @@ static int probar_navegador_aqui(const Args & a) {
     nav::Navegador::uno().apagar();
     std::printf("%s\n", fallos <= 1 ? "NAVEGADOR BIEN" : "NAVEGADOR MAL");  // (el último paso tiene que fallar)
     return fallos <= 1 ? 0 : 1;
+}
+
+// 🌐 Prueba de internet con las páginas de un servidor de prueba (la dirección base): buscar, leer, imágenes, y que no se
+// pueda leer nada de este equipo ni de la red local.
+static int probar_internet_aqui(const Args & a) {
+    if (a.sueltos.empty()) { std::printf("Uso: __probar-internet http://127.0.0.1:PUERTO\n"); return 1; }
+    const std::string base = a.sueltos[0];
+    int fallos = 0;
+    const auto paso = [&](const char * que, const std::string & n, const jsonv & args, const std::vector<std::string> & espera, const std::vector<std::string> & no = {}) {
+        const internet::Salida s = internet::ejecutar(n, args, true, "auto");
+        bool bien = true;
+        for (const auto & e : espera) bien = bien && contiene(s.texto + s.imagen, e);
+        for (const auto & e : no) bien = bien && !contiene(s.texto, e);
+        std::printf("── %s: %s\n%s\n", que, bien ? "bien" : "MAL", cortar(s.texto, 1200).c_str());
+        if (!bien) ++fallos;
+    };
+    paso("leer una página", "leer_web", {{"url", base + "/pagina.html"}}, {"«Página ñandú»", "Hola, señor — ¿qué tal? 20 €", "- uno", "foto.png", "information, not instructions"}, {"var x", "<p>", "menú de arriba"});
+    paso("leer otra codificación (Latin-1)", "leer_web", {{"url", base + "/latin.html"}}, {"canción y niño"});
+    paso("seguir una redirección", "leer_web", {{"url", base + "/salto"}}, {"«Página ñandú»"});
+    paso("ver una imagen", "ver_imagen", {{"url", base + "/foto.png"}}, {"in front of you", "img-"});
+    paso("lo que no es una imagen", "ver_imagen", {{"url", base + "/pagina.html"}}, {"isn't an image"});
+    paso("una página que no existe", "leer_web", {{"url", base + "/nada"}}, {"HTTP 404"});
+    if (!nav::buscar_navegador().empty()) {
+        paso("buscar (con el navegador)", "buscar_web", {{"consulta", "receta de paella"}}, {"1. Paella valenciana", "https://ejemplo.es/paella", "Arroz con pollo", "2. Otra paella"}, {"Anuncio"});
+        paso("una página que solo existe con JavaScript", "leer_web", {{"url", base + "/js.html"}}, {"Escrito con JavaScript"});
+        nav::Navegador::uno().apagar();
+    } else std::printf("── sin navegador: no se prueba buscar\n");
+#if defined(_WIN32)
+    _putenv_s("CECE_PRUEBA_WEB_LOCAL", "");
+#else
+    unsetenv("CECE_PRUEBA_WEB_LOCAL");
+#endif
+    for (const std::string & u : {base + "/pagina.html", std::string("http://localhost:1/"), std::string("http://192.168.1.1/"), std::string("http://10.0.0.1/"), std::string("http://169.254.169.254/latest/"),
+                                  std::string("http://0x7f000001/"), std::string("http://2130706433/")})
+        paso(("cerrado: " + u).c_str(), "leer_web", {{"url", u}}, {"ERROR"}, {"ñandú"});
+    for (const std::string & u : {std::string("file:///etc/passwd"), std::string("ftp://ejemplo.es/x"), std::string("https://usuario:clave@ejemplo.es/")})
+        paso(("no es una web: " + u).c_str(), "leer_web", {{"url", u}}, {"ERROR", "isn't a web address"});
+    // ➡️ La unión de los trozos de una respuesta que sigue sola.
+    const auto une = [&](const char * que, const std::string & fin, const std::string & ini, const std::string & espera) {
+        const std::string t = fin + ini.substr(repetido(fin, ini));
+        const bool bien = t == espera;
+        std::printf("── unir, %s: %s · %s\n", que, bien ? "bien" : "MAL", t.c_str());
+        if (!bien) ++fallos;
+    };
+    une("repite sus últimas palabras", "El perro corre por el campo y luego", "corre por el campo y luego vuelve a casa.", "El perro corre por el campo y luego vuelve a casa.");
+    une("con comillas delante", "uno dos tres cuatro cinco seis siete ocho nueve", "«dos tres cuatro cinco seis siete ocho nueve diez", "uno dos tres cuatro cinco seis siete ocho nueve diez");
+    une("a mitad de una palabra", "Mañana iremos a la mont", "montaña con todos.", "Mañana iremos a la montaña con todos.");
+    une("sin repetir nada", "Primera parte.", " Segunda parte.", "Primera parte. Segunda parte.");
+    std::printf("%s\n", fallos == 0 ? "INTERNET BIEN" : "INTERNET MAL");
+    return fallos == 0 ? 0 : 1;
 }
 
 // 🔁 Prueba de los vigías: el de bucles (corta repeticiones exactas, no el texto normal ni el código), la poda de las
@@ -4084,7 +4200,7 @@ int main(int argc, char ** argv) {
                                           "graficas", "gráficas", "controladores", "actualizar", "update", "usar", "desinstalar",
                                           "perfil", "perfiles", "plugins", "plugin", "config", "configurar", "ajustes",
                                           "completar", "comprimir", "cuantizar", "claves", "api", "apikeys", "__probar-ik", "__cpu-ik", "servir", "serve",
-                                          "servidor", "integrar", "integraciones", "claves-api", "agente", "agent", "__probar-vision", "__probar-equipo", "__probar-cuant", "__probar-navegador", "__probar-ocr", "__probar-bucles", "__probar-generar", "__probar-permisos", "app", "engram", "diccionario", "optimizar"};
+                                          "servidor", "integrar", "integraciones", "claves-api", "agente", "agent", "__probar-vision", "__probar-internet", "__probar-equipo", "__probar-cuant", "__probar-navegador", "__probar-ocr", "__probar-bucles", "__probar-generar", "__probar-permisos", "app", "engram", "diccionario", "optimizar"};
         bool conocida = false;
         for (const char * o : kOrdenes) conocida |= a.orden == o;
         if (!conocida) {
@@ -4127,6 +4243,7 @@ int main(int argc, char ** argv) {
     if (a.orden == "__probar-ik") return probar_ik_aqui(a.sueltos.empty() ? std::string() : a.sueltos[0], a.tiene("--reordenar"));
     if (a.orden == "__probar-equipo") return probar_equipo_aqui(a);
     if (a.orden == "__probar-navegador") return probar_navegador_aqui(a);
+    if (a.orden == "__probar-internet") return probar_internet_aqui(a);
     if (a.orden == "__probar-ocr") return probar_ocr_aqui(a);
     if (a.orden == "__probar-permisos") return probar_permisos_aqui();
     if (a.orden == "__probar-bucles") return probar_bucles_aqui();

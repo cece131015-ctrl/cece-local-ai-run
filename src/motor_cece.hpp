@@ -173,6 +173,7 @@ class MotorCece {
         r.parada = x.parada;
         r.razon_recortada = x.razon_recortada;
         r.razon_sin_sitio = x.razon_sin_sitio;
+        r.cortada = x.cortada;
         r.tokens_razon = x.tokens_razon;
         r.repasos = x.repasos;
         r.propuestos = x.propuestos;
@@ -221,6 +222,7 @@ class MotorCece {
         r.parada = x.parada;
         r.razon_recortada = x.razon_recortada;
         r.razon_sin_sitio = x.razon_sin_sitio;
+        r.cortada = x.cortada;
         r.tokens_razon = x.tokens_razon;
         r.huella = x.huella;
         r.lector = "cece";
