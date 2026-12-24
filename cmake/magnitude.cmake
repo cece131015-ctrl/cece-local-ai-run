@@ -1,7 +1,9 @@
 # 🌋 Compila Magnitude (github.com/magnitudedev/magnitude, Apache 2.0) en el momento de construir «cece-magnitude».
 #   cmake -DCOMMIT=… -DTRABAJO=<carpeta> -DSALIDA=<carpeta del programa> -P magnitude.cmake
-# 1) Baja su código en el commit fijado (solo ese commit, con git).  2) Lo compila con cargo (su motor,
-# magnitude-engine).  3) Lo deja junto al programa como cece-magnitude(.exe), con su licencia (LICENSE-magnitude.txt).
+# 1) Baja su código en el commit fijado (solo ese commit, con git) y le añade magnitude.patch: elegir varias gráficas a la vez
+# (su motor ya sabe repartir un modelo entre ellas, pero su programa suelto no lo dejaba pedir) y decir cuáles ve.  2) Lo compila
+# con cargo (su motor, magnitude-engine).  3) Lo deja junto al programa como cece-magnitude(.exe), con su licencia
+# (LICENSE-magnitude.txt).
 cmake_minimum_required(VERSION 3.18)
 
 foreach(v COMMIT TRABAJO SALIDA)
@@ -23,12 +25,16 @@ endif()
 
 set(_src ${TRABAJO}/magnitude)
 set(_hecho ${_src}/.cece-commit)
+set(_parche ${CMAKE_CURRENT_LIST_DIR}/magnitude.patch)
+file(SHA256 ${_parche} _suma)
+string(SUBSTRING ${_suma} 0 12 _suma)
+set(_quiere "${COMMIT}+${_suma}")
 set(_tiene "")
 if(EXISTS ${_hecho})
   file(READ ${_hecho} _tiene)
   string(STRIP "${_tiene}" _tiene)
 endif()
-if(NOT _tiene STREQUAL COMMIT)
+if(NOT _tiene STREQUAL _quiere)
   message(STATUS "🌋 Bajando Magnitude ${COMMIT}…")
   file(REMOVE_RECURSE ${_src})
   file(MAKE_DIRECTORY ${_src})
@@ -38,11 +44,17 @@ if(NOT _tiene STREQUAL COMMIT)
   if(NOT r EQUAL 0)
     message(FATAL_ERROR "Magnitude: no pude bajar su código de GitHub")
   endif()
-  execute_process(COMMAND ${_git} -c advice.detachedHead=false checkout -q FETCH_HEAD WORKING_DIRECTORY ${_src} RESULT_VARIABLE r)
+  # (sin tocar los saltos de línea: el parche no encajaría)
+  execute_process(COMMAND ${_git} -c advice.detachedHead=false -c core.autocrlf=false -c core.eol=lf checkout -q FETCH_HEAD
+                  WORKING_DIRECTORY ${_src} RESULT_VARIABLE r)
   if(NOT r EQUAL 0)
     message(FATAL_ERROR "Magnitude: no pude preparar su código")
   endif()
-  file(WRITE ${_hecho} "${COMMIT}\n")
+  execute_process(COMMAND ${_git} apply --whitespace=nowarn --ignore-whitespace ${_parche} WORKING_DIRECTORY ${_src} RESULT_VARIABLE r)
+  if(NOT r EQUAL 0)
+    message(WARNING "Magnitude: no pude aplicar magnitude.patch; va sin elegir varias gráficas a la vez")
+  endif()
+  file(WRITE ${_hecho} "${_quiere}\n")
 endif()
 
 # Su Rust fijado (rust-toolchain.toml).  Si rustup no lo puede instalar, con el estable que haya.

@@ -1,0 +1,199 @@
+diff --git a/inference/engine/cli/src/main.rs b/inference/engine/cli/src/main.rs
+index 0d68f46..89be392 100644
+--- a/inference/engine/cli/src/main.rs
++++ b/inference/engine/cli/src/main.rs
+@@ -4,6 +4,12 @@
+ //! kernel cache lacks tuning records (a load never searches), and the
+ //! engine's protocol library serves it, with the standalone routes the
+ //! benchmark adapters use: `/health`, `/v1/models` and `/v1/count`.
++//!
++//! Modified for cece-local-ai-run (github.com/cece131015-ctrl/cece-local-ai-run):
++//! `--device` also takes several devices separated by commas, which share the
++//! model (the engine's own mesh, as the Magnitude app selects it);
++//! `--list-devices` prints the machine's devices as JSON; and once the model is
++//! loaded, the devices it runs on are printed.
+ use axum::Json;
+ use axum::Router;
+ use axum::extract::State;
+@@ -15,13 +21,13 @@ use magnitude_engine::chat::SessionLimits;
+ use magnitude_engine::composition::{EngineConfiguration, start_in_process};
+ use magnitude_engine::invocation::SingleEngine;
+ use magnitude_engine::options::{
+-    DraftPolicy, ExecutionManifest, ModelMethod, ModelPolicy, PackageOptions, ProjectorSelection,
+-    standard_service_limits,
++    DeviceSelection, DraftPolicy, ExecutionManifest, ModelMethod, ModelPolicy, PackageOptions,
++    ProjectorSelection, standard_service_limits,
+ };
+ use magnitude_engine::telemetry::{DEFAULT_TRACES_ENDPOINT, Telemetry, log_to_stderr};
+ use magnitude_engine::worker::transport::worker_process_transport;
+ use magnitude_engine::worker::{EngineClient, WorkerExit, serve_worker};
+-use magnitude_executor::platform::{DeviceRequest, ReleaseRate};
++use magnitude_executor::platform::{DeviceRequest, ReleaseRate, unusable_reason};
+ use magnitude_executor::{ExecutionPath, WeightBound, TuningSettings};
+ use magnitude_serving::engine::{EngineHost, EngineInvocation};
+ use magnitude_serving::{
+@@ -53,6 +59,8 @@ struct Options {
+     weight_bound: Option<WeightBound>,
+     telemetry_endpoint: String,
+     device: DeviceRequest,
++    /// Several devices that share the model, in order: `device` is the first.
++    mesh: Option<Vec<seismic::ExecutorSelector>>,
+     kernel_cache: Option<PathBuf>,
+     tuning: TuningSettings,
+     tuning_trace: Option<PathBuf>,
+@@ -62,7 +70,7 @@ const USAGE: &str = "magnitude-engine --model TARGET.gguf [--projector PROJECTOR
+ [--draft DRAFT.gguf] [--host ADDR] [--port N] [--served-model NAME] [--context-tokens N] \
+ [--output-capacity N] [--prefill-tokens N] [--method auto|plain|mtp|dflash|dspark|dflash2|lilicorr] [--mtp-proposals N] [--draft-budget JSON|adaptive] \
+ [--kv-codec dense|affine-k8v4] [--numerical-profile JSON_FILE] [--lookahead on|off] [--weight-cap BYTES | --device-room BYTES] [--telemetry URL] \
+-[--device auto|metal|cuda|vulkan|cpu|SELECTOR] [--cache-dir DIR] \
++[--device auto|metal|cuda|vulkan|cpu|SELECTOR[,SELECTOR...]] [--list-devices] [--cache-dir DIR] \
+ [--tuning-budget SECONDS] [--fresh-tuning] [--tuning-trace FILE]";
+ 
+ /// The load's one weight bound, `given`: `--weight-cap` and `--device-room`
+@@ -74,6 +82,64 @@ fn bound(set: Option<WeightBound>, given: WeightBound) -> Result<Option<WeightBo
+     }
+ }
+ 
++/// `--device`: one request, or several exact selectors separated by commas,
++/// whose devices share the model.
++fn devices(text: &str) -> Result<(DeviceRequest, Option<Vec<seismic::ExecutorSelector>>), String> {
++    let mut requests = Vec::new();
++    for part in text.split(',').map(str::trim).filter(|part| !part.is_empty()) {
++        requests.push(part.parse::<DeviceRequest>().map_err(|error| format!("--device: {error}"))?);
++    }
++    match requests.as_slice() {
++        [] => Err("--device requires a value".into()),
++        [one] => Ok((*one, None)),
++        [first, ..] => {
++            let selectors = requests
++                .iter()
++                .map(|request| match request {
++                    DeviceRequest::Selector(selector) => Ok(*selector),
++                    other => Err(format!(
++                        "--device: `{other}` names no exact device: several devices are given by their selectors (--list-devices)"
++                    )),
++                })
++                .collect::<Result<Vec<_>, _>>()?;
++            Ok((*first, Some(selectors)))
++        }
++    }
++}
++
++/// `--list-devices`: every device the engine discovers on this machine, as JSON,
++/// with why it cannot be used when it cannot.
++fn list_devices() -> Result<(), String> {
++    let topology = seismic::Devices::discover(&[]).map_err(|error| error.to_string())?.topology();
++    let devices: Vec<_> = topology
++        .executors()
++        .iter()
++        .map(|device| {
++            let memory = topology
++                .first_store(device, seismic::Contract::DeviceOnly)
++                .and_then(|store| topology.store(store));
++            json!({
++                "selector": device.selector().to_string(),
++                "name": device.name(),
++                "backend": device.backend().as_str(),
++                "kind": match device.kind() {
++                    seismic::ExecutorKind::Cpu => "cpu",
++                    seismic::ExecutorKind::IntegratedGpu => "integrated",
++                    seismic::ExecutorKind::DiscreteGpu => "discrete",
++                    seismic::ExecutorKind::Other => "other",
++                },
++                "driver": device.driver(),
++                "memory_bytes": memory.map(|store| store.capacity().value),
++                "shares_host_memory": memory.map(|store| matches!(store.kind(), seismic::StoreKind::HostRam)),
++                "unusable": unusable_reason(device),
++            })
++        })
++        .collect();
++    let diagnostics: Vec<_> = topology.diagnostics().iter().map(|diagnostic| diagnostic.message.clone()).collect();
++    println!("{}", json!({"devices": devices, "diagnostics": diagnostics}));
++    Ok(())
++}
++
+ /// `on` or `off`.
+ fn switch(flag: &str, value: &str) -> Result<bool, String> {
+     match value {
+@@ -120,6 +186,7 @@ fn parse() -> Result<Options, String> {
+     let mut weight_bound = defaults.weight_bound;
+     let mut telemetry_endpoint = DEFAULT_TRACES_ENDPOINT.to_owned();
+     let mut device = DeviceRequest::Automatic;
++    let mut mesh = None;
+     let mut kernel_cache = None;
+     let mut tuning = TuningSettings::STANDARD;
+     let mut tuning_trace = None;
+@@ -164,10 +231,10 @@ fn parse() -> Result<Options, String> {
+             "--weight-cap" => weight_bound = bound(weight_bound, WeightBound::Cap(number(&flag, &mut args)?))?,
+             "--device-room" => weight_bound = bound(weight_bound, WeightBound::Room(number(&flag, &mut args)?))?,
+             "--telemetry" => telemetry_endpoint = value(&flag, &mut args)?,
+-            "--device" => {
+-                device = value(&flag, &mut args)?
+-                    .parse()
+-                    .map_err(|error| format!("--device: {error}"))?
++            "--device" => (device, mesh) = devices(&value(&flag, &mut args)?)?,
++            "--list-devices" => {
++                list_devices()?;
++                std::process::exit(0);
+             }
+             "--cache-dir" => kernel_cache = Some(PathBuf::from(value(&flag, &mut args)?)),
+             "--tuning-budget" => {
+@@ -218,6 +285,7 @@ fn parse() -> Result<Options, String> {
+         weight_bound,
+         telemetry_endpoint,
+         device,
++        mesh,
+         kernel_cache,
+         tuning,
+         tuning_trace,
+@@ -428,6 +496,9 @@ fn run() -> Result<(), String> {
+     }
+     .resolve()
+     .map_err(|error| error.to_string())?;
++    if let Some(selectors) = options.mesh {
++        resolved.manifest = resolved.manifest.with_device_selection(DeviceSelection::Mesh(selectors));
++    }
+     resolved.manifest.tuning = options.tuning;
+     resolved.manifest.tuning_trace = options.tuning_trace;
+     eprintln!(
+@@ -457,6 +528,19 @@ fn run() -> Result<(), String> {
+         worker_started.elapsed().as_secs_f64()
+     );
+     let backend = ready.ready_info().backend;
++    {
++        let info = ready.ready_info();
++        let in_use = if info.active_devices.is_empty() {
++            info.device.to_string()
++        } else {
++            info.active_devices.iter().map(ToString::to_string).collect::<Vec<_>>().join(",")
++        };
++        let split = info.split_percents.iter().map(ToString::to_string).collect::<Vec<_>>().join(",");
++        eprintln!("magnitude-engine: devices {in_use} split {}", if split.is_empty() { "100" } else { &split });
++        if let Some(reason) = &info.single_gpu_reason {
++            eprintln!("magnitude-engine: one device: {reason}");
++        }
++    }
+     let (host, engine, _) = ready.into_parts();
+     let identity = Identity {
+         model: options.served_model.clone(),
+diff --git a/inference/engine/src/composition.rs b/inference/engine/src/composition.rs
+index 3e44434..354af07 100644
+--- a/inference/engine/src/composition.rs
++++ b/inference/engine/src/composition.rs
+@@ -291,7 +291,15 @@ pub fn settle_load_measurements(manifest: &ExecutionManifest) -> Result<(), Load
+     let catalog = Rc::new(
+         seismic::Devices::discover(&paths).map_err(|error| internal(error.to_string()))?,
+     );
+-    request_load_points(&catalog, manifest, &package)?;
++    // Modified for cece-local-ai-run: these points are planned on the first
++    // device alone. Of a model several devices share, that plan may not fit it:
++    // the load requests what it lacks as it loads.
++    if let Err(error) = request_load_points(&catalog, manifest, &package) {
++        if manifest.device_selection.is_single() {
++            return Err(error);
++        }
++        tracing::info!("the first device's own plan of the model gives no points to measure: {error}");
++    }
+     let mut jobs = InProcessJobs::of_load(&catalog, paths, manifest)
+         .map_err(internal)?
+         .expect("a load with a kernel cache has jobs");
