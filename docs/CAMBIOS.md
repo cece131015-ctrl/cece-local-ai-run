@@ -12,6 +12,9 @@ Newest first. Back to the [README](../README.md). (Entries before 4.10 are kept 
     writing, a context over 8192), and tries the CPU only if the whole model fits in RAM.
 - **📝 It remembers what worked** with each model and starts there, and doesn't repeat what didn't fit unless there's more
   free memory: that was minutes of waiting before the next engine took over.
+- **📏 64k tokens of context by default** (it was 8k), in the chat, the panel and the API. If its memory would take more than
+  a quarter of what's free, or push out of the GPU a model that fits in it, Cece lowers it by halves, never under 8k.
+  `cece settings contexto N` sets it by hand, and then it's respected.
 - **⏳ The panel and the phone say what's going on** while a model opens, instead of staying silent for minutes.
 - **🔁 Downloads resume by themselves** after a cut (`curl 56`, Wi-Fi, a PC that fell asleep…), from where they were. They
   keep the PC awake, check the final size, and tell a missing file (404) or a gated model (401, 403) from a passing failure.

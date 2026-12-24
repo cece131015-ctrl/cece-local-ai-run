@@ -69,8 +69,8 @@ class MotorMagnitude : public MotorLocal {
         const fs::path dflash = o.especulativa ? buscar_dflash(m) : fs::path();
         const bool hay_gpu = o.gpu && (!e.gpus.empty() || std::getenv("CECE_PRUEBA_GPU"));
         esfuerzos_ = m.esfuerzos;
-        // 🪜 De más a menos hasta que quepa: con todo; sin la visión (su proyector ocupa memoria); sin especulativa; con 8192
-        // de contexto.  Con la gráfica solo necesita en la memoria lo que no son expertos: los demás los trae del SSD.  Con la
+        // 🪜 De más a menos hasta que quepa: con todo; sin la visión (su proyector ocupa memoria); sin especulativa; con
+        // menos contexto.  Con la gráfica solo necesita en la memoria lo que no son expertos: los demás los trae del SSD.  Con la
         // CPU necesita el modelo entero en la RAM: si no cabe, ni se intenta.
         struct Intento { bool gpu, vision, esp; uint32_t ctx; };
         const bool hay_vision = o.vision && !m.mmproj.empty(), hay_esp = o.especulativa && (!dflash.empty() || m.capas_mtp > 0);
@@ -87,7 +87,8 @@ class MotorMagnitude : public MotorLocal {
             anadir({true, hay_vision, hay_esp, ctx_pedido});
             anadir({true, false, hay_esp, ctx_pedido});
             anadir({true, false, false, ctx_pedido});
-            if (ctx_pedido > 8192) anadir({true, false, false, 8192});  // (por debajo ya no ahorra casi nada)
+            for (const uint32_t c : {32768u, 8192u})  // (por debajo ya no ahorra casi nada)
+                if (ctx_pedido > c) anadir({true, false, false, c});
         }
         if (cabe_en_ram) {
             if (!hay_gpu) anadir({false, hay_vision, hay_esp, ctx_pedido});

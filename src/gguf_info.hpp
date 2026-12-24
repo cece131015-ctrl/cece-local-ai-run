@@ -48,6 +48,7 @@ struct InfoModelo {
     double params_total = 0, params_expertos = 0;
     int capas = 0, capas_mtp = 0, expertos = 0, expertos_usados = 0;
     uint64_t contexto_entrenado = 0;
+    uint64_t kv_token = 0;      // bytes de memoria K/V por token de contexto, en 16 bits (0: no lleva o no se sabe)
     bool recurrente = false;    // memoria recurrente o híbrida (Qwen3.5+, Mamba...): no se puede recortar a mitad
     bool solo_mtp = false;      // archivo que solo trae la cabeza MTP (se usa junto al modelo, no solo)
     fs::path mtp_aparte;        // cabeza MTP en un archivo aparte (mtp-….gguf en la misma carpeta)
@@ -149,6 +150,13 @@ inline InfoModelo leer_gguf(const fs::path & primero) {
     m.recurrente = gguf_entero(g0, m.arch + ".ssm.state_size") > 0 || gguf_entero(g0, m.arch + ".ssm.conv_kernel") > 0 ||
                    gguf_entero(g0, m.arch + ".wkv.head_size") > 0 || gguf_entero(g0, m.arch + ".shortconv.l_cache") > 0;
     const int primera_mtp = m.capas_mtp > 0 ? m.capas - m.capas_mtp : INT32_MAX;
+    // K/V por capa con atención: cabezas K/V × (clave + valor) × 2 bytes.  (Las capas recurrentes no llevan: se cuentan
+    // solo las que tienen su matriz de claves.)
+    const uint64_t cabezas = (uint64_t) std::max<int64_t>(1, gguf_entero(g0, m.arch + ".attention.head_count", 1));
+    const uint64_t cabezas_kv = (uint64_t) std::max<int64_t>(1, gguf_entero(g0, m.arch + ".attention.head_count_kv", (int64_t) cabezas));
+    const uint64_t por_cabeza = (uint64_t) gguf_entero(g0, m.arch + ".embedding_length") / cabezas;
+    const uint64_t kv_capa = cabezas_kv * 2 * ((uint64_t) gguf_entero(g0, m.arch + ".attention.key_length", (int64_t) por_cabeza) +
+                                               (uint64_t) gguf_entero(g0, m.arch + ".attention.value_length", (int64_t) por_cabeza));
 
     // Las partes se llaman <prefijo>-0000N-of-0000M.gguf.
     std::vector<fs::path> rutas = {primero};
@@ -180,6 +188,7 @@ inline InfoModelo leer_gguf(const fs::path & primero) {
             m.bytes_total += b;
             m.params_total += elems;
             const int capa = capa_de(n);
+            if (contiene(n, ".attn_k.weight") || contiene(n, ".attn_k_b.weight") || contiene(n, ".attn_qkv.weight")) m.kv_token += kv_capa;
             if (capa >= primera_mtp) m.bytes_mtp += b;
             else if (capa >= 0) tronco = true;
             if (es_tensor_tabla(n)) { m.bytes_tablas += b; m.engram = true; }

@@ -251,7 +251,7 @@ static void ayuda() {
         "  app                         🪟 Cece in its own window: the panel without a browser, the engine started for you\n"
         "  %sintegrate%s [claude-code|codex|opencode|vscode|aider] [--write] [--auto]   adds cece to those tools as an extra option\n"
         "  api-keys [list|create NAME|revoke ID]   🔑 keys for other programs (your network, your phone) to use cece's API\n"
-        "  %schat%s [model] [--continue N|last] [--context 8192] [--system \"...\"] [--think LEVEL]\n"
+        "  %schat%s [model] [--continue N|last] [--context 65536] [--system \"...\"] [--think LEVEL]\n"
         "        Chat in the terminal. Chats are saved automatically.\n"
         "  chat openai:gpt-5.5 · anthropic:claude-sonnet-5-5 · google:gemini-3.1-pro-preview · kimi:kimi-k3 · deepseek:deepseek-v4-pro\n"
         "        ☁️  Models by API key, with the same --think levels.  Keys: keys [set|remove|test|models] PROVIDER\n"
@@ -364,7 +364,7 @@ static const Ajuste kAjustes[] = {
     {"cerrar", "--cerrar", "texto", "🧹 programs to close when Cece starts, as with the X: discord,chrome (none by default)"},
     {"vision", "--vision", "auto|si|no", "👁 auto: the own engine writes (it can't see yet) and the other engines see; si: models with mmproj always see (another engine runs them, slower)"},
     {"precision", "--precision", "normal|estricta", "estricta: K/V memory in 16 bits (the exact same text as llama.cpp: engine llama)"},
-    {"contexto", "--contexto", "num", "chat context tokens"},
+    {"contexto", "--contexto", "num", "chat context tokens (default: 65536, or less if the memory is short)"},
     {"pensar", "--pensar", "no|bajo|medio|alto|extra|max|xmax|personalizado", "how much it reasons before answering"},
     {"entrada", "--entrada", "num", "custom thinking: tokens to read (prompt and history)"},
     {"salida", "--salida", "num", "custom thinking: tokens to write (reasoning + answer)"},
@@ -755,7 +755,8 @@ static OpcionesCece opciones_cece(const Args & a, const InfoModelo * m = nullptr
 
 static Opciones opciones_motor(const Args & a) {
     Opciones o;
-    o.contexto = (uint32_t) std::max(512.0, a.num("--contexto", 8192));
+    o.contexto_auto = !a.tiene("--contexto");
+    o.contexto = (uint32_t) std::max(512.0, a.num("--contexto", Opciones::kContexto));
     o.kv = a.tiene("--kv-f16") ? "f16" : a.str("--kv", "auto");
     if (precision_estricta(a)) o.kv = "f16";  // como llama.cpp de serie: la K/V en 8 bits cambia los números
     o.forzar_cpu = a.tiene("--cpu");
@@ -1541,7 +1542,9 @@ static bool previsto_propio(const Args & a, const InfoModelo & m) {
 static Plan planificar_para(const Args & a, const InfoModelo & m, const Equipo & e, const Opciones & o, bool & sin_medir) {
     sin_medir = previsto_propio(a, m);
     g_sin_medir_llama = sin_medir;
-    Plan p = planificar(m, e, o);
+    Opciones x = o;
+    x.kv_float = sin_medir;
+    Plan p = planificar(m, e, x);
     g_sin_medir_llama = false;
     return p;
 }
@@ -1745,6 +1748,7 @@ static int cmd_chat(Args a, const Equipo & e) {
         const NivelPensar nivel = nivel_pensar(a, false);
         if (!a.tiene("--contexto") && nivel.contexto() > 0)
             opc.contexto = nivel.personalizado() ? nivel.contexto() : std::max<uint32_t>(opc.contexto, nivel.contexto());
+        opc.contexto_min = std::max<uint32_t>(8192, nivel.contexto());
     }
     bool sin_medir = false;
     Plan plan = planificar_para(a, m, e, opc, sin_medir);
@@ -2990,6 +2994,8 @@ static int cmd_bench(Args a, const Equipo & e) {
     Opciones o = opciones_motor(a);
     const int n_prompt = std::max(1, (int) a.num("--prompt", 512)), n_gen = std::max(1, (int) a.num("--gen", 128));
     const int reps = std::clamp((int) a.num("--rep", 3), 1, 50);
+    if (o.contexto_auto) o.contexto = 8192;  // (para medir no hace falta más; las medidas de siempre siguen valiendo)
+    o.contexto_auto = false;
     o.contexto = std::max<uint32_t>(o.contexto, (uint32_t) (n_prompt + n_gen + 64));
     bool sin_medir = false;
     Plan plan = planificar_para(a, m, e, o, sin_medir);
