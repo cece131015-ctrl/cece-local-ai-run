@@ -1,0 +1,55 @@
+name: (temporal) Cece para Windows, sin publicar
+# Solo en la rama prueba-paquete: compila y prueba el programa para poder probarlo en un PC de verdad antes de publicarlo.
+on:
+  push:
+    branches: [prueba-paquete]
+permissions:
+  contents: read
+defaults:
+  run:
+    shell: pwsh
+jobs:
+  programa:
+    runs-on: windows-latest
+    timeout-minutes: 150
+    steps:
+      - name: Código
+        run: |
+          git clone "https://github.com/${{ github.repository }}" repo
+          git -C repo checkout --detach "${{ github.sha }}"
+          git clone --depth 1 --branch datos-pruebas "https://github.com/${{ github.repository }}" datos
+      - name: Compilar el programa
+        run: |
+          Set-Location repo
+          cmake -S . -B build -A x64 -DCMAKE_BUILD_TYPE=Release -DCECE_UNIVERSAL=ON -DCECE_IK_NATIVO=OFF
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          cmake --build build --config Release -j 4
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+      - name: Vulkan y las bibliotecas de Visual C++
+        run: |
+          Set-Location repo
+          $bin = "build/bin/Release"
+          $j = Get-Content paquete/windows.json -Raw | ConvertFrom-Json
+          curl.exe -fsSL -o v.zip $j.vulkan.url
+          if ((Get-FileHash v.zip -Algorithm SHA256).Hash -ne $j.vulkan.sha256) { throw "la suma de Vulkan no coincide" }
+          & "$env:SystemRoot\System32\tar.exe" -xf v.zip -C $bin ggml-vulkan.dll
+          $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -property installationPath
+          $red = Get-ChildItem "$vs\VC\Redist\MSVC" -Directory | Where-Object Name -match '^\d+\.' | Sort-Object { [version]$_.Name } | Select-Object -Last 1
+          Get-ChildItem "$($red.FullName)\x64\Microsoft.VC*.CRT\*.dll", "$($red.FullName)\x64\Microsoft.VC*.OpenMP\*.dll" | Copy-Item -Destination $bin -Force
+          Remove-Item "$bin/*.lib", "$bin/*.exp", "$bin/*.pdb", "$bin/*.ilk" -ErrorAction SilentlyContinue
+      - uses: actions/upload-artifact@v5
+        with:
+          name: programa-prueba
+          path: repo/build/bin/Release
+          retention-days: 3
+          if-no-files-found: error
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+      - name: Pruebas
+        run: |
+          & repo/build/bin/Release/cece-local-ai-run.exe disk
+          & repo/build/bin/Release/cece-local-ai-run.exe disk --measure
+          & repo/build/bin/Release/cece-local-ai-run.exe gpu
+          python repo/pruebas/probar.py --programa "$PWD/repo/build/bin/Release/cece-local-ai-run.exe" --repo repo --modelos datos
+          if ($LASTEXITCODE -ne 0) { exit 1 }

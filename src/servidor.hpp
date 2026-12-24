@@ -115,6 +115,7 @@ struct RanuraKV {
 
 struct ModeloCargado {
     std::string id;
+    uint64_t version = 0;  // con qué ajustes del motor se abrió (ver recargar_ajustes)
     std::unique_ptr<MotorServidor> motor;
     std::mutex mu;  // una petición a la vez en cada motor (salvo los concurrentes)
     std::mutex mu_met;  // las métricas
@@ -123,7 +124,8 @@ struct ModeloCargado {
     std::string titulo_conv;
     std::map<uint64_t, RanuraKV> ranuras;
     uint64_t reloj = 0;
-    std::atomic<int> en_cola{0};
+    std::atomic<int> en_cola{0}, por_empezar{0};  // en marcha o esperando su turno · admitidas que aún no han llegado ahí
+    bool ocupado() const { return en_cola.load() + por_empezar.load() > 0; }
     std::chrono::steady_clock::time_point ultimo_uso = std::chrono::steady_clock::now();
     // métricas
     uint64_t peticiones = 0, tok_salida = 0, tok_entrada = 0, tok_reutilizados = 0, kv_ram = 0, kv_cambios = 0;
@@ -255,6 +257,8 @@ struct EmisorPanel : EmisorSSE {
 // ------------------------------------------------------------------ descargas en segundo plano
 struct Descarga {
     int id = 0;
+    bool mudanza = false;                              // 💽 no baja nada: lleva el modelo a otro disco
+    std::atomic<bool> parar{false};
     std::string modelo, cuant, estado = "en marcha";  // en marcha | hecha | error
     std::string registro;                              // la salida de «instalar» (lo último)
     double progreso = 0;                               // 0..100 (si se sabe)
@@ -371,6 +375,8 @@ class Servidor {
         fin = true;
         vigia.join();
         if (movil_) movil_->parar();
+        for (auto & d : descargas_) d->parar = true;
+        for (auto & h : mudanzas_) h.join();
         {
             std::lock_guard<std::mutex> l(mu_pool_);
             cargados_.clear();  // (los motores se cierran en orden: lote, gráfica, memoria)
@@ -384,9 +390,19 @@ class Servidor {
     static inline Servidor * g_servidor_activo = nullptr;
 
   private:
+    // ⚙️ Los ajustes y las gráficas de ahora: cambian desde el panel con Cece abierto (se leen con ajustes() y equipo_de_ahora()).
+    mutable std::mutex mu_aj_;
     Args a_;
-    const Equipo & e_;
+    Equipo e_;
+    std::atomic<uint64_t> version_motor_{1}, version_equipo_{1};
+    std::string cargando_, avance_;  // el modelo que se está abriendo y por dónde va
+    int64_t cargando_desde_ = 0;
+    Args ajustes() const { std::lock_guard<std::mutex> l(mu_aj_); return a_; }
+    Equipo equipo_de_ahora() const { std::lock_guard<std::mutex> l(mu_aj_); return e_; }
+
+    std::mutex mu_carga_;       // abrir un modelo de este equipo: de uno en uno.  Lo de aquí debajo es suyo.
     Equipo e_ahora_ = e_;       // con la memoria libre de cuando se abrió el último modelo
+    uint64_t version_vista_ = 1;
     std::chrono::steady_clock::time_point optimizado_ = std::chrono::steady_clock::now();  // (al arrancar ya se hizo)
     OpcionesServidor o_;
     std::atomic<bool> parando_{false};
@@ -398,8 +414,9 @@ class Servidor {
     Agentes agentes_;
     Rag rag_;
 
-    std::mutex mu_pool_;
+    std::mutex mu_pool_;        // la lista de modelos abiertos (nunca mientras se abre uno: el panel la mira cada segundo)
     std::map<std::string, std::shared_ptr<ModeloCargado>> cargados_;
+    std::set<std::string> mudando_;   // 💽 archivos que se están llevando a otro disco
     std::set<std::string> ver_;  // 👁 modelos que hay que abrir con su visión (llegó una imagen)
     std::set<std::string> sin_ojos_;  // los que no pudieron (no se intenta con cada mensaje)
     std::mutex mu_corridas_;
@@ -409,6 +426,8 @@ class Servidor {
 
     std::mutex mu_desc_;
     std::vector<std::shared_ptr<Descarga>> descargas_;
+    std::mutex mu_mudanza_;
+    std::vector<std::thread> mudanzas_;  // 💽 (al parar Cece se cortan: lo copiado a medias se quita)
 
     // 🔐 Permisos pendientes (el panel contesta con /api/permiso).
     struct Permiso {
@@ -598,7 +617,7 @@ class Servidor {
     }
 
     std::unique_ptr<MotorServidor> abrir(const std::string & nombre, std::string & err) {
-        Args a = a_;
+        Args a = ajustes();
         a.sueltos = {nombre};
         Destino d;
         if (destino_de_texto(nombre, d)) {  // ☁️ por API key
@@ -614,8 +633,18 @@ class Servidor {
         fs::path archivo;
         std::string id;
         bool en_cat = false;
-        if (!resolver_modelo(nombre, archivo, id, en_cat)) { err = "«" + nombre + "» isn't installed"; return nullptr; }
-        if (ver_.count(nombre)) {  // 👁 hay una imagen que mirar: con un motor que ve (el propio aún no)
+        if (!resolver_modelo(nombre, archivo, id, en_cat)) {
+            err = disco_que_falta(nombre);
+            if (err.empty()) err = "«" + nombre + "» isn't installed";
+            return nullptr;
+        }
+        bool con_ojos = false;
+        {
+            std::lock_guard<std::mutex> l(mu_pool_);
+            con_ojos = ver_.count(nombre) > 0;
+            if (mudando_.count(ruta_txt(archivo))) { err = "it's being moved to another disk: try again when it's done (Models → Downloads)"; return nullptr; }
+        }
+        if (con_ojos) {  // 👁 hay una imagen que mirar: con un motor que ve (el propio aún no)
             a.v["--vision"] = "siempre";
             const std::string m = minus(a.str("--motor", "auto"));
             if (m == "cece" || m == "mixto") a.v["--motor"] = "ik";
@@ -628,6 +657,11 @@ class Servidor {
                 optimizado_ = std::chrono::steady_clock::now();
             }
         }
+        if (version_vista_ != version_equipo_) {  // 🎮 se eligieron otras gráficas en el panel
+            version_vista_ = version_equipo_;
+            e_ahora_ = equipo_de_ahora();
+        }
+        avisar_gpus(e_ahora_);
         if (!g_perfil) {
             refrescar_memoria(e_ahora_);
             medir_sitio_otra_vez(e_ahora_);
@@ -652,7 +686,7 @@ class Servidor {
             auto y = std::make_unique<Adaptador<MotorMagnitude>>("magnitude");
             if (cargar_magnitude(y->m, a, m, e_ahora_, plan)) { y->desc = y->m.descripcion(); y->fijar_base(); return y; }
             a.v["--magnitude"] = "no";
-        }
+        } else if (no_cabe_ni_con_magnitude(a, m)) a.v["--magnitude"] = "no";
         if (usar_motor_cece(a, m)) {
             auto x = std::make_unique<Adaptador<MotorCece>>("cece");
             if (x->m.cargar(m, plan, err, opciones_cece(a, &m, &e_ahora_))) {
@@ -694,33 +728,73 @@ class Servidor {
         return x;
     }
 
+    // El modelo ya abierto (con los ajustes de ahora), o nada.  Uno abierto antes de cambiar un ajuste del motor ya no vale: se vuelve
+    // a abrir, salvo que esté respondiendo.  (Con mu_pool_ cogido.)
+    std::shared_ptr<ModeloCargado> abierto(const std::string & nombre) {
+        const auto it = cargados_.find(nombre);
+        if (it == cargados_.end()) return nullptr;
+        const auto & mc = it->second;
+        return !mc->motor->local() || mc->version == version_motor_ || mc->ocupado() ? mc : nullptr;
+    }
+
     std::shared_ptr<ModeloCargado> obtener(const std::string & nombre, std::string & err) {
-        std::lock_guard<std::mutex> l(mu_pool_);
-        auto it = cargados_.find(nombre);
-        if (it != cargados_.end()) return it->second;
+        {
+            std::lock_guard<std::mutex> l(mu_pool_);
+            if (auto mc = abierto(nombre)) return mc;
+        }
         Destino d;
         const bool remoto = destino_de_texto(nombre, d);
+        // Abrir uno grande puede tardar minutos: mientras, los demás esperan aquí, pero el panel y los modelos por API siguen.
+        std::unique_lock<std::mutex> carga(mu_carga_, std::defer_lock);
         if (!remoto) {
-            // Sitio: si ya hay tantos locales como se permite, fuera el que lleve más tiempo sin usarse (y libre).
-            for (;;) {
-                int locales = 0;
-                std::string viejo;
-                auto t = std::chrono::steady_clock::time_point::max();
-                for (auto & [k, mc] : cargados_) {
-                    if (!mc->motor->local()) continue;
-                    ++locales;
-                    if (mc->en_cola.load() == 0 && mc->ultimo_uso < t) { t = mc->ultimo_uso; viejo = k; }
+            carga.lock();
+            std::vector<std::shared_ptr<ModeloCargado>> fuera;  // (se cierran al salir de aquí, sin parar la lista)
+            {
+                std::lock_guard<std::mutex> l(mu_pool_);
+                if (auto mc = abierto(nombre)) return mc;  // (lo abrió otro mientras se esperaba)
+                if (const auto it = cargados_.find(nombre); it != cargados_.end()) {
+                    std::printf("%s⚙️  The settings changed: opening %s again%s\n", TENUE, nombre.c_str(), RESET);
+                    fuera.push_back(it->second);
+                    cargados_.erase(it);
                 }
-                if (locales < std::max(1, o_.max_locales) || viejo.empty()) break;
-                std::printf("%s⏏  Unloading %s from memory to load %s%s\n", TENUE, viejo.c_str(), nombre.c_str(), RESET);
-                cargados_.erase(viejo);
+                // Sitio: si ya hay tantos locales como se permite, fuera el que lleve más tiempo sin usarse (y libre).
+                for (;;) {
+                    int locales = 0;
+                    std::string viejo;
+                    auto t = std::chrono::steady_clock::time_point::max();
+                    for (auto & [k, mc] : cargados_) {
+                        if (!mc->motor->local()) continue;
+                        ++locales;
+                        if (!mc->ocupado() && mc->ultimo_uso < t) { t = mc->ultimo_uso; viejo = k; }
+                    }
+                    if (locales < std::max(1, o_.max_locales) || viejo.empty()) break;
+                    std::printf("%s⏏  Unloading %s from memory to load %s%s\n", TENUE, viejo.c_str(), nombre.c_str(), RESET);
+                    fuera.push_back(cargados_[viejo]);
+                    cargados_.erase(viejo);
+                }
             }
         }
         std::printf("%s⏳ Loading %s…%s\n", TENUE, nombre.c_str(), RESET);
         std::fflush(stdout);
         auto mc = std::make_shared<ModeloCargado>();
         mc->id = nombre;
+        mc->version = version_motor_;
+        const auto contar = [this](const std::string & id, const std::string & t) {
+            std::lock_guard<std::mutex> l(mu_aj_);
+            if (id != cargando_) cargando_desde_ = segundos_unix();
+            cargando_ = id;
+            avance_ = t;
+        };
+        if (!remoto) {
+            contar(nombre, "");
+            g_avance_carga = [&](const std::string & t) { contar(nombre, t); };
+        }
         mc->motor = abrir(nombre, err);
+        if (!remoto) {
+            g_avance_carga = nullptr;
+            contar("", "");
+        }
+        std::lock_guard<std::mutex> l(mu_pool_);
         if (!mc->motor) {
             error_carga_ = err;
             std::printf("%s✗ %s: %s%s\n", ROJO, nombre.c_str(), err.c_str(), RESET);
@@ -729,6 +803,56 @@ class Servidor {
         std::printf("%s✓ %s: %s%s\n", VERDE, nombre.c_str(), mc->motor->descripcion().c_str(), RESET);
         cargados_[nombre] = mc;
         return mc;
+    }
+
+    // Lo saca de la memoria.  (Cerrarlo puede tardar: se hace después de soltar la lista.)
+    bool soltar(const std::string & nombre) {
+        std::shared_ptr<ModeloCargado> mc;
+        std::lock_guard<std::mutex> l(mu_pool_);
+        const auto it = cargados_.find(nombre);
+        if (it == cargados_.end()) return false;
+        mc = it->second;
+        cargados_.erase(it);
+        return true;
+    }
+
+    // ⚙️ Un ajuste cambiado en el panel vale desde ya, sin reiniciar Cece: los argumentos se rehacen (en lo demás, lo que se
+    // escribió al arrancar sigue mandando), las gráficas se vuelven a mirar y, si es del motor, el modelo se vuelve a abrir con el siguiente mensaje.
+    void recargar_ajustes(const std::string & clave) {
+        static const std::set<std::string> del_motor = {"motor", "magnitude", "leer", "vision", "precision", "contexto", "hilos", "adivino", "adivino-extra", "expertos-gpu", "expertos-ram",
+                                                        "ram-expertos", "vram", "gpu", "cpu", "backend", "kv", "especulativa", "dflash", "borrador", "lote", "carga", "perfil"};
+        const bool graficas = clave == "gpu" || clave == "cpu" || clave == "backend";
+        Args a;
+        {
+            std::lock_guard<std::mutex> l(mu_aj_);
+            if (const Ajuste * x = buscar_ajuste(clave)) { g_args_escritos.v.erase(x->bandera); g_args_escritos.v.erase("--" + clave); }  // (lo último que se elige manda)
+            if (graficas) g_args_escritos.v.erase("--cpu");
+            a = g_args_escritos;
+        }
+        aplicar_config(a);
+        const Args antes = ajustes();
+        a.orden = antes.orden;
+        a.sueltos = antes.sueltos;
+        if (g_perfil && !a.tiene("--contexto")) a.v["--contexto"] = std::to_string(g_perfil->contexto);
+        Equipo e;
+        if (graficas) {
+            e = detectar_equipo(preferencias_gpu(a, false));
+            if (e.gpus_a_mano || e.gpus.size() > 1) identificar_gpus(e);
+            if (g_perfil) limitar_equipo(e, *g_perfil);
+            medir_equipo(e, false, false);
+            monitor_.graficas(e.gpus);
+        }
+        {
+            std::lock_guard<std::mutex> l(mu_aj_);
+            a_ = a;
+            if (graficas) { e_ = e; ++version_equipo_; }
+        }
+        if (clave == "engram") Engram::global().activar(!a.tiene("--sin-engram") && minus(a.str("--engram", "si")) != "no");
+        if (del_motor.count(clave)) {
+            ++version_motor_;
+            std::lock_guard<std::mutex> l(mu_corridas_);
+            sin_ojos_.clear();  // (con otro motor puede que sí vea)
+        }
     }
 
     size_t ram_ranuras() const {
@@ -801,6 +925,7 @@ class Servidor {
             return em.vivo();
         };
         ++mc.en_cola;
+        p.sitio.reset();  // (su sitio ya es ese)
         monitor_.activas++;
         {
             // 🚦 Un motor concurrente (lote continuo) atiende a la vez: cada petición lleva su conversación y su
@@ -874,7 +999,7 @@ class Servidor {
         std::string t;
         jsonv j = leer_archivo(f, t) ? jsonv::parse(t, nullptr, false) : jsonv::object();
         if (!j.is_object()) j = jsonv::object();
-        j["equipo"] = firma_equipo(e_);
+        j["equipo"] = firma_equipo(equipo_de_ahora());
         if (!j["modelos"].is_object()) j["modelos"] = jsonv::object();
         jsonv & m = j["modelos"][id];
         if (!m.is_object()) m = jsonv::object();
@@ -909,7 +1034,7 @@ class Servidor {
 
     // ---------------------------------------------------------------- 👁 imágenes para cualquier modelo
     bool tiene_ojos(const std::string & modelo) {
-        if (a_.tiene("--sin-vision") || minus(a_.str("--vision", "auto")) == "no") return false;  // (la apagaste tú)
+        if (const Args a = ajustes(); a.tiene("--sin-vision") || minus(a.str("--vision", "auto")) == "no") return false;  // (la apagaste tú)
         fs::path archivo;
         std::string id;
         bool en_cat = false;
@@ -920,8 +1045,10 @@ class Servidor {
     }
     std::shared_ptr<ModeloCargado> abrir_con_vision(const std::string & modelo, std::string & err) {
         {
+            std::shared_ptr<ModeloCargado> fuera;  // (se cierra después de soltar la lista)
             std::lock_guard<std::mutex> l(mu_pool_);
-            if (ver_.insert(modelo).second) cargados_.erase(modelo);
+            if (ver_.insert(modelo).second)
+                if (const auto it = cargados_.find(modelo); it != cargados_.end()) { fuera = it->second; cargados_.erase(it); }
         }
         auto mc = obtener(modelo, err);
         if (mc && mc->motor->ve_imagenes()) return mc;
@@ -1018,13 +1145,17 @@ class Servidor {
         ++peticiones_;
         // 🚥 Sobrecarga: si ya hay demasiadas en marcha o esperando con este modelo, mejor decirlo que hacer esperar
         // sin fin (el cliente reintenta tras Retry-After).
-        if (mc->en_cola.load() >= o_.max_cola) {
+        // (Se cuenta y se apunta a la vez: si llegan doce juntas, no pasan las doce.)
+        std::lock_guard<std::mutex> l(mu_pool_);
+        if (const int hay = mc->en_cola.load() + mc->por_empezar.load(); hay >= o_.max_cola) {
             ++rechazadas_;
-            err = "busy: " + std::to_string(mc->en_cola.load()) + " requests with this model (try again in a few seconds)";
+            err = "busy: " + std::to_string(hay) + " requests with this model (try again in a few seconds)";
             ocupado_ = true;
             mc.reset();
             return false;
         }
+        ++mc->por_empezar;
+        p.sitio = std::shared_ptr<void>(nullptr, [w = std::weak_ptr<ModeloCargado>(mc)](void *) { if (const auto m = w.lock()) --m->por_empezar; });
         return true;
     }
     static inline thread_local bool ocupado_ = false;
@@ -1285,16 +1416,21 @@ class Servidor {
         jsonv j;
         j["version"] = kVersion;
         j["programa"] = std::string("cece-local-ai-run ") + kVersion;
-        jsonv eq = {{"cpu", e_.cpu}, {"nucleos", e_.nucleos}, {"hilos", e_.hilos}, {"ram_total", e_.ram_total}, {"ram_gbs", e_.ram_gbs},
-                    {"backends", e_.backends}, {"memoria_unificada", e_.memoria_unificada}};
+        const Equipo e = equipo_de_ahora();
+        jsonv eq = {{"cpu", e.cpu}, {"nucleos", e.nucleos}, {"hilos", e.hilos}, {"ram_total", e.ram_total}, {"ram_gbs", e.ram_gbs},
+                    {"backends", e.backends}, {"memoria_unificada", e.memoria_unificada}};
         eq["gpus"] = jsonv::array();
-        for (const auto & g : e_.gpus)
+        for (const auto & g : e.gpus)
             eq["gpus"].push_back({{"nombre", g.descripcion.empty() ? g.nombre : g.descripcion}, {"backend", g.backend}, {"familia", g.familia},
                                   {"total", g.total}, {"libre", g.libre}, {"integrada", g.integrada}, {"ancho_banda", g.ancho_banda}, {"enlace", g.enlace}});
         j["equipo"] = eq;
         j["monitor"] = monitor_.json(120);
         j["modelo_defecto"] = modelo_defecto();
         j["cargados"] = jsonv::array();
+        {
+            std::lock_guard<std::mutex> l(mu_aj_);
+            if (!cargando_.empty()) j["cargando"] = {{"id", cargando_}, {"avance", avance_}, {"segundos", segundos_unix() - cargando_desde_}};
+        }
         std::lock_guard<std::mutex> l(mu_pool_);
         for (auto & [k, mc] : cargados_) {
             jsonv m = {{"id", k}, {"tipo", mc->motor->tipo()}, {"descripcion", mc->motor->descripcion()}, {"contexto", mc->motor->contexto()},
@@ -1318,16 +1454,28 @@ class Servidor {
         if (adoptar_de_carpetas(cat)) guardar_catalogo(cat);
         r["defecto"] = modelo_defecto();
         r["catalogo"] = jsonv::array();
+        // 💽 En qué disco está cada uno (y a cuáles se puede llevar), si hay más de uno.
+        const std::vector<Disco> discos = listar_discos(false);
+        r["discos"] = jsonv::array();
+        for (const Disco & d : discos) r["discos"].push_back({{"id", d.id}, {"nombre", d.nombre}});
+        const auto disco_id = [&](const fs::path & f) {
+            const Disco * d = disco_de(discos, f);
+            return d ? d->id : std::string();
+        };
         for (const auto & m : cat["modelos"]) {
             jsonv x = {{"id", m.value("id", "")}, {"nombre", m.value("nombre", "")}, {"tipo", m.value("tipo", "")}, {"nota", m.value("nota", "")},
                        {"repo", m.value("repo", "")}};
-            if (m.contains("instalado")) x["instalado"] = {{"cuant", m["instalado"].value("cuant", "")}, {"bytes", m["instalado"].value("bytes", 0ULL)}};
+            if (m.contains("instalado")) {
+                const fs::path f = ruta(m["instalado"].value("archivo", ""));
+                std::error_code ec;
+                x["instalado"] = {{"cuant", m["instalado"].value("cuant", "")}, {"bytes", m["instalado"].value("bytes", 0ULL)}, {"disco", disco_id(f)}, {"falta", !fs::exists(f, ec)}};
+            }
             r["catalogo"].push_back(x);
         }
         r["sueltos"] = jsonv::array();
         for (const auto & f : modelos_sueltos(cat)) {
             const InfoModelo info = leer_gguf(f);
-            r["sueltos"].push_back({{"id", nombre_suelto(f)}, {"bytes", info.ok ? info.bytes_total : 0}, {"cuant", info.ok ? info.tipo_principal : ""}});
+            r["sueltos"].push_back({{"id", nombre_suelto(f)}, {"bytes", info.ok ? info.bytes_total : 0}, {"cuant", info.ok ? info.tipo_principal : ""}, {"disco", disco_id(f)}});
         }
         r["api"] = jsonv::array();
         size_t n = 0;
@@ -1350,7 +1498,8 @@ class Servidor {
         std::string err;
         const auto cs = archivos_de_repo(repo, err);
         if (!err.empty()) r["error"] = err;
-        const uint64_t cabe = e_.vram_libre() + e_.ram_libre;
+        const Equipo e = equipo_de_ahora();
+        const uint64_t cabe = e.vram_libre() + e.ram_libre;
         for (const auto & c : cs)
             r["cuants"].push_back({{"nombre", c.nombre}, {"bytes", c.bytes}, {"cabe", c.bytes > 0 && c.bytes < cabe}});
         return r;
@@ -1368,7 +1517,7 @@ class Servidor {
         }
         r = {{"id", d->id}};
         std::thread([this, d] {
-            std::string orden = comillas_shell(ruta_txt(ruta_del_programa())) + " instalar " + comillas_shell(d->modelo) + " --si --sin-color";
+            std::string orden = comillas_shell(ruta_txt(ruta_del_programa())) + " instalar " + comillas_shell(d->modelo) + " --si --sin-color --progreso";
             if (!d->cuant.empty()) orden += " --cuant " + comillas_shell(d->cuant);
 #if defined(_WIN32)
             orden = "\"" + orden + " 2>&1\"";
@@ -1401,13 +1550,115 @@ class Servidor {
         }).detach();
     }
 
+    // 💽 Lleva un modelo a otro disco en segundo plano: sale con las descargas, con su avance.
+    bool mudar(const std::string & pedido, const std::string & disco, jsonv & r, std::string & err) {
+        const std::vector<Disco> discos = listar_discos(false);
+        fs::path destino, archivo;
+        std::string id;
+        bool en_cat = false;
+        if (!elegir_disco(disco, discos, destino, err)) return false;
+        if (destino.empty()) destino = carpeta_modelos_normal();
+        if (!resolver_modelo(pedido, archivo, id, en_cat)) {
+            err = disco_que_falta(pedido);
+            if (err.empty()) err = "«" + pedido + "» isn't installed";
+            return false;
+        }
+        const auto es_este = [&](const std::string & nombre) {
+            fs::path f;
+            std::string x;
+            bool en = false;
+            return resolver_modelo(nombre, f, x, en) && misma_ruta(f, archivo);
+        };
+        std::string abriendo;
+        {
+            std::lock_guard<std::mutex> l(mu_aj_);
+            abriendo = cargando_;
+        }
+        if (!abriendo.empty() && es_este(abriendo)) { err = "it's opening right now: try again when it's done"; return false; }
+        {   // Abierto no se puede mover: se cierra (y se vuelve a abrir con el siguiente mensaje).
+            std::vector<std::shared_ptr<ModeloCargado>> fuera;
+            std::lock_guard<std::mutex> l(mu_pool_);
+            if (mudando_.count(ruta_txt(archivo))) { err = "it's already being moved"; return false; }
+            for (auto it = cargados_.begin(); it != cargados_.end();) {
+                if (!it->second->motor->local() || !es_este(it->first)) { ++it; continue; }
+                if (it->second->ocupado()) { err = "it's answering right now: try again when it finishes"; return false; }
+                fuera.push_back(it->second);
+                it = cargados_.erase(it);
+            }
+            mudando_.insert(ruta_txt(archivo));
+        }
+        auto d = std::make_shared<Descarga>();
+        std::lock_guard<std::mutex> l(mu_desc_);
+        d->id = (int) descargas_.size() + 1;
+        d->mudanza = true;
+        d->modelo = id;
+        const Disco * a = disco_de(discos, destino);
+        d->cuant = "→ " + (a ? a->id : ruta_txt(destino));
+        d->empezada = ahora();
+        d->registro = "Moving it to " + ruta_txt(destino) + "\n";
+        descargas_.push_back(d);
+        r = {{"id", d->id}};
+        mudanzas_.emplace_back([this, d, pedido, destino, archivo] {
+            std::lock_guard<std::mutex> turno(mu_mudanza_);  // (de una en una: dos a la vez en los mismos discos van más lentas)
+            Mudado m;
+            std::string e = "stopped: everything is still where it was";
+            const bool ok = !d->parar && !parando_ && mover_modelo(pedido, destino, false, [&](double pct, double) {
+                std::lock_guard<std::mutex> l2(mu_desc_);
+                d->progreso = pct;
+            }, [&] { return !d->parar.load() && !parando_.load(); }, m, e);
+            if (ok) recordar_carpeta(destino);
+            {
+                std::lock_guard<std::mutex> l2(mu_pool_);
+                mudando_.erase(ruta_txt(archivo));
+            }
+            std::lock_guard<std::mutex> l2(mu_desc_);
+            d->estado = ok ? "hecha" : "error";
+            if (ok) d->progreso = 100;
+            d->registro += !ok ? "✗ " + e + "\n" : m.ya ? std::string("✓ It was already there.\n") : "✓ " + std::string(m.copiado ? "Copied " : "Moved ") + gb(m.bytes) + "\n";
+            for (const auto & f : m.sin_borrar) d->registro += "⚠ The old copy couldn't be deleted: " + ruta_txt(f) + "\n";
+        });
+        return true;
+    }
+
+    // 🎮 Las gráficas del equipo y cuáles usa la IA.
+    jsonv graficas_json() {
+        const Equipo e = equipo_de_ahora();
+        const jsonv op = cargar_config().value("opciones", jsonv::object());
+        const Args a = ajustes();
+        jsonv r = {{"elegido", op.value("gpu", std::string())}, {"a_mano", e.gpus_a_mano}, {"solo_cpu", a.tiene("--cpu") || minus(a.str("--backend")) == "cpu"}, {"usa", nombres_gpus(e.gpus)}, {"faltan", e.gpus_que_faltan}, {"notas", notas_gpus(e)},
+                   {"gpus", jsonv::array()}};
+        for (const Gpu & g : e.vistas) {
+            jsonv b = jsonv::array();
+            for (const auto & x : g.nombres) b.push_back(x.first);
+            r["gpus"].push_back({{"n", g.n}, {"nombre", clave_gpu(e.vistas, (size_t) g.n)}, {"total", g.total}, {"integrada", g.integrada}, {"backends", b},
+                                 {"usada", std::any_of(e.gpus.begin(), e.gpus.end(), [&](const Gpu & x) { return x.n == g.n; })}});
+        }
+        return r;
+    }
+
+    // 💽 Los discos, qué modelos hay en cada uno y dónde se instalan los nuevos.
+    jsonv discos_json() {
+        const std::vector<Disco> discos = listar_discos();
+        const auto modelos = modelos_y_discos();
+        const Disco * elegido = disco_de(discos, carpeta_modelos());
+        jsonv r = {{"carpeta", ruta_txt(carpeta_modelos())}, {"falta", ruta_txt(carpeta_modelos_que_falta())}, {"discos", jsonv::array()}};
+        for (const Disco & d : discos) {
+            jsonv m = jsonv::array();
+            for (const auto & x : modelos)
+                if (!x.falta && disco_de(discos, x.archivo) == &d) m.push_back({{"id", x.id}, {"bytes", x.bytes}, {"de_cece", !carpeta_modelos_de(x.archivo).empty()}});
+            r["discos"].push_back({{"id", d.id}, {"nombre", d.nombre}, {"tipo", d.tipo}, {"libre", d.libre}, {"total", d.total}, {"elegido", &d == elegido}, {"lento", d.lento},
+                                   {"fat32", d.archivos_4gb}, {"modelos", m}});
+        }
+        return r;
+    }
+
     jsonv descargas_json() {
         std::lock_guard<std::mutex> l(mu_desc_);
         jsonv r = jsonv::array();
         for (auto it = descargas_.rbegin(); it != descargas_.rend(); ++it) {
             const auto & d = **it;
             r.push_back({{"id", d.id}, {"modelo", d.modelo}, {"cuant", d.cuant}, {"estado", d.estado}, {"progreso", d.progreso},
-                         {"registro", d.registro}, {"empezada", d.empezada}});
+                         {"registro", d.registro}, {"empezada", d.empezada}, {"mudanza", d.mudanza}});
         }
         return r;
     }
@@ -1424,15 +1675,21 @@ class Servidor {
     bool poner_ajuste(const std::string & clave, const std::string & valor, std::string & err) {
         const Ajuste * x = buscar_ajuste(clave);
         if (!x) { err = "I don't know the setting «" + clave + "»"; return false; }
-        json c = cargar_config();
-        if (valor.empty()) {
-            if (c.contains("opciones")) c["opciones"].erase(clave);
-        } else {
-            const std::string v = valor_ajuste(*x, valor, err);
-            if (!err.empty()) return false;
-            c["opciones"][clave] = v;
+        const std::string k = x->clave;
+        if (k == "gpu") { if (!guardar_gpus(valor, equipo_de_ahora(), err)) return false; }  // 🎮💽 (se comprueban con lo que hay en el equipo)
+        else if (k == "disco") { if (!guardar_disco(valor, listar_discos(false), err)) return false; }
+        else {
+            json c = cargar_config();
+            if (valor.empty()) {
+                if (c.contains("opciones")) c["opciones"].erase(k);
+            } else {
+                const std::string v = valor_ajuste(*x, valor, err);
+                if (!err.empty()) return false;
+                c["opciones"][k] = v;
+            }
+            guardar_config(c);
         }
-        guardar_config(c);
+        recargar_ajustes(k);
         return true;
     }
 
@@ -1621,7 +1878,7 @@ class Servidor {
         // 🌐 Internet, sin preguntar cada vez (el botón «web» del chat; ajuste «internet»).
         const char * ctx_prueba = std::getenv("CECE_PRUEBA_CONTEXTO");
         const uint32_t ctx = ctx_prueba ? (uint32_t) std::atoi(ctx_prueba) : mc->motor->contexto();
-        const bool con_web = conv.web && ctx >= 4096 && minus(a_.str("--internet", "auto")) != "no" &&
+        const bool con_web = conv.web && ctx >= 4096 && minus(ajustes().str("--internet", "auto")) != "no" &&
                              cargar_config().value("opciones", jsonv::object()).value("internet", std::string("auto")) != "no";
         if (con_web) {
             for (const auto & h : internet::herramientas())
@@ -1629,7 +1886,7 @@ class Servidor {
             p.sistema = internet::instrucciones() + (p.sistema.empty() ? "" : "\n\n" + p.sistema);
             p.solo_web = conv.agente.empty();
         }
-        const std::string buscador = cargar_config().value("opciones", jsonv::object()).value("buscador", a_.str("--buscador", "auto"));
+        const std::string buscador = cargar_config().value("opciones", jsonv::object()).value("buscador", ajustes().str("--buscador", "auto"));
         const bool ve = mc->motor->ve_imagenes();
         const long max_rondas = conv.agente.empty() ? 10 : 24;
         // 🎥 El agente mira la pantalla sin parar: nada de fotos (ni en el disco ni en el chat).
@@ -1933,9 +2190,7 @@ class Servidor {
         srv_.Post("/api/modelos/soltar", [this](const httplib::Request & q, httplib::Response & r) {
             jsonv j;
             if (!leer_cuerpo(q, j)) return error_openai(r, 400, "JSON");
-            std::lock_guard<std::mutex> l(mu_pool_);
-            const bool ok = cargados_.erase(j.value("id", "")) > 0;
-            responder_json(r, {{"ok", ok}});
+            responder_json(r, {{"ok", soltar(j.value("id", ""))}});
         });
         srv_.Post("/api/modelos/defecto", [this](const httplib::Request & q, httplib::Response & r) {
             jsonv j;
@@ -1957,10 +2212,7 @@ class Servidor {
             if (!leer_cuerpo(q, j)) return error_openai(r, 400, "JSON");
             const std::string id = j.value("id", "");
             if (!nombre_seguro(id)) return error_openai(r, 400, "invalid name");
-            {
-                std::lock_guard<std::mutex> l(mu_pool_);
-                cargados_.erase(id);
-            }
+            soltar(id);  // (en Windows no se borra un archivo abierto: primero, cerrarlo del todo)
             const int rc = ::cece::ejecutar({ruta_txt(ruta_del_programa()), "desinstalar", id, "--si", "--sin-color"});
             responder_json(r, {{"ok", rc == 0}});
         });
@@ -1973,6 +2225,39 @@ class Servidor {
             jsonv x;
             descargar(m, c, x);
             responder_json(r, x);
+        });
+        // 🎮💽 Con qué gráficas y desde qué disco corre la IA.
+        srv_.Get("/api/graficas", [this](const httplib::Request &, httplib::Response & r) { responder_json(r, graficas_json()); });
+        srv_.Post("/api/graficas", [this](const httplib::Request & q, httplib::Response & r) {
+            jsonv j;
+            std::string err;
+            if (!leer_cuerpo(q, j)) return error_openai(r, 400, "JSON");
+            if (!poner_ajuste("gpu", j.value("elegir", std::string()), err)) return error_openai(r, 400, err);
+            responder_json(r, graficas_json());
+        });
+        srv_.Get("/api/discos", [this](const httplib::Request &, httplib::Response & r) { responder_json(r, discos_json()); });
+        srv_.Post("/api/discos", [this](const httplib::Request & q, httplib::Response & r) {
+            jsonv j;
+            std::string err;
+            if (!leer_cuerpo(q, j)) return error_openai(r, 400, "JSON");
+            if (!poner_ajuste("disco", j.value("elegir", std::string()), err)) return error_openai(r, 400, err);
+            responder_json(r, discos_json());
+        });
+        srv_.Post("/api/modelos/mover", [this](const httplib::Request & q, httplib::Response & r) {
+            jsonv j, x;
+            std::string err;
+            if (!leer_cuerpo(q, j)) return error_openai(r, 400, "JSON");
+            if (!mudar(j.value("id", std::string()), j.value("disco", std::string()), x, err)) return error_openai(r, 400, err);
+            responder_json(r, x);
+        });
+        srv_.Post("/api/descargas/parar", [this](const httplib::Request & q, httplib::Response & r) {  // (solo las mudanzas)
+            jsonv j;
+            if (!leer_cuerpo(q, j)) return error_openai(r, 400, "JSON");
+            const int id = j.value("id", 0);
+            bool ok = false;
+            std::lock_guard<std::mutex> l(mu_desc_);
+            for (auto & d : descargas_) if (d->id == id && d->mudanza && d->estado == "en marcha") ok = d->parar = true;
+            responder_json(r, {{"ok", ok}});
         });
         srv_.Get("/api/chats", [](const httplib::Request &, httplib::Response & r) {
             jsonv a = jsonv::array();
@@ -2027,7 +2312,7 @@ class Servidor {
             if (!leer_cuerpo(q, j)) return error_openai(r, 400, "JSON");
             std::string err;
             if (!poner_ajuste(j.value("clave", ""), j.value("valor", ""), err)) return error_openai(r, 400, err);
-            responder_json(r, {{"ok", true}, {"nota", "applies to the models loaded from now on"}});
+            responder_json(r, {{"ok", true}, {"nota", "applies from the next message"}});
         });
         srv_.Get("/api/memoria", [](const httplib::Request &, httplib::Response & r) {
             jsonv a = jsonv::array();
@@ -2122,7 +2407,7 @@ class Servidor {
         // ⏹ Parar de forma ordenada (como Ctrl+C: guarda el contexto en el disco).  Solo desde el panel (con su token).
         // 📱 El móvil: la dirección, el código y su QR, los móviles vinculados.
         srv_.Get("/api/movil", [this](const httplib::Request &, httplib::Response & r) {
-            if (!movil_) return responder_json(r, {{"activo", false}, {"motivo", a_.tiene("--sin-movil") ? "off (cece settings movil si)" : "couldn't start (port in use?)"}});
+            if (!movil_) return responder_json(r, {{"activo", false}, {"motivo", ajustes().tiene("--sin-movil") ? "off (cece settings movil si)" : "couldn't start (port in use?)"}});
             responder_json(r, movil_->estado());
         });
         srv_.Post("/api/movil/codigo", [this](const httplib::Request &, httplib::Response & r) {

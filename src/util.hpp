@@ -274,6 +274,13 @@ inline void poner_entorno(const char * k, const std::string & v) {
     setenv(k, v.c_str(), 1);
 #endif
 }
+inline void quitar_entorno(const char * k) {
+#if defined(_WIN32)
+    _wputenv_s(wide_de(k).c_str(), L"");
+#else
+    unsetenv(k);
+#endif
+}
 // Procesos con la orden en UTF-8; en Windows por la API ancha, así valen rutas con cualquier carácter.
 inline FILE * abrir_proceso(const std::string & orden, const char * modo = "r") {
 #if defined(_WIN32)
@@ -641,14 +648,45 @@ inline fs::path carpeta_datos() {
 }
 
 // ------------------------------------------------------------------ carpetas dentro de la de datos
-//   <datos>/Modelos        todos los modelos: los que se descargan y los .gguf que dejes ahí a mano (CECE_MODELOS la cambia)
+//   <datos>/Modelos        todos los modelos: los que se descargan y los .gguf que dejes ahí a mano (CECE_MODELOS la cambia;
+//                          para ponerlos en otro disco, «cece disk»: ver discos.hpp)
 //   <datos>/UserAndChats   los recuerdos y datos del usuario: chats, memoria, ajustes y el contexto guardado de cada
 //                          chat (CECE_USUARIO la cambia)
 // Las versiones anteriores lo guardaban todo suelto en <datos> (y los modelos en "modelos"): la primera vez que se
 // usa, se mueve a su sitio.
-inline fs::path ruta_modelos() {
+inline fs::path ruta_modelos_normal() {
     if (const std::string m = entorno("CECE_MODELOS"); !m.empty()) return ruta(m);
     return carpeta_datos() / "Modelos";
+}
+// 💽 La carpeta del disco que se eligió (vacía: la de siempre) y las que se usaron antes, que aún pueden tener modelos.
+struct CarpetasModelos {
+    std::mutex mu;
+    fs::path elegida;
+    std::vector<fs::path> otras;
+};
+inline CarpetasModelos & g_carpetas_modelos() { static CarpetasModelos c; return c; }
+inline void poner_carpetas_modelos(const fs::path & elegida, const std::vector<fs::path> & otras) {
+    CarpetasModelos & c = g_carpetas_modelos();
+    std::lock_guard<std::mutex> l(c.mu);
+    c.elegida = elegida;
+    c.otras = otras;
+}
+// La elegida, si su disco está conectado (la carpeta se crea al elegirlo: si no está, es que falta el disco); si no, la de siempre.
+inline fs::path ruta_modelos() {
+    CarpetasModelos & c = g_carpetas_modelos();
+    {
+        std::lock_guard<std::mutex> l(c.mu);
+        std::error_code ec;
+        if (!c.elegida.empty() && fs::is_directory(c.elegida, ec)) return c.elegida;
+    }
+    return ruta_modelos_normal();
+}
+// La que se eligió y ahora no está (vacía: ninguna).
+inline fs::path carpeta_modelos_que_falta() {
+    CarpetasModelos & c = g_carpetas_modelos();
+    std::lock_guard<std::mutex> l(c.mu);
+    std::error_code ec;
+    return c.elegida.empty() || fs::is_directory(c.elegida, ec) ? fs::path() : c.elegida;
 }
 inline fs::path ruta_usuario() {
     if (const std::string u = entorno("CECE_USUARIO"); !u.empty()) return ruta(u);
@@ -698,7 +736,7 @@ inline void organizar_carpetas() {
             }
         }
         ec.clear();
-        fs::create_directories(ruta_modelos(), ec);
+        fs::create_directories(ruta_modelos_normal(), ec);
         fs::create_directories(ruta_usuario(), ec);
         for (const char * n : {"chats", "memoria.json", "contexto", "config.json"}) mover_a(datos / n, ruta_usuario() / n);
         return true;
@@ -706,6 +744,48 @@ inline void organizar_carpetas() {
     (void) hecho;
 }
 inline fs::path carpeta_modelos() { organizar_carpetas(); return ruta_modelos(); }
+inline fs::path carpeta_modelos_normal() { organizar_carpetas(); return ruta_modelos_normal(); }
+// Todas las que hay: la de ahora, la de siempre y las de antes (sin repetir).
+inline std::vector<fs::path> carpetas_modelos() {
+    std::vector<fs::path> v = {carpeta_modelos()}, r;
+    v.push_back(ruta_modelos_normal());
+    {
+        CarpetasModelos & c = g_carpetas_modelos();
+        std::lock_guard<std::mutex> l(c.mu);
+        v.insert(v.end(), c.otras.begin(), c.otras.end());
+    }
+    std::error_code ec;
+    for (const auto & p : v) {
+        if (!fs::is_directory(p, ec)) continue;
+        if (std::none_of(r.begin(), r.end(), [&](const fs::path & x) { std::error_code e; return x == p || fs::equivalent(x, p, e); })) r.push_back(p);
+    }
+    return r;
+}
+// ¿`p` está dentro de `base`?  (En Windows y macOS, sin distinguir mayúsculas.)
+inline bool esta_dentro(const fs::path & p, const fs::path & base) {
+    if (base.empty() || p.empty()) return false;
+    std::error_code e1, e2;
+    fs::path b = fs::weakly_canonical(base, e1), c = fs::weakly_canonical(p, e2);
+    if (e1 || e2 || b.empty() || c.empty()) { b = base.lexically_normal(); c = p.lexically_normal(); }  // (un disco que no contesta)
+    const auto n = [](const fs::path & x) {
+#if defined(_WIN32) || defined(__APPLE__)
+        return minus(ruta_txt(x));
+#else
+        return ruta_txt(x);
+#endif
+    };
+    auto i = b.begin(), j = c.begin();
+    for (; i != b.end() && j != c.end(); ++i, ++j) {
+        if (i->empty()) break;  // (una barra al final)
+        if (n(*i) != n(*j)) return false;
+    }
+    return i == b.end() || i->empty();
+}
+// La carpeta de modelos donde está `p` (vacía: en ninguna de Cece).
+inline fs::path carpeta_modelos_de(const fs::path & p) {
+    for (const auto & c : carpetas_modelos()) if (esta_dentro(p, c)) return c;
+    return {};
+}
 inline fs::path carpeta_usuario() { organizar_carpetas(); return ruta_usuario(); }
 
 inline uint64_t disco_libre(const fs::path & p) {

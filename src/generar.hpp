@@ -461,12 +461,14 @@ inline bool sd_local(std::string & prog, fs::path & modelo) {
     if (prog.empty()) return false;
     const std::string m = entorno("CECE_SD_MODELO");
     if (!m.empty()) { modelo = ruta(m); return true; }
-    std::error_code ec;
-    const fs::path dir = carpeta_modelos() / "imagen";
-    if (!fs::is_directory(dir, ec)) return false;
-    for (const auto & e : fs::directory_iterator(dir, ec)) {
-        const std::string x = ext_de(e.path());
-        if (x == ".gguf" || x == ".safetensors" || x == ".ckpt") { modelo = e.path(); return true; }
+    for (const fs::path & base : carpetas_modelos()) {
+        std::error_code ec;
+        const fs::path dir = base / "imagen";
+        if (!fs::is_directory(dir, ec)) continue;
+        for (const auto & e : fs::directory_iterator(dir, ec)) {
+            const std::string x = ext_de(e.path());
+            if (x == ".gguf" || x == ".safetensors" || x == ".ckpt") { modelo = e.path(); return true; }
+        }
     }
     return false;
 }

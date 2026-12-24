@@ -5,6 +5,7 @@
 // usa el mejor backend de cada fabricante.  Las velocidades de la RAM y del enlace RAM→GPU se miden (equipo.json).
 #pragma once
 
+#include "../nucleo/src/kernels/vulkan/cocinero.hpp"
 #include "../nucleo/src/platform/cgrupo.hpp"
 #include "util.hpp"
 
@@ -55,6 +56,10 @@ struct Gpu {
     uint64_t libre = 0, total = 0;
     double ancho_banda = 0;                         // GB/s de su memoria (tabla, aproximado)
     double enlace = 0;                              // GB/s RAM → GPU (medido; 0 = sin medir)
+    std::map<std::string, std::string> nombres;     // cómo la llama cada backend: {CUDA: CUDA0, Vulkan: Vulkan1}
+    int n = -1;                                     // su número en la lista (el que se escribe en --gpu)
+    std::string uuid;                               // la tarjeta, para los demás programas (ver identificar_gpus)
+    int vulkan = -1;                                // su número en Vulkan (el del motor propio)
 };
 
 struct Equipo {
@@ -66,6 +71,9 @@ struct Equipo {
     int nucleos = 1, hilos = 1;
     std::string cpu = "CPU";
     bool memoria_unificada = false;   // Apple Silicon o solo gráficas integradas
+    bool gpus_a_mano = false;         // 🎮 las eligió el usuario (--gpu, «cece gpu» o el panel); si no, las dedicadas
+    std::vector<std::string> gpus_que_faltan;  // las que eligió y ahora no están (un portátil con batería apaga la dedicada)
+    bool identificadas = false;       // (ya se buscó su uuid y su número en Vulkan)
 
     uint64_t vram_libre() const {
         uint64_t s = 0;
@@ -330,13 +338,97 @@ inline void leer_cpu(Equipo & e) {
 
 struct PreferenciasGpu {
     std::vector<std::string> backends;  // en orden de preferencia: {"vulkan"}, {"cuda","vulkan"}...
-    std::vector<int> solo;              // --gpu 0,1: índices de la lista final (vacío = todas)
+    std::string elegir;                 // 🎮 --gpu: qué tarjetas (ver elegir_gpus; vacío = automático)
     bool sin_gpu = false;
 };
 
+// El nombre con el que se enseña y se guarda una tarjeta: «AMD Radeon(TM) 780M Graphics (RADV PHOENIX)» → «AMD Radeon 780M Graphics».
+inline std::string nombre_gpu(const Gpu & g) {
+    std::string r;
+    int par = 0;
+    for (char c : g.descripcion.empty() ? g.nombre : g.descripcion) {
+        if (c == '(') { ++par; continue; }
+        if (c == ')') { par = std::max(0, par - 1); if (!r.empty() && r.back() != ' ') r += ' '; continue; }
+        if (par > 0 || (c == ' ' && (r.empty() || r.back() == ' '))) continue;
+        r += c;
+    }
+    return recortar(r);
+}
+// Y, si hay dos iguales, con su número: «NVIDIA GeForce RTX 3090 #2».
+inline std::string clave_gpu(const std::vector<Gpu> & vistas, size_t i) {
+    const std::string n = nombre_gpu(vistas.at(i));
+    size_t iguales = 0, mia = 0;
+    for (size_t k = 0; k < vistas.size(); ++k)
+        if (nombre_gpu(vistas[k]) == n) { ++iguales; if (k <= i) ++mia; }
+    return iguales > 1 ? n + " #" + std::to_string(mia) : n;
+}
+
+// 🎮 Qué gráficas usar, como lo escribe una persona: números de la lista («0», «0,1»), nombres («rtx», «radeon 780m»), «both»,
+// «all», «las dos», «dedicated», «integrated», «none» o «auto».
+struct EleccionGpu {
+    enum Modo { AUTO, NINGUNA, ESTAS } modo = AUTO;
+    std::vector<int> cuales;          // sus números en la lista, de menor a mayor
+    std::vector<std::string> faltan;  // lo que se pidió y no está
+};
+inline EleccionGpu elegir_gpus(const std::string & texto, const std::vector<Gpu> & vistas) {
+    EleccionGpu r;
+    const std::string t = minus(recortar(texto));
+    const auto es = [&](std::initializer_list<const char *> v) { return std::any_of(v.begin(), v.end(), [&](const char * x) { return t == x; }); };
+    if (t.empty() || es({"auto", "automatic", "automatica", "automática", "automatico", "automático", "default", "normal", "any"})) return r;
+    if (es({"no", "none", "ninguna", "off", "cpu", "nada"})) { r.modo = EleccionGpu::NINGUNA; return r; }
+    r.modo = EleccionGpu::ESTAS;
+    std::set<int> s;
+    if (es({"todas", "todos", "todo", "all", "both", "ambas", "las dos", "las 2", "*"})) {
+        for (size_t i = 0; i < vistas.size(); ++i) s.insert((int) i);
+        r.cuales.assign(s.begin(), s.end());
+        return r;
+    }
+    // (sin espacios ni signos: «rtx 5060» está en «NVIDIA GeForce RTX 5060 Laptop GPU»)
+    const auto liso = [](const std::string & x) {
+        std::string o;
+        for (unsigned char c : x) if (std::isalnum(c) || c >= 0x80) o += (char) std::tolower(c);
+        return o;
+    };
+    std::string cada = recortar(texto);  // (tal como se escribió, para poder decir cuál falta)
+    for (const char * sep : {" and ", " y ", " + ", " e "})
+        for (size_t p; (p = minus(cada).find(sep)) != std::string::npos;) cada.replace(p, std::strlen(sep), ",");
+    for (char & c : cada) if (c == ';' || c == '+' || c == '&') c = ',';
+    for (const std::string & crudo : partir(cada, ',')) {
+        const std::string x = minus(recortar(crudo));
+        if (x.empty()) continue;
+        // Un número de la lista («1», «gpu 1»); si no hay tantas, puede ser el del modelo («5060», «780»).
+        std::string num = empieza(x, "gpu") ? recortar(x.substr(3)) : x;
+        const bool es_num = !num.empty() && std::all_of(num.begin(), num.end(), [](unsigned char c) { return std::isdigit(c); });
+        if (es_num && num.size() < 4 && std::strtoull(num.c_str(), nullptr, 10) < vistas.size()) { s.insert(std::atoi(num.c_str())); continue; }
+        if (es_num && num.size() < 3) { r.faltan.push_back("GPU " + num); continue; }
+        std::string n = es_num ? num : x;
+        int cual = 0;  // «#2»: la segunda de las que se llaman igual
+        if (const size_t p = n.rfind('#'); p != std::string::npos) { cual = std::atoi(n.c_str() + p + 1); n = recortar(n.substr(0, p)); }
+        const bool dedicadas = empieza(n, "dedica") || empieza(n, "discret"), integradas = empieza(n, "integra") || n == "igpu";
+        const std::string l = liso(n);
+        // (su nombre entero manda: «RTX 5060» no es también la «RTX 5060 Ti»)
+        const bool entero = std::any_of(vistas.begin(), vistas.end(), [&](const Gpu & g) { return !l.empty() && liso(nombre_gpu(g)) == l; });
+        int van = 0;
+        bool alguna = false;
+        for (size_t i = 0; i < vistas.size(); ++i) {
+            const Gpu & g = vistas[i];
+            const bool si = dedicadas ? !g.integrada : integradas ? g.integrada
+                          : entero    ? liso(nombre_gpu(g)) == l
+                                      : !l.empty() && (contiene(liso(nombre_gpu(g)), l) || l == liso(nombre_fabricante(g.fabricante)));
+            if (!si || (cual > 0 && ++van != cual)) continue;
+            s.insert((int) i);
+            alguna = true;
+        }
+        if (!alguna) r.faltan.push_back(recortar(crudo));
+    }
+    r.cuales.assign(s.begin(), s.end());
+    return r;
+}
+
 // Agrupa las vistas de cada tarjeta física y elige el mejor backend de cada una.  Devuelve todas las tarjetas
 // (dedicadas primero) y, en `usar`, las que se van a usar.  Función pura: se puede probar sin hardware.
-inline std::vector<Gpu> agrupar_gpus(const std::vector<Gpu> & crudas, const PreferenciasGpu & pref, std::vector<Gpu> & usar) {
+inline std::vector<Gpu> agrupar_gpus(const std::vector<Gpu> & crudas, const PreferenciasGpu & pref, std::vector<Gpu> & usar,
+                                     EleccionGpu * eleccion = nullptr) {
     std::map<std::string, std::vector<Gpu>> fisicas;
     std::vector<std::string> orden;
     std::map<std::string, int> repetidas;  // "backend|desc" -> cuántas van (dos tarjetas iguales sin id PCI)
@@ -372,6 +464,7 @@ inline std::vector<Gpu> agrupar_gpus(const std::vector<Gpu> & crudas, const Pref
             return prioridad_backend(a.fabricante, a.backend, pref.backends) < prioridad_backend(b.fabricante, b.backend, pref.backends);
         });
         Gpu g = v.front();
+        for (const Gpu & x : v) g.nombres.insert({x.backend, x.nombre});
         for (size_t i = 1; i < v.size(); ++i)
             if (v[i].backend != g.backend &&
                 std::find(g.otros_backends.begin(), g.otros_backends.end(), v[i].backend) == g.otros_backends.end())
@@ -383,13 +476,16 @@ inline std::vector<Gpu> agrupar_gpus(const std::vector<Gpu> & crudas, const Pref
         if (a.integrada != b.integrada) return !a.integrada;
         return a.total > b.total;
     });
-    // Si hay una dedicada, la integrada sobra (comparte la RAM y frenaría el reparto).
+    for (size_t i = 0; i < elegidas.size(); ++i) elegidas[i].n = (int) i;
+    const EleccionGpu q = elegir_gpus(pref.elegir, elegidas);
+    if (eleccion) *eleccion = q;
+    // Si hay una dedicada, la integrada sobra (comparte la RAM y frenaría el reparto), salvo que la elija el usuario.
     usar.clear();
+    const bool a_mano = q.modo == EleccionGpu::ESTAS && !q.cuales.empty();
     const bool hay_dedicada = std::any_of(elegidas.begin(), elegidas.end(), [](const Gpu & g) { return !g.integrada; });
     for (size_t i = 0; i < elegidas.size(); ++i) {
-        if (pref.sin_gpu) break;
-        if (!pref.solo.empty() && std::find(pref.solo.begin(), pref.solo.end(), (int) i) == pref.solo.end()) continue;
-        if (pref.solo.empty() && hay_dedicada && elegidas[i].integrada) continue;
+        if (pref.sin_gpu || q.modo == EleccionGpu::NINGUNA) break;
+        if (a_mano ? std::find(q.cuales.begin(), q.cuales.end(), (int) i) == q.cuales.end() : hay_dedicada && elegidas[i].integrada) continue;
         usar.push_back(elegidas[i]);
     }
     return elegidas;
@@ -424,13 +520,56 @@ inline Equipo detectar_equipo(const PreferenciasGpu & pref = {}) {
         rellenar_ficha(g);
         crudas.push_back(g);
     }
-    e.vistas = agrupar_gpus(crudas, pref, e.gpus);
+    // (solo pruebas: gráficas de mentira, «nombre|backend|GB|integrada|pci|uuid;…»)
+    if (const std::string falsas = entorno("CECE_PRUEBA_GPUS"); !falsas.empty()) {
+        crudas.clear();
+        for (const std::string & x : partir(falsas, ';')) {
+            const auto c = partir(x, '|');
+            if (c.size() < 4) continue;
+            Gpu g;
+            g.descripcion = c[0];
+            g.backend = c[1];
+            g.nombre = c[1] + std::to_string(std::count_if(crudas.begin(), crudas.end(), [&](const Gpu & y) { return y.backend == c[1]; }));
+            g.libre = g.total = (uint64_t) (std::atof(c[2].c_str()) * 1e9);
+            g.integrada = c[3] == "1";
+            if (c.size() > 4) g.id = c[4];
+            if (c.size() > 5) g.uuid = c[5];
+            g.fabricante = fabricante_de(g.descripcion, g.backend);
+            rellenar_ficha(g);
+            crudas.push_back(g);
+        }
+    }
+    EleccionGpu q;
+    e.vistas = agrupar_gpus(crudas, pref, e.gpus, &q);
+    e.gpus_a_mano = !pref.sin_gpu && (q.modo == EleccionGpu::NINGUNA || (q.modo == EleccionGpu::ESTAS && !q.cuales.empty()));
+    if (!pref.sin_gpu) e.gpus_que_faltan = q.faltan;
 #if defined(__APPLE__) && (defined(__aarch64__) || defined(__arm64__))
     e.memoria_unificada = true;
 #endif
     if (!e.gpus.empty() && std::all_of(e.gpus.begin(), e.gpus.end(), [](const Gpu & g) { return g.integrada; }))
         e.memoria_unificada = true;
     return e;
+}
+
+// 🪪 Qué tarjeta es cada una para los programas que no usan ggml: su uuid (Magnitude: el mismo con CUDA y con Vulkan) y su
+// número en Vulkan (el motor propio), que no tiene por qué ser el de la lista.  Se casan por la ranura PCI y, si no la dicen,
+// por el nombre.  Abre Vulkan un momento: solo se hace si hace falta.
+inline void identificar_gpus(Equipo & e) {
+    if (e.identificadas) return;
+    e.identificadas = true;
+    if (e.vistas.empty()) return;
+    const std::vector<nucleo::InfoGpu> vk = nucleo::listar_gpus_vulkan();
+    std::vector<bool> usada(vk.size(), false);
+    const auto poner = [&](Gpu & g, size_t k) { g.vulkan = vk[k].indice; g.uuid = vk[k].uuid; usada[k] = true; };
+    for (Gpu & g : e.vistas)
+        for (size_t k = 0; k < vk.size() && g.vulkan < 0; ++k)
+            if (!usada[k] && !g.id.empty() && minus(g.id) == minus(vk[k].pci)) poner(g, k);
+    for (Gpu & g : e.vistas)
+        for (size_t k = 0; k < vk.size() && g.vulkan < 0; ++k)
+            if (!usada[k] && (g.id.empty() || vk[k].pci.empty()) && desc_normalizada(g.descripcion) == desc_normalizada(vk[k].nombre)) poner(g, k);
+    for (Gpu & g : e.gpus)
+        for (const Gpu & v : e.vistas)
+            if (v.n == g.n) { g.vulkan = v.vulkan; g.uuid = v.uuid; }
 }
 
 // ------------------------------------------------------------------ medidas: RAM y enlace RAM→GPU
@@ -503,7 +642,7 @@ inline double medir_enlace(ggml_backend_dev_t dev) {
 inline void sincronizar_vistas(Equipo & e) {
     for (auto & v : e.vistas)
         for (const auto & g : e.gpus)
-            if (v.dev == g.dev) v.enlace = g.enlace;
+            if (v.n == g.n) v.enlace = g.enlace;
 }
 
 inline std::string firma_equipo(const Equipo & e) {
@@ -539,7 +678,7 @@ inline void medir_equipo(Equipo & e, bool forzar, bool decir) {
     e.ram_gbs = medir_ram(e.nucleos, e.ram_libre);
     std::string out = firma + "\n" + fmt("%.2f", e.ram_gbs) + "\n";
     for (auto & g : e.gpus) {
-        if (!g.integrada) g.enlace = medir_enlace(g.dev);
+        if (!g.integrada && g.dev) g.enlace = medir_enlace(g.dev);
         out += g.backend + ":" + g.descripcion + "\t" + fmt("%.2f", g.enlace) + "\n";
     }
     escribir_archivo(archivo, out);

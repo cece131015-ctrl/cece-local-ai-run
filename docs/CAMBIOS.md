@@ -2,6 +2,25 @@
 
 Newest first. Back to the [README](../README.md). (Entries before 4.10 are kept in Spanish, as they were written.)
 
+## 🎮💽 5.5.0: choose the graphics card and the disk
+
+- **🎮 Choose the graphics card: one, the other or both.** `cece gpu` shows them and asks; also `cece gpu both`, `cece gpu radeon`, or the
+  cards in Settings. It works with every engine. It's saved by name, so it still means the same card if the list changes, and if the
+  one you chose isn't there (many laptops turn it off on battery) Cece says so and goes on with what there is.
+- **🌋 Magnitude can share a model between two cards,** even NVIDIA + AMD. Its engine already knew how, but the program it's distributed as
+  only let you pick one: Cece adds that option ([what changes](../cmake/magnitude.patch)). When the model opens, Cece says how much each card holds, or why
+  only one is used: some models (Qwen4, with its Engram table) can't be split, and others are faster in one card.
+- **💽 Choose the disk the AI runs from.** `cece disk D:` (or Settings): new models go there and it offers to move the ones you have, with
+  their vision and their drafter. The original is only deleted once the copy is checked; if you stop it, everything stays where it was.
+  `cece disk --measure` says how fast each disk really reads. If the disk isn't connected, Cece says so instead of downloading the model again.
+- **⚙️ The panel's settings apply from your next message.** Before, choosing another engine or graphics card there did nothing until Cece was
+  restarted, although it said otherwise.
+- **🐛 The panel hung while a big model was opening,** if you were looking at the Monitor: each second it asked again and it ran out of answers, for
+  minutes with Magnitude. Now it keeps working and shows what it's opening and how far it is.
+- **🐛 The panel's download bar stayed at 0 %** (since 5.4.2).
+- **🐛 `--gpu all`, `--gpu auto` and `--gpu no` meant «card 0»,** and the own engine could take the wrong card, because it numbers them in another order.
+- **📝 One line, not three,** to say which engine runs a model that doesn't fit in the graphics card.
+
 ## 🔧 5.4.2: big models on a small graphics card · updating with Cece open
 
 Found by running Muse Glimmer 1.5 30B (10.7 GB) on a laptop with an 8 GB RTX and 16 GB of RAM:

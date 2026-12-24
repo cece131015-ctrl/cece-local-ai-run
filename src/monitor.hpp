@@ -30,13 +30,19 @@ struct MuestraEquipo {
 
 class Monitor {
   public:
-    explicit Monitor(const Equipo & e) : e_(e) {
+    explicit Monitor(const Equipo & e) : gpus_(e.gpus) {
         t0_ = std::chrono::steady_clock::now();
         hilo_ = std::thread([this] { bucle(); });
     }
     ~Monitor() {
         salir_ = true;
         if (hilo_.joinable()) hilo_.join();
+    }
+    // 🎮 Se eligieron otras gráficas: las que se miran desde ahora (lo de antes era de otras y se olvida).
+    void graficas(const std::vector<Gpu> & v) {
+        std::lock_guard<std::mutex> l(mu_);
+        gpus_ = v;
+        muestras_.clear();
     }
     // Lo apuntan las peticiones mientras escriben.
     std::atomic<int> activas{0};
@@ -71,19 +77,19 @@ class Monitor {
             const auto & m = muestras_.back();
             j["ahora"] = {{"cpu", m.cpu}, {"ram_total", m.ram_total}, {"ram_libre", m.ram_libre}, {"tok_s", m.tok_s}, {"peticiones", m.peticiones}};
             nlohmann::json gs = nlohmann::json::array();
-            for (size_t g = 0; g < e_.gpus.size() && g < m.vram_total.size(); ++g)
-                gs.push_back({{"nombre", e_.gpus[g].descripcion.empty() ? e_.gpus[g].nombre : e_.gpus[g].descripcion}, {"backend", e_.gpus[g].backend},
-                              {"total", m.vram_total[g]}, {"libre", m.vram_libre[g]}, {"integrada", e_.gpus[g].integrada}});
+            for (size_t g = 0; g < gpus_.size() && g < m.vram_total.size(); ++g)
+                gs.push_back({{"nombre", gpus_[g].descripcion.empty() ? gpus_[g].nombre : gpus_[g].descripcion}, {"backend", gpus_[g].backend},
+                              {"total", m.vram_total[g]}, {"libre", m.vram_libre[g]}, {"integrada", gpus_[g].integrada}});
             j["ahora"]["gpus"] = gs;
         }
         return j;
     }
 
   private:
-    const Equipo & e_;
     std::thread hilo_;
     std::atomic<bool> salir_{false};
     std::mutex mu_;
+    std::vector<Gpu> gpus_;
     std::deque<MuestraEquipo> muestras_;
     double tok_s_ = 0;
     std::chrono::steady_clock::time_point t0_, ultimo_tok_{};
@@ -138,7 +144,12 @@ class Monitor {
                 total_ant_ = t;
             }
             leer_ram(m.ram_total, m.ram_libre);
-            for (const auto & g : e_.gpus) {
+            std::vector<Gpu> gpus;
+            {
+                std::lock_guard<std::mutex> l(mu_);
+                gpus = gpus_;
+            }
+            for (const auto & g : gpus) {
                 size_t libre = 0, total = 0;
                 if (g.dev) ggml_backend_dev_memory(g.dev, &libre, &total);
                 m.vram_total.push_back(total);
@@ -147,6 +158,7 @@ class Monitor {
             m.peticiones = activas.load();
             {
                 std::lock_guard<std::mutex> l(mu_);
+                if (gpus.size() != gpus_.size()) continue;  // (se acaban de cambiar)
                 const bool reciente = std::chrono::steady_clock::now() - ultimo_tok_ < std::chrono::seconds(2);
                 m.tok_s = reciente ? tok_s_ : 0;
                 muestras_.push_back(std::move(m));

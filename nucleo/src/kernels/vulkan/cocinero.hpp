@@ -20,6 +20,7 @@ struct InfoGpu {
     bool discreta = false, integrada = false, software = false;
     // Para elegir: dedicada > integrada > otra > software
     int prioridad() const { return discreta ? 3 : integrada ? 2 : software ? 0 : 1; }
+    std::string uuid, pci;  // qué tarjeta es: la misma para todos los programas que la vean («0000:01:00.0»; vacío: no lo dice)
     uint64_t vram = 0;  // memoria local del dispositivo (bytes)
     uint64_t max_bufer = 0;  // lo más grande que puede leer un shader de una vez
 };

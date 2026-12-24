@@ -21,6 +21,7 @@
 #include "continuar.hpp"
 #include "internet.hpp"
 #include "controladores.hpp"
+#include "discos.hpp"
 #include "plan.hpp"
 #include "util.hpp"
 #include "agente_equipo.hpp"
@@ -125,7 +126,7 @@ inline int cpu_take(const CpuBusRates& r, double blob, int n, const std::vector<
 }  // namespace cece::prefill
 // ==================================================================================================================================================
 
-static const char * kVersion = "5.4.2";
+static const char * kVersion = "5.5.0";
 static bool g_verbose = false;
 
 // ------------------------------------------------------------------ argumentos
@@ -168,7 +169,8 @@ static const std::map<std::string, std::string> & alias_ordenes() {
         {"hardware", "equipo"}, {"gpus", "graficas"}, {"drivers", "controladores"}, {"use", "usar"}, {"uninstall", "desinstalar"},
         {"remove", "desinstalar"}, {"profile", "perfil"}, {"profiles", "perfiles"}, {"settings", "config"}, {"complete", "completar"}, {"completion", "completar"},
         {"compress", "comprimir"}, {"quantize", "comprimir"}, {"update", "actualizar"}, {"analyze", "analizar"}, {"dictionary", "diccionario"},
-        {"help", "ayuda"}, {"agent", "agente"}, {"optimize", "optimizar"}};
+        {"help", "ayuda"}, {"agent", "agente"}, {"optimize", "optimizar"}, {"disk", "disco"}, {"disks", "disco"}, {"discos", "disco"}, {"drive", "disco"},
+        {"drives", "disco"}, {"grafica", "gpu"}, {"gráfica", "gpu"}, {"card", "gpu"}, {"cards", "gpu"}, {"graphics", "gpu"}};
     return m;
 }
 static const std::map<std::string, std::string> & alias_opciones() {
@@ -186,7 +188,8 @@ static const std::map<std::string, std::string> & alias_opciones() {
         {"--reorder", "--reordenar"}, {"--action", "--accion"}, {"--repetitive", "--repetitivo"}, {"--batch", "--lote"},
         {"--hardware-profile", "--equipo"}, {"--vram-margin", "--margen-vram"}, {"--load", "--carga"}, {"--input", "--entrada"},
         {"--output", "--salida"}, {"--model", "--modelo"}, {"--provider", "--proveedor"}, {"--external-dir", "--externo-dir"},
-        {"--external-config", "--externo-config"}, {"--keep", "--conservar"}, {"--redo", "--rehacer"}, {"--permisos", "--permissions"}, {"--no-optimize", "--sin-optimizar"}, {"--close", "--cerrar"}, {"--help", "--ayuda"}};
+        {"--external-config", "--externo-config"}, {"--keep", "--conservar"}, {"--redo", "--rehacer"}, {"--permisos", "--permissions"}, {"--no-optimize", "--sin-optimizar"}, {"--close", "--cerrar"}, {"--help", "--ayuda"},
+        {"--disk", "--disco"}, {"--drive", "--disco"}, {"--gpus", "--gpu"}, {"--graphics", "--gpu"}};
     return m;
 }
 // Values in English → the internal ones.
@@ -211,7 +214,7 @@ static Args leer_args(const std::vector<std::string> & a) {
                                       "--ayuda", "-h", "--help", "--version", "--medir", "--sin-especulativa",
                                       "--repetitivo", "--sin-mtp", "--sin-dflash", "--sin-adivino", "--sin-revisar", "--sin-perfil", "--sin-memoria", "--sin-plugins", "--todos",
                                       "--reordenar", "--abrir", "--escribir", "--accion", "--sin-vision", "--sin-engram", "--sin-movil",
-                                      "--auto", "--rehacer", "--conservar", "--sin-optimizar"};
+                                      "--auto", "--rehacer", "--conservar", "--sin-optimizar", "--progreso"};
     Args r;
     for (size_t i = 1; i < a.size(); ++i) {
         std::string x = a[i];
@@ -266,6 +269,8 @@ static void ayuda() {
         "  %ssearch%s <text>                searches GGUF models on Hugging Face\n"
         "  %schats%s [delete N]             your saved chats\n"
         "  %scomputer%s                     GPUs, RAM and CPU the engine sees\n"
+        "  %sgpu%s [0|1|both|NAME|auto|none]   🎮 which graphics card the AI uses: one, the other or both (every engine, Magnitude too)\n"
+        "  %sdisk%s [D:|auto] [--measure]    💽 which disk the AI runs from · disk move <model> D: moves a model to it\n"
         "  gpus                          checks the graphics cards and offers the recommended driver for AI\n"
         "  %sbench%s [model] [--prompt 512] [--gen 128] [--rep 3] [--repetitive]   measures real tok/s\n"
         "  bench [model] --a-la-vez 1,2,4,8   🚦 scaling: tok/s with several chats at once (own engine)\n"
@@ -281,7 +286,8 @@ static void ayuda() {
         "        The original stays (--borrar-original removes it) and the compressed one is installed.\n"
         "  %splugins%s                      AI tools in any language: plugins new <name> [--lenguajes python,javascript]\n"
         "        · plugins test <tool> [texto=hola | '{json}'] · plugins lenguajes · plugins carpeta · plugins restaurar\n\n"
-        "  GPUs: --backend cuda|nvdriver|vulkan|metal|rocm|sycl|cpu · --gpu 0,1 · --cpu (no GPU) · computer --measure\n"
+        "  GPUs: --backend cuda|nvdriver|vulkan|metal|rocm|sycl|cpu · --gpu 0|1|both|NAME · --cpu (no GPU) · computer --measure\n"
+        "  Disk: --disk D: (this time) · to keep it: disk D:\n"
         "  Engine: --engine auto|mixed|cece|ik|magnitude|magnitude-only|llama|external\n"
         "         auto: the best for each model · mixed (or cece): ik_llama.cpp reads the prompt and the own engine writes ·\n"
         "         ik: ik_llama.cpp reads and writes · magnitude: the three engines (Magnitude for what doesn't fit in VRAM+RAM,\n"
@@ -294,7 +300,7 @@ static void ayuda() {
         "  Precision: --precision normal|strict  (strict: K/V memory in 16 bits; the exact same text as llama.cpp only with --engine llama)\n"
         "  %sprofile%s [16-32|5090-128]  reference computers: which model, which quantization and how many tok/s to expect\n"
         "        --hardware-profile ID  limits VRAM/RAM to that profile and picks its model and quantization (chat, bench, analyze)\n"
-        "  Own engine: --ram-expertos GB (expert cache in RAM) · --vram GB · --gpu N|0,1|todas · --no-predictor\n"
+        "  Own engine: --ram-expertos GB (expert cache in RAM) · --vram GB · --no-predictor\n"
         "              --gpu-experts N · --ram-experts N (experts per layer on the GPU / in RAM; unset: half and half)\n"
         "              --extra-experts N · --no-profile (don't remember the most used experts) · --no-check (graphics cards)\n"
         "  llama.cpp: --kv auto|q8|f16 · --vram-margin 0.6 · --verbose\n"
@@ -304,10 +310,10 @@ static void ayuda() {
         "           · custom --input N --output N: tokens to read (prompt and history) and to write (reasoning + answer)\n"
         "  The Spanish names of commands and options still work (servir, instalar, --motor, --pensar…).\n"
         "  Data in %s (change it with CECE_HOME):\n"
-        "     Modelos/       every model (also the .gguf files you drop there)  · CECE_MODELOS\n"
+        "     Modelos/       every model (also the .gguf files you drop there)  · on another disk: cece disk\n"
         "     UserAndChats/  chats, memories and user data                     · CECE_USUARIO\n",
         NEGRITA, kVersion, RESET, CECE_LLAMA_TAG, CIAN, RESET, CIAN, RESET, CIAN, RESET, CIAN, RESET, CIAN, RESET, CIAN, RESET, CIAN, RESET, CIAN,
-        RESET, CIAN, RESET, CIAN, RESET, CIAN, RESET, CIAN, RESET, CIAN, RESET, CIAN, RESET, CIAN, RESET, CIAN, RESET, CIAN, RESET,
+        RESET, CIAN, RESET, CIAN, RESET, CIAN, RESET, CIAN, RESET, CIAN, RESET, CIAN, RESET, CIAN, RESET, CIAN, RESET, CIAN, RESET, CIAN, RESET, CIAN, RESET,
         ruta_txt(carpeta_datos()).c_str());
 }
 
@@ -348,6 +354,9 @@ static double bits_de_tipo(const std::string & t_in);
 static int cmd_completar(const Args & a);
 static int actualizar_programa(const Args & a);
 static bool lanzar_actualizacion(std::string & err);
+static int cmd_gpu(const Args & a, Equipo & e);
+static int cmd_disco(const Args & a);
+static Args g_args_escritos;  // lo que se escribió en la orden, sin los ajustes guardados (el panel los cambia con Cece abierto)
 
 // ⚙️ Ajustes por defecto (orden «config»): lo que se pondría en cada orden con --clave valor, guardado una vez.
 // Lo que se escriba en la orden manda sobre lo guardado.
@@ -384,7 +393,8 @@ static const Ajuste kAjustes[] = {
     {"expertos-ram", "--expertos-ram", "num", "experts per layer in RAM"},
     {"ram-expertos", "--ram-expertos", "num", "GB of RAM for the expert cache"},
     {"vram", "--vram", "num", "GB of VRAM it may use"},
-    {"gpu", "--gpu", "texto", "graphics cards to use: 0,1 or todas (all)"},
+    {"gpu", "--gpu", "texto", "🎮 graphics cards to use, by number or name: 0 · 1 · 0,1 · all · auto · none (see them and choose: cece gpu)"},
+    {"disco", "--disco", "texto", "💽 disk (or folder) where the models live, and every engine runs them from: D: · a folder · auto (see them and choose: cece disk)"},
     {"cpu", "--cpu", "si/no", "CPU only (no graphics card)"},
     {"backend", "--backend", "texto", "cuda, vulkan, nvdriver (Linux), rocm, sycl, metal or cpu"},
     {"movil", "--sin-movil", "si/no", "📱 the phone over Wi-Fi (panel → 📱 Phone)"},
@@ -415,6 +425,8 @@ static const Ajuste * buscar_ajuste(const std::string & c_in) {
     if (c == "permisos" || c == "permission") c = "permissions";
     if (c == "optimize") c = "optimizar";
     if (c == "close") c = "cerrar";
+    if (c == "disk" || c == "drive" || c == "discos") c = "disco";
+    if (c == "gpus" || c == "grafica" || c == "gráfica" || c == "graficas" || c == "gráficas" || c == "graphics" || c == "card") c = "gpu";
     for (const Ajuste & x : kAjustes) if (c == x.clave) return &x;
     return nullptr;
 }
@@ -516,7 +528,8 @@ static int cmd_config(const Args & a) {
     }
     if (q == "quitar" || q == "borrar" || q == "unset" || q == "remove") {
         if (s.size() < 2) { std::printf("Usage: cece-local-ai-run settings quitar <key>\n"); return 1; }
-        const std::string k = minus(s[1]);
+        std::string k = minus(s[1]);
+        if (const Ajuste * x = buscar_ajuste(k)) k = x->clave;  // (también con sus otros nombres)
         if (k == "modelo") c.erase("modelo");
         else if (!buscar_ajuste(k)) { std::printf("%s✗ I don't know the setting «%s».%s See them with: cece-local-ai-run settings\n", ROJO, k.c_str(), RESET); return 1; }
         else op.erase(k);
@@ -553,6 +566,16 @@ static int cmd_config(const Args & a) {
     const Ajuste * x = buscar_ajuste(k);
     if (!x) { std::printf("%s✗ I don't know the setting «%s».%s See them with: cece-local-ai-run settings\n", ROJO, k.c_str(), RESET); return 1; }
     if (valor.empty()) { mostrar(*x); return 0; }
+    // 🎮💽 Estos dos se comprueban con lo que hay en el equipo (y la gráfica se guarda por su nombre).
+    if (k = x->clave; k == "disco" || k == "gpu") {
+        Args b = a;
+        b.sueltos = {valor};
+        std::string e2;
+        if (k == "disco") return cmd_disco(b);
+        ggml_backend_load_all();
+        Equipo e = detectar_equipo();
+        return cmd_gpu(b, e);
+    }
     std::string err;
     const std::string v = valor_ajuste(*x, valor, err);
     if (v.empty()) { std::printf("%s✗ %s: %s.%s\n", ROJO, x->clave, err.c_str(), RESET); return 1; }
@@ -567,7 +590,7 @@ static int cmd_config(const Args & a) {
 //   bash:        source <(cece-local-ai-run completar bash)
 static int cmd_completar(const Args & a) {
     const std::string sh = a.sueltos.empty() ? "powershell" : minus(a.sueltos[0]);
-    static const char * kOrdenesTab[] = {"chat", "chats", "bench", "analyze", "install", "search", "models", "computer", "gpus", "keys", "api-keys", "integrate",
+    static const char * kOrdenesTab[] = {"chat", "chats", "bench", "analyze", "install", "search", "models", "computer", "gpu", "disk", "gpus", "keys", "api-keys", "integrate",
                                          "update", "use", "uninstall", "compress", "profile", "plugins", "settings", "completion", "help", "agent", "serve", "app", "engram", "optimize", "dflash"};
     static const char * kOtras[] = {"--continuar", "--verbose", "--si", "--prompt", "--gen", "--rep", "--cuant", "--elegir", "--medir",
                                     "--todos", "--proveedor", "--url", "--externo-dir", "--externo-config", "--margen-vram", "--repetitivo", "--sin-mtp", "--sin-dflash",
@@ -670,18 +693,49 @@ static int cmd_completar(const Args & a) {
     return 1;
 }
 
+// 🎮 Con qué gráficas (--gpu) y por dónde (--backend).
+static PreferenciasGpu preferencias_gpu(const Args & a, bool avisar) {
+    PreferenciasGpu pref;
+    std::string bks = a.str("--backend", std::getenv("CECE_BACKEND") ? std::getenv("CECE_BACKEND") : "");
+    // 🦀 nvdriver (github.com/nvdriver/nvdriver): un driver del núcleo de Linux para NVIDIA que hace funcionar el CUDA de
+    // siempre.  Elegirlo es usar CUDA; si su módulo (nvidia_rs) no está cargado, se avisa y va con el driver de NVIDIA.
+    if (minus(recortar(bks)) == "nvdriver") {
+#if defined(__linux__)
+        const bool cargado = driver_nvidia() == "nvdriver";
+        if (avisar)
+            std::printf(cargado ? "%s🦀 nvdriver (nvidia_rs) loaded: the graphics card runs with CUDA on nvdriver.%s\n"
+                                : "%s⚠ nvdriver isn't loaded (install it separately: github.com/nvdriver/nvdriver); going on with CUDA on the NVIDIA driver.%s\n",
+                        cargado ? VERDE : AMARILLO, RESET);
+#else
+        if (avisar) std::printf("%s⚠ nvdriver only exists on Linux: here the graphics card runs as usual (CUDA or Vulkan).%s\n", AMARILLO, RESET);
+#endif
+        bks = "cuda";
+    }
+    for (auto & b : partir(bks, ',')) if (!recortar(b).empty()) pref.backends.push_back(recortar(b));
+    pref.elegir = a.str("--gpu");
+    pref.sin_gpu = a.tiene("--cpu") || minus(bks) == "cpu";
+    return pref;
+}
+
+// 🎮 Las que eligió el usuario y ahora no están: se dice cuál falta y con qué se sigue.
+static void avisar_gpus(const Equipo & e) {
+    if (e.gpus_que_faltan.empty()) return;
+    std::string faltan, usa;
+    for (const auto & x : e.gpus_que_faltan) faltan += (faltan.empty() ? "" : ", ") + x;
+    for (const Gpu & g : e.gpus) usa += (usa.empty() ? "" : " + ") + nombre_gpu(g);
+    std::printf("%s⚠ The graphics card you chose isn't there now: %s (many laptops turn it off on battery). Using %s. To choose again: cece gpu%s\n", AMARILLO,
+                faltan.c_str(), usa.empty() ? "the CPU" : usa.c_str(), RESET);
+}
+
 static OpcionesCece opciones_cece(const Args & a, const InfoModelo * m = nullptr, const Equipo * e = nullptr) {
     OpcionesCece o;
     o.ram_expertos_gb = a.num("--ram-expertos", 0);
     o.adivino = !a.tiene("--sin-adivino");
     o.adivino_extra = std::clamp((int) a.num("--adivino-extra", 0), 0, 64);
     if (a.tiene("--cpu")) o.gpu = -2;
-    else if (a.tiene("--gpu")) {
-        const std::string g = minus(a.str("--gpu"));
-        if (g == "todas" || g == "all") o.gpu = -3;
-        else
-            for (const std::string & x : partir(g, ','))
-                if (!recortar(x).empty()) o.gpus.push_back(std::atoi(recortar(x).c_str()));
+    else if (e && e->gpus_a_mano) {  // 🎮 las elegidas, con el número que les da Vulkan (no es el de la lista)
+        for (const Gpu & g : e->gpus) if (g.vulkan >= 0) o.gpus.push_back(g.vulkan);
+        if (o.gpus.empty()) o.gpu = -2;  // (ninguna, o Vulkan no ve la elegida: mejor la CPU que otra que no se ha elegido)
     }
     o.vram_gb = a.num("--vram", 0);
     if (g_perfil && !a.tiene("--vram") && g_perfil->vram > 0) o.vram_gb = g_perfil->vram * 0.9;
@@ -958,12 +1012,10 @@ static Instalado instalar(const std::string & spec_in, const Args & a, const Equ
             std::printf("%s🩹 The installation of %s was wrong: only «%s» was downloaded, which isn't the model (it's a file that "
                         "comes with it). Redoing it.%s\n", AMARILLO, ent->value("nombre", spec).c_str(), ruta_txt(f.filename()).c_str(), RESET);
             // Fuera lo que se bajó entonces (solo si está en la carpeta de modelos y no es un modelo).
-            const fs::path base = fs::weakly_canonical(carpeta_modelos(), ec);
             for (const char * k : {"archivo", "mtp"}) {
                 const fs::path x = ruta((*ent)["instalado"].value(k, ""));
                 if (x.empty() || !fs::exists(x, ec) || !es_acompanante(ruta_txt(x.filename()))) continue;
-                const std::string cx = ruta_txt(fs::weakly_canonical(x, ec));
-                if (!empieza(cx, ruta_txt(base))) continue;
+                if (carpeta_modelos_de(x).empty()) continue;
                 if (fs::remove(x, ec)) std::printf("%s   🗑 %s%s\n", TENUE, ruta_txt(x.filename()).c_str(), RESET);
             }
             ent->erase("instalado");
@@ -1039,6 +1091,8 @@ static Instalado instalar(const std::string & spec_in, const Args & a, const Equ
 
     const std::string id = (*ent)["id"];
     const fs::path dir = carpeta_modelos() / id;
+    if (const fs::path f = carpeta_modelos_que_falta(); !f.empty())
+        std::printf("%s⚠ The disk you chose for the models isn't connected (%s): this one goes to %s%s\n", AMARILLO, ruta_txt(f).c_str(), ruta_txt(carpeta_modelos()).c_str(), RESET);
     bool desde_ssd = false;
     std::string motivo;
     const Cuant * c = elegir_cuant(cuants, e, disco_libre(dir), cuant, desde_ssd, motivo);
@@ -1051,6 +1105,17 @@ static Instalado instalar(const std::string & spec_in, const Args & a, const Equ
     std::printf("📦 %s%s%s · %s · %s%s%s (%s)\n", NEGRITA, ent->value("nombre", id).c_str(), RESET, repo.c_str(), CIAN,
                 c->nombre.c_str(), RESET, gb(c->bytes).c_str());
     std::printf("   %s%s%s\n", desde_ssd ? AMARILLO : TENUE, motivo.c_str(), RESET);
+    {  // 💽 (un disco en FAT32 no admite archivos de más de 4 GB: mejor saberlo antes de bajarlo)
+        const std::vector<Disco> discos = listar_discos(false);
+        const Disco * d = disco_de(discos, carpeta_modelos());
+        uint64_t mayor = 0;
+        for (const auto & f : c->archivos) mayor = std::max(mayor, bytes_en(todos, f));
+        if (d && d->archivos_4gb && mayor >= 4294967295ull) {
+            std::printf("%s✗ %s is formatted as FAT32, where no file can be bigger than 4 GB, and this one has %s.%s Format it as exFAT or NTFS, or choose another disk: %scece disk%s\n", ROJO,
+                        d->id.c_str(), gb(mayor).c_str(), RESET, CIAN, RESET);
+            return res;
+        }
+    }
     auto base_de = [](const std::string & f) { return f.substr(f.rfind('/') == std::string::npos ? 0 : f.rfind('/') + 1); };
     const fs::path primero = dir / c->nombre / ruta(base_de(c->archivos[0]));
     if (!fs::exists(primero, ec) && !preguntar(fmt("Download %s to %s?", gb(c->bytes).c_str(), ruta_txt(dir).c_str()), a))
@@ -1134,28 +1199,32 @@ static Instalado instalar(const std::string & spec_in, const Args & a, const Equ
 // Los .gguf de un modelo en su carpeta Modelos/<id>/ (de un modelo partido, el primer trozo; sin cabezas MTP ni mmproj).
 // mas_preciso: el de más bits (para comprimir); si no, el más reciente.
 static fs::path gguf_en_carpeta(const std::string & id, bool mas_preciso) {
-    std::error_code ec;
     fs::path mejor;
     double mejor_bits = -1;
     fs::file_time_type mejor_t{};
-    const fs::path dir = carpeta_modelos() / ruta(id);
-    if (id.empty() || !fs::is_directory(dir, ec)) return mejor;
-    fs::recursive_directory_iterator it(dir, fs::directory_options::skip_permission_denied, ec), fin;
-    for (; !ec && it != fin; it.increment(ec)) {
-        std::error_code e2;
-        if (!it->is_regular_file(e2)) continue;
-        const std::string n = minus(ruta_txt(it->path().filename()));
-        if (!termina(n, ".gguf") || empieza(n, "mtp") || contiene(n, "-mtp-") || contiene(n, "mtp-only") || contiene(n, "mmproj")) continue;
-        if (contiene(n, "-of-") && !contiene(n, "-00001-of-")) continue;
-        if (mas_preciso) {
-            const InfoModelo m = leer_gguf(it->path());
-            if (!m.ok || m.solo_mtp) continue;
-            const double b = bits_de_tipo(m.tipo_principal);
-            if (b > mejor_bits) { mejor_bits = b; mejor = it->path(); }
-        } else {
-            const auto t = it->last_write_time(e2);
-            if (mejor.empty() || t > mejor_t) { mejor_t = t; mejor = it->path(); }
+    if (id.empty()) return mejor;
+    for (const fs::path & base : carpetas_modelos()) {  // 💽 (en cualquiera de los discos)
+        std::error_code ec;
+        const fs::path dir = base / ruta(id);
+        if (!fs::is_directory(dir, ec)) continue;
+        fs::recursive_directory_iterator it(dir, fs::directory_options::skip_permission_denied, ec), fin;
+        for (; !ec && it != fin; it.increment(ec)) {
+            std::error_code e2;
+            if (!it->is_regular_file(e2)) continue;
+            const std::string n = minus(ruta_txt(it->path().filename()));
+            if (!termina(n, ".gguf") || empieza(n, "mtp") || contiene(n, "-mtp-") || contiene(n, "mtp-only") || contiene(n, "mmproj")) continue;
+            if (contiene(n, "-of-") && !contiene(n, "-00001-of-")) continue;
+            if (mas_preciso) {
+                const InfoModelo m = leer_gguf(it->path());
+                if (!m.ok || m.solo_mtp) continue;
+                const double b = bits_de_tipo(m.tipo_principal);
+                if (b > mejor_bits) { mejor_bits = b; mejor = it->path(); }
+            } else {
+                const auto t = it->last_write_time(e2);
+                if (mejor.empty() || t > mejor_t) { mejor_t = t; mejor = it->path(); }
+            }
         }
+        if (!mejor.empty() && !mas_preciso) return mejor;  // (primero, el disco elegido)
     }
     return mejor;
 }
@@ -1197,6 +1266,7 @@ static bool resolver_modelo(const std::string & nombre_in, fs::path & archivo, s
     }
     json cat = cargar_catalogo();
     const json * ent = buscar_entrada(cat, nombre);
+    if (ent == nullptr && ruta(nombre).is_absolute()) nombre = nombre_suelto(ruta(nombre));  // (un chat de antes de moverlo de disco)
     if (ent == nullptr) {  // un .gguf que dejaste a mano en la carpeta Modelos
         const std::string n = normalizar(nombre);
         for (const auto & p : modelos_sueltos(cat))
@@ -1223,6 +1293,8 @@ static bool resolver_modelo(const std::string & nombre_in, fs::path & archivo, s
     }
     return false;
 }
+
+#include "elegir.hpp"
 
 // ------------------------------------------------------------------ chat
 static void mostrar_historial(const Chat & c, size_t ultimos = 6) {
@@ -1466,8 +1538,10 @@ inline uint64_t g_vram_libre = 0;  // (la gráfica libre del equipo detectado, p
 inline std::mutex g_mu_sitio;
 inline std::map<std::string, bool> g_sitio;
 inline bool g_hay_gpu = false;
+inline Equipo g_equipo_sitio;
 static void medir_sitio_otra_vez(const Equipo & e) {  // (al abrir cada modelo)
     std::lock_guard<std::mutex> l(g_mu_sitio);
+    g_equipo_sitio = e;
     g_vram_libre = e.memoria_unificada ? 0 : e.vram_libre();
     g_hay_gpu = !e.gpus.empty() || std::getenv("CECE_PRUEBA_SIN_SITIO");
     g_sitio.clear();
@@ -1510,6 +1584,18 @@ static bool magnitude_por_sitio(const Args & a, const InfoModelo & m, bool avisa
         std::printf("%s🌋 The model (%s) doesn't fit in the free GPU + RAM → Magnitude mode: it splits it across GPU, RAM and SSD.%s\n", TENUE,
                     pide.c_str(), RESET);
     return true;
+}
+static OpcionesMagnitude opciones_magnitude(const Args & a);
+// Tras magnitude_por_sitio (que dijo que no): ¿es porque el modelo no cabe ni con Magnitude?  (Ya se dijo por qué: que no se intente después.)
+static bool no_cabe_ni_con_magnitude(const Args & a, const InfoModelo & m) {
+    const std::string q = minus(a.str("--motor", "auto"));
+    return !magnitude_solo(a) && (q == "auto" || pide_magnitude(a)) && minus(a.str("--magnitude", "auto")) != "no" && !cabe_en_memoria_rapida(m);
+}
+// Lo que este modelo tiene que tener siempre en la gráfica no cabe en ella, y hay otro motor que lo reparte: por qué, o vacío.
+static std::string magnitude_no_cabe(const Args & a, const InfoModelo & m) {
+    if (!opciones_magnitude(a).gpu || !ik_servidor_disponible()) return "";
+    std::lock_guard<std::mutex> l(g_mu_sitio);
+    return MotorMagnitude::no_cabe(m, g_equipo_sitio);
 }
 static bool usar_motor_magnitude(const Args & a, const InfoModelo & m, bool avisar = true) {
     if (magnitude_por_sitio(a, m)) return true;
@@ -1584,7 +1670,7 @@ static OpcionesMagnitude opciones_magnitude(const Args & a) {
     o.vision_obligada = minus(a.str("--vision", "auto")) == "siempre";
     o.vision = !a.tiene("--sin-vision") && minus(a.str("--vision", "auto")) != "no";
     o.especulativa = !a.tiene("--sin-especulativa") && minus(a.str("--especulativa", "auto")) != "no";
-    o.gpu = minus(a.str("--gpu", "auto")) != "no" && minus(a.str("--gpu", "auto")) != "ninguna";
+    o.gpu = !a.tiene("--cpu");  // (con «--gpu none» no hay ninguna que usar)
     return o;
 }
 
@@ -1593,7 +1679,7 @@ static OpcionesIk opciones_ik(const Args & a) {
     o.vision_obligada = minus(a.str("--vision", "auto")) == "siempre";
     o.vision = !a.tiene("--sin-vision") && minus(a.str("--vision", "auto")) != "no";
     o.especulativa = !a.tiene("--sin-especulativa") && minus(a.str("--especulativa", "auto")) != "no";
-    o.gpu = minus(a.str("--gpu", "auto")) != "no" && minus(a.str("--gpu", "auto")) != "ninguna";
+    o.gpu = !a.tiene("--cpu");  // (con «--gpu none» no hay ninguna que usar)
     return o;
 }
 
@@ -1632,10 +1718,11 @@ static bool usar_motor_cece(const Args & a, const InfoModelo & m) {
     if (q == "llama" || q == "llama.cpp" || q == "ik" || q == "ik_llama.cpp" || q == "ik_llama" || magnitude_solo(a)) return false;
     if (magnitude_por_sitio(a, m)) return false;  // (ya se dijo al cargarlo)
     if (pide_magnitude(a) && usar_motor_magnitude(a, m, false)) {
-        std::printf("%s🌋 Magnitude mode: %s → Magnitude runs it (GPU + RAM + SSD).%s\n", TENUE,
-                    m.engram ? "has an Engram table" : !motor_cece_sabe(m) ? "the own engine can't run it yet"
-                                                    : "with vision",
-                    RESET);
+        if (magnitude_no_cabe(a, m).empty())  // (si no, cargar_magnitude dice por qué)
+            std::printf("%s🌋 Magnitude mode: %s → Magnitude runs it (GPU + RAM + SSD).%s\n", TENUE,
+                        m.engram ? "has an Engram table" : !motor_cece_sabe(m) ? "the own engine can't run it yet"
+                                                        : "with vision",
+                        RESET);
         return false;
     }
     if (q == "auto" && m.engram && motor_cece_sabe(m) && usar_motor_magnitude(a, m, false)) {
@@ -1670,6 +1757,13 @@ static bool abrible(Args & a, const InfoModelo & m, std::string & err) {
     if (q == "llama" || q == "llama.cpp") return false;
     if (pide_magnitude(a) || (q == "auto" && magnitude_disponible() && magnitude_sabe(m.arch) && minus(a.str("--magnitude", "auto")) != "no")) {
         if (!magnitude_disponible() || !magnitude_sabe(m.arch)) return false;
+        if (const std::string por = magnitude_no_cabe(a, m); !por.empty()) {  // (directo al que puede, y dicho una vez)
+            std::printf("%s🔀 %s. %s → ik_llama.cpp runs it, split between the graphics card and the RAM.%s\n", TENUE, err.c_str(), por.c_str(), RESET);
+            a.v["--motor"] = "ik";
+            a.v["--magnitude"] = "no";
+            err.clear();
+            return true;
+        }
         std::printf("%s🔀 %s → Magnitude runs it%s.%s\n", TENUE, err.c_str(), ik_servidor_disponible() ? " (or ik_llama.cpp if it can't)" : "", RESET);
         a.v["--motor"] = "magnitude-solo";
         err.clear();
@@ -1708,7 +1802,7 @@ static bool cargar_magnitude(MotorMagnitude & motor, const Args & a, const InfoM
         std::printf("%s   (Magnitude can't run this model yet: %s)%s\n", TENUE, por.c_str(), RESET);
         return false;
     }
-    if (const std::string por = opciones_magnitude(a).gpu && ik_servidor_disponible() ? MotorMagnitude::no_cabe(m, e) : std::string(); !por.empty()) {
+    if (const std::string por = magnitude_no_cabe(a, m); !por.empty()) {
         std::printf("%s🌋 %s → another engine splits it between the graphics card and the RAM.%s\n", TENUE, por.c_str(), RESET);
         return false;
     }
@@ -1807,13 +1901,17 @@ static int cmd_chat(Args a, const Equipo & e) {
             std::printf("No model is installed. Try: %scece-local-ai-run install qwen3.8-27b%s\n", CIAN, RESET);
             return 1;
         }
+        if (const std::string falta = disco_que_falta(nombre); !falta.empty()) {
+            std::printf("%s✗ %s.%s Connect it and try again.\n", ROJO, falta.c_str(), RESET);
+            return 1;
+        }
         std::printf("«%s» isn't installed yet.\n", nombre.c_str());
         const Instalado ins = instalar(nombre, a, e);
         if (!ins.ok) return 1;
         archivo = ins.archivo;
         id = ins.id;
         en_catalogo = true;
-    }
+    } else if (ofrecer_mudanza(a, nombre)) (void) resolver_modelo(nombre, archivo, id, en_catalogo);  // 💽 --disk
     const InfoModelo m = leer_gguf(archivo);
     if (!m.ok) { std::printf("%s✗ %s%s\n", ROJO, m.error.c_str(), RESET); return 1; }
     std::string e_arch;
@@ -1853,7 +1951,7 @@ static int cmd_chat(Args a, const Equipo & e) {
         MotorMagnitude mm;
         if (cargar_magnitude(mm, a, m, e, plan)) return conversar(mm, a, m, e, plan, chat, id);
         a.v["--magnitude"] = "no";  // no pudo: los otros dos (el propio, con los expertos en el SSD, o ik_llama.cpp)
-    }
+    } else if (no_cabe_ni_con_magnitude(a, m)) a.v["--magnitude"] = "no";
     if (usar_motor_cece(a, m)) {
         MotorCece motor;
         std::string err;
@@ -2681,20 +2779,27 @@ static int cmd_modelos() {
     json cat = cargar_catalogo();
     if (adoptar_de_carpetas(cat)) guardar_catalogo(cat);
     const std::string def = cargar_config().value("modelo", "");
+    const std::vector<Disco> discos = listar_discos(false);
     std::printf("\n%s📚 Catalog%s %s(%s)%s\n", NEGRITA, RESET, TENUE, ruta_txt(ruta_catalogo()).c_str(), RESET);
     for (const auto & m : cat["modelos"]) {
         const bool inst = m.contains("instalado");
         std::printf(" %s %s%-22s%s %-30s %s\n", inst ? "✓" : " ", inst ? VERDE : CIAN, m.value("id", "").c_str(), RESET,
                     m.value("nombre", "").c_str(), m.value("tipo", "").c_str());
-        if (inst)
-            std::printf("   %s%s · %s%s%s\n", TENUE, m["instalado"].value("cuant", "").c_str(),
-                        gb(m["instalado"].value("bytes", 0ULL)).c_str(), m.value("id", "") == def ? " · default" : "", RESET);
+        if (inst) {
+            std::error_code ec;
+            const fs::path f = ruta(m["instalado"].value("archivo", ""));
+            const Disco * d = discos.size() > 1 ? disco_de(discos, f) : nullptr;
+            std::printf("   %s%s · %s%s%s%s\n", TENUE, m["instalado"].value("cuant", "").c_str(), gb(m["instalado"].value("bytes", 0ULL)).c_str(),
+                        !fs::exists(f, ec) ? " · ⏏ its disk isn't connected" : d ? (" · 💽 " + d->id).c_str() : "", m.value("id", "") == def ? " · default" : "", RESET);
+        }
         else if (!m.value("nota", "").empty())
             std::printf("   %s%s%s\n", TENUE, m.value("nota", "").c_str(), RESET);
     }
     const auto sueltos = modelos_sueltos(cat);
     if (!sueltos.empty()) {
-        std::printf("\n%s📁 In the Modelos folder%s %s(%s)%s\n", NEGRITA, RESET, TENUE, ruta_txt(carpeta_modelos()).c_str(), RESET);
+        std::string dirs;
+        for (const auto & x : carpetas_modelos()) dirs += (dirs.empty() ? "" : " · ") + ruta_txt(x);
+        std::printf("\n%s📁 In the Modelos folder%s %s(%s)%s\n", NEGRITA, RESET, TENUE, dirs.c_str(), RESET);
         for (const auto & p : sueltos) {
             const InfoModelo info = leer_gguf(p);  // de un modelo partido, todas las partes
             std::error_code ec;
@@ -2731,7 +2836,8 @@ static int cmd_analizar(const Args & a, const Equipo & e) {
         return 1;
     }
     if (!resolver_modelo(n, archivo, id, en_cat)) {
-        std::printf("%s✗ %s%s\n", ROJO, n.empty() ? "Name a model or a .gguf file" : ("«" + n + "» isn't installed (install it or pass the path of the .gguf)").c_str(), RESET);
+        const std::string falta = disco_que_falta(n);
+        std::printf("%s✗ %s%s\n", ROJO, !falta.empty() ? falta.c_str() : n.empty() ? "Name a model or a .gguf file" : ("«" + n + "» isn't installed (install it or pass the path of the .gguf)").c_str(), RESET);
         return 1;
     }
     const InfoModelo m = leer_gguf(archivo);
@@ -3246,7 +3352,8 @@ static int cmd_bench(Args a, const Equipo & e) {
         return 1;
     }
     if (!resolver_modelo(n, archivo, id, en_cat)) {
-        std::printf("%s✗ %s%s\n", ROJO, n.empty() ? "Name a model or a .gguf file" : ("«" + n + "» isn't installed").c_str(), RESET);
+        const std::string falta = disco_que_falta(n);
+        std::printf("%s✗ %s%s\n", ROJO, !falta.empty() ? falta.c_str() : n.empty() ? "Name a model or a .gguf file" : ("«" + n + "» isn't installed").c_str(), RESET);
         return 1;
     }
     const InfoModelo m = leer_gguf(archivo);
@@ -3283,7 +3390,7 @@ static int cmd_bench(Args a, const Equipo & e) {
     if (magnitude_por_sitio(a, m, true)) {
         if (const int r = con_magnitude(); r >= 0) return r;
         a.v["--magnitude"] = "no";
-    }
+    } else if (no_cabe_ni_con_magnitude(a, m)) a.v["--magnitude"] = "no";
     if (usar_motor_cece(a, m)) {
         MotorCece motor;
         if (motor.cargar(m, plan, err, opciones_cece(a, &m, &e))) {
@@ -3693,7 +3800,7 @@ static int cmd_equipo(const Equipo & e) {
     if (e.vistas.empty()) std::printf("  🍳 GPU: none visible\n");
     for (size_t i = 0; i < e.vistas.size(); ++i) {
         const Gpu & g = e.vistas[i];
-        const bool usada = std::any_of(e.gpus.begin(), e.gpus.end(), [&](const Gpu & x) { return x.dev == g.dev; });
+        const bool usada = std::any_of(e.gpus.begin(), e.gpus.end(), [&](const Gpu & x) { return x.n == g.n; });
         std::string otros;
         for (const auto & b : g.otros_backends) otros += (otros.empty() ? "" : ", ") + b;
         std::printf("  🍳 GPU %zu: %s%s%s · %s\n", i, NEGRITA, g.descripcion.c_str(), RESET, g.familia.c_str());
@@ -3708,7 +3815,13 @@ static int cmd_equipo(const Equipo & e) {
     std::printf("  🧑‍🍳 RAM: %s free of %s%s%s\n", gb(e.ram_libre).c_str(), gb(e.ram_total).c_str(),
                 e.ram_gbs > 0 ? fmt(" · reads at %.0f GB/s", e.ram_gbs).c_str() : "", e.memoria_unificada ? " · unified memory" : "");
     std::printf("  🏃 CPU: %s · %d cores / %d threads\n", e.cpu.c_str(), e.nucleos, e.hilos);
-    std::printf("  🥫 SSD: %s free in %s\n", gb(disco_libre(carpeta_modelos())).c_str(), ruta_txt(carpeta_modelos()).c_str());
+    {
+        const std::vector<Disco> discos = listar_discos();
+        const fs::path dir = carpeta_modelos();
+        const Disco * d = disco_de(discos, dir);
+        std::printf("  🥫 Disk: %s%s free in %s%s\n", d ? (d->id + (d->tipo.empty() ? "" : " (" + d->tipo + ")") + " · ").c_str() : "", gb(disco_libre(dir)).c_str(), ruta_txt(dir).c_str(),
+                    discos.size() > 1 ? fmt(" · %zu disks: choose with «cece disk»", discos.size()).c_str() : "");
+    }
     std::string bk;
     for (const auto & b : e.backends) bk += (bk.empty() ? "" : ", ") + b;
     std::printf("  ⚙️  Backends loaded: %s · llama.cpp %s\n", bk.c_str(), CECE_LLAMA_TAG);
@@ -3721,8 +3834,8 @@ static int cmd_equipo(const Equipo & e) {
     if (!hay_gpu_bk)
         std::printf("  %s⚠ This program was built without GPU backends. Install again with Vulkan (for NVIDIA, AMD and Intel) or CUDA.%s\n", AMARILLO, RESET);
     if (g_verbose) std::printf("  %s%s%s\n", TENUE, llama_print_system_info(), RESET);
-    std::printf("\n  Choose: %s--backend vulkan%s (or cuda, nvdriver, rocm, sycl, metal) · %s--gpu 0,1%s · %s--cpu%s · measure again: %scomputer --measure%s\n",
-                CIAN, RESET, CIAN, RESET, CIAN, RESET, CIAN, RESET);
+    std::printf("\n  Choose the graphics card: %scece gpu%s · the disk: %scece disk%s · how it's used: %s--backend vulkan%s (or cuda, nvdriver, rocm, sycl, metal) · measure again: "
+                "%scomputer --measure%s\n", CIAN, RESET, CIAN, RESET, CIAN, RESET, CIAN, RESET);
     return 0;
 }
 
@@ -3986,9 +4099,9 @@ static int cmd_comprimir(const Args & a) {
         const fs::path p = gguf_en_carpeta(id, true);
         if (!p.empty() && bits_de_tipo(leer_gguf(p).tipo_principal) > bits_de_tipo(leer_gguf(origen).tipo_principal)) origen = p;
     }
-    else {  // un .gguf suelto dentro de Modelos/<carpeta>/…: el comprimido va a la misma carpeta
+    else if (const fs::path b = carpeta_modelos_de(origen); !b.empty()) {  // un .gguf suelto dentro de Modelos/<carpeta>/…: el comprimido va a la misma carpeta
         std::error_code e;
-        const fs::path rel = fs::relative(fs::weakly_canonical(origen, e), fs::weakly_canonical(carpeta_modelos(), e), e);
+        const fs::path rel = fs::relative(fs::weakly_canonical(origen, e), fs::weakly_canonical(b, e), e);
         if (!e && !rel.empty() && rel.begin()->string() != ".." && std::distance(rel.begin(), rel.end()) > 1) id = rel.begin()->string();
     }
     const InfoModelo m = leer_gguf(origen);
@@ -4081,18 +4194,9 @@ static int cmd_comprimir(const Args & a) {
 
     if (a.tiene("--borrar-original")) {
         // Solo lo que está dentro de la carpeta Modelos (un archivo tuyo de otra carpeta no se borra).
-        const fs::path mod = fs::weakly_canonical(carpeta_modelos(), ec);
-        auto dentro = [&](const fs::path & p) {
-            std::error_code e;
-            const fs::path c = fs::weakly_canonical(p, e);
-            auto i = mod.begin(), j = c.begin();
-            for (; i != mod.end() && j != c.end(); ++i, ++j)
-                if (minus(i->string()) != minus(j->string())) return false;
-            return i == mod.end() && !e;
-        };
         uint64_t liberado = 0;
         for (const auto & p : m.archivos)
-            if (p != destino && dentro(p)) {
+            if (p != destino && !carpeta_modelos_de(p).empty()) {
                 liberado += fs::file_size(p, ec);
                 fs::remove(p, ec);
             }
@@ -4114,14 +4218,23 @@ static int cmd_desinstalar(const Args & a) {
     json cat = cargar_catalogo();
     json * m = buscar_entrada(cat, a.sueltos[0]);
     if (m == nullptr || !m->contains("instalado")) { std::printf("%s✗ It isn't installed.%s\n", ROJO, RESET); return 1; }
-    const fs::path dir = carpeta_modelos() / m->value("id", "");
+    // 💽 Su carpeta en cada disco (con --keep al moverlo puede haber dos copias).
+    std::vector<fs::path> dirs;
+    std::string donde;
     std::error_code ec;
-    const bool es_nuestro = fs::exists(dir, ec) && contiene(ruta_txt(ruta((*m)["instalado"].value("archivo", ""))), ruta_txt(dir));
-    if (!preguntar(fmt("Delete %s%s?", m->value("nombre", "").c_str(), es_nuestro ? (" (" + ruta_txt(dir) + ")").c_str() : " from the catalog (your file isn't touched)"), a)) return 0;
-    if (es_nuestro) fs::remove_all(dir, ec);
+    const fs::path archivo = ruta((*m)["instalado"].value("archivo", ""));
+    for (const fs::path & base : carpetas_modelos())
+        if (const fs::path dir = base / ruta(m->value("id", "")); fs::exists(dir, ec)) { dirs.push_back(dir); donde += (donde.empty() ? "" : ", ") + ruta_txt(dir); }
+    const bool es_nuestro = std::any_of(dirs.begin(), dirs.end(), [&](const fs::path & d) { return esta_dentro(archivo, d); });
+    if (const std::string falta = disco_que_falta(m->value("id", "")); !falta.empty()) {
+        std::printf("%s✗ %s.%s Connect it to delete the files.\n", ROJO, falta.c_str(), RESET);
+        return 1;
+    }
+    if (!preguntar(fmt("Delete %s%s?", m->value("nombre", "").c_str(), es_nuestro ? (" (" + donde + ")").c_str() : " from the catalog (your file isn't touched)"), a)) return 0;
+    if (es_nuestro) for (const auto & dir : dirs) fs::remove_all(dir, ec);
     m->erase("instalado");
     guardar_catalogo(cat);
-    std::printf("%s✓ Desinstalado.%s\n", VERDE, RESET);
+    std::printf("%s✓ Uninstalled.%s\n", VERDE, RESET);
     return 0;
 }
 
@@ -4318,9 +4431,21 @@ int main(int argc, char ** argv) {
     g_verbose = a.tiene("--verbose") || std::getenv("CECE_VERBOSE") != nullptr;
     organizar_carpetas();  // Modelos/ y UserAndChats/ (y mueve lo que dejó una versión anterior)
     // ⚙️ Los ajustes guardados con «config» (lo escrito en la orden manda).
+    g_args_escritos = a;
+    const bool con_disco = a.tiene("--disco");
     if (a.orden != "config" && a.orden != "configurar" && a.orden != "ajustes" && a.orden != "completar") {
         aplicar_config(a);
         preparar_consola(a.tiene("--sin-color"));
+    }
+    g_barra = a.tiene("--progreso");
+    // 💽 El disco de los modelos: el de la orden, el de CECE_MODELOS o el elegido con «cece disk».
+    if (con_disco) a.v["--dicho-disco"] = "1";
+    else if (!entorno("CECE_MODELOS").empty()) a.v.erase("--disco");
+    {
+        std::string err;
+        Args b = a;
+        if (!con_disco && !b.tiene("--disco") && entorno("CECE_MODELOS").empty()) b.v["--disco"] = cargar_config().value("opciones", json::object()).value("disco", std::string());
+        if (!aplicar_disco(b, con_disco, err) && con_disco) { std::printf("%s✗ --disk: %s.%s See them with: %scece disk%s\n", ROJO, err.c_str(), RESET, CIAN, RESET); return 1; }
     }
     if (a.tiene("--permissions")) {
         const std::string v = minus(a.str("--permissions"));
@@ -4346,7 +4471,7 @@ int main(int argc, char ** argv) {
                                           "graficas", "gráficas", "controladores", "actualizar", "update", "usar", "desinstalar",
                                           "perfil", "perfiles", "plugins", "plugin", "config", "configurar", "ajustes",
                                           "completar", "comprimir", "cuantizar", "claves", "api", "apikeys", "__probar-ik", "__cpu-ik", "__ik", "servir", "serve",
-                                          "servidor", "integrar", "integraciones", "claves-api", "agente", "agent", "__probar-vision", "__probar-internet", "__probar-vivo", "__probar-equipo", "__probar-cuant", "__probar-navegador", "__probar-ocr", "__probar-bucles", "__probar-generar", "__probar-permisos", "app", "engram", "diccionario", "optimizar", "dflash"};
+                                          "servidor", "integrar", "integraciones", "claves-api", "agente", "agent", "__probar-vision", "__probar-internet", "__probar-vivo", "__probar-equipo", "__probar-cuant", "__probar-navegador", "__probar-ocr", "__probar-bucles", "__probar-generar", "__probar-permisos", "app", "engram", "diccionario", "optimizar", "dflash", "gpu", "disco"};
         bool conocida = false;
         for (const char * o : kOrdenes) conocida |= a.orden == o;
         if (!conocida) {
@@ -4414,6 +4539,7 @@ int main(int argc, char ** argv) {
     }
     if (a.orden == "integrar" || a.orden == "integraciones") return cmd_integrar(a);
     if (a.orden == "claves-api") return cmd_claves_api(a);
+    if (a.orden == "disco") return cmd_disco(a);
     if (a.orden == "chat") {   // ☁️ por API: sin cargar gráficas ni llama.cpp
         const int rc = chat_remoto(a);
         if (rc >= 0) return rc;
@@ -4496,26 +4622,15 @@ int main(int argc, char ** argv) {
     }
     if ((a.orden == "chat" || a.orden == "bench" || a.orden == "servir" || a.orden == "serve" || a.orden == "servidor") && !a.tiene("--sin-optimizar"))
         optimizar::contar(optimizar::hacer(a.str("--cerrar"), false), false);
-    PreferenciasGpu pref;
-    std::string bks = a.str("--backend", std::getenv("CECE_BACKEND") ? std::getenv("CECE_BACKEND") : "");
-    // 🦀 nvdriver (github.com/nvdriver/nvdriver): un driver del núcleo de Linux para NVIDIA que hace funcionar el CUDA de
-    // siempre.  Elegirlo es usar CUDA; si su módulo (nvidia_rs) no está cargado, se avisa y va con el driver de NVIDIA.
-    if (minus(recortar(bks)) == "nvdriver") {
-#if defined(__linux__)
-        const bool cargado = driver_nvidia() == "nvdriver";
-        if (a.orden == "chat" || a.orden == "bench" || a.orden == "equipo" || a.orden == "servir" || a.orden == "serve" || a.orden == "app")
-            std::printf(cargado ? "%s🦀 nvdriver (nvidia_rs) loaded: the graphics card runs with CUDA on nvdriver.%s\n"
-                                : "%s⚠ nvdriver isn't loaded (install it separately: github.com/nvdriver/nvdriver); going on with CUDA on the NVIDIA driver.%s\n",
-                        cargado ? VERDE : AMARILLO, RESET);
-#else
-        std::printf("%s⚠ nvdriver only exists on Linux: here the graphics card runs as usual (CUDA or Vulkan).%s\n", AMARILLO, RESET);
-#endif
-        bks = "cuda";
+    Equipo e = detectar_equipo(preferencias_gpu(a, a.orden == "chat" || a.orden == "bench" || a.orden == "equipo" || a.orden == "servir" ||
+                                                       a.orden == "serve" || a.orden == "app"));
+    if (a.orden == "gpu") {
+        const int rc = cmd_gpu(a, e);
+        llama_backend_free();
+        return rc;
     }
-    for (auto & b : partir(bks, ',')) if (!recortar(b).empty()) pref.backends.push_back(recortar(b));
-    for (auto & x : partir(a.str("--gpu"), ',')) if (!recortar(x).empty()) pref.solo.push_back(std::atoi(x.c_str()));
-    pref.sin_gpu = a.tiene("--cpu") || minus(bks) == "cpu";
-    Equipo e = detectar_equipo(pref);
+    if (e.gpus_a_mano || e.gpus.size() > 1) identificar_gpus(e);
+    avisar_gpus(e);
     medir_sitio_otra_vez(e);
     if (g_perfil) {
         limitar_equipo(e, *g_perfil);

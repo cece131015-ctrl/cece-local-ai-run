@@ -24,7 +24,7 @@ env:
   GH_TOKEN: ${{ github.token }}
   REPO: ${{ github.repository }}
 jobs:
-  # 🌋 Magnitude: solo cambia cuando cambia su commit fijado, así que se compila una vez y se guarda en la caché.
+  # 🌋 Magnitude: solo cambia cuando cambia su commit fijado (o magnitude.patch), así que se compila una vez y se guarda en la caché.
   magnitude:
     if: ${{ !inputs.run }}
     runs-on: windows-latest
@@ -41,7 +41,7 @@ jobs:
         id: cache
         with:
           path: magnitude-hecho
-          key: magnitude-windows-x64-${{ steps.codigo.outputs.commit }}-v1
+          key: magnitude-windows-x64-${{ steps.codigo.outputs.commit }}-${{ hashFiles('repo/cmake/magnitude.patch') }}-v1
       - name: Compilar Magnitude
         if: steps.cache.outputs.cache-hit != 'true'
         env:

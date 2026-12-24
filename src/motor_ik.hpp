@@ -121,6 +121,29 @@ inline int puerto_libre() {
 }
 
 // Un programa hijo que vive mientras viva este (su salida va a un archivo de registro).
+// 🎮 Un programa con CUDA usa la NVIDIA para leer el prompt aunque se le pida ir con la CPU.  Si se eligió otra tarjeta, o ninguna, los
+// que se arranquen mientras esto viva no la ven.
+class EsconderCuda {
+  public:
+    explicit EsconderCuda(bool si) : si_(si) {
+        if (!si_) return;
+        habia_ = std::getenv("CUDA_VISIBLE_DEVICES") != nullptr;
+        antes_ = entorno("CUDA_VISIBLE_DEVICES");
+        poner_entorno("CUDA_VISIBLE_DEVICES", "-1");
+    }
+    ~EsconderCuda() {
+        if (!si_) return;
+        if (habia_) poner_entorno("CUDA_VISIBLE_DEVICES", antes_);
+        else quitar_entorno("CUDA_VISIBLE_DEVICES");
+    }
+    EsconderCuda(const EsconderCuda &) = delete;
+    EsconderCuda & operator=(const EsconderCuda &) = delete;
+
+  private:
+    bool si_, habia_ = false;
+    std::string antes_;
+};
+
 class ProcesoHijo {
   public:
     ProcesoHijo() = default;
@@ -282,6 +305,13 @@ struct OpcionesIk {
     int espera_s = 3600;       // cargar un modelo grande del disco puede tardar
 };
 
+// Lo que Magnitude escribe cuando todo va bien (por dónde va la carga y con qué ha quedado): no dice por qué se cerró.
+inline bool magnitude_va_bien(const std::string & l) {
+    for (const char * p : {"load ", "host resolution", "worker readiness", "model=", "serving http", "devices ", "one device"})
+        if (empieza(l, std::string("magnitude-engine: ") + p)) return true;
+    return false;
+}
+
 // Las últimas líneas del registro del servidor (para decir por qué no arrancó).
 inline std::string cola_registro(const fs::path & f, size_t lineas = 6, bool solo_errores = false, size_t hasta = 600) {
     std::string t;
@@ -300,8 +330,7 @@ inline std::string cola_registro(const fs::path & f, size_t lineas = 6, bool sol
     }
     // Magnitude dice al cerrarse por qué, en una línea suya; lo demás son medidas (que también hablan de «error»).
     for (size_t k = v.size(); k-- > 0;)
-        if (empieza(v[k], "magnitude-engine: ") && !contiene(v[k], "worker ended") && !empieza(v[k], "magnitude-engine: load ") &&
-            !empieza(v[k], "magnitude-engine: host resolution") && !empieza(v[k], "magnitude-engine: worker readiness")) return cortar(v[k], hasta);  // (esas dicen por dónde va)
+        if (empieza(v[k], "magnitude-engine: ") && !contiene(v[k], "worker ended") && !magnitude_va_bien(v[k])) return cortar(v[k], hasta);
     // Primero las líneas con «error»: son las que dicen qué pasó.
     std::string r;
     for (const auto & l : v)
@@ -322,6 +351,7 @@ inline const Proveedor & proveedor_ik() {
 // y se vuelve a arrancar solo si se cierra.
 // Quien abre el modelo puede querer contar cómo va (el panel: «preparando… 45 s»).  Se llama desde su mismo hilo.
 inline thread_local std::function<void(const std::string &)> g_al_cargar;
+inline thread_local std::function<void(const std::string &)> g_avance_carga;  // (lo mismo para el monitor del panel; no quita la barra de la terminal)
 
 class MotorLocal : public MotorRemoto {
   public:
@@ -398,7 +428,10 @@ class MotorLocal : public MotorRemoto {
         puerto_ = puerto_libre();
         if (puerto_ <= 0) { err = "I can't find a free port on 127.0.0.1"; return -4; }
         args.at(i_puerto) = std::to_string(puerto_);
-        if (!proc_.arrancar(programa, args, registro_, err)) return -4;
+        {
+            const EsconderCuda sin_ella(sin_cuda_);
+            if (!proc_.arrancar(programa, args, registro_, err)) return -4;
+        }
         programa_ = programa;
         args_ = args;
         i_puerto_ = i_puerto;
@@ -441,7 +474,9 @@ class MotorLocal : public MotorRemoto {
             if (van >= dicho + 2) {
                 dicho = van;
                 const std::string donde = paso(), cuanto = van >= 120 ? fmt("%d min", van / 60) : fmt("%d s", van);
-                if (g_al_cargar) g_al_cargar((donde.empty() ? fase_ : fase_ + ": " + donde) + (van > 0 ? " · " + cuanto : ""));
+                const std::string va = (donde.empty() ? fase_ : fase_ + ": " + donde) + (van > 0 ? " · " + cuanto : "");
+                if (g_avance_carga) g_avance_carga(va);
+                if (g_al_cargar) g_al_cargar(va);
                 else if (en_terminal && van >= 4) {
                     std::printf("\r\x1b[K%s      ⏳ %s%s%s", TENUE, donde.c_str(), ((donde.empty() ? "" : " · ") + cuanto).c_str(), RESET);
                     std::fflush(stdout);
@@ -482,6 +517,7 @@ class MotorLocal : public MotorRemoto {
     }
 
     ProcesoHijo proc_;
+    bool sin_cuda_ = false;  // que no vea las NVIDIA (ver EsconderCuda)
     const Proveedor * prov_ = nullptr;
     fs::path programa_, registro_;
     std::vector<std::string> args_;  // los del arranque que funcionó (para volver a arrancarlo)
@@ -511,9 +547,13 @@ class MotorIk : public MotorLocal {
         // La gráfica, solo si ik_llama.cpp se compiló con CUDA y hay una NVIDIA (ik_llama.cpp no mantiene Vulkan).
         const bool nvidia = hay_nvidia(e);
         const bool hay_gpu = o.gpu && nvidia && ik_servidor_con_gpu();
+        sin_cuda_ = !o.gpu || !nvidia;
         if (o.gpu && nvidia && !ik_servidor_con_gpu())
             aviso_gpu_ = "ik_llama.cpp runs on the CPU only: to use your NVIDIA, install the CUDA Toolkit (winget install Nvidia.CUDA) and "
                          "run the installer again (or use Magnitude, which uses it without CUDA: --engine magnitude)";
+        else if (o.gpu && !nvidia && e.gpus_a_mano && !e.gpus.empty())
+            aviso_gpu_ = "ik_llama.cpp only uses NVIDIA cards, so with the one you chose (" + nombre_gpu(e.gpus[0]) + ") this model runs on the CPU. "
+                         "Magnitude can use it: --engine magnitude";
         // Su caché de prompts en la RAM: 8 GB de serie, demasiado con 16 GB.  Un octavo de la RAM, como mucho 4 GB.
         uint64_t cache_mb = std::max<uint64_t>(256, std::min<uint64_t>(4096, e.ram_total / 8 / (1024 * 1024)));
         // ⚡ DFlash-2 si el modelo tiene el suyo y aquí no va peor con él; si no, su cabeza MTP.
@@ -524,7 +564,7 @@ class MotorIk : public MotorLocal {
             dflash.clear();
         }
         // 🎮 ¿Cabe entero en la gráfica?  Si no, cada mega de VRAM cuenta: lo que no entra lo calcula la CPU, que es la que frena.
-        const bool gpu_justa = hay_gpu && (double) (m.bytes_total - m.bytes_tablas) * 1.05 + (double) m.kv_token * ctx_ + 1.0e9 > (double) e.vram_libre();
+        const bool gpu_justa = hay_gpu && (double) (m.bytes_total - m.bytes_tablas) * 1.05 + (double) m.kv_token * ctx_ + 1.0e9 > (double) vram_nvidia(e);
         // (Medido por turnos con Muse Glimmer 30B en una RTX de 8 GB: el sitio del borrador saca capas de la gráfica y no compensa:
         // 1,1–3,0 tok/s con él, 2,1–3,6 sin él, y lee la mitad de rápido.  Con «cece dflash MODELO» se usa igualmente.)
         if (!dflash.empty() && gpu_justa && !m.es_moe() && !borrador::leer_nota(m).value("siempre", false)) {
@@ -556,7 +596,7 @@ class MotorIk : public MotorLocal {
         };
         // 💾 Esos atajos copian los pesos en la RAM (ik_llama.cpp apaga el mmap).  Si el modelo no cabe, no van: con mmap,
         // lo que no cabe se lee del SSD; sin él, el sistema se quedaría sin memoria.
-        const double sitio = (double) e.ram_libre + (hay_gpu ? (double) e.vram_libre() : 0.0);
+        const double sitio = (double) e.ram_libre + (hay_gpu ? (double) vram_nvidia(e) : 0.0);
         en_ssd_ = std::getenv("CECE_PRUEBA_SIN_SITIO") ||
                   (e.ram_libre > 0 && (double) m.bytes_total * 1.05 + 1.5e9 + (double) cache_mb * 1048576.0 > sitio);
         // 👁 La visión de algunos modelos pesa gigas (Muse Glimmer: 3,9 GB).  Si con ella no cabe todo, primero el texto: se abre con
@@ -597,6 +637,10 @@ class MotorIk : public MotorLocal {
             }
             if (con_gpu) {
                 args.push_back("-ngl"); args.push_back("999"); args.push_back("--fit");
+                if (const std::string d = cuda_elegidas(e); !d.empty()) {
+                    args.insert(args.end(), {"-dev", d});
+                    if (con_esp == DFLASH) args.insert(args.end(), {"-devd", d});
+                }
                 // Lo que «--fit» deja libre: algo para el escritorio y sitio para el borrador y la visión, que se cargan después
                 // (él no cuenta con ellos: llenaba la gráfica y el borrador tiraba el servidor).
                 std::error_code ec2;
@@ -705,9 +749,25 @@ class MotorIk : public MotorLocal {
   private:
     bool gpu_ = false, en_ssd_ = false;
 
+    // 🎮 ik_llama.cpp solo usa las NVIDIA: su memoria libre (la de una Radeon elegida a la vez no cuenta para él).
+    static uint64_t vram_nvidia(const Equipo & e) {
+        uint64_t s = 0;
+        for (const auto & g : e.gpus) if (!g.integrada && g.fabricante == Fabricante::NVIDIA) s += g.libre;
+        return s;
+    }
+    // Las que eligió el usuario, como las llama CUDA («CUDA1»).  Vacío: todas las NVIDIA, que es lo normal.
+    static std::string cuda_elegidas(const Equipo & e) {
+        if (!e.gpus_a_mano) return "";
+        size_t hay = 0, van = 0;
+        std::string r;
+        for (const auto & g : e.vistas) hay += g.nombres.count("CUDA");
+        for (const auto & g : e.gpus)
+            if (const auto it = g.nombres.find("CUDA"); it != g.nombres.end()) { r += (r.empty() ? "" : ",") + it->second; ++van; }
+        return van < hay ? r : "";
+    }
     // Un proyector de imágenes grande no se come la gráfica: mirar una foto con la CPU cuesta unos segundos; escribir con medio
     // modelo fuera de la gráfica, siempre.
-    static bool vision_en_cpu(uint64_t peso, const Equipo & e) { return (double) peso > (double) e.vram_libre() * 0.2; }
+    static bool vision_en_cpu(uint64_t peso, const Equipo & e) { return (double) peso > (double) vram_nvidia(e) * 0.2; }
 
     // El corpus para su borrador por sufijos: lo más reciente del diccionario (64 KB), en JSON (una lista de textos).
     static fs::path preparar_corpus_ik() {
