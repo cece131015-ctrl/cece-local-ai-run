@@ -198,6 +198,19 @@ inline void despierto() {
 #endif
 }
 
+// Lo mismo mientras viva: para una descarga, que puede durar horas.  (Con la batería, Windows puede dormirse igual.)
+struct Despierto {
+#if defined(_WIN32)
+    Despierto() { SetThreadExecutionState(ES_CONTINUOUS | ES_SYSTEM_REQUIRED); }
+    ~Despierto() { SetThreadExecutionState(ES_CONTINUOUS); }
+#else
+    Despierto() {}
+    ~Despierto() {}
+#endif
+    Despierto(const Despierto &) = delete;
+    Despierto & operator=(const Despierto &) = delete;
+};
+
 inline std::string unir(const std::vector<std::string> & v) {
     std::string r;
     for (const auto & x : v) r += (r.empty() ? "" : ", ") + x;

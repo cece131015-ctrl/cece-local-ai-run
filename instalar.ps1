@@ -590,7 +590,15 @@ New-Item -ItemType Directory -Force -Path $destino | Out-Null
 # (si estaba abierta, se vuelve a abrir al acabar: la app, el código y el panel quedan al día de una vez)
 $appAbierta = [bool](Get-Process cece-app -ErrorAction SilentlyContinue | Where-Object { $_.Path -like "$destino\*" })
 Get-Process cece-app -ErrorAction SilentlyContinue | Where-Object { $_.Path -like "$destino\*" } | ForEach-Object { $_.CloseMainWindow() | Out-Null }
-foreach ($i in 1..20) { if (-not (Get-Process cece-local-ai-run, cece, cece-app, cece-ik-servidor, cece-magnitude -ErrorAction SilentlyContinue | Where-Object { $_.Path -like "$destino\*" })) { break }; Start-Sleep 1 }
+# Con cualquier otro Cece abierto (una terminal, «cece serve»…) Windows no deja cambiar sus archivos: se espera a que lo cierres.
+foreach ($i in 1..600) {
+    $abiertos = @(Get-Process cece-local-ai-run, cece, cece-app, cece-ik-servidor, cece-ik-servidor-cuda, cece-magnitude -ErrorAction SilentlyContinue | Where-Object { $_.Path -like "$destino\*" })
+    if ($abiertos.Count -eq 0) { break }
+    if ($i -eq 10) {
+        Write-Host "⏳ Cece is still open ($(($abiertos | ForEach-Object { "$($_.ProcessName), process $($_.Id)" }) -join ' · ')). Close it and this goes on by itself (it waits 10 minutes)…" -ForegroundColor Yellow
+    }
+    Start-Sleep 1
+}
 try {
     if ($Hecho) {
         # Si aquí se compiló ik_llama.cpp con CUDA y el paquete no trae el suyo, se conserva (aparte: el nuevo va con la CPU).
@@ -708,3 +716,4 @@ if (($appAbierta -or $env:CECE_REABRIR_APP) -and (Test-Path "$destino\cece-app.e
 Write-Host "`n  Next:  open «Cece» from the Start menu (or: cece app)  ·  in the terminal: cece-local-ai-run install qwen3.6-35b-a3b   and then   cece-local-ai-run chat"
 Write-Host "  Settings:    cece-local-ai-run config        ·  Tab completion:  cece-local-ai-run completion powershell | Out-String | Invoke-Expression"
 Write-Host "  Update everything later:  cece-local-ai-run update program   (or run this installer again)"
+if ($Hecho) { Set-Content (Join-Path $PSScriptRoot "instalado") "ok" }   # (instalar-web.ps1 lo mira: llegó hasta el final)

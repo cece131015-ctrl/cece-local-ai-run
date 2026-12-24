@@ -365,6 +365,7 @@ class Motor {
 
     bool cargar(const InfoModelo & m, Plan & p, std::string & err) {
         fijar(p);
+        esfuerzos_ = m.esfuerzos;
         static int ultimo = -1;
         ultimo = -1;
         p.mp.progress_callback = [](float f, void *) {
@@ -758,6 +759,7 @@ class Motor {
     llama_context * ctx_ = nullptr, * ctx_dft_ = nullptr;
     const llama_vocab * vocab_ = nullptr;
     common_chat_templates_ptr tmpls_;
+    std::vector<std::string> esfuerzos_;  // los niveles de razonamiento que admite la plantilla (vacío: cualquiera)
     common_sampler * smpl_ = nullptr;
     common_speculative * spec_ = nullptr;
     mtmd_context * vis_ = nullptr;  // 👁 visión (mmproj)
@@ -919,7 +921,7 @@ class Motor {
         }
         in.add_generation_prompt = true;
         in.enable_thinking = nivel.activo();
-        if (nivel.esfuerzo()) in.chat_template_kwargs["reasoning_effort"] = std::string("\"") + nivel.esfuerzo() + "\"";
+        if (nivel.esfuerzo()) in.chat_template_kwargs["reasoning_effort"] = "\"" + esfuerzo_admitido(esfuerzos_, nivel.esfuerzo()) + "\"";
         in.reasoning_format = COMMON_REASONING_FORMAT_AUTO;
         try {
             in.use_jinja = true;

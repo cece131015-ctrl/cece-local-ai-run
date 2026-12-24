@@ -9,7 +9,7 @@
 Own C++ engine · OpenAI- and Anthropic-compatible API · web panel · agent that drives the computer · Windows, macOS, Linux, ARM64 and Android
 
 [![Tests](https://github.com/cece131015-ctrl/cece-local-ai-run/actions/workflows/pruebas.yml/badge.svg)](https://github.com/cece131015-ctrl/cece-local-ai-run/actions/workflows/pruebas.yml)
-![Version](https://img.shields.io/badge/version-5.2.0-blue)
+![Version](https://img.shields.io/badge/version-5.2.1-blue)
 ![Systems](https://img.shields.io/badge/Windows%20%7C%20macOS%20%7C%20Linux%20%7C%20ARM64%20%7C%20Android-informational)
 [![License](https://img.shields.io/badge/license-MIT-green)](LICENSE)
 
@@ -96,7 +96,7 @@ flowchart LR
 
 | The model that doesn't fit | Runs with |
 |---|---|
-| With experts (MoE) or an Engram table, and you have a graphics card | 🌋 Magnitude (GPU + RAM + SSD) |
+| With experts (MoE) or an Engram table, and you have a graphics card | 🌋 Magnitude (GPU + RAM + SSD). If memory is short, it turns off vision and speculative writing by itself |
 | Magnitude doesn't know it or can't load it, it has no experts, or there's no graphics card | ⚡ ik_llama.cpp reads + 🧠 own engine writes, with the rest on the SSD |
 
 `cece settings magnitude no` turns it off. It works, but the SSD is much slower than the RAM: expect fewer tok/s.

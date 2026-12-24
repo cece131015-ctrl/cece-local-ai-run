@@ -1,6 +1,6 @@
 name: ik_llama.cpp con CUDA (instalador rápido)
-# El servidor de ik_llama.cpp con CUDA para Windows, una copia para CPU con AVX2 y otra con AVX-512.  Lo descarga
-# instalar-web.ps1 si hay una NVIDIA.  Solo cambia con el commit fijado de ik_llama.cpp: si ya está publicado, no hace nada.
+# El servidor de ik_llama.cpp con CUDA para Windows, uno por generación de NVIDIA (así pesa poco: con todas juntas era
+# 1 GB) y por CPU (AVX2 o AVX-512).  Lo descarga instalar-web.ps1 si hay una NVIDIA.  Solo cambia con el commit fijado de ik_llama.cpp: si ya está publicado, no hace nada.
 on:
   push:
     branches: [main]
@@ -28,6 +28,12 @@ jobs:
       fail-fast: false
       matrix:
         cpu: [avx512, avx2]
+        gpu: [rtx50, rtx40, rtx30, rtx20]
+        include:
+          - { gpu: rtx50, arq: 120a-real }
+          - { gpu: rtx40, arq: 89-real }
+          - { gpu: rtx30, arq: 86-real }
+          - { gpu: rtx20, arq: 75-real }   # (y las GTX 16)
     steps:
       - name: Código
         id: codigo
@@ -35,9 +41,9 @@ jobs:
           git clone "https://github.com/$env:REPO" repo
           git -C repo checkout --detach "${{ github.sha }}"
           $c = (Select-String -Path repo/ik-servidor/CMakeLists.txt -Pattern 'set\(CECE_IK_COMMIT "([0-9a-f]{40})"').Matches[0].Groups[1].Value
-          $marca = "$c · cuda 13 · receta 1"
+          $marca = "$c · cuda 13 · receta 2"
           $ya = ""
-          try { $ya = (curl.exe -fsSL "https://github.com/$env:REPO/releases/download/prebuilt/ik-cuda-${{ matrix.cpu }}-windows-x64.txt" 2>$null) } catch {}
+          try { $ya = (curl.exe -fsSL "https://github.com/$env:REPO/releases/download/prebuilt/ik-cuda-${{ matrix.gpu }}-${{ matrix.cpu }}-windows-x64.txt" 2>$null) } catch {}
           "marca=$marca" >> $env:GITHUB_OUTPUT
           "hacer=$(if ("$ya".Trim() -eq $marca) { 'no' } else { 'si' })" >> $env:GITHUB_OUTPUT
           $global:LASTEXITCODE = 0
@@ -58,8 +64,8 @@ jobs:
           @(
             "@echo off",
             "call `"$vs\VC\Auxiliary\Build\vcvars64.bat`" >nul || exit /b 1",
-            "set NVCC_APPEND_FLAGS=-allow-unsupported-compiler",
-            "cmake -S repo\ik-servidor -B ik -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER=cl -DCMAKE_CXX_COMPILER=cl -DCECE_IK_NATIVO=OFF -DCECE_IK_AVX512=$x -DCECE_IK_CUDA=ON -DCECE_IK_SALIDA=%CD:\=/%/sal `"-DCMAKE_CUDA_ARCHITECTURES=75-virtual;80-virtual;86-real;89-real;120a-real`" || exit /b 1",
+            "set NVCC_APPEND_FLAGS=-allow-unsupported-compiler -compress-mode=size",
+            "cmake -S repo\ik-servidor -B ik -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER=cl -DCMAKE_CXX_COMPILER=cl -DCECE_IK_NATIVO=OFF -DCECE_IK_AVX512=$x -DCECE_IK_CUDA=ON -DCECE_IK_SALIDA=%CD:\=/%/sal `"-DCMAKE_CUDA_ARCHITECTURES=${{ matrix.arq }}`" || exit /b 1",
             "cmake --build ik --target cece-ik-servidor -j 4 || exit /b 1"
           ) | Set-Content compilar.bat -Encoding ascii
           cmd /c compilar.bat
@@ -70,11 +76,27 @@ jobs:
           New-Item -ItemType Directory -Force q | Out-Null
           Move-Item sal/cece-ik-servidor.exe q/cece-ik-servidor-cuda.exe
           Set-Content q/cece-ik-servidor-cuda.gpu "cuda"
-          $n = "ik-cuda-${{ matrix.cpu }}-windows-x64"
+          $n = "ik-cuda-${{ matrix.gpu }}-${{ matrix.cpu }}-windows-x64"
           Push-Location q; & "$env:SystemRoot\System32\tar.exe" -a -cf "../$n.zip" cece-ik-servidor-cuda.exe cece-ik-servidor-cuda.gpu; Pop-Location
           Set-Content "$n.zip.sha256" "$((Get-FileHash "$n.zip" -Algorithm SHA256).Hash.ToLower())  $n.zip"
           Set-Content "$n.txt" "${{ steps.codigo.outputs.marca }}"
           gh release view prebuilt -R $env:REPO *> $null
           if ($LASTEXITCODE -ne 0) { gh release create prebuilt -R $env:REPO --prerelease --title "Cece, ready to use" --notes "What the Windows installer downloads." }
-          gh release upload prebuilt "$n.zip" "$n.zip.sha256" "$n.txt" -R $env:REPO --clobber
-          exit $LASTEXITCODE
+          "$([math]::Round((Get-Item "$n.zip").Length / 1MB)) MB"
+          # (el .txt, lo último: dice que ya está todo publicado)
+          foreach ($f in "$n.zip", "$n.zip.sha256", "$n.txt") {
+              gh release upload prebuilt $f -R $env:REPO --clobber
+              if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+  # Fuera las copias de antes (todas las NVIDIA en un archivo de 1 GB): el instalador ya no las usa.
+  limpiar:
+    needs: ik-cuda
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - shell: bash
+        run: |
+          for c in avx512 avx2; do for e in zip zip.sha256 txt; do
+            gh release delete-asset prebuilt "ik-cuda-$c-windows-x64.$e" -R "$REPO" -y 2>/dev/null || true
+          done; done

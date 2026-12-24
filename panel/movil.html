@@ -170,6 +170,7 @@ async function conversar(caja, texto, opciones, alAcabar) {
           var ev; try { ev = JSON.parse(l.slice(5)); } catch (e) { return; }
           if (ev.tipo === "texto") { acumulado += ev.texto; d.querySelector(".t").textContent = acumulado; }
           else if (ev.tipo === "razon") d.querySelector(".razon").textContent += ev.texto;
+          else if (ev.tipo === "estado") { var s = d.querySelector(".estado-carga"); if (ev.texto) { if (!s) { s = evento(d, ""); s.className += " estado-carga"; } s.textContent = ev.texto; } else if (s) s.parentNode.removeChild(s); }
           else if (ev.tipo === "herramienta") { evento(d, "🔧 " + ev.nombre + " " + JSON.stringify(ev.args).slice(0, 200)); acumulado = ""; }
           else if (ev.tipo === "resultado") evento(d, "↩ " + String(ev.texto || "").slice(0, 400));
           else if (ev.tipo === "aviso") evento(d, ev.texto);

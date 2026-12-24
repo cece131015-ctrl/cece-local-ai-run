@@ -67,17 +67,70 @@ class MotorMagnitude : public MotorLocal {
         std::error_code ec;
         fs::create_directories(cache, ec);
         const fs::path dflash = o.especulativa ? buscar_dflash(m) : fs::path();
-        const bool hay_gpu = o.gpu && !e.gpus.empty();
-        // Dos intentos: con la gráfica (y todo lo demás); solo la CPU, sin especulativa ni visión.
-        for (int intento = 0; intento < 2; ++intento) {
-            const bool con_gpu = hay_gpu && intento == 0, con_esp = o.especulativa && intento == 0;
+        const bool hay_gpu = o.gpu && (!e.gpus.empty() || std::getenv("CECE_PRUEBA_GPU"));
+        esfuerzos_ = m.esfuerzos;
+        // 🪜 De más a menos hasta que quepa: con todo; sin la visión (su proyector ocupa memoria); sin especulativa; con 8192
+        // de contexto.  Con la gráfica solo necesita en la memoria lo que no son expertos: los demás los trae del SSD.  Con la
+        // CPU necesita el modelo entero en la RAM: si no cabe, ni se intenta.
+        struct Intento { bool gpu, vision, esp; uint32_t ctx; };
+        const bool hay_vision = o.vision && !m.mmproj.empty(), hay_esp = o.especulativa && (!dflash.empty() || m.capas_mtp > 0);
+        const uint64_t pesos = m.bytes_total - m.bytes_tablas;
+        const bool cabe_en_ram = e.ram_libre == 0 || (double) pesos * 1.05 + 1.0e9 <= (double) e.ram_libre;
+        const uint32_t ctx_pedido = ctx_;
+        std::vector<Intento> intentos;
+        const auto anadir = [&](Intento x) {
+            for (const auto & y : intentos)
+                if (y.gpu == x.gpu && y.vision == x.vision && y.esp == x.esp && y.ctx == x.ctx) return;
+            intentos.push_back(x);
+        };
+        if (hay_gpu) {
+            anadir({true, hay_vision, hay_esp, ctx_pedido});
+            anadir({true, false, hay_esp, ctx_pedido});
+            anadir({true, false, false, ctx_pedido});
+            if (ctx_pedido > 8192) anadir({true, false, false, 8192});  // (por debajo ya no ahorra casi nada)
+        }
+        if (cabe_en_ram) {
+            if (!hay_gpu) anadir({false, hay_vision, hay_esp, ctx_pedido});
+            anadir({false, false, false, ctx_pedido});
+        }
+        if (intentos.empty()) {
+            err = "without a graphics card Magnitude needs the whole model in RAM: " + gb(pesos) + ", and there are " + gb(e.ram_libre) + " free";
+            return false;
+        }
+        // 📝 Lo que funcionó la otra vez va primero, y lo que no cupo no se repite (cada intento tarda), salvo que ahora haya
+        // bastante más memoria libre.
+        const fs::path nota = carpeta_datos() / "perfiles" / ruta(ruta_txt(m.archivos.at(0).stem()) + ".magnitude.json");
+        const uint64_t libre = e.ram_libre + (e.memoria_unificada ? 0 : e.vram_libre());
+        size_t primero = 0;
+        if (std::string t; leer_archivo(nota, t)) try {
+            const auto j = nlohmann::json::parse(t);
+            const uint64_t antes = j.value("libre", (uint64_t) 0), faltaba = j.value("falta", (uint64_t) 0);
+            if (j.value("ctx_pedido", 0u) == ctx_pedido && j.value("vision_pedida", false) == hay_vision && j.value("gpu", false) == hay_gpu) {
+                if (faltaba > 0 && libre < antes + faltaba) {
+                    err = "it needs " + gb(faltaba) + " more of free memory (close other programs to use Magnitude with this model)";
+                    return false;
+                }
+                if (faltaba == 0 && libre < antes + 700000000ull)
+                    for (size_t i = 0; i < intentos.size(); ++i)
+                        if (intentos[i].gpu == hay_gpu && intentos[i].vision == j.value("vision", false) && intentos[i].esp == j.value("esp", false) &&
+                            intentos[i].ctx == j.value("ctx", 0u)) primero = i;
+            }
+        } catch (...) {}
+        const auto apuntar = [&](uint64_t falta) {
+            fs::create_directories(nota.parent_path(), ec);
+            escribir_archivo(nota, nlohmann::json({{"gpu", hay_gpu}, {"vision_pedida", hay_vision}, {"ctx_pedido", ctx_pedido}, {"libre", libre},
+                                                   {"falta", falta}, {"vision", vision_}, {"esp", !espec_.empty()}, {"ctx", ctx_}}).dump());
+        };
+        for (size_t intento = primero; intento < intentos.size(); ++intento) {
+            const bool con_gpu = intentos[intento].gpu, con_esp = intentos[intento].esp;
+            ctx_ = intentos[intento].ctx;
             std::vector<std::string> args = {"--host", "127.0.0.1", "--port", "0", "--served-model", "local", "--context-tokens",
                                              std::to_string(ctx_), "--cache-dir", ruta_txt(cache), "--device", con_gpu ? "auto" : "cpu",
                                              // Sus trazas van a un recolector local (127.0.0.1:27686) que aquí no hay: cada una
                                              // sería un intento de conexión (en Windows, ~2 s).  Una dirección no válida las apaga.
                                              "--telemetry", "off (no traces)"};
             for (const auto & f : m.archivos) { args.push_back("--model"); args.push_back(ruta_txt(f)); }  // (todas las partes)
-            vision_ = o.vision && !m.mmproj.empty() && intento == 0;
+            vision_ = intentos[intento].vision;
             if (vision_) { args.push_back("--projector"); args.push_back(ruta_txt(m.mmproj)); }
             else args.push_back("--no-projector");
             espec_.clear();
@@ -88,31 +141,53 @@ class MotorMagnitude : public MotorLocal {
                 args.insert(args.end(), {"--method", "auto"});
                 espec_ = "the model's MTP";
             } else {
-                args.insert(args.end(), {"--method", con_esp ? "auto" : "plain"});
+                args.insert(args.end(), {"--method", "plain"});
             }
             std::printf("%s   🌋 Magnitude loading the model%s%s%s%s…%s\n", TENUE, con_gpu ? " (GPU + RAM + SSD)" : " (CPU + SSD)",
                         espec_.empty() ? "" : (" · speculative " + espec_).c_str(), vision_ ? " · 👁 vision" : "",
                         m.engram ? " · 📖 Engram on the SSD" : "", RESET);
             std::printf("%s      (the first time it tunes its kernels for your computer: it can take a few minutes)%s\n", TENUE, RESET);
             std::fflush(stdout);
+            fase_ = std::string("🌋 Magnitude is preparing the model") + (con_gpu ? " for your GPU, RAM and SSD" : " for your CPU") +
+                    " (the first time it tunes itself for your computer: a few minutes)";
             const int r = arrancar(ruta_magnitude(), args, 3, o.espera_s, err);
             if (r == 1) {
                 gpu_ = con_gpu;
+                apuntar(0);
                 break;
             }
             if (r == -4) return false;
             if (r == -2) { parar(); err = "loading interrupted"; return false; }
-            const std::string por_que = motivo(cola_registro(registro_, 1));
+            uint64_t falta = 0;
+            const std::string por_que = motivo(cola_registro(registro_, 1), falta);
             parar();
+            fs::copy_file(registro_, carpeta_datos() / "registros" / fmt("magnitude-%d.log", (int) intento + 1),
+                          fs::copy_options::overwrite_existing, ec);  // (el siguiente intento lo pisa)
             const std::string pq = minus(por_que);
             const bool no_lo_lee = contiene(pq, "architecture") || contiene(pq, "is not \"") || contiene(pq, "unsupported") ||
                                    contiene(pq, "not a gguf") || contiene(pq, "magic");
-            if (intento == 1 || !con_gpu || r == -3 || no_lo_lee) {  // (lo que no es por la gráfica no cambia con la CPU)
+            // Si es por memoria, directo al primer paso que puede ahorrar lo que falta (cada intento tarda unos segundos).
+            size_t sig = intento + 1;
+            if (falta > 0 && con_gpu && vision_ && sig + 1 < intentos.size() && !intentos[sig].vision && intentos[sig].esp && intentos[sig + 1].gpu) {
+                std::error_code ec2;
+                if (falta > (uint64_t) fs::file_size(m.mmproj, ec2) * 3 / 2) ++sig;
+            }
+            // Y si no es por memoria, quitar cosas de una en una no ayuda: lo más simple con la gráfica y, si no, la CPU.
+            if (falta == 0 && con_gpu)
+                while (sig < intentos.size() && intentos[sig].gpu && (intentos[sig].esp || intentos[sig].ctx != ctx_)) ++sig;
+            if (sig >= intentos.size() || r == -3 || no_lo_lee) {
+                if (falta > 0) apuntar(falta);
                 err = "Magnitude couldn't load the model" + (por_que.empty() ? std::string() : ": " + por_que) + " (log: " + ruta_txt(registro_) + ")";
                 return false;
             }
-            std::printf("%s   ⚠ Magnitude didn't start like that (%s): trying with the CPU only%s\n", AMARILLO, cortar(por_que, 200).c_str(), RESET);
+            const Intento & x = intentos[sig];
+            std::printf("%s   ⚠ Magnitude didn't start like that (%s): trying %s%s\n", AMARILLO, cortar(por_que, 200).c_str(),
+                        !x.gpu ? "with the CPU only" : x.ctx != ctx_ ? "with a shorter context" : !x.esp && con_esp ? "without speculative decoding or vision"
+                                                                                               : "without vision", RESET);
+            intento = sig - 1;
         }
+        if (hay_vision && !vision_ && gpu_)
+            std::printf("%s   👁 Without vision this time: there isn't enough free memory for it.%s\n", TENUE, RESET);
         conectar(proveedor_magnitude());
         desc_ = "Magnitude (reads and writes) · " + m.arch + " · " + m.tipo_principal + " · context " + std::to_string(ctx_) +
                 (gpu_ ? " · GPU + RAM + SSD" : " · CPU + SSD") + (espec_.empty() ? "" : " · speculative " + espec_) +
@@ -122,11 +197,14 @@ class MotorMagnitude : public MotorLocal {
 
   private:
     // Su última línea dice qué pasó.  Si es de memoria, en GB y con palabras.
-    static std::string motivo(std::string l) {
+    static std::string motivo(std::string l, uint64_t & falta) {
         if (const std::string p = "magnitude-engine: "; l.rfind(p, 0) == 0) l = l.substr(p.size());
         std::smatch x;
-        if (std::regex_search(l, x, std::regex("([0-9]{4,18}) bytes are required but ([0-9]{1,18}) are available")))
+        if (std::regex_search(l, x, std::regex("([0-9]{4,18}) bytes are required but ([0-9]{1,18}) are available"))) {
+            const uint64_t pide = std::stoull(x[1]), hay = std::stoull(x[2]);
+            falta = pide > hay ? pide - hay : 0;
             return "it needs " + gb(std::stoull(x[1])) + " of memory and there are " + gb(std::stoull(x[2])) + " free";
+        }
         return l;
     }
     bool gpu_ = false;

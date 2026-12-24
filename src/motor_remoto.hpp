@@ -226,6 +226,7 @@ struct Peticion {
     bool sin_cache = false;              // (bench: leer el prompt entero cada vez)
     float presencia = 0.0f;              // 🔁 presence_penalty (servidores locales)
     int top_k = 40;
+    std::vector<std::string> esfuerzos;  // los niveles que admite la plantilla del modelo (motores locales; vacío: cualquiera)
     Retoques ret;
 };
 
@@ -246,6 +247,13 @@ inline std::string esfuerzo_para(const Proveedor & p, const Peticion & q, const 
             for (int i = e; i >= std::min(e, 2); --i) c.push_back(n[i]);
             if (e < 2) c = {n[e]};
         }
+    } else if (std::string(p.id) == "ik" || std::string(p.id) == "magnitude") {
+        // Los motores locales: el que toca o el más cercano que admita la plantilla; si aun así lo rechaza, otros y, al final, ninguno.
+        static const char * n[] = {"low", "medium", "high", "xhigh", "max"};
+        const int tope = std::string(p.id) == "ik" ? 2 : 3;
+        c = {esfuerzo_admitido(q.esfuerzos, n[std::clamp(e, 0, tope)])};
+        for (const char * x : {"high", "low"})
+            if (c[0] != x) c.push_back(x);
     } else {  // Kimi y DeepSeek: low, high, max
         if (!q.pensar || q.ret.cierre) c = {"low"};
         else c = e >= 4 ? std::vector<std::string>{"max", "high"} : e >= 2 ? std::vector<std::string>{"high"} : std::vector<std::string>{"low"};
@@ -306,7 +314,8 @@ inline json cuerpo_openai(const Proveedor & p, const Peticion & q) {
         // muestreo va siempre (es el del modelo, no el de un proveedor) y se reutiliza lo ya leído del prompt.
         // (Qwen4 y otras plantillas nuevas también entienden «reasoning_effort»: low, medium o high)
         j["chat_template_kwargs"] = {{"enable_thinking", piensa}};
-        if (piensa) j["chat_template_kwargs"]["reasoning_effort"] = q.escala <= 0 ? "low" : q.escala == 1 ? "medium" : "high";
+        if (piensa)
+            if (const std::string e = esfuerzo_para(p, q, q.modelo); !e.empty()) j["chat_template_kwargs"]["reasoning_effort"] = e;
         j["temperature"] = q.temp;
         j["top_p"] = q.top_p;
         j["top_k"] = q.top_k;
@@ -318,7 +327,8 @@ inline json cuerpo_openai(const Proveedor & p, const Peticion & q) {
     } else if (id == "magnitude") {
         // 🌋 El servidor local de Magnitude: el razonamiento con su «reasoning_effort» normalizado (none, low, medium, high,
         // xhigh, max) y sin interruptores de la plantilla (los rechaza si van los dos).  Muestreo del modelo.
-        j["reasoning_effort"] = !piensa ? "none" : q.escala <= 0 ? "low" : q.escala == 1 ? "medium" : q.escala == 2 ? "high" : "xhigh";
+        const std::string e = piensa ? esfuerzo_para(p, q, q.modelo) : q.ret.sin_esfuerzo ? "" : "none";
+        if (!e.empty()) j["reasoning_effort"] = e;
         j["temperature"] = q.temp;
         j["top_p"] = q.top_p;
         j["top_k"] = q.top_k;
@@ -621,6 +631,7 @@ class MotorRemoto {
         q.min_p = e.min_p;
         q.presencia = e.presencia;
         q.sin_cache = sin_cache_;
+        q.esfuerzos = esfuerzos_;
         const int reserva = nivel.personalizado() ? nivel.respuesta_personalizada() : 4096;
         const int maximo = d_.prov->max_salida;
         if (max_tokens > 0) { q.tope = max_tokens; q.tope_del_usuario = true; }
@@ -776,6 +787,7 @@ class MotorRemoto {
 
   protected:
     bool sin_cache_ = false;  // (bench)
+    std::vector<std::string> esfuerzos_;  // los niveles de razonamiento que admite la plantilla (motores locales)
     bool ve_local_ = false;  // ⚡ servidor local de ik_llama.cpp: ve imágenes si se arrancó con su mmproj
 
   private:

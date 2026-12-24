@@ -15,6 +15,7 @@
 #include "motor_remoto.hpp"
 #include "plan.hpp"
 
+#include <functional>
 #include <chrono>
 #include <string>
 #include <thread>
@@ -293,6 +294,9 @@ inline const Proveedor & proveedor_ik() {
 // 🖥 Un motor que es un servidor en este equipo (ik_llama.cpp, Magnitude…): un programa aparte que se arranca en 127.0.0.1
 // con un puerto libre y se le habla con la API de OpenAI (como a un proveedor por API, pero sin clave).  Se para al salir
 // y se vuelve a arrancar solo si se cierra.
+// Quien abre el modelo puede querer contar cómo va (el panel: «preparando… 45 s»).  Se llama desde su mismo hilo.
+inline thread_local std::function<void(const std::string &)> g_al_cargar;
+
 class MotorLocal : public MotorRemoto {
   public:
     ~MotorLocal() { proc_.parar(); }
@@ -370,9 +374,12 @@ class MotorLocal : public MotorRemoto {
     int esperar_listo(int espera_s) {
         const auto t0 = std::chrono::steady_clock::now();
         const std::string url = "http://127.0.0.1:" + std::to_string(puerto_) + "/health";
+        int dicho = -2;
         while (std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count() < espera_s) {
             if (hay_que_parar()) return -2;
             if (!proc_.vivo()) return -1;
+            const int van = (int) std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+            if (g_al_cargar && van >= dicho + 2) { dicho = van; g_al_cargar(fase_ + (van > 0 ? fmt(" · %d s", van) : "")); }
             std::string e2;
             FILE * f = abrir_curl("GET", url, {"Accept: application/json"}, nullptr, e2);
             if (f) {
@@ -413,6 +420,7 @@ class MotorLocal : public MotorRemoto {
     uint32_t ctx_ = 0;
     bool vision_ = false;
     std::string espec_, aviso_, aviso_gpu_, desc_;
+    std::string fase_;  // lo que se cuenta mientras arranca
 };
 
 // ⚡ ik_llama.cpp entero, en este equipo.
@@ -421,6 +429,7 @@ class MotorIk : public MotorLocal {
     bool cargar(const InfoModelo & m, const Plan & p, const Equipo & e, std::string & err, const OpcionesIk & o = {}) {
         if (!ik_servidor_disponible(&err)) return false;
         muestreo_de_familia(muestreo, m.arch);  // 🔁 (Qwen: presence_penalty 1.5 contra los bucles)
+        esfuerzos_ = m.esfuerzos;
         ctx_ = std::max<uint32_t>(2048, p.cp.n_ctx > 0 ? p.cp.n_ctx : 8192);
         const int hilos = std::max(1, (int) (p.cp.n_threads > 0 ? p.cp.n_threads : e.nucleos));
         registro_ = carpeta_datos() / "registros" / "ik-servidor.log";
@@ -497,6 +506,7 @@ class MotorIk : public MotorLocal {
             std::printf("%s   ⚡ ik_llama.cpp loading the model%s%s%s…%s\n", TENUE, con_gpu ? " (GPU + RAM)" : " (CPU)",
                         espec_.empty() ? "" : (" · speculative " + espec_).c_str(), vision_ ? " · 👁 vision" : "", RESET);
             std::fflush(stdout);
+            fase_ = std::string("⚡ Opening the model with ik_llama.cpp") + (en_ssd_ ? " (what doesn't fit is read from the SSD)" : "");
             const int r = arrancar(ruta_servidor_ik(), args, 5, o.espera_s, err);
             if (r == 1) { gpu_ = con_gpu; break; }
             if (r == -4) return false;

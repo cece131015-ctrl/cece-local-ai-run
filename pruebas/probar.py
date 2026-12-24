@@ -7,7 +7,7 @@ Solo usa la biblioteca estándar de Python.  Usa una carpeta de datos nueva con 
 probar también las rutas.  --modelos: carpeta con los GGUF de prueba (rama datos-pruebas); --nucleo: carpeta donde se
 compilaron las herramientas del núcleo (cmake -S nucleo -DCECE_NUCLEO_HERRAMIENTAS=ON).
 """
-import argparse, functools, http.server, json, os, pathlib, platform, re, shlex, shutil, subprocess, sys, tempfile, threading, time, urllib.parse
+import argparse, functools, http.server, json, os, pathlib, platform, re, shlex, shutil, socket, struct, subprocess, sys, tempfile, threading, time, urllib.parse
 
 for _f in (sys.stdout, sys.stderr):  # en Windows la consola de Python va en cp1252 y no sabe escribir ✓, ñ...
     try:
@@ -64,7 +64,7 @@ def comprobar(nombre, rc, salida, rc_esperado=0, espera=(), no_espera=(), opcion
 
 
 def prog(args, **kw):
-    return correr([PROGRAMA] + args + ["--sin-color"], env=ENV, **kw)
+    return correr([PROGRAMA] + args + ["--sin-color"], **{"env": ENV, **kw})
 
 
 def p(nombre, args, espera=(), rc=0, entrada=None, timeout=900, no_espera=(), opcional=False):
@@ -850,6 +850,117 @@ class Servidor:
         threading.Thread(target=self.srv.serve_forever, daemon=True).start()
 
 
+def probar_descarga(modelo):
+    """🔁 Una descarga a la que se le corta la conexión varias veces acaba sola y entera, y un 404 no la deja esperando."""
+    datos = pathlib.Path(modelo).read_bytes()
+    pedidos = []
+
+    class Corta(http.server.BaseHTTPRequestHandler):
+        def log_message(self, *a): pass
+
+        def do_GET(self):
+            if "noexiste" in self.path:
+                self.send_error(404)
+                return
+            m = re.match(r"bytes=(\d+)-", self.headers.get("Range") or "")
+            desde = int(m.group(1)) if m else 0
+            pedidos.append(desde)
+            self.send_response(206 if m else 200)
+            if m: self.send_header("Content-Range", f"bytes {desde}-{len(datos) - 1}/{len(datos)}")
+            self.send_header("Content-Length", str(len(datos) - desde))
+            self.end_headers()
+            # Las cuatro primeras veces se corta: dos de golpe (curl 56) y dos cerrando antes de tiempo (curl 18).
+            n = len(pedidos)
+            fin = len(datos) if n > 4 else min(len(datos), desde + len(datos) // 6)
+            self.wfile.write(datos[desde:fin])
+            self.wfile.flush()
+            if n <= 4 and n % 2 == 1:
+                time.sleep(0.3)
+                self.connection.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("hh" if os.name == "nt" else "ii", 1, 0))
+            self.close_connection = True
+            if n <= 4 and n % 2 == 1: self.connection.close()
+
+        def finish(self):
+            try: super().finish()
+            except (OSError, ValueError): pass
+
+    srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Corta)
+    srv.handle_error = lambda *a: None
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    base = f"http://127.0.0.1:{srv.server_address[1]}"
+    casa = tempfile.mkdtemp(prefix="cece-descarga-")
+    env = dict(ENV, CECE_HOME=casa, CECE_PRUEBA_SIN_ESPERA="1", NO_PROXY="127.0.0.1", no_proxy="127.0.0.1")
+    try:
+        c, s = prog(["instalar", f"{base}/cortado.gguf", "--si"], env=env, timeout=300)
+        bajado = next(iter(pathlib.Path(casa).rglob("cortado.gguf")), None)
+        entero = bajado is not None and bajado.read_bytes() == datos and not list(pathlib.Path(casa).rglob("*.part"))
+        sigue = len(pedidos) == 5 and all(a < b for a, b in zip(pedidos, pedidos[1:]))
+        comprobar("descarga: 4 cortes de la red y sigue sola por donde iba", c, s + f"\n· pedidos: {pedidos} · entero: {'sí' if entero else 'no'} · sigue: {'sí' if sigue else 'no'}",
+                  0, ["resuming by itself", "entero: sí", "sigue: sí"])
+        c, s = prog(["instalar", f"{base}/noexiste.gguf", "--si"], env=env, timeout=120)
+        comprobar("descarga: un 404 se dice y no espera para siempre", c, s, None, ["isn't on the server (HTTP 404)"])
+    finally:
+        srv.shutdown()
+        shutil.rmtree(casa, ignore_errors=True)
+
+
+MAGNITUDE_DE_MENTIRA = r'''#!/usr/bin/env python3
+import http.server, json, os, sys
+a = sys.argv[1:]
+v = lambda n, d="": a[a.index(n) + 1] if n in a else d
+open(os.environ["REGISTRO_MENTIRA"], "a").write(f"{'vision' if '--projector' in a else 'sin'} {v('--method')} {v('--context-tokens')} {v('--device')}\n")
+if "--projector" in a or v("--method") != "plain":
+    print("magnitude-engine: execution planning in device-memory: 8000000000 bytes are required but 6900000000 are available", file=sys.stderr)
+    sys.exit(1)
+class S(http.server.BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.0"
+    def log_message(self, *x): pass
+    def do_GET(self):
+        self.send_response(200); self.end_headers(); self.wfile.write(b"{}")
+    def do_POST(self):
+        j = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        if j.get("reasoning_effort") == "medium":
+            d = json.dumps({"error": {"message": "reasoning effort medium is unsupported for this model; supported values: low, high, xhigh"}}).encode()
+            self.send_response(400); self.send_header("Content-Length", str(len(d))); self.end_headers(); self.wfile.write(d)
+            return
+        self.send_response(200); self.send_header("Content-Type", "text/event-stream"); self.end_headers()
+        for t in ("esfuerzo ", str(j.get("reasoning_effort")), " y responde"):
+            self.wfile.write(("data: " + json.dumps({"choices": [{"index": 0, "delta": {"content": t}}]}) + "\n\n").encode())
+        self.wfile.write(b"data: [DONE]\n\n")
+http.server.ThreadingHTTPServer(("127.0.0.1", int(v("--port"))), S).serve_forever()
+'''
+
+
+def probar_no_cabe(modelo):
+    """🌋 Un modelo que no cabe en la gráfica y la RAM: Magnitude va quitando cosas hasta que cabe, y responde.  Con un
+    Magnitude de mentira que dice cuánta memoria le falta (como el de verdad) y no admite el razonamiento «medium» (como Qwen4)."""
+    if os.name == "nt":
+        return
+    casa = pathlib.Path(tempfile.mkdtemp(prefix="cece-nocabe-"))
+    (casa / "m").mkdir()
+    shutil.copy(modelo, casa / "m" / "grande.gguf")
+    shutil.copy(modelo, casa / "m" / "mmproj-F16.gguf")
+    shutil.copy(modelo, casa / "m" / "dflash-grande.gguf")
+    falso = casa / "magnitude"
+    falso.write_text(MAGNITUDE_DE_MENTIRA, encoding="utf-8")
+    falso.chmod(0o755)
+    reg = casa / "arranques.txt"
+    env = dict(ENV, CECE_HOME=str(casa / "datos"), CECE_MAGNITUDE=str(falso), CECE_PRUEBA_GPU="1", CECE_PRUEBA_SIN_SITIO="1",
+               REGISTRO_MENTIRA=str(reg), NO_PROXY="127.0.0.1", no_proxy="127.0.0.1")
+    orden = ["chat", str(casa / "m" / "grande.gguf"), "--pensar", "medio", "--sin-revisar"]
+    try:
+        c, s = prog(orden, env=env, entrada="hola\n", timeout=300)
+        comprobar("no cabe: Magnitude quita cosas hasta que cabe y responde", c, s + "\n· arranques: " + " | ".join(reg.read_text().split("\n")), 0,
+                  ["Magnitude mode", "without speculative decoding or vision", "esfuerzo high y responde",
+                   "arranques: vision auto 2048 auto | sin plain 2048 auto"])
+        reg.write_text("")
+        c, s = prog(orden, env=env, entrada="hola\n", timeout=300)
+        comprobar("no cabe: la segunda vez va directo a lo que funcionó", c, s + "\n· arranques: " + " | ".join(reg.read_text().split("\n")), 0,
+                  ["y responde", "arranques: sin plain 2048 auto"], no_espera=["didn't start like that"])
+    finally:
+        shutil.rmtree(casa, ignore_errors=True)
+
+
 def main():
     global PROGRAMA, ENV
     ap = argparse.ArgumentParser()
@@ -1136,6 +1247,8 @@ def main():
         m = pathlib.Path(a.modelos).resolve()
         moe, densa, hib, phi = m / "llama-moe.gguf", m / "llama-dense.gguf", m / "qwen3next-moe.gguf", m / "phi3-dense.gguf"
         p("instalar un .gguf propio", ["instalar", str(moe), "--si"], ["Got it"], timeout=900)
+        probar_descarga(densa)
+        probar_no_cabe(moe)
         p("analizar", ["analizar", "llama-moe"], ["Kitchen plan"])
         p("chat, motor propio", ["chat", "llama-moe", "--motor", "cece", "--max", "6", "--sin-revisar"], ["tok/s", "Chat saved"], entrada="hola\n")
         p("chat, llama.cpp", ["chat", "llama-moe", "--motor", "llama", "--max", "6", "--sin-revisar"], ["tok/s"], entrada="hola\n")

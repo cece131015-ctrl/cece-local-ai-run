@@ -3,12 +3,15 @@
 #pragma once
 
 #include "hardware.hpp"
+#include "optimizar.hpp"
 #include "util.hpp"
 
 #include <nlohmann/json.hpp>
 
 #include <map>
 #include <regex>
+#include <set>
+#include <thread>
 
 namespace cece {
 
@@ -403,41 +406,110 @@ inline const Cuant * elegir_cuant(const std::vector<Cuant> & cs, const Equipo & 
 }
 
 // ------------------------------------------------------------------ descarga
-inline bool descargar(const std::string & repo, const std::string & archivo, const fs::path & destino, std::string & err) {
+// 🔁 Una descarga grande dura horas: si se corta la red (el Wi-Fi, el PC que se durmió, el servidor…) espera y sigue sola
+// por donde iba.  Se hace aquí y no con --retry de curl: curl no reintenta una conexión cortada (56) y, cuando reintenta,
+// tira lo que bajó en ese intento.  Se rinde si no avanza nada en unos 40 minutos, o si el fallo no se arregla esperando.
+inline bool bajar_a_parte(std::vector<std::string> a, const std::string & url, const fs::path & parte, uint64_t esperado, std::string & err) {
+    const auto tam = [&]() -> uint64_t {
+        std::error_code e;
+        const auto n = fs::file_size(parte, e);
+        return e ? 0 : (uint64_t) n;
+    };
+    // (--speed-*: una conexión muerta que no se cierra cuenta como cortada al minuto)
+    for (const char * x : {"-#", "-C", "-", "--connect-timeout", "30", "--speed-limit", "1000", "--speed-time", "60", "-o"}) a.push_back(x);
+    a.push_back(ruta_txt(parte));
+    fs::path cabeceras = parte;  // lo que contesta el servidor: para distinguir un 404 de un fallo pasajero
+    cabeceras += ".http";
+    a.push_back("-D");
+    a.push_back(ruta_txt(cabeceras));
+    a.push_back(url);
+    static const std::set<int> de_red = {5, 6, 7, 16, 18, 28, 35, 52, 55, 56, 92, 95, 96};
+    const bool prueba = std::getenv("CECE_PRUEBA_SIN_ESPERA") != nullptr;
+    int sin_avance = 0, del_servidor = 0;
+    bool de_cero = false;
+    for (;;) {
+        std::error_code ec;
+        const uint64_t antes = tam();
+        if (esperado > 0 && antes == esperado) return true;  // ya estaba entero
+        if (esperado > 0 && antes > esperado) fs::remove(parte, ec);
+        int rc;
+        {
+            const optimizar::Despierto no_dormir;
+            rc = ejecutar(a);
+        }
+        std::string http;
+        leer_archivo(cabeceras, http);
+        http.insert(0, "\n");
+        fs::remove(cabeceras, ec);
+        const size_t linea = http.rfind("\nHTTP/");  // (la última: puede haber redirecciones)
+        const size_t hueco = linea == std::string::npos ? linea : http.find(' ', linea);
+        const int codigo = hueco == std::string::npos ? 0 : std::atoi(http.c_str() + hueco);
+        const uint64_t hay = tam();
+        if (rc == 0 && (esperado == 0 || hay == esperado)) return true;
+        if (rc == 0) rc = 18;  // (dice que bien, pero falta un trozo)
+        if (rc < 0) { err = "I can't find `curl`, or the download was stopped; run it again to resume"; return false; }
+        if (rc == 23) { err = "the download couldn't be written: is the disk full?"; return false; }
+        if (rc == 33 && !de_cero) {  // el servidor no sabe seguir por la mitad
+            de_cero = true;
+            fs::remove(parte, ec);
+            continue;
+        }
+        const bool avanzo = hay > antes;
+        if (codigo == 416 && !de_cero) {  // «no hay nada a partir de ahí»: ya está entero, o lo que había no era de este archivo
+            if (esperado == 0 && contiene(minus(http), fmt("bytes */%llu", (unsigned long long) hay))) return true;
+            de_cero = true;
+            fs::remove(parte, ec);
+            continue;
+        }
+        if (rc == 22) {  // un error del servidor: puede ser pasajero (429, 503…) o no (401, 404)
+            if (codigo == 401 || codigo == 403) {
+                err = fmt("the server doesn't allow this download (HTTP %d). If the model asks you to accept its license on Hugging Face, do it and set HF_TOKEN", codigo);
+                return false;
+            }
+            if (codigo == 404 || codigo == 410) { err = fmt("that file isn't on the server (HTTP %d)", codigo); return false; }
+            if (++del_servidor > 8) { err = fmt("the server keeps failing (HTTP %d); run it again later to resume", codigo); return false; }
+        } else if (de_red.count(rc) == 0) {
+            err = fmt("the download failed (curl %d); run it again to resume", rc);
+            return false;
+        }
+        sin_avance = avanzo ? 0 : sin_avance + 1;
+        if (sin_avance > 40) {
+            err = fmt("no connection for a long time (curl %d); run it again to resume", rc);
+            return false;
+        }
+        const int espera = std::min(60, 3 << std::min(sin_avance, 5));
+        std::printf("\n   🔁 The connection was cut at %s (%s): resuming by itself in %d s…\n", gb(hay).c_str(),
+                    (rc == 22 ? fmt("HTTP %d", codigo) : fmt("curl %d", rc)).c_str(), espera);
+        std::fflush(stdout);
+        if (!prueba) std::this_thread::sleep_for(std::chrono::seconds(espera));
+    }
+}
+
+inline bool descargar_de(std::vector<std::string> a, const std::string & url, const fs::path & destino, uint64_t esperado, std::string & err) {
     std::error_code ec;
     if (fs::exists(destino, ec) && fs::file_size(destino, ec) > 0) return true;  // ya estaba
     fs::create_directories(destino.parent_path(), ec);
     fs::path parte = destino;
     parte += ".part";
-    auto a = args_curl();
-    for (const char * x : {"-#", "-C", "-", "--retry", "5", "--retry-delay", "3", "-o"}) a.push_back(x);
-    a.push_back(ruta_txt(parte));
-    a.push_back(hf_base() + "/" + url_codificar(repo, true) + "/resolve/main/" + url_codificar(archivo, true) + "?download=true");
-    const int rc = ejecutar(a);
-    if (rc != 0) {
-        err = rc == -1 ? "I can't find `curl`" : fmt("the download failed (curl %d); run it again to resume", rc);
-        return false;
-    }
+    if (!bajar_a_parte(std::move(a), url, parte, esperado, err)) return false;
     fs::rename(parte, destino, ec);
     if (ec) { err = "couldn't rename " + ruta_txt(parte); return false; }
     return true;
 }
 
+// (esperado: lo que pesa según el repo, o 0 si no se sabe)
+inline bool descargar(const std::string & repo, const std::string & archivo, const fs::path & destino, uint64_t esperado, std::string & err) {
+    return descargar_de(args_curl(), hf_base() + "/" + url_codificar(repo, true) + "/resolve/main/" + url_codificar(archivo, true) + "?download=true",
+                        destino, esperado, err);
+}
+
 inline bool descargar_url(const std::string & url, const fs::path & destino, std::string & err) {
-    std::error_code ec;
-    if (fs::exists(destino, ec) && fs::file_size(destino, ec) > 0) return true;  // ya estaba
-    fs::create_directories(destino.parent_path(), ec);
-    fs::path parte = destino;
-    parte += ".part";
-    std::vector<std::string> a = {"curl", "-L", "--fail", "-#", "-C", "-", "--retry", "5", "--retry-delay", "3", "-o", ruta_txt(parte), url};
-    const int rc = ejecutar(a);
-    if (rc != 0) {
-        err = rc == -1 ? "I can't find `curl`" : fmt("the download failed (curl %d); run it again to resume", rc);
-        return false;
-    }
-    fs::rename(parte, destino, ec);
-    if (ec) { err = "couldn't rename " + ruta_txt(parte); return false; }
-    return true;
+    return descargar_de({"curl", "-L", "--fail"}, url, destino, 0, err);
+}
+
+inline uint64_t bytes_en(const std::vector<ArchivoRepo> & todos, const std::string & ruta) {
+    for (const auto & f : todos) if (f.ruta == ruta) return f.bytes;
+    return 0;
 }
 
 }  // namespace cece

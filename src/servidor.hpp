@@ -1356,7 +1356,16 @@ class Servidor {
         if (!conv.agente.empty()) agentes_.aplicar(conv.agente, p, true);
         std::shared_ptr<ModeloCargado> mc;
         std::string modelo, err;
-        if (!preparar(p, mc, modelo, err)) {
+        // (abrir un modelo grande puede tardar minutos: el panel va contando cómo va)
+        const auto contando = [&em](const std::function<void()> & abrir) {
+            g_al_cargar = [&em](const std::string & t) { em.dato({{"tipo", "estado"}, {"texto", t}}); };
+            abrir();
+            g_al_cargar = nullptr;
+            em.dato({{"tipo", "estado"}, {"texto", ""}});
+        };
+        bool listo = false;
+        contando([&] { listo = preparar(p, mc, modelo, err); });
+        if (!listo) {
             em.dato({{"tipo", "error"}, {"texto", err}});
             mensajes.pop_back();
             return modelo;
@@ -1386,7 +1395,10 @@ class Servidor {
             if (it->rol == "user" && it->texto.find("<tool_response>") == std::string::npos) { tarea = it->texto; break; }
         bool bucle_antes = false;
         for (long ronda = 0; eq || ronda < 8; ++ronda) {
-            if (!mc && !(mc = obtener(modelo, err))) { em.dato({{"tipo", "error"}, {"texto", err}}); break; }
+            if (!mc) {
+                contando([&] { mc = obtener(modelo, err); });
+                if (!mc) { em.dato({{"tipo", "error"}, {"texto", err}}); break; }
+            }
             ResultadoIA x = ejecutar(*mc, p, em);
             mc.reset();  // (mientras van las herramientas, otro agente puede necesitar la memoria)
             if (!x.r.error.empty() && x.r.texto.empty() && x.llamadas.empty()) { em.dato({{"tipo", "error"}, {"texto", x.r.error}}); break; }

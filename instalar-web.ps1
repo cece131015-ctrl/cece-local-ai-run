@@ -62,13 +62,29 @@
     }
 
     function Bajar($url, $a, $sha, [switch]$Callado) {
+        # 🔁 Si se corta la red (el Wi-Fi, el PC que se durmió…), espera y sigue por donde iba.
+        Remove-Item $a -ErrorAction SilentlyContinue   # (lo que quedara de otro archivo: aquí se sigue por donde iba)
         $antes = $ErrorActionPreference
         $ErrorActionPreference = "Continue"   # (curl escribe su progreso por stderr)
+        $barra = if ($Callado) { "-s" } else { "-#" }
+        $bien = $false
+        $parado = 0
+        $llevaba = 0
         try {
-            if ($Callado) { & curl.exe -sfL --retry 3 --connect-timeout 20 -o $a $url }
-            else { & curl.exe -fL --retry 3 --connect-timeout 20 "-#" -o $a $url }
-            if ($LASTEXITCODE -ne 0) { return $false }
+            while ($true) {
+                & curl.exe -fL $barra -C - --connect-timeout 20 --speed-limit 1000 --speed-time 60 -o $a $url
+                $rc = $LASTEXITCODE
+                if ($rc -eq 0) { $bien = $true; break }
+                $lleva = if (Test-Path $a) { (Get-Item $a).Length } else { 0 }
+                if ($lleva -gt $llevaba) { $parado = 0; $llevaba = $lleva } else { $parado++ }
+                # (22: el servidor dice que no está, o falla; 23: no se puede escribir)
+                if ($rc -eq 23 -or ($Callado -and $rc -eq 22) -or $parado -ge $(if ($Callado -or $rc -eq 22) { 3 } else { 20 })) { break }
+                $s = [Math]::Min(60, 3 * [Math]::Pow(2, [Math]::Min($parado, 5)))
+                if (-not $Callado) { Write-Host "  The connection was cut at $([int]($lleva / 1MB)) MB (curl $rc): resuming by itself in $s s…" -ForegroundColor Yellow }
+                Start-Sleep $s
+            }
         } finally { $ErrorActionPreference = $antes }
+        if (-not $bien) { return $false }
         if ($sha -and (Get-FileHash -Algorithm SHA256 $a).Hash -ne $sha.Trim()) {
             Write-Host "  (the download of $(Split-Path $a -Leaf) is damaged)" -ForegroundColor Yellow
             Remove-Item $a -ErrorAction SilentlyContinue
@@ -88,6 +104,11 @@
         if (-not (Existe curl.exe) -or -not (Test-Path "$env:SystemRoot\System32\tar.exe")) { return $false }
         $reloj = [Diagnostics.Stopwatch]::StartNew()
         $tmp = Join-Path $raiz "descarga"
+        # 💤 Que el PC no se duerma mientras descarga (con la batería, Windows puede hacerlo igual).
+        try {
+            Add-Type -Namespace Cece -Name Energia -MemberDefinition '[DllImport("kernel32.dll")] public static extern uint SetThreadExecutionState(uint e);' -ErrorAction Stop
+            [Cece.Energia]::SetThreadExecutionState([uint32]2147483649) | Out-Null
+        } catch {}
         Remove-Item -Recurse -Force $tmp -ErrorAction SilentlyContinue
         New-Item -ItemType Directory -Force -Path $tmp | Out-Null
         try {
@@ -128,10 +149,20 @@
                             Write-Host "⚠ Without the CUDA libraries your NVIDIA goes with Vulkan." -ForegroundColor Yellow
                         }
                     }
-                    # ⚡ ik_llama.cpp con CUDA, si ya está publicado para esta CPU.
+                    # ⚡ ik_llama.cpp con CUDA, si ya está publicado para esta CPU y esta generación de NVIDIA.
                     $cpu = "$(& "$bin\cece-local-ai-run.exe" __cpu-ik)".Trim()
-                    if ($cpu -in "avx2", "avx512") {
-                        $ik = "ik-cuda-$cpu-windows-x64.zip"
+                    if ($apagada) { $gpus += @(Get-PnpDevice -Class Display -ErrorAction SilentlyContinue | ForEach-Object { $_.FriendlyName }) }
+                    $gen = switch -Regex ("$($gpus -match 'NVIDIA' | Select-Object -First 1)") {
+                        "Quadro RTX"                              { "rtx20"; break }   # (antes: hay una Quadro RTX 4000)
+                        "\bAda\b"                                 { "rtx40"; break }   # (y una RTX 5000 Ada)
+                        "Blackwell|RTX\s*50\d\d"                 { "rtx50"; break }
+                        "RTX\s*40\d\d"                           { "rtx40"; break }
+                        "RTX\s*30\d\d|RTX\s*A\d{3,4}|RTX\s*2050" { "rtx30"; break }
+                        "RTX\s*20\d\d|GTX\s*16\d\d"            { "rtx20"; break }
+                        default                                   { "" }
+                    }
+                    if ($gen -and $cpu -in "avx2", "avx512") {
+                        $ik = "ik-cuda-$gen-$cpu-windows-x64.zip"
                         if (Bajar "$web/$ik.sha256" "$tmp\sha" "" -Callado) {
                             $sha = ((Get-Content "$tmp\sha" -Raw) -split "\s+")[0]
                             if (Bajar "$web/$ik" "$tmp\ik.zip" $sha) { Sacar "$tmp\ik.zip" $bin | Out-Null }
@@ -142,10 +173,16 @@
             Write-Host "⚡ Downloaded in $([int]$reloj.Elapsed.TotalSeconds) s: installing…" -ForegroundColor Green
             Push-Location "$tmp\cece"
             try { & "$tmp\cece\instalar.ps1" -Hecho $bin | Out-Host } finally { Pop-Location }
-            if (-not (Test-Path (Join-Path $raiz "bin\cece-local-ai-run.exe"))) { return $false }
+            if (-not (Test-Path "$tmp\cece\instalado")) {
+                Write-Host "✗ Not installed: see the message above, and run the installer again." -ForegroundColor Red
+                return $true   # (compilarlo aquí no lo arreglaría)
+            }
             Write-Host "⏱  Installed in $([math]::Round($reloj.Elapsed.TotalMinutes, 1)) minutes" -ForegroundColor Green
             return $true
-        } finally { Remove-Item -Recurse -Force $tmp -ErrorAction SilentlyContinue }
+        } finally {
+            Remove-Item -Recurse -Force $tmp -ErrorAction SilentlyContinue
+            try { [Cece.Energia]::SetThreadExecutionState([uint32]2147483648) | Out-Null } catch {}
+        }
     }
 
     try {

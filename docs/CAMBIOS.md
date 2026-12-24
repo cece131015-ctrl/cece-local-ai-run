@@ -2,6 +2,23 @@
 
 Newest first. Back to the [README](../README.md). (Entries before 4.10 are kept in Spanish, as they were written.)
 
+## 🌋 5.2.1: models bigger than the memory answer · downloads that survive cuts
+
+- **🐛 A model that didn't fit gave no answer** (seen with Qwen4-35B-A3B on a 16 GB laptop). Two causes, both fixed:
+  - **Reasoning «medium»:** Qwen4's template only accepts xhigh, high, low and off, and rejected every message. Cece now
+    reads from the model which levels it accepts and uses the closest one, in every engine.
+  - **Magnitude gave up too soon:** it was tried with everything on (vision and speculative writing) and then with the CPU
+    only, where a model like that never fits. Now it drops what takes up memory one step at a time (vision, speculative
+    writing, a context over 8192), and tries the CPU only if the whole model fits in RAM.
+- **📝 It remembers what worked** with each model and starts there, and doesn't repeat what didn't fit unless there's more
+  free memory: that was minutes of waiting before the next engine took over.
+- **⏳ The panel and the phone say what's going on** while a model opens, instead of staying silent for minutes.
+- **🔁 Downloads resume by themselves** after a cut (`curl 56`, Wi-Fi, a PC that fell asleep…), from where they were. They
+  keep the PC awake, check the final size, and tell a missing file (404) or a gated model (401, 403) from a passing failure.
+- **🪟 The Windows installer** also resumes its downloads, waits for you to close Cece if it's open, and no longer says
+  «Installed» when it wasn't.
+- **⚡ ik_llama.cpp with CUDA** comes in one package per NVIDIA generation (RTX 20 to 50), so it's a much smaller download.
+
 ## ⚡ 5.2: Windows installs in minutes, with Magnitude inside
 
 - **⚡ The Windows installer (x64) downloads Cece ready to use** instead of building it: every engine, the app and the whole of

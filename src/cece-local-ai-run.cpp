@@ -123,7 +123,7 @@ inline int cpu_take(const CpuBusRates& r, double blob, int n, const std::vector<
 }  // namespace cece::prefill
 // ==================================================================================================================================================
 
-static const char * kVersion = "5.2.0";
+static const char * kVersion = "5.2.1";
 static bool g_verbose = false;
 
 // ------------------------------------------------------------------ argumentos
@@ -847,11 +847,10 @@ static std::string bajar_mmproj(const std::string & repo, const std::vector<Arch
     const std::string mm = elegir_mmproj(todos, primero);
     if (mm.empty()) return "";
     const std::string base = mm.substr(mm.rfind('/') == std::string::npos ? 0 : mm.rfind('/') + 1);
-    uint64_t bytes = 0;
-    for (const auto & f : todos) if (f.ruta == mm) bytes = f.bytes;
+    const uint64_t bytes = bytes_en(todos, mm);
     std::printf("⬇️  %s %s(%s · vision: sees images, files and the screen)%s\n", base.c_str(), TENUE, gb(bytes).c_str(), RESET);
     std::string err;
-    if (descargar(repo, mm, carpeta_local / ruta(base), err)) return ruta_txt(carpeta_local / ruta(base));
+    if (descargar(repo, mm, carpeta_local / ruta(base), bytes, err)) return ruta_txt(carpeta_local / ruta(base));
     std::printf("   %s⚠ %s (the model works anyway, without seeing images; install it again to retry)%s\n", AMARILLO, err.c_str(), RESET);
     return "";
 }
@@ -1053,7 +1052,7 @@ static Instalado instalar(const std::string & spec_in, const Args & a, const Equ
         const std::string base = base_de(f);
         if (c->archivos.size() > 1) std::printf("⬇️  part %zu of %zu: %s\n", i + 1, c->archivos.size(), base.c_str());
         else std::printf("⬇️  %s\n", base.c_str());
-        if (!descargar(repo, f, dir / c->nombre / ruta(base), err)) {
+        if (!descargar(repo, f, dir / c->nombre / ruta(base), bytes_en(todos, f), err)) {
             std::printf("%s✗ %s%s\n", ROJO, err.c_str(), RESET);
             return res;
         }
@@ -1063,7 +1062,7 @@ static Instalado instalar(const std::string & spec_in, const Args & a, const Equ
     if (const std::string mtp = elegir_mtp(todos, c->archivos[0]); !mtp.empty() && !a.tiene("--sin-mtp")) {
         const std::string base = base_de(mtp);
         std::printf("⬇️  %s %s(MTP head: speculative decoding)%s\n", base.c_str(), TENUE, RESET);
-        if (descargar(repo, mtp, dir / c->nombre / ruta(base), err)) mtp_local = ruta_txt(dir / c->nombre / ruta(base));
+        if (descargar(repo, mtp, dir / c->nombre / ruta(base), bytes_en(todos, mtp), err)) mtp_local = ruta_txt(dir / c->nombre / ruta(base));
         else std::printf("   %s⚠ %s (the model works anyway, without the MTP head)%s\n", AMARILLO, err.c_str(), RESET);
     }
 

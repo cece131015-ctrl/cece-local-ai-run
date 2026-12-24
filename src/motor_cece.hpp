@@ -50,6 +50,7 @@ class MotorCece {
 
     bool cargar(const InfoModelo & m, Plan & p, std::string & err, const OpcionesCece & oc = {}) {
         try {
+            esfuerzos_ = m.esfuerzos;
             nucleo::OpcionesCharla o;
             o.contexto = (int) p.cp.n_ctx;
             o.hilos = p.cp.n_threads > 0 ? p.cp.n_threads : 0;
@@ -135,7 +136,7 @@ class MotorCece {
         pz.activo = nivel.activo();
         pz.presupuesto = nivel.presupuesto();
         pz.repasos = nivel.repasos();
-        if (const char * e = nivel.esfuerzo()) pz.esfuerzo = e;
+        if (const char * e = nivel.esfuerzo()) pz.esfuerzo = esfuerzo_admitido(esfuerzos_, e);
         if (nivel.xmax()) pz.instruccion = NivelPensar::kInstruccionXmax;
         pz.texto_repaso = NivelPensar::kRepaso;
         bool en_razon = false;
@@ -189,7 +190,7 @@ class MotorCece {
         t.sistema = sistema;
         t.pensar.activo = nivel.activo();
         t.pensar.presupuesto = nivel.presupuesto();
-        if (const char * e = nivel.esfuerzo()) t.pensar.esfuerzo = e;
+        if (const char * e = nivel.esfuerzo()) t.pensar.esfuerzo = esfuerzo_admitido(esfuerzos_, e);
         if (nivel.xmax()) t.pensar.instruccion = NivelPensar::kInstruccionXmax;
         t.max_tokens = max_tokens;
         Muestreo b = muestreo;
@@ -306,6 +307,7 @@ class MotorCece {
   private:
     std::unique_ptr<nucleo::Charla> ch_;
     std::unique_ptr<nucleo::LoteCharla> lote_;  // (se destruye antes que ch_)
+    std::vector<std::string> esfuerzos_;  // los niveles de razonamiento que admite la plantilla (vacío: cualquiera)
     std::string aviso_;
     bool espec_ = true;
     std::unique_ptr<Lector> lector_;

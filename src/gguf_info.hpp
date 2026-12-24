@@ -8,10 +8,34 @@
 #include "gguf.h"
 #include "llama.h"
 
+#include <algorithm>
+#include <cstdlib>
 #include <map>
 #include <regex>
 
 namespace cece {
+
+// Hay plantillas que solo admiten algunos niveles de razonamiento y con otro dan un error (Qwen4: xhigh, high, low y off;
+// «medium» no).  De menos a más; vacío si no pone límites.
+inline std::vector<std::string> esfuerzos_de_plantilla(const std::string & t) {
+    std::vector<std::string> v;
+    if (!contiene(t, "reasoning_effort") || !contiene(t, "raise_exception")) return v;
+    for (const char * e : {"minimal", "low", "medium", "high", "xhigh", "max"})
+        if (contiene(t, "'" + std::string(e) + "'") || contiene(t, "\"" + std::string(e) + "\"")) v.push_back(e);
+    if (v.size() < 2) v.clear();  // (uno solo suele ser el valor por defecto, no una lista)
+    return v;
+}
+// El nivel pedido o, si la plantilla no lo admite, el más cercano (a igual distancia, el de más: el presupuesto ya limita
+// cuánto razona).
+inline std::string esfuerzo_admitido(const std::vector<std::string> & admite, const std::string & e) {
+    static const std::vector<std::string> kOrden = {"minimal", "low", "medium", "high", "xhigh", "max"};
+    if (admite.empty() || std::find(admite.begin(), admite.end(), e) != admite.end()) return e;
+    const auto sitio = [&](const std::string & x) { return (int) (std::find(kOrden.begin(), kOrden.end(), x) - kOrden.begin()); };
+    std::string mejor = admite.front();
+    for (const auto & x : admite)
+        if (std::abs(sitio(x) - sitio(e)) <= std::abs(sitio(mejor) - sitio(e))) mejor = x;
+    return mejor;
+}
 
 struct InfoModelo {
     bool ok = false;
@@ -29,6 +53,7 @@ struct InfoModelo {
     fs::path mtp_aparte;        // cabeza MTP en un archivo aparte (mtp-….gguf en la misma carpeta)
     fs::path mmproj;            // 👁 visión: el proyector de imágenes (mmproj-….gguf en la misma carpeta), si lo hay
     bool engram = false;        // 📖 trae tabla Engram (n-gramas → filas): Qwen4, DeepSeek V4.1…  Diccionario en el SSD
+    std::vector<std::string> esfuerzos;  // niveles de razonamiento que admite su plantilla (vacío: cualquiera)
 
     bool es_moe() const { return expertos > 1 && bytes_expertos > 0; }
     uint64_t bytes_densos() const { return bytes_total - bytes_expertos - bytes_tablas; }
@@ -114,6 +139,7 @@ inline InfoModelo leer_gguf(const fs::path & primero) {
     m.nombre = gguf_texto(g0, "general.name");
     m.etiqueta_tamano = gguf_texto(g0, "general.size_label");
     m.tiene_plantilla = gguf_find_key(g0, "tokenizer.chat_template") >= 0;
+    if (m.tiene_plantilla) m.esfuerzos = esfuerzos_de_plantilla(gguf_texto(g0, "tokenizer.chat_template"));
     m.capas = (int) gguf_entero(g0, m.arch + ".block_count");
     m.capas_mtp = (int) gguf_entero(g0, m.arch + ".nextn_predict_layers");
     m.expertos = (int) gguf_entero(g0, m.arch + ".expert_count");
