@@ -300,7 +300,8 @@ inline std::string cola_registro(const fs::path & f, size_t lineas = 6, bool sol
     }
     // Magnitude dice al cerrarse por qué, en una línea suya; lo demás son medidas (que también hablan de «error»).
     for (size_t k = v.size(); k-- > 0;)
-        if (empieza(v[k], "magnitude-engine: ") && !contiene(v[k], "worker ended")) return cortar(v[k], hasta);
+        if (empieza(v[k], "magnitude-engine: ") && !contiene(v[k], "worker ended") && !empieza(v[k], "magnitude-engine: load ") &&
+            !empieza(v[k], "magnitude-engine: host resolution") && !empieza(v[k], "magnitude-engine: worker readiness")) return cortar(v[k], hasta);  // (esas dicen por dónde va)
     // Primero las líneas con «error»: son las que dicen qué pasó.
     std::string r;
     for (const auto & l : v)
@@ -428,11 +429,24 @@ class MotorLocal : public MotorRemoto {
         const auto t0 = std::chrono::steady_clock::now();
         const std::string url = "http://127.0.0.1:" + std::to_string(puerto_) + "/health";
         int dicho = -2;
+        const bool en_terminal = g_color && !g_al_cargar;
+        const auto listo = [&](int r) {
+            if (en_terminal && dicho >= 4) { std::printf("\r\x1b[K"); std::fflush(stdout); }
+            return r;
+        };
         while (std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count() < espera_s) {
-            if (hay_que_parar()) return -2;
-            if (!proc_.vivo()) return -1;
+            if (hay_que_parar()) return listo(-2);
+            if (!proc_.vivo()) return listo(-1);
             const int van = (int) std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
-            if (g_al_cargar && van >= dicho + 2) { dicho = van; g_al_cargar(fase_ + (van > 0 ? fmt(" · %d s", van) : "")); }
+            if (van >= dicho + 2) {
+                dicho = van;
+                const std::string donde = paso(), cuanto = van >= 120 ? fmt("%d min", van / 60) : fmt("%d s", van);
+                if (g_al_cargar) g_al_cargar((donde.empty() ? fase_ : fase_ + ": " + donde) + (van > 0 ? " · " + cuanto : ""));
+                else if (en_terminal && van >= 4) {
+                    std::printf("\r\x1b[K%s      ⏳ %s%s%s", TENUE, donde.c_str(), ((donde.empty() ? "" : " · ") + cuanto).c_str(), RESET);
+                    std::fflush(stdout);
+                }
+            }
             std::string e2;
             FILE * f = abrir_curl("GET", url, {"Accept: application/json"}, nullptr, e2);
             if (f) {
@@ -441,11 +455,11 @@ class MotorLocal : public MotorRemoto {
                 while (leer_linea_tubo(f, linea))
                     if (linea.rfind("[[HTTP ", 0) == 0) http = std::atoi(linea.c_str() + 7);
                 cerrar_curl(f);
-                if (http == 200) return 1;
+                if (http == 200) return listo(1);
             }
             std::this_thread::sleep_for(std::chrono::milliseconds(500));
         }
-        return -3;
+        return listo(-3);
     }
 
     // ⚡ Un borrador que casi nunca acierta hace trabajar de más: se deja de usar la próxima vez que se abra el modelo.
@@ -479,6 +493,7 @@ class MotorLocal : public MotorRemoto {
     fs::path nota_dflash_;  // dónde apuntar que su borrador DFlash no acierta (vacío: no se está usando)
     long propuestos_ = 0, aceptados_ = 0;
     std::string fase_;  // lo que se cuenta mientras arranca
+    virtual std::string paso() const { return ""; }  // y por dónde va, si el motor lo dice
 };
 
 // ⚡ ik_llama.cpp entero, en este equipo.

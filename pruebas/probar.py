@@ -915,8 +915,8 @@ if raro == "pesos" or (raro == "vision" and "--projector" in a):
                                   'projector type "muse-glimmer-1.5" is not one of ["muse-glimmer"]'), file=sys.stderr)
     sys.exit(1)
 if ("--projector" in a and not os.environ.get("MENTIRA_VE")) or v("--method") != "plain":
-    print("magnitude-engine: coopmat_attention largest error 0.0001 relative error 0.002", file=sys.stderr)
-    print("magnitude-engine: execution planning in device-memory: 8000000000 bytes are required but 6900000000 are available", file=sys.stderr)
+    print("magnitude-engine: load Preparing\nmagnitude-engine: coopmat_attention largest error 0.0001 relative error 0.002", file=sys.stderr)
+    print("magnitude-engine: execution planning in device-memory: 8000000000 bytes are required but 6900000000 are available\nmagnitude-engine: load Preparing", file=sys.stderr)
     sys.exit(1)
 class S(http.server.BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.0"

@@ -15,6 +15,8 @@ Found by running Muse Glimmer 1.5 30B (10.7 GB) on a laptop with an 8 GB RTX and
 - **🌋 Magnitude isn't tried when it can't work.** What isn't an expert must fit in the graphics card; if it doesn't, Cece goes straight to an
   engine that can split it, instead of spending minutes on five attempts. The reason is also the right one now (memory, not a
   measurement line that says «error»).
+- **⏳ Magnitude says what it's doing while it opens a model.** After an update it compiles itself for your graphics card (18 minutes on that laptop, only
+  the first time) and it looked as if it had hung. Qwen4 35B, which suits that laptop much better, then writes at 13–19 tok/s there.
 - **👁 A very big vision part (3.9 GB in Muse Glimmer) is only opened when there's an image,** if everything together doesn't fit. Always: `--vision always`.
 - **🔧 If llama.cpp, the last backup, runs out of memory,** it tries with less (conversation in RAM, CPU only, shorter context) instead of giving up.
 - **📦 Updating with Cece open left half the files.** Now the installer changes all or none, also while Cece is open (the open one stays as it

@@ -169,10 +169,9 @@ class MotorMagnitude : public MotorLocal {
             std::printf("%s   🌋 Magnitude loading the model%s%s%s%s…%s\n", TENUE, con_gpu ? " (GPU + RAM + SSD)" : " (CPU + SSD)",
                         espec_.empty() ? "" : (" · speculative " + espec_).c_str(), vision_ ? " · 👁 vision" : "",
                         m.engram ? " · 📖 Engram on the SSD" : "", RESET);
-            std::printf("%s      (the first time it tunes its kernels for your computer: it can take a few minutes)%s\n", TENUE, RESET);
+            std::printf("%s      (the first time, and after an update, it compiles itself for your computer: up to 20 minutes)%s\n", TENUE, RESET);
             std::fflush(stdout);
-            fase_ = std::string("🌋 Magnitude is preparing the model") + (con_gpu ? " for your GPU, RAM and SSD" : " for your CPU") +
-                    " (the first time it tunes itself for your computer: a few minutes)";
+            fase_ = std::string("🌋 Magnitude") + (con_gpu ? "" : " (CPU)");
             const int r = arrancar(ruta_magnitude(), args, 3, o.espera_s, err);
             if (r == 1) {
                 gpu_ = con_gpu;
@@ -244,6 +243,23 @@ class MotorMagnitude : public MotorLocal {
 
   private:
     // Su última línea dice qué pasó.  Si es de memoria, en GB y con palabras.
+    // ⏳ Por dónde va (lo escribe en su registro): la primera vez compila más de cien programas para la gráfica y puede tardar
+    // 18 minutos (medido en un portátil); sin decirlo, parece colgado.
+    std::string paso() const override {
+        std::string t;
+        if (!leer_archivo(registro_, t)) return "";
+        const std::string p = "magnitude-engine: load ";
+        const size_t i = t.rfind(p);
+        if (i == std::string::npos) return "";
+        const std::string l = t.substr(i + p.size(), 24);
+        if (empieza(l, "Preparing")) return "deciding what goes in the GPU, the RAM and the SSD";
+        if (empieza(l, "Compiling")) return "compiling itself for your computer (only the first time: up to 20 minutes)";
+        if (empieza(l, "Tuning")) return "looking for the fastest settings (only the first time)";
+        if (empieza(l, "ImportingWeights")) return "reading the model";
+        if (empieza(l, "Finalizing")) return "almost ready";
+        return "opening its programs";
+    }
+
     static std::string motivo(std::string l, uint64_t & falta) {
         if (const std::string p = "magnitude-engine: "; l.rfind(p, 0) == 0) l = l.substr(p.size());
         std::smatch x;
