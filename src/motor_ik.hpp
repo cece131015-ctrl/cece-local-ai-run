@@ -604,7 +604,8 @@ class MotorIk : public MotorLocal {
                 if (con_esp == DFLASH) aparte += (uint64_t) ((double) fs::file_size(dflash, ec2) * 1.05) + 120000000ull;
                 if (con_vision && intento + 1 < intentos.size() && !vision_en_cpu(peso_vision, e)) aparte += (uint64_t) ((double) peso_vision * 1.05) + 500000000ull;
                 args.push_back("--fit-margin"); args.push_back(std::to_string((gpu_justa ? 400 : 1024) + aparte / 1048576));
-                if (gpu_justa) args.insert(args.end(), {"-ctk", "q8_0", "-ctv", "q8_0"});  // (la conversación, en 8 bits: la mitad)
+                // (La conversación, en 8 bits: la mitad.  Con «precision strict» o --kv f16, en 16, como se pidió.)
+                if (gpu_justa && p.cp.type_k == GGML_TYPE_Q8_0) args.insert(args.end(), {"-ctk", "q8_0", "-ctv", "q8_0"});
                 // 📖 La tabla Engram (Qwen4, DeepSeek V4.1…) es un diccionario enorme: se queda en el SSD (mmap) y se lee
                 // solo la fila de cada n-grama; nunca en la VRAM.
                 if (m.engram) { args.push_back("-ot"); args.push_back("per_layer_token_embd=CPU"); }

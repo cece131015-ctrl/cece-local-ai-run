@@ -9,7 +9,7 @@ Found by running Muse Glimmer 1.5 30B (10.7 GB) on a laptop with an 8 GB RTX and
 - **🐛 A drafter without its vocabulary broke the model.** The DFlash-2 of Muse Glimmer is published without it; ik_llama.cpp stopped there and
   Cece blamed the model, for a week. Now Cece copies the vocabulary from the model into the drafter, and if a drafter fails, only the
   drafter is dropped.
-- **🏎️ Faster writing when the model doesn't fit in the graphics card:** less spare graphics memory, the conversation in 8 bits, and no drafter
+- **🏎️ Faster writing when the model doesn't fit in the graphics card:** less spare graphics memory, the conversation in 8 bits (in 16 with `precision strict`), and no drafter
   when that space is worth more for the model. Measured there in turns, with the laptop also in use: before 1.9 tok/s, now 2.1–3.6,
   and 1.1–3.0 with the drafter. To use the drafter anyway: `cece dflash MODEL`.
 - **🌋 Magnitude isn't tried when it can't work.** What isn't an expert must fit in the graphics card; if it doesn't, Cece goes straight to an
