@@ -126,7 +126,7 @@ inline int cpu_take(const CpuBusRates& r, double blob, int n, const std::vector<
 }  // namespace cece::prefill
 // ==================================================================================================================================================
 
-static const char * kVersion = "5.5.2";
+static const char * kVersion = "5.6.0";
 static bool g_verbose = false;
 
 // ------------------------------------------------------------------ argumentos
@@ -262,7 +262,8 @@ static void ayuda() {
         "  chat openai:gpt-5.5 · anthropic:claude-sonnet-5-5 · google:gemini-3.1-pro-preview · kimi:kimi-k3 · deepseek:deepseek-v4-pro\n"
         "        ☁️  Models by API key, with the same --think levels.  Keys: keys [set|remove|test|models] PROVIDER\n"
         "  %smodels%s                       the catalog (✓ = installed)\n"
-        "  %sinstall%s <model>              from the catalog, hf:user/repo[:QUANT], a URL or your own .gguf\n"
+        "  %sinstall%s <model>              from the catalog, hf:user/repo[:QUANT] or your own .gguf\n"
+        "  install gguf: <link>         🔗 the model of any Hugging Face link (the repo, a folder or a file), or a .gguf on the web\n"
         "        If the model isn't in the catalog, it's searched on Hugging Face and added.\n"
         "        Options: --quant Q4_K_M · --choose (you pick the repo) · --yes (don't ask)\n"
         "  %sanalyze%s <model|file.gguf>    reads the GGUF, says what it needs and how it would split it\n"
@@ -933,6 +934,8 @@ static Instalado instalar(const std::string & spec_in, const Args & a, const Equ
     json cat = cargar_catalogo();
     std::string spec = recortar(spec_in), cuant = a.str("--cuant");
     std::error_code ec;
+    if (!fs::exists(ruta(spec), ec)) spec = limpiar_pegado(spec);  // 🔗 «gguf: [título](https://…)» → el enlace
+    if (spec.empty()) { std::printf("%s✗ Which model? Paste its link after the command.%s\n", ROJO, RESET); return res; }
 
     // 1. Un .gguf que ya tienes.
     if (termina(minus(spec), ".gguf") && fs::exists(ruta(spec), ec)) {
@@ -954,27 +957,60 @@ static Instalado instalar(const std::string & spec_in, const Args & a, const Equ
         return res;
     }
 
-    // 2. Una URL directa a un .gguf.
-    if (empieza(spec, "http://") || empieza(spec, "https://")) {
-        const std::string nombre = spec.substr(spec.rfind('/') + 1, spec.find('?') == std::string::npos ? std::string::npos : spec.find('?') - spec.rfind('/') - 1);
-        const fs::path destino = carpeta_modelos() / slug(nombre, 48) / ruta(nombre);
+    // 2. Un enlace: la página de un modelo en Hugging Face (o de una carpeta o un archivo suyo), o un .gguf de otra web.
+    EnlaceHF enlace;
+    if (empieza(minus(spec), "http://") || empieza(minus(spec), "https://")) {
+        enlace = leer_enlace_hf(spec);
+        if (!enlace.error.empty()) { std::printf("%s✗ %s.%s\n", ROJO, enlace.error.c_str(), RESET); return res; }
+    }
+    if (!enlace.es && (empieza(minus(spec), "http://") || empieza(minus(spec), "https://"))) {
+        const size_t corte = spec.find_first_of("?#");
+        const std::string camino = spec.substr(0, corte), cola = corte == std::string::npos ? "" : spec.substr(corte);
+        std::string nombre = url_decodificar(camino.substr(camino.rfind('/') + 1));
+        if (!termina(minus(nombre), ".gguf") || nombre.find_first_of("/\\:") != std::string::npos) {
+            std::printf("%s✗ That link isn't a .gguf file or a model page on Hugging Face.%s\n", ROJO, RESET);
+            return res;
+        }
+        // (un modelo partido: todos sus trozos)
+        std::vector<std::pair<std::string, std::string>> trozos = {{spec, nombre}};
+        std::smatch m;
+        static const std::regex partido(R"(-(\d{5})-of-(\d{5})\.gguf$)", std::regex::icase);
+        if (std::regex_search(nombre, m, partido)) {
+            const int n = std::atoi(m[2].str().c_str());
+            const std::string viejo = m[0].str();
+            if (n > 1 && n < 1000 && termina(camino, viejo)) {
+                trozos.clear();
+                for (int i = 1; i <= n; ++i) {
+                    const std::string otro = fmt("-%05d", i) + viejo.substr(6);
+                    trozos.push_back({camino.substr(0, camino.size() - viejo.size()) + otro + cola, nombre.substr(0, nombre.size() - viejo.size()) + otro});
+                }
+            }
+        }
+        const fs::path dir = carpeta_modelos() / slug(trozos[0].second, 48);
         std::string err;
-        std::printf("⬇️  %s\n", nombre.c_str());
-        if (!descargar_url(spec, destino, err)) { std::printf("%s✗ %s%s\n", ROJO, err.c_str(), RESET); return res; }
+        for (const auto & [url, n] : trozos) {
+            std::printf("⬇️  %s\n", n.c_str());
+            if (!descargar_url(url, dir / ruta(n), err)) { std::printf("%s✗ %s%s\n", ROJO, err.c_str(), RESET); return res; }
+        }
         Args b = a;
-        return instalar(ruta_txt(destino), b, e);
+        return instalar(ruta_txt(dir / ruta(trozos[0].second)), b, e);
     }
 
     // 3. hf:usuario/repo[:CUANT], usuario/repo[:CUANT] o un nombre del catálogo[:CUANT].
+    if (enlace.es) spec = enlace.repo;
     if (empieza(minus(spec), "hf:")) spec = spec.substr(3);
-    if (const size_t dp = spec.rfind(':'); dp != std::string::npos && dp > 0) {
+    if (const size_t dp = spec.rfind(':'); !enlace.es && dp != std::string::npos && dp > 0) {
         if (cuant.empty()) cuant = spec.substr(dp + 1);
         spec = spec.substr(0, dp);
     }
     json * ent = buscar_entrada(cat, spec);
     std::string err;
     if (ent == nullptr && contiene(spec, "/")) {
-        cat["modelos"].push_back({{"id", slug(spec.substr(spec.find('/') + 1), 48)}, {"nombre", spec.substr(spec.find('/') + 1)},
+        // (dos usuarios pueden llamar igual a su repo: el segundo lleva el usuario en el nombre)
+        std::string id = slug(spec.substr(spec.find('/') + 1), 48), nombre = spec.substr(spec.find('/') + 1);
+        for (const auto & x : cat["modelos"])
+            if (x.value("id", "") == id) { id = slug(spec, 60); nombre = spec; break; }
+        cat["modelos"].push_back({{"id", id}, {"nombre", nombre},
                                   {"tipo", "?"}, {"repo", spec}, {"alternativas", json::array()}, {"buscar", spec.substr(spec.find('/') + 1)},
                                   {"nota", "added by hand"}, {"autodescubierto", true}, {"descubierto", ahora()}});
         ent = &cat["modelos"].back();
@@ -1038,7 +1074,7 @@ static Instalado instalar(const std::string & spec_in, const Args & a, const Equ
     }
 
     // ¿Ya está instalado (y no se pide otra cuantización)?
-    if (ent->contains("instalado") && cuant.empty() && fs::exists(ruta((*ent)["instalado"].value("archivo", "")), ec)) {
+    if (ent->contains("instalado") && cuant.empty() && enlace.archivo.empty() && enlace.carpeta.empty() && fs::exists(ruta((*ent)["instalado"].value("archivo", "")), ec)) {
         const fs::path arch = ruta((*ent)["instalado"].value("archivo", ""));
         // 👁 Instalado antes de que se bajara la visión: si el repo tiene mmproj, se completa ahora.
         if (!a.tiene("--sin-vision") && !ent->value("repo", "").empty() && buscar_mmproj(leer_gguf(arch)).empty() &&
@@ -1073,13 +1109,19 @@ static Instalado instalar(const std::string & spec_in, const Args & a, const Equ
     // Archivos del repo (si falla: alternativas y después búsqueda).
     std::vector<std::string> repos;
     if (!ent->value("repo", "").empty()) repos.push_back((*ent)["repo"]);
-    for (const auto & x : ent->value("alternativas", json::array())) repos.push_back(x);
+    if (enlace.es) repos = {enlace.repo};  // 🔗 con un enlace, ese y ningún otro
+    else for (const auto & x : ent->value("alternativas", json::array())) repos.push_back(x);
     std::string repo;
     std::vector<Cuant> cuants;
     std::vector<ArchivoRepo> todos;
     for (const auto & r : repos) {
         cuants = archivos_de_repo(r, err, &todos);
         if (!cuants.empty()) { repo = r; break; }
+        if (enlace.es) {
+            std::printf("%s✗ %s%s\n", ROJO, err.empty() ? (r + " has no GGUF model").c_str() : (r + ": " + err).c_str(), RESET);
+            if (err.empty()) std::printf("   Look for a GGUF version of it: %scece search %s%s\n", CIAN, partir_rama(r).first.substr(r.find('/') + 1).c_str(), RESET);
+            return res;
+        }
         std::printf("%s   %s doesn't answer or has no GGUF; trying another source…%s\n", TENUE, r.c_str(), RESET);
     }
     if (cuants.empty()) {
@@ -1102,6 +1144,36 @@ static Instalado instalar(const std::string & spec_in, const Args & a, const Equ
 
     const std::string id = (*ent)["id"];
     const fs::path dir = carpeta_modelos() / id;
+    // 🔗 El enlace era de una carpeta o de un archivo del repo: solo eso.
+    if (cuant.empty() && (!enlace.carpeta.empty() || !enlace.archivo.empty())) {
+        const std::string carpeta = !enlace.archivo.empty() ? enlace.archivo.substr(0, enlace.archivo.rfind('/') + 1) : enlace.carpeta;
+        const auto con_archivo = [&](const std::vector<Cuant> & v) {
+            for (const auto & c : v)
+                if (std::find(c.archivos.begin(), c.archivos.end(), enlace.archivo) != c.archivos.end()) return c.nombre;
+            return std::string();
+        };
+        if (!enlace.archivo.empty()) cuant = con_archivo(cuants);
+        if (cuant.empty()) {
+            std::vector<ArchivoRepo> suyos;
+            for (const auto & f : todos) if (empieza(f.ruta, carpeta)) suyos.push_back(f);
+            cuants = agrupar_cuant(suyos);
+            if (!enlace.archivo.empty()) cuant = con_archivo(cuants);
+        }
+        if (cuants.empty() || (!enlace.archivo.empty() && cuant.empty())) {
+            const std::string que = !enlace.archivo.empty() ? enlace.archivo : enlace.carpeta;
+            const bool esta = std::any_of(todos.begin(), todos.end(), [&](const ArchivoRepo & f) { return empieza(f.ruta, que); });
+            std::printf("%s✗ «%s» %s%s\n", ROJO, que.c_str(), esta ? "isn't a model: it's a file that comes with one. Paste the link of the model."
+                                                                     : "isn't in that repo.", RESET);
+            return res;
+        }
+    }
+    for (auto & c : cuants)  // (lo que ya se bajó en otro intento no hace falta en el disco)
+        for (const auto & f : c.archivos) {
+            const fs::path x = dir / c.nombre / ruta(f.substr(f.rfind('/') == std::string::npos ? 0 : f.rfind('/') + 1));
+            fs::path parte = x;
+            parte += ".part";
+            for (const auto & y : {x, parte}) if (const auto n = fs::file_size(y, ec); !ec) c.bajado += n;
+        }
     if (const fs::path f = carpeta_modelos_que_falta(); !f.empty())
         std::printf("%s⚠ The disk you chose for the models isn't connected (%s): this one goes to %s%s\n", AMARILLO, ruta_txt(f).c_str(), ruta_txt(carpeta_modelos()).c_str(), RESET);
     bool desde_ssd = false;
@@ -1115,6 +1187,11 @@ static Instalado instalar(const std::string & spec_in, const Args & a, const Equ
     }
     std::printf("📦 %s%s%s · %s · %s%s%s (%s)\n", NEGRITA, ent->value("nombre", id).c_str(), RESET, repo.c_str(), CIAN,
                 c->nombre.c_str(), RESET, gb(c->bytes).c_str());
+    if (const uint64_t libre = disco_libre(dir); libre > 0 && c->falta() > libre) {
+        std::printf("%s✗ No disk space: it needs %s and there are %s left.%s Free some, or choose another disk: %scece disk%s\n", ROJO,
+                    gb(c->falta()).c_str(), gb(libre).c_str(), RESET, CIAN, RESET);
+        return res;
+    }
     std::printf("   %s%s%s\n", desde_ssd ? AMARILLO : TENUE, motivo.c_str(), RESET);
     {  // 💽 (un disco en FAT32 no admite archivos de más de 4 GB: mejor saberlo antes de bajarlo)
         const std::vector<Disco> discos = listar_discos(false);
@@ -4665,10 +4742,17 @@ int main(int argc, char ** argv) {
     else if (a.orden == "__probar-vision") rc = probar_vision_aqui(a, e);
     else if (a.orden == "modelos") rc = cmd_modelos();
     else if (a.orden == "instalar" || a.orden == "install") {
-        if (a.sueltos.empty()) { std::printf("Usage: cece-local-ai-run install <model|hf:repo[:CUANT]|file.gguf|URL>\n"); rc = 1; }
+        std::string que;  // (junto: un enlace de Markdown sin comillas llega en varios trozos)
+        for (const auto & x : a.sueltos) que += (que.empty() ? "" : " ") + x;
+        if (!que.empty() && limpiar_pegado(que).empty()) {  // «install gguf:» a secas: se pega aquí, donde la terminal no toca ( ) [ ] &
+            std::printf("🔗 Paste the link of the model and press Enter: ");
+            std::fflush(stdout);
+            if (!leer_linea(que)) que.clear();
+        }
+        if (recortar(que).empty()) { std::printf("Usage: cece-local-ai-run install <model|hf:repo[:CUANT]|file.gguf|gguf: LINK>\n"); rc = 1; }
         else {
             const fs::path dir = carpeta_modelos();
-            rc = instalar(a.sueltos[0], a, e).ok ? 0 : 1;
+            rc = instalar(que, a, e).ok ? 0 : 1;
             if (rc == 0 && con_disco) recordar_carpeta(dir);  // 💽 (--disk solo para este: que se siga mirando ahí)
         }
     } else if (a.orden == "analizar") rc = cmd_analizar(a, e);

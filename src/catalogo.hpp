@@ -219,6 +219,115 @@ inline std::string url_codificar(const std::string & s, bool deja_barras) {
     return r;
 }
 
+// ------------------------------------------------------------------ 🔗 un enlace pegado
+// Lo que se pega para instalar: «gguf: https://huggingface.co/user/repo/tree/main», un enlace de Markdown
+// «[título](https://…)», con <> o comillas, sin https://…  Queda el enlace (o el nombre) solo.
+inline std::string limpiar_pegado(const std::string & texto) {
+    std::string t = recortar(texto);
+    for (bool sigue = true; sigue;) {
+        sigue = false;
+        for (const char * p : {"gguf:", "url:", "gguf"}) {
+            const std::string q = p;
+            if (!empieza(minus(t), q)) continue;
+            if (q.back() != ':' && t.size() > q.size() && t[q.size()] != ' ') continue;  // («gguf-algo» es un nombre)
+            t = recortar(t.substr(q.size()));
+            sigue = true;
+            break;
+        }
+    }
+    const std::string m = minus(t);
+    const size_t i = std::max(m.rfind("https://") == std::string::npos ? 0 : m.rfind("https://") + 1,
+                              m.rfind("http://") == std::string::npos ? 0 : m.rfind("http://") + 1);
+    if (i > 0) {  // (el último: en «[https://x](https://x)» es el de verdad)
+        std::string u;
+        int abiertos = 0;
+        for (size_t k = i - 1; k < t.size(); ++k) {
+            const char c = t[k];
+            if ((unsigned char) c <= ' ' || c == '<' || c == '>' || c == '"' || c == '\'' || c == '`' || c == ']' || c == '[') break;
+            if (c == '(') ++abiertos;
+            if (c == ')' && --abiertos < 0) break;
+            u += c;
+        }
+        while (!u.empty() && std::strchr(".,;:!", u.back())) u.pop_back();
+        return u;
+    }
+    for (const char * h : {"huggingface.co/", "www.huggingface.co/", "hf.co/"})
+        if (empieza(m, h)) return "https://" + t;
+    return t;
+}
+
+inline std::string url_decodificar(const std::string & s) {
+    std::string r;
+    for (size_t i = 0; i < s.size(); ++i) {
+        if (s[i] == '%' && i + 2 < s.size() && std::isxdigit((unsigned char) s[i + 1]) && std::isxdigit((unsigned char) s[i + 2])) {
+            r += (char) std::stoi(s.substr(i + 1, 2), nullptr, 16);
+            i += 2;
+        } else r += s[i];
+    }
+    return r;
+}
+
+// Un repo puede llevar la rama detrás: «user/repo@rama» (sin ella, main).
+inline std::pair<std::string, std::string> partir_rama(const std::string & repo) {
+    const size_t i = repo.find('@');
+    return i == std::string::npos ? std::make_pair(repo, std::string("main")) : std::make_pair(repo.substr(0, i), repo.substr(i + 1));
+}
+
+struct EnlaceHF {
+    bool es = false;        // es una página de Hugging Face
+    std::string repo;       // user/repo o user/repo@rama
+    std::string carpeta;    // solo lo de esa carpeta («Q4_K_M/»)
+    std::string archivo;    // justo ese archivo (o el modelo partido del que es un trozo)
+    std::string error;
+    // El mismo enlace, sin adornos.
+    std::string limpio() const {
+        const auto [r, rama] = partir_rama(repo);
+        std::string u = hf_base() + "/" + r;
+        if (!archivo.empty()) return u + "/blob/" + rama + "/" + archivo;
+        if (!carpeta.empty() || rama != "main") u += "/tree/" + rama + (carpeta.empty() ? "" : "/" + carpeta.substr(0, carpeta.size() - 1));
+        return u;
+    }
+};
+
+inline EnlaceHF leer_enlace_hf(const std::string & url) {
+    EnlaceHF e;
+    std::string resto;
+    const std::string m = minus(url);
+    for (const std::string & b : {minus(hf_base()), std::string("https://huggingface.co"), std::string("http://huggingface.co"),
+                                  std::string("https://www.huggingface.co"), std::string("https://hf.co"), std::string("http://hf.co")})
+        if (empieza(m, b) && (m.size() == b.size() || std::strchr("/?#", m[b.size()]))) { e.es = true; resto = url.substr(b.size()); break; }
+    if (!e.es) return e;
+    resto = resto.substr(0, resto.find('#'));
+    std::string consulta;
+    if (const size_t q = resto.find('?'); q != std::string::npos) { consulta = resto.substr(q + 1); resto = resto.substr(0, q); }
+    std::vector<std::string> p;
+    std::stringstream ss(resto);
+    for (std::string x; std::getline(ss, x, '/');) if (!x.empty()) p.push_back(url_decodificar(x));
+    if (p.size() >= 2 && p[0] == "api" && p[1] == "models") p.erase(p.begin(), p.begin() + 2);
+    static const std::set<std::string> otras = {"datasets", "spaces", "collections", "docs", "blog", "papers", "models", "api", "learn", "settings", "join", "login"};
+    if (p.empty() || otras.count(p[0])) { e.error = "that Hugging Face page isn't a model"; return e; }
+    if (p.size() < 2) { e.error = "that's the page of " + p[0] + ", not of one of its models: open the model and copy its link"; return e; }
+    e.repo = p[0] + "/" + p[1];
+    for (const auto & x : p) if (x == ".." || x == ".") { e.error = "that link isn't valid"; return e; }
+    if (p.size() >= 4 && (p[2] == "tree" || p[2] == "blob" || p[2] == "resolve" || p[2] == "raw")) {
+        if (p[3] != "main") e.repo += "@" + p[3];
+        std::string r;
+        for (size_t i = 4; i < p.size(); ++i) r += (r.empty() ? "" : "/") + p[i];
+        if (!r.empty()) {
+            if (termina(minus(r), ".gguf")) e.archivo = r;
+            else if (p[2] == "tree") e.carpeta = r + "/";
+            else { e.error = "«" + p.back() + "» isn't a .gguf file"; return e; }
+        }
+    }
+    // (al pulsar un .gguf en la página del repo, el enlace lleva ?show_file_info=archivo.gguf)
+    if (const size_t i = consulta.find("show_file_info="); i != std::string::npos && e.archivo.empty()) {
+        const std::string f = consulta.substr(i + 15);
+        const std::string a = url_decodificar(f.substr(0, f.find('&')));
+        if (termina(minus(a), ".gguf") && !contiene(a, "..")) e.archivo = a;
+    }
+    return e;
+}
+
 inline std::vector<std::string> args_curl() {
     std::vector<std::string> a = {"curl", "-L", "--fail", "-A", "cece-local-ai-run"};
     const char * tok = std::getenv("HF_TOKEN");
@@ -250,7 +359,9 @@ inline bool hf_json(const std::string & url, json & out, std::string & err) {
     const bool leido = leer_archivo(tmp, txt);
     fs::remove(tmp, ec);
     if (rc != 0 || !leido) {
-        err = rc == -1 ? "I can't find `curl` (it's needed to download)" : fmt("Hugging Face didn't answer (curl %d)", rc);
+        err = rc == -1 ? "I can't find `curl` (it's needed to download)"
+            : rc == 22 ? "Hugging Face doesn't show it: the name is wrong, or it's private or asks you to accept its licence (then, set HF_TOKEN)"
+            : fmt("Hugging Face didn't answer (curl %d)", rc);
         return false;
     }
     try {
@@ -302,7 +413,8 @@ struct ArchivoRepo {
 
 inline bool hf_archivos(const std::string & repo, std::vector<ArchivoRepo> & out, std::string & err) {
     json j;
-    if (!hf_json(hf_base() + "/api/models/" + url_codificar(repo, true) + "?blobs=true", j, err)) return false;
+    const auto [r, rama] = partir_rama(repo);
+    if (!hf_json(hf_base() + "/api/models/" + url_codificar(r, true) + (rama == "main" ? "" : "/revision/" + url_codificar(rama, false)) + "?blobs=true", j, err)) return false;
     if (!j.contains("siblings")) {
         err = "the repo has no files";
         return false;
@@ -322,6 +434,8 @@ struct Cuant {
     std::string nombre;  // UD-Q4_K_XL, IQ3_XXS...
     uint64_t bytes = 0;
     std::vector<std::string> archivos;  // en el repo, la parte 1 primero
+    uint64_t bajado = 0;                // lo que ya está en el disco de una descarga a medias
+    uint64_t falta() const { return bytes > bajado ? bytes - bajado : 0; }
 };
 
 inline std::string etiqueta_cuant(const std::string & ruta_repo) {
@@ -329,9 +443,11 @@ inline std::string etiqueta_cuant(const std::string & ruta_repo) {
         R"((UD-)?(IQ[1-4]_(XXS|XS|NL|S|M)|Q[1-8]_K(_(XL|L|M|S))?|Q[1-8]_[01]|MXFP4(_MOE)?|NVFP4|TQ[12]_0|BF16|F16|F32))",
         std::regex::icase);
     // El nombre del archivo manda; si no dice nada, la carpeta (repos que guardan cada cuant en su carpeta).
-    const std::string base = ruta_repo.substr(ruta_repo.rfind('/') == std::string::npos ? 0 : ruta_repo.rfind('/') + 1);
+    // «…-IQ2_XS-Engram-Q2_K»: la de los pesos es la primera; la otra es la de su tabla Engram.
+    const auto sin_tabla = [](const std::string & x) { return x.substr(0, minus(x).rfind("-engram-")); };
+    const std::string base = sin_tabla(ruta_repo.substr(ruta_repo.rfind('/') == std::string::npos ? 0 : ruta_repo.rfind('/') + 1));
     std::string mejor;
-    for (const std::string & s : {base, ruta_repo}) {
+    for (const std::string & s : {base, sin_tabla(ruta_repo)}) {
         auto it = std::sregex_iterator(s.begin(), s.end(), re);
         for (; it != std::sregex_iterator(); ++it) mejor = (*it)[0].str();  // la última coincidencia es la buena
         if (!mejor.empty()) break;
@@ -361,20 +477,55 @@ inline double bits_cuant(const std::string & c) {
 }
 
 inline std::vector<Cuant> agrupar_cuant(const std::vector<ArchivoRepo> & archivos) {
-    std::map<std::string, Cuant> g;
+    // Primero, cada modelo con sus trozos (…-00001-of-00007.gguf); después, el nombre.
+    static const std::regex trozo(R"(-\d{5}-of-\d{5}$)", std::regex::icase);
+    std::map<std::string, Cuant> modelos;  // ruta sin el trozo ni .gguf → sus archivos
     for (const auto & a : archivos) {
         const std::string n = minus(a.ruta);
         if (!termina(n, ".gguf")) continue;
-        if (es_acompanante(n)) continue;  // (mmproj, MTP suelto, borradores DFlash/EAGLE3/DSpark: no son el modelo)
-        std::string e = etiqueta_cuant(a.ruta);
-        if (e.empty()) e = "GGUF";
-        auto & c = g[e];
-        c.nombre = e;
+        if (n.find_first_of("\\:*?\"<>|") != std::string::npos || contiene(n, "..")) continue;  // (su nombre acaba siendo una carpeta y un archivo tuyos)
+        if (es_acompanante(n)) continue;  // (mmproj, MTP suelto, LoRA, borradores DFlash/EAGLE3/DSpark: no son el modelo)
+        auto & c = modelos[std::regex_replace(a.ruta.substr(0, a.ruta.size() - 5), trozo, "")];
         c.bytes += a.bytes;
         c.archivos.push_back(a.ruta);
     }
+    const auto base_de = [](const std::string & x) { return x.substr(x.rfind('/') == std::string::npos ? 0 : x.rfind('/') + 1); };
+    // El mismo modelo repetido en la raíz y en una carpeta: uno basta (el de la raíz).
+    std::map<std::string, std::string> vistos;
+    for (auto it = modelos.begin(); it != modelos.end();) {
+        const std::string k = base_de(it->first) + fmt(":%llu:%zu", (unsigned long long) it->second.bytes, it->second.archivos.size());
+        auto [v, nuevo] = vistos.emplace(k, it->first);
+        if (nuevo || it->second.bytes == 0) { ++it; continue; }
+        if (contiene(v->second, "/") && !contiene(it->first, "/")) { modelos.erase(v->second); v->second = it->first; ++it; }
+        else it = modelos.erase(it);
+    }
+    // El nombre: su cuantización.  Si varios modelos del repo comparten una (Q2_K y Q2_K-Fast), con lo que los distingue.
+    std::map<std::string, std::vector<std::string>> por_nombre;
+    const auto repartir = [&](const std::function<std::string(const std::string &)> & nombre) {
+        std::map<std::string, std::vector<std::string>> nuevo;
+        for (auto & [n, rutas] : por_nombre)
+            for (const auto & x : rutas) nuevo[rutas.size() > 1 ? nombre(x) : n].push_back(x);
+        por_nombre = nuevo;
+    };
+    for (auto & [k, c] : modelos) {
+        std::string e = etiqueta_cuant(k);
+        if (const size_t t = minus(base_de(k)).rfind("-engram-"); !e.empty() && t != std::string::npos) {
+            const std::string cola = etiqueta_cuant(base_de(k).substr(t + 8));
+            if (!cola.empty()) e += "-ENGRAM-" + cola;
+        }
+        por_nombre[e.empty() ? "GGUF" : e].push_back(k);
+    }
+    repartir([&](const std::string & x) {
+        const std::string b = base_de(x), e = etiqueta_cuant(x);
+        const size_t i = e.empty() ? std::string::npos : minus(b).rfind(minus(e));
+        return i == std::string::npos ? b : e + b.substr(i + e.size());
+    });
+    repartir(base_de);
+    repartir([](const std::string & x) { std::string y = x; std::replace(y.begin(), y.end(), '/', '-'); return y; });
     std::vector<Cuant> r;
-    for (auto & [k, c] : g) {
+    for (auto & [n, rutas] : por_nombre) {
+        Cuant c = modelos[rutas[0]];
+        c.nombre = n;
         std::sort(c.archivos.begin(), c.archivos.end());
         r.push_back(c);
     }
@@ -394,6 +545,8 @@ inline const Cuant * elegir_cuant(const std::vector<Cuant> & cs, const Equipo & 
                 motivo = "the one you asked for";
                 return &c;
             }
+        for (const auto & c : cs)
+            if (empieza(minus(c.nombre), p + "-")) { motivo = "the closest to the one you asked for"; return &c; }
         motivo = "there's no quantization " + pedida;
         return nullptr;
     }
@@ -401,7 +554,7 @@ inline const Cuant * elegir_cuant(const std::vector<Cuant> & cs, const Equipo & 
     const double rapida = (e.memoria_unificada ? ram : ram + (double) e.vram_libre()) - 1.5e9;
     const Cuant * mejor = nullptr;
     for (const auto & c : cs) {
-        if ((double) c.bytes * 1.03 > (double) disco) continue;
+        if ((double) c.falta() * 1.03 > (double) disco) continue;
         if (bits_cuant(c.nombre) > 8.6) continue;  // BF16/F32 no compensan
         if ((double) c.bytes <= rapida) mejor = &c;  // van ordenadas de menor a mayor
     }
@@ -410,18 +563,18 @@ inline const Cuant * elegir_cuant(const std::vector<Cuant> & cs, const Equipo & 
         return mejor;
     }
     for (const auto & c : cs)
-        if ((double) c.bytes * 1.03 <= (double) disco && bits_cuant(c.nombre) <= 8.6) {
+        if ((double) c.falta() * 1.03 <= (double) disco && bits_cuant(c.nombre) <= 8.6) {
             desde_ssd = true;
             motivo = "none fits in VRAM + RAM: the smallest, and the rest will be read from the SSD";
             return &c;
         }
     for (const auto & c : cs)
-        if ((double) c.bytes * 1.03 <= (double) disco) {  // (el repo solo lo tiene sin comprimir)
+        if ((double) c.falta() * 1.03 <= (double) disco) {  // (el repo solo lo tiene sin comprimir)
             desde_ssd = (double) c.bytes > rapida;
             motivo = "the repo only has it uncompressed";
             return &c;
         }
-    motivo = fmt("no disk space (%s left)", gb(disco).c_str());
+    motivo = fmt("no disk space (%s left and the smallest needs %s)", gb(disco).c_str(), gb(cs[0].falta()).c_str());
     return nullptr;
 }
 
@@ -522,7 +675,8 @@ inline bool descargar_de(std::vector<std::string> a, const std::string & url, co
 
 // (esperado: lo que pesa según el repo, o 0 si no se sabe)
 inline bool descargar(const std::string & repo, const std::string & archivo, const fs::path & destino, uint64_t esperado, std::string & err) {
-    return descargar_de(args_curl(), hf_base() + "/" + url_codificar(repo, true) + "/resolve/main/" + url_codificar(archivo, true) + "?download=true",
+    const auto [r, rama] = partir_rama(repo);
+    return descargar_de(args_curl(), hf_base() + "/" + url_codificar(r, true) + "/resolve/" + url_codificar(rama, false) + "/" + url_codificar(archivo, true) + "?download=true",
                         destino, esperado, err);
 }
 

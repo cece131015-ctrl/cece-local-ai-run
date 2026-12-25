@@ -804,7 +804,9 @@ inline bool es_acompanante(const std::string & ruta_o_nombre) {
     if (n.rfind('\\') != std::string::npos) n = n.substr(n.rfind('\\') + 1);
     for (const char * k : {"mmproj", "imatrix", "tokenizer", "mtp-only", "dflash", "eagle3", "eagle-3", "dspark"})
         if (n.find(k) != std::string::npos) return true;
-    return n.rfind("mtp", 0) == 0 || n.find("-mtp-") != std::string::npos || n.rfind("draft-", 0) == 0;
+    for (const char * k : {"-lora.gguf", "_lora.gguf", "-adapter.gguf"})  // (un LoRA no es un modelo)
+        if (n.size() > std::strlen(k) && n.compare(n.size() - std::strlen(k), std::string::npos, k) == 0) return true;
+    return n.rfind("lora-", 0) == 0 || n.rfind("mtp", 0) == 0 || n.find("-mtp-") != std::string::npos || n.rfind("draft-", 0) == 0;
 }
 
 // Arquitecturas que son el borrador de otro modelo (necesitan el modelo grande al lado: solos no se pueden usar).

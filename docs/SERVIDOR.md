@@ -152,7 +152,7 @@ offline. Reads text, Markdown, code, CSV/JSON/YAML, HTML and PDF (with `pdftotex
   read it. The `Host` header is checked (against DNS rebinding) and POSTs must be JSON.
 - API keys: hashed, compared in constant time, revocable at once.
 - `POST /api/actualizar` (panel only) runs the official installer from this repository; `POST /api/apagar` stops cleanly.
-- Downloads run `cece install` with checked names (letters, digits and `.-_:/+@`).
+- Downloads run `cece install` with checked names or links (letters, digits and `.-_:/+@`; what follows a `?` is removed from Hugging Face links).
 
 ## 📱 The phone server (port 8090, on your home network)
 

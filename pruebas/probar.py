@@ -1476,6 +1476,80 @@ def probar_dflash(modelo):
     shutil.rmtree(casa, ignore_errors=True)
 
 
+def probar_enlaces(modelo):
+    """🔗 «cece instalar gguf: ENLACE»: la página de un repo, una carpeta, una rama o un archivo, tal como se pega, con un
+    Hugging Face de mentira.  El repo imita a uno de verdad: LoRA suelto, un modelo repetido en una carpeta y nombres casi iguales."""
+    import urllib.parse
+    casa = pathlib.Path(tempfile.mkdtemp(prefix="cece-enlaces-"))
+    dato = pathlib.Path(modelo).read_bytes()
+    n = "Prueba-1214-GSQ-RCO-"
+    repos = {("Alguien/Prueba-1214-GSQ-RCO-GGUF", "main"): {n + "IQ2_XS.gguf": dato, n + "IQ2_XS-Engram-Q2_K.gguf": dato + b"0" * 64, n + "Q2_K-Fast.gguf": dato + b"0" * 128,
+                 "Q2_K-Fast/" + n + "Q2_K-Fast.gguf": dato + b"0" * 128, "Q8/" + n + "Q8_0.gguf": dato + b"0" * 256, "lora/Prueba-LoRA.gguf": b"GGUF", "README.md": b"x"},
+             ("Alguien/Prueba-1214-GSQ-RCO-GGUF", "v2"): {"Rama-Q4_K_M.gguf": dato},
+             ("Otro/Prueba-1214-GSQ-RCO-GGUF", "main"): {"Otro-Q4_K_M.gguf": dato},
+             ("Alguien/Sin", "main"): {"model.safetensors": b"x"}}
+    pedidos = []
+
+    class H(http.server.BaseHTTPRequestHandler):
+        def log_message(self, *a): pass
+        def do_GET(self):
+            p = urllib.parse.unquote(urllib.parse.urlparse(self.path).path).strip("/").split("/")
+            pedidos.append("/".join(p))
+            d = None
+            if p == ["api", "models"]: d = b"[]"
+            elif p[:2] == ["api", "models"]:
+                r = repos.get(("/".join(p[2:4]), p[5] if len(p) > 5 else "main"))
+                if r: d = json.dumps({"siblings": [{"rfilename": k, "size": len(v)} for k, v in r.items()]}).encode()
+            elif len(p) > 4 and p[2] == "resolve": d = repos.get(("/".join(p[:2]), p[3]), {}).get("/".join(p[4:]))
+            elif p[0] == "web": d = dato
+            if d is None: return self.send_error(404)
+            self.send_response(200); self.send_header("Content-Length", str(len(d))); self.end_headers(); self.wfile.write(d)
+
+    web = http.server.ThreadingHTTPServer(("127.0.0.1", 0), H)
+    threading.Thread(target=web.serve_forever, daemon=True).start()
+    base = f"http://127.0.0.1:{web.server_address[1]}"
+    repo = f"{base}/Alguien/Prueba-1214-GSQ-RCO-GGUF"
+    vez = [0]
+
+    def instalar(trozos, entrada=None, misma=False, orden="instalar"):
+        vez[0] += 0 if misma else 1
+        env = dict(ENV, CECE_HOME=str(casa / f"d{vez[0]}"), HF_ENDPOINT=base, NO_PROXY="127.0.0.1", no_proxy="127.0.0.1", CECE_PRUEBA_SIN_ESPERA="1", CECE_SIN_DFLASH="1")
+        c, s = correr([PROGRAMA, orden, *trozos, "--si", "--sin-color"], entrada=entrada, timeout=120, env=env)
+        return c, s + "\nhay: " + str(sorted(x.relative_to(casa / f"d{vez[0]}").as_posix().split("/", 1)[-1] for x in (casa / f"d{vez[0]}").rglob("*.gguf")))
+
+    try:
+        titulo = "[Alguien/Prueba-1214-GSQ-RCO-GGUF at main]"
+        for que, t, e in (("pegado tal cual, en Markdown", ["gguf:", f"({titulo}({repo}/tree/main))"], None),
+                          ("en Markdown, en trozos sin comillas", ["gguf:", *f"{titulo}({repo}/tree/main)".split(" ")], None),
+                          ("la página del repo", ["gguf:", repo + "/tree/main"], None),
+                          ("todo junto y con ?…", [f"gguf:{repo}?library=llama.cpp&x=1#files"], None),
+                          ("«gguf:» a secas pregunta el enlace", ["gguf:"], f"{titulo}({repo}/tree/main)\n")):
+            c, s = instalar(t, e)
+            comprobar(f"enlace: {que}", c, s, 0, ["· Q8_0 (", "Installed.", "Q8_0.gguf'"], ["LoRA", "✗"])
+        c, s = instalar(["gguf:", f"{repo}/blob/main/{n}IQ2_XS.gguf"])
+        comprobar("enlace: a un archivo, ese archivo", c, s, 0, ["· IQ2_XS (", "Installed.", f"{n}IQ2_XS.gguf'"], ["Engram", "Fast"])
+        c, s = instalar(["gguf:", f"{repo}?show_file_info={n}IQ2_XS-Engram-Q2_K.gguf"], misma=True, orden="install")
+        comprobar("enlace: el que sale al pulsar un archivo; otra versión del mismo repo", c, s, 0, ["· IQ2_XS-ENGRAM-Q2_K (", "Installed."], ["already installed"])
+        c, s = instalar(["gguf:", repo + "/tree/main/Q8"])
+        comprobar("enlace: a una carpeta, solo lo suyo", c, s, 0, ["· Q8_0 (", "Installed."])
+        c, s = instalar(["gguf:", repo + "/tree/v2"])
+        comprobar("enlace: a otra rama", c, s, 0, ["· Q4_K_M (", "Rama-Q4_K_M.gguf", "Installed."])
+        c, s = instalar(["gguf:", repo], misma=True)
+        c2, s2 = instalar(["gguf:", base + "/Otro/Prueba-1214-GSQ-RCO-GGUF"], misma=True)
+        comprobar("enlace: dos repos que se llaman igual no se pisan", c or c2, s2, 0, ["Otro-Q4_K_M.gguf", "Rama-Q4_K_M.gguf", "RCO-Q8_0.gguf"])
+        for que, u, texto in (("a un LoRA, lo dice", repo + "/blob/main/lora/Prueba-LoRA.gguf", "isn't a model"),
+                              ("a un repo sin GGUF no instala otro", base + "/Alguien/Sin", "has no GGUF model"),
+                              ("a un repo que no existe no instala otro", base + "/Alguien/Nada-GGUF", "doesn't show it"),
+                              ("a algo que no es un modelo", base + "/datasets/a/b", "isn't a model"),
+                              ("a una web cualquiera", "http://localhost:9/pagina", "isn't a .gguf file")):
+            antes = len(pedidos)
+            c, s = instalar(["gguf:", u])
+            comprobar("enlace: " + que, c, s + f"\nbúsquedas: {pedidos[antes:].count('api/models')}", 1, [texto, "hay: []", "búsquedas: 0"], ["Installed."])
+    finally:
+        web.shutdown()
+        shutil.rmtree(casa, ignore_errors=True)
+
+
 def con_pantalla(env, pagina):
     """Una pantalla virtual (Xvfb) con Chrome enseñando `pagina`.  Devuelve (env, cerrar) o (None, None)."""
     chrome = shutil.which("google-chrome") or shutil.which("chromium") or shutil.which("chromium-browser")
@@ -1855,6 +1929,12 @@ def main():
         "UD-IQ2_XXS/Qwen4-35B-A3B-UD-IQ2_XXS-00002-of-00002.gguf:11400000000", "Qwen4-35B-A3B-UD-Q4_K_XL.gguf:36200000000"],
         ["cuant UD-IQ2_XXS 23.4 GB 2 archivo(s)", "cuant UD-Q4_K_XL 36.2 GB", "mmproj=mmproj-F16.gguf"],
         no_espera=["dflash-Qwen4", "cuant Q4_K_M", "cuant Q4_K ", "eagle3", "mtp-Qwen4"])
+    x = "D-GSQ-RCO-"
+    api("instalar: versiones con casi el mismo nombre no se mezclan", ["__probar-cuant", x + "IQ2_XS-00001-of-00002.gguf:1000000000", x + "IQ2_XS-00002-of-00002.gguf:4000000000",
+        x + "IQ2_XS-Engram-Q2_K-00001-of-00002.gguf:1000000000", x + "IQ2_XS-Engram-Q2_K-00002-of-00002.gguf:3000000000", x + "Q2_K-Fast-00001-of-00001.gguf:6000000000",
+        "Q2_K-Fast/" + x + "Q2_K-Fast-00001-of-00001.gguf:6000000000", x + "Q2_K.gguf:7000000000", "lora/D-LoRA.gguf:460000000", "D-DSpark.gguf:8000000000"],
+        ["cuant IQ2_XS 5.0 GB 2 archivo(s)", "cuant IQ2_XS-ENGRAM-Q2_K 4.0 GB 2 archivo(s)", "cuant Q2_K-Fast 6.0 GB 1 archivo(s) primero=D-", "cuant Q2_K 7.0 GB 1 archivo(s)"],
+        no_espera=["LoRA", "DSpark", "cuant GGUF"])
     api("claves: quitar", ["claves", "quitar", "deepseek"], ["key removed"])
     api("API: bench no aplica", ["bench", "openai:gpt-5.5"], ["by API"], rc=1)
     claves = datos / "UserAndChats" / "claves.json"
@@ -1971,6 +2051,7 @@ def main():
         probar_panel_elegir(moe)
         if (m / "prueba-moe-F16.gguf").is_file():
             probar_dflash(m / "prueba-moe-F16.gguf")
+            probar_enlaces(m / "prueba-moe-F16.gguf")
         probar_charla_panel(moe)
         p("analizar", ["analizar", "llama-moe"], ["Kitchen plan"])
         p("chat, motor propio", ["chat", "llama-moe", "--motor", "cece", "--max", "6", "--sin-revisar"], ["tok/s", "Chat saved"], entrada="hola\n")

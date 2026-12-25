@@ -1496,11 +1496,13 @@ class Servidor {
 
     jsonv cuants_json(const std::string & id) {
         json cat = cargar_catalogo();
-        const json * ent = buscar_entrada(cat, id);
-        std::string repo = ent ? ent->value("repo", "") : "";
+        const EnlaceHF enlace = leer_enlace_hf(limpiar_pegado(id));  // 🔗 un enlace pegado
+        const json * ent = enlace.es ? nullptr : buscar_entrada(cat, id);
+        std::string repo = ent ? ent->value("repo", "") : enlace.repo;
         if (repo.empty() && empieza(id, "hf:")) repo = id.substr(3);
         jsonv r = {{"modelo", id}, {"repo", repo}, {"cuants", jsonv::array()}};
-        if (repo.empty()) { r["error"] = "no known repo: write hf:user/repo"; return r; }
+        if (!enlace.error.empty()) { r["error"] = enlace.error; return r; }
+        if (repo.empty()) { r["error"] = "no known repo: paste its link or write hf:user/repo"; return r; }
         std::string err;
         const auto cs = archivos_de_repo(repo, err);
         if (!err.empty()) r["error"] = err;
@@ -2242,8 +2244,14 @@ class Servidor {
         srv_.Post("/api/descargas", [this](const httplib::Request & q, httplib::Response & r) {
             jsonv j;
             if (!leer_cuerpo(q, j)) return error_openai(r, 400, "JSON");
-            const std::string m = j.value("modelo", ""), c = j.value("cuant", "");
-            if (!nombre_seguro(m) || (!c.empty() && !nombre_seguro(c, 40))) return error_openai(r, 400, "invalid name");
+            std::string m = limpiar_pegado(j.value("modelo", ""));
+            const std::string c = j.value("cuant", "");
+            if (const EnlaceHF enlace = leer_enlace_hf(m); enlace.es) {  // 🔗 (sin ?… ni adornos)
+                if (!enlace.error.empty()) return error_openai(r, 400, enlace.error);
+                m = enlace.limpio();
+            }
+            if (!nombre_seguro(m, 400) || (!c.empty() && !nombre_seguro(c, 120)))
+                return error_openai(r, 400, empieza(m, "http") ? "the panel can't take that link: use «cece install gguf:» in the terminal" : "invalid name");
             jsonv x;
             descargar(m, c, x);
             responder_json(r, x);

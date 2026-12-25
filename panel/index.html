@@ -169,8 +169,8 @@ details.razon div{white-space:pre-wrap;font-size:12.5px;border-left:2px solid va
 
 <section class="vista" id="v-modelos">
   <h1>📦 Models</h1>
-  <p class="sub">Install from the catalog, from Hugging Face (<code>hf:user/repo:Q4_K_M</code>) or by searching.</p>
-  <div class="fila"><input type="text" id="inst-nombre" placeholder="catalog name, hf:user/repo:Q4_K_M or a search" style="flex:1;min-width:280px">
+  <p class="sub">Install from the catalog, from Hugging Face (paste the link of the model, or <code>hf:user/repo:Q4_K_M</code>) or by searching.</p>
+  <div class="fila"><input type="text" id="inst-nombre" placeholder="catalog name, a link to a model or a search" style="flex:1;min-width:280px">
     <button class="btn" onclick="verCuants(document.getElementById('inst-nombre').value)">See quantizations</button>
     <button class="btn prim" onclick="descargar(document.getElementById('inst-nombre').value,'')">Install</button></div>
   <div id="cuants"></div>

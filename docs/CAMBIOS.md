@@ -2,6 +2,16 @@
 
 Newest first. Back to the [README](../README.md). (Entries before 4.10 are kept in Spanish, as they were written.)
 
+## 🔗 5.6.0: paste the link of a model
+
+- **🔗 `cece install gguf: LINK` installs the model of any Hugging Face link:** the repo, one of its folders (`/tree/main/Q4_K_M`), a branch or a single
+  file. It also understands a Markdown link, and `cece instalar gguf:` with nothing after it asks for the link, so the terminal can't break it on
+  its `( ) [ ] &`. The same in the panel, in Models. With a link, Cece installs that repo or says why it can't, never another one.
+- **📦 Repos with several versions of the same quantization are no longer mixed up.** `IQ2_XS`, `IQ2_XS-Engram-Q2_K`, `Q2_K` and `Q2_K-Fast` are now four
+  different downloads, the same model repeated in a folder is counted once, and a LoRA is no longer taken for the model.
+- **💽 It checks the disk space before downloading,** without counting again what was already downloaded.
+- A model split in parts on another website: all its parts are downloaded.
+
 ## 🎮 5.5.2: two very different cards
 
 Found by sharing Muse Glimmer 1.5 30B (10.7 GB) between an RTX 5060 with 8 GB and the Radeon 780M inside the processor. Magnitude took both, but
