@@ -1063,6 +1063,62 @@ def probar_graficas(modelo):
         shutil.rmtree(casa, ignore_errors=True)
 
 
+# Un servidor de ik_llama.cpp con CUDA, de mentira: apunta con qué tarjetas lo arrancan.
+IK_DE_MENTIRA = r'''#!/usr/bin/env python3
+import http.server, json, os, sys
+a = sys.argv[1:]
+v = lambda n, d="": a[a.index(n) + 1] if n in a else d
+open(os.environ["REGISTRO_MENTIRA"], "a").write(f"capas={v('-ngl')} dev={v('-dev', 'todas')} cuda={os.environ.get('CUDA_VISIBLE_DEVICES', 'libre')}\n")
+class S(http.server.BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.0"
+    def log_message(self, *x): pass
+    def do_GET(self): self.send_response(200); self.end_headers(); self.wfile.write(b"{}")
+    def do_POST(self):
+        self.rfile.read(int(self.headers["Content-Length"]))
+        self.send_response(200); self.send_header("Content-Type", "text/event-stream"); self.end_headers()
+        for t, fin in (("hola de ", None), ("ik", None), ("", "stop")):
+            self.wfile.write(("data: " + json.dumps({"choices": [{"index": 0, "delta": {"content": t} if t else {}, "finish_reason": fin}]}) + "\n\n").encode())
+        self.wfile.write(b"data: [DONE]\n\n")
+http.server.ThreadingHTTPServer(("127.0.0.1", int(v("--port"))), S).serve_forever()
+'''
+
+
+def probar_graficas_ik(modelo):
+    """🎮 ik_llama.cpp solo usa las NVIDIA: con una de dos, esa; con otra tarjeta o ninguna, que no toque la NVIDIA; con las dos, se dice."""
+    if os.name == "nt":
+        return
+    casa = pathlib.Path(tempfile.mkdtemp(prefix="cece-graficas-ik-"))
+    falso = casa / "cece-ik-servidor"
+    falso.write_text(IK_DE_MENTIRA, encoding="utf-8")
+    falso.chmod(0o755)
+    (casa / "cece-ik-servidor.gpu").write_text("cuda")
+    shutil.copy(modelo, casa / "grande.gguf")
+    reg = casa / "arranques.txt"
+    env = dict(ENV, CECE_HOME=str(casa / "datos"), CECE_IK_SERVIDOR=str(falso), CECE_SIN_DFLASH="1", REGISTRO_MENTIRA=str(reg), NO_PROXY="127.0.0.1", no_proxy="127.0.0.1")
+    env.pop("CUDA_VISIBLE_DEVICES", None)
+    dos = "NVIDIA GeForce RTX 3090|CUDA|24|0|0000:01:00.0|a1;NVIDIA GeForce RTX 4090|CUDA|24|0|0000:02:00.0|a2"
+
+    def con(gpus, *a):
+        reg.write_text("")
+        c, s = prog(["chat", str(casa / "grande.gguf"), "--motor", "ik", "--pensar", "no", "--sin-revisar", "--max", "8", *a], env=dict(env, CECE_PRUEBA_GPUS=gpus), entrada="hola\n", timeout=300)
+        return c, s + "\n· " + reg.read_text()
+    try:
+        c, s = con(RTX + ";" + RADEON)
+        comprobar("ik: sin elegir, la NVIDIA", c, s, 0, ["hola de ik", "capas=999 dev=todas cuda=libre"], ["only uses NVIDIA"])
+        c, s = con(dos, "--gpu", "4090")
+        comprobar("ik: con dos NVIDIA, solo la elegida", c, s, 0, ["hola de ik", "capas=999 dev=CUDA1 cuda=libre"])
+        c, s = con(dos, "--gpu", "both")
+        comprobar("ik: con dos NVIDIA, las dos", c, s, 0, ["hola de ik", "capas=999 dev=todas cuda=libre"], ["only uses NVIDIA"])
+        c, s = con(RTX + ";" + RADEON, "--gpu", "radeon")
+        comprobar("ik: con la Radeon elegida no toca la NVIDIA, y lo dice", c, s, 0, ["hola de ik", "capas=0 dev=todas cuda=-1", "only uses NVIDIA cards, so with the one you chose (AMD Radeon 780M Graphics)"])
+        c, s = con(RTX + ";" + RADEON, "--gpu", "both")
+        comprobar("ik: con las dos, dice que va sin la Radeon", c, s, 0, ["hola de ik", "capas=999 dev=todas cuda=libre", "goes without the AMD Radeon 780M Graphics"])
+        c, s = con(RTX + ";" + RADEON, "--gpu", "none")
+        comprobar("ik: solo la CPU de verdad", c, s, 0, ["hola de ik", "capas=0 dev=todas cuda=-1"])
+    finally:
+        shutil.rmtree(casa, ignore_errors=True)
+
+
 def otro_disco():
     """Una carpeta de otro disco de verdad (en Linux, el de la memoria); si no hay, una carpeta cualquiera."""
     for d in ("/dev/shm", "/run/shm"):
@@ -1248,7 +1304,7 @@ def probar_panel_elegir(modelo):
         comprobar("panel: mover un modelo abierto (se cierra, se mueve y se vuelve a abrir desde el otro disco)", 0 if c == 200 else c, s + d + f" nuevo={nuevo.exists()} viejo={m.exists()}" + ev[-600:] + "· " + graficas(), 0,
                   ['"estado":"hecha"', "Moved", "nuevo=True viejo=False", "y responde", "· vulkan:bb"])
         c, s = pedir("/api/modelos")
-        comprobar("panel: el catálogo dice en qué disco está", 0 if c == 200 else c, s[-20000:], 0, ['"disco":"' + str(otro), '"falta":false'])
+        comprobar("panel: el catálogo dice en qué disco está", 0 if c == 200 else c, s[-20000:], 0, ['"disco":"' + str(otro), '"falta":""'])
         c, s = pedir("/api/modelos/mover", {"id": "nada", "disco": str(otro)})
         comprobar("panel: mover uno que no hay", c, s, 400, ["isn't installed"])
     except Exception as e:
@@ -1887,6 +1943,7 @@ def main():
         probar_descarga(densa)
         probar_no_cabe(moe)
         probar_graficas(moe)
+        probar_graficas_ik(moe)
         probar_discos(moe)
         probar_panel_elegir(moe)
         if (m / "prueba-moe-F16.gguf").is_file():

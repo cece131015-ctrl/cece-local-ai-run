@@ -557,6 +557,10 @@ struct Mudanza {
     fs::path carpeta;                 // la que queda vacía al acabar (o nada)
     uint64_t bytes = 0;
 };
+inline bool es_de_trabajo(const fs::path & p) {
+    const std::string n = ruta_txt(p.filename());
+    return contiene(n, ".storage-probe") || n == ".lock" || termina(n, ".mudanza") || contiene(ruta_txt(p.parent_path().filename()), ".locks");
+}
 inline Mudanza mudanza_de_carpeta(const fs::path & de, const fs::path & a) {
     Mudanza m;
     std::error_code ec;
@@ -564,8 +568,7 @@ inline Mudanza mudanza_de_carpeta(const fs::path & de, const fs::path & a) {
     for (fs::recursive_directory_iterator it(de, fs::directory_options::skip_permission_denied, ec), fin; !ec && it != fin; it.increment(ec)) {
         std::error_code e2;
         if (!it->is_regular_file(e2)) continue;
-        const std::string n = ruta_txt(it->path().filename());
-        if (contiene(n, ".storage-probe") || n == ".lock" || termina(n, ".mudanza") || contiene(ruta_txt(it->path().parent_path().filename()), ".locks")) { m.sobras.push_back(it->path()); continue; }
+        if (es_de_trabajo(it->path())) { m.sobras.push_back(it->path()); continue; }
         m.archivos.push_back({it->path(), a / it->path().lexically_relative(de)});
         m.bytes += (uint64_t) it->file_size(e2);
     }

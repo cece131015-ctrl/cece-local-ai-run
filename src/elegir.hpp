@@ -260,6 +260,10 @@ static bool mover_modelo(const std::string & nombre, const fs::path & destino, b
         for (const auto & p : extra) { mu.archivos.push_back({p, a / p.filename()}); if (hay_otros) mu.dejar.insert(p); }
         for (const auto & [p, x] : mu.archivos) { std::error_code e; mu.bytes += (uint64_t) fs::file_size(p, e); }
         if (base.empty()) conservar = true;
+        else if (!hay_otros) {  // (lo que deja Magnitude al lado, y la carpeta si queda vacía)
+            for (const auto & x : fs::directory_iterator(de, ec)) if (es_de_trabajo(x.path())) mu.sobras.push_back(x.path());
+            if (!misma_ruta(de, base)) mu.carpeta = de;
+        }
     }
     if (mu.archivos.empty()) { err = "I can't find its files"; return false; }
     r.bytes = mu.bytes;
@@ -352,7 +356,8 @@ static void imprimir_discos(const std::vector<Disco> & discos, bool medir) {
                     v.c_str(), RESET);
         if (!aqui.empty()) std::printf("       %smodels here: %s%s\n", TENUE, aqui.c_str(), RESET);
     }
-    for (const auto & m : modelos) if (m.falta) std::printf("   %s⏏ %s: its disk isn't connected (%s)%s\n", AMARILLO, m.id.c_str(), ruta_txt(m.archivo).c_str(), RESET);
+    for (const auto & m : modelos)
+        if (m.falta) std::printf("   %s⏏ %s: %s (%s)%s\n", AMARILLO, m.id.c_str(), disco_que_falta(m.id).empty() ? "its file isn't there any more" : "its disk isn't connected", ruta_txt(m.archivo).c_str(), RESET);
     std::printf("\n   New models go to %s%s%s\n", NEGRITA, ruta_txt(ahora_en).c_str(), RESET);
     if (const fs::path f = carpeta_modelos_que_falta(); !f.empty())
         std::printf("   %s⚠ The disk you chose isn't connected now (%s).%s\n", AMARILLO, ruta_txt(f).c_str(), RESET);

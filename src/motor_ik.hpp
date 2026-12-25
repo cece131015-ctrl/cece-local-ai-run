@@ -554,6 +554,11 @@ class MotorIk : public MotorLocal {
         else if (o.gpu && !nvidia && e.gpus_a_mano && !e.gpus.empty())
             aviso_gpu_ = "ik_llama.cpp only uses NVIDIA cards, so with the one you chose (" + nombre_gpu(e.gpus[0]) + ") this model runs on the CPU. "
                          "Magnitude can use it: --engine magnitude";
+        else if (hay_gpu && e.gpus_a_mano) {  // (de las elegidas, las que este motor no usa)
+            std::string otras;
+            for (const auto & g : e.gpus) if (g.fabricante != Fabricante::NVIDIA) otras += (otras.empty() ? "" : " and the ") + nombre_gpu(g);
+            if (!otras.empty()) aviso_gpu_ = "ik_llama.cpp only uses NVIDIA cards: this time the model goes without the " + otras + ". To share it: --engine magnitude-only";
+        }
         // Su caché de prompts en la RAM: 8 GB de serie, demasiado con 16 GB.  Un octavo de la RAM, como mucho 4 GB.
         uint64_t cache_mb = std::max<uint64_t>(256, std::min<uint64_t>(4096, e.ram_total / 8 / (1024 * 1024)));
         // ⚡ DFlash-2 si el modelo tiene el suyo y aquí no va peor con él; si no, su cabeza MTP.

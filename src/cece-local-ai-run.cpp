@@ -2790,7 +2790,7 @@ static int cmd_modelos() {
             const fs::path f = ruta(m["instalado"].value("archivo", ""));
             const Disco * d = discos.size() > 1 ? disco_de(discos, f) : nullptr;
             std::printf("   %s%s · %s%s%s%s\n", TENUE, m["instalado"].value("cuant", "").c_str(), gb(m["instalado"].value("bytes", 0ULL)).c_str(),
-                        !fs::exists(f, ec) ? " · ⏏ its disk isn't connected" : d ? (" · 💽 " + d->id).c_str() : "", m.value("id", "") == def ? " · default" : "", RESET);
+                        !fs::exists(f, ec) ? (disco_que_falta(m.value("id", "")).empty() ? " · ✗ its file isn't there any more" : " · ⏏ its disk isn't connected") : d ? (" · 💽 " + d->id).c_str() : "", m.value("id", "") == def ? " · default" : "", RESET);
         }
         else if (!m.value("nota", "").empty())
             std::printf("   %s%s%s\n", TENUE, m.value("nota", "").c_str(), RESET);
@@ -3554,6 +3554,7 @@ static int cmd_graficas() {
     json c = cargar_config();
     c.erase("graficas_ok");
     guardar_config(c);
+    std::printf("\n  To choose which one the AI uses: %scece gpu%s\n", CIAN, RESET);
     return 0;
 }
 

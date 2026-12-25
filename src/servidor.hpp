@@ -1468,7 +1468,8 @@ class Servidor {
             if (m.contains("instalado")) {
                 const fs::path f = ruta(m["instalado"].value("archivo", ""));
                 std::error_code ec;
-                x["instalado"] = {{"cuant", m["instalado"].value("cuant", "")}, {"bytes", m["instalado"].value("bytes", 0ULL)}, {"disco", disco_id(f)}, {"falta", !fs::exists(f, ec)}};
+                x["instalado"] = {{"cuant", m["instalado"].value("cuant", "")}, {"bytes", m["instalado"].value("bytes", 0ULL)}, {"disco", disco_id(f)},
+                                  {"falta", fs::exists(f, ec) ? "" : disco_que_falta(m.value("id", "")).empty() ? "file" : "disk"}};
             }
             r["catalogo"].push_back(x);
         }

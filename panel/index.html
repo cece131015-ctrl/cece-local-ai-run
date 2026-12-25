@@ -556,7 +556,7 @@ async function cargarModelos() {
     const inst = j.catalogo.filter(m => m.instalado).map(m => ({id: m.id, txt: m.nombre, cuant: m.instalado.cuant, bytes: m.instalado.bytes, disco: m.instalado.disco, falta: m.instalado.falta}))
       .concat(j.sueltos.map(s => ({id: s.id, txt: "in the Models folder", cuant: s.cuant, bytes: s.bytes, disco: s.disco})));
     const discos = j.discos || [], nombreDisco = d => d.id + (d.nombre ? " " + d.nombre : "");
-    const celdaDisco = m => discos.length < 2 && !m.falta ? "" : "<td>" + (m.falta ? '<span class="chip mal">⏏ its disk isn\'t connected</span>'
+    const celdaDisco = m => discos.length < 2 && !m.falta ? "" : "<td>" + (m.falta ? `<span class="chip mal">${m.falta === "disk" ? "⏏ its disk isn't connected" : "✗ its file isn't there"}</span>`
       : `<select data-a="${esc(m.id)}" data-t="${gb(m.bytes)}" data-d="${esc(m.disco)}" title="Move it to another disk" onchange="mover(this)">${discos.map(d => `<option value="${esc(d.id)}" ${d.id === m.disco ? "selected" : ""}>${esc(nombreDisco(d))}</option>`).join("")}</select>`) + "</td>";
     const conDisco = discos.length > 1 || inst.some(m => m.falta);
     $("#instalados").innerHTML = inst.length ? `<table><tr><th>Model</th><th>Quantization</th><th>Size</th>${conDisco ? "<th>💽 Disk</th>" : ""}<th>Measured here (write / read tok/s)</th><th></th></tr>` +

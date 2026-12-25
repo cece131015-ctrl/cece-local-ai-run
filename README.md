@@ -144,6 +144,7 @@ They work with every engine, **Magnitude too**, and apply from your next message
 
 - **Two cards help when the model doesn't fit in one.** If it fits, one is usually faster, and Magnitude checks it by itself: when it
   opens the model, Cece says how it was shared («RTX 5060 65% + Radeon 780M 35%») or why only one is used.
+- **ik_llama.cpp only uses NVIDIA cards.** To share a model with an AMD or Intel one: `--engine magnitude-only`.
 - **An SSD, better NVMe.** What doesn't fit in the graphics card and the RAM is read from the disk while it writes.
 
 ## 🏎️ Speed (token generation)
