@@ -2,6 +2,12 @@
 
 Newest first. Back to the [README](../README.md). (Entries before 4.10 are kept in Spanish, as they were written.)
 
+## 🔑 5.8.3: a place for your API keys
+
+- **🔑 API keys, in the side bar of the panel:** paste your key of OpenAI, Anthropic, Google, Kimi or DeepSeek, and Cece saves it and tests it. Their models then show up
+  in the chat. Until now it could only be done in the terminal (`cece keys set openai`).
+- The keys that let other programs use Cece are there too (before, in Settings).
+
 ## 🗂 5.8.2: one folder for each project
 
 - **🗂 Each project gets its own folder in `projects`,** made by Cece with the name of what you ask for: «hazme un juego de naves» → `projects/juego-de-naves`. If you

@@ -1846,6 +1846,73 @@ def probar_sesiones():
         shutil.rmtree(casa, ignore_errors=True)
 
 
+def probar_claves_panel():
+    """🔑 La página de claves del panel: poner, probar, usar, cambiar y quitar la clave de otra IA sin que vuelva entera nunca."""
+    import http.client
+    sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+    from ia_falsa import IaFalsa, CLAVE
+    ia = IaFalsa()
+    casa = pathlib.Path(tempfile.mkdtemp(prefix="cece-claves-"))
+    with socket.socket() as x:
+        x.bind(("127.0.0.1", 0)); puerto = x.getsockname()[1]
+    env = dict(ENV, CECE_HOME=str(casa), NO_PROXY="127.0.0.1", no_proxy="127.0.0.1", MOONSHOT_API_KEY="clave-del-sistema-1234")
+    for v in ("OPENAI", "ANTHROPIC", "GEMINI", "MOONSHOT", "DEEPSEEK"):
+        env[f"{v}_BASE_URL"] = ia.url
+        if v != "MOONSHOT": env.pop(f"{v}_API_KEY", None)
+    env.pop("GOOGLE_API_KEY", None)
+    registro = open(casa / "salida.txt", "wb")
+    srv = subprocess.Popen([PROGRAMA, "serve", "--port", str(puerto), "--sin-movil", "--sin-color"], env=env, stdout=registro, stderr=subprocess.STDOUT)
+    token, todo = [""], []
+
+    def pedir(metodo, ruta, cuerpo=None, con_token=True):
+        h = http.client.HTTPConnection("127.0.0.1", puerto, timeout=60)
+        try:
+            h.request(metodo, ruta, json.dumps(cuerpo) if cuerpo is not None else None, {"Content-Type": "application/json", **({"X-Cece-Token": token[0]} if con_token else {})})
+            r = h.getresponse()
+            t = r.read().decode("utf-8", "replace")
+            if ruta != "/": todo.append(t)
+            return r.status, t
+        except OSError as e:
+            return 0, str(e)
+        finally:
+            h.close()
+
+    try:
+        for _ in range(120):
+            if pedir("GET", "/health")[0] == 200: break
+            time.sleep(0.5)
+        token[0] = re.search(r'const TOKEN = "([^"]+)"', pedir("GET", "/")[1]).group(1)
+        fuera = [pedir("GET", "/api/claves", con_token=False)[0], pedir("POST", "/api/claves", {"accion": "poner", "proveedor": "openai", "clave": CLAVE}, con_token=False)[0]]
+        antes = {x["id"]: x for x in json.loads(pedir("GET", "/api/claves")[1])}
+        malas = [pedir("POST", "/api/claves", {"accion": "poner", "proveedor": p, "clave": k})[0] for p, k in (("openai", ""), ("openai", "con espacios dentro"), ("openai", "corta"), ("nadie", CLAVE))]
+        comprobar("claves del panel: solo desde el panel, y lo que no es una clave se rechaza", 0,
+                  f"{fuera} {malas} · " + " ".join(f"{k}={x['hay']}" for k, x in antes.items()) + f" · kimi viene de {antes['kimi']['variable']} guardada {antes['kimi']['guardada']}", 0,
+                  ["[403, 403] [400, 400, 400, 400]", "openai=False", "kimi=True", "kimi viene de MOONSHOT_API_KEY guardada False"])
+        hablar = lambda: pedir("POST", "/v1/chat/completions", {"model": "openai:gpt-5.5", "messages": [{"role": "user", "content": "hola"}]})
+        c1 = pedir("POST", "/api/claves", {"accion": "poner", "proveedor": "openai", "clave": "clave-equivocada-9999"})[0]
+        p1 = pedir("POST", "/api/claves", {"accion": "probar", "proveedor": "openai"})
+        h1 = hablar()[1]
+        c2 = pedir("POST", "/api/claves", {"accion": "poner", "proveedor": "openai", "clave": "  " + CLAVE + "\n"})
+        p2 = pedir("POST", "/api/claves", {"accion": "probar", "proveedor": "openai"})
+        h2 = hablar()  # (el modelo ya estaba abierto con la clave de antes)
+        mods = [x["id"] for x in json.loads(pedir("GET", "/api/modelos")[1])["api"] if x["clave"]]
+        comprobar("claves del panel: una mala lo dice, la buena funciona, y al cambiarla vale desde ya", 0, f"{c1} ({p1[0]}, {p1[1]}) · {'eco' in h1}\n{c2} {p2} · {h2[0]} {h2[1][:300]}\n{mods}", 0,
+                  ["200 (400,", "the key isn't valid", "· False", '"modelos":2', "200 {", "eco", "openai:gpt-5.5"])
+        q = pedir("POST", "/api/claves", {"accion": "quitar", "proveedor": "openai"})[1]
+        h3 = hablar()[1]
+        registro.flush()
+        junto = "\n".join(todo) + (casa / "salida.txt").read_text("utf-8", "replace")
+        comprobar("claves del panel: quitada, deja de funcionar; y la clave no vuelve al panel ni sale en el registro", 0,
+                  f"{[x['hay'] for x in json.loads(q) if x['id'] == 'openai']} {'eco' in h3} · fugas {CLAVE in junto} {'clave-equivocada-9999' in junto} {'clave-del-sistema-1234' in junto} · guardada {(casa / 'UserAndChats' / 'claves.json').read_text().strip()}", 0,
+                  ["[False] False · fugas False False False · guardada {}"])
+    finally:
+        srv.terminate()
+        try: srv.wait(20)
+        except subprocess.TimeoutExpired: srv.kill()
+        registro.close()
+        shutil.rmtree(casa, ignore_errors=True)
+
+
 def con_pantalla(env, pagina):
     """Una pantalla virtual (Xvfb) con Chrome enseñando `pagina`.  Devuelve (env, cerrar) o (None, None)."""
     chrome = shutil.which("google-chrome") or shutil.which("chromium") or shutil.which("chromium-browser")
@@ -2151,6 +2218,7 @@ def main():
     probar_vivo()
     probar_mcp(ENV)
     probar_sesiones()
+    probar_claves_panel()
     probar_movil(env_api, CLAVE)
     if WIN:
         probar_movil_admin(env_api)

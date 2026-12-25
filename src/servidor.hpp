@@ -1502,6 +1502,19 @@ class Servidor {
         return r;
     }
 
+    static jsonv claves_ia_json() {
+        jsonv a = jsonv::array();
+        size_t n = 0;
+        const Proveedor * p = proveedores(n);
+        for (size_t i = 0; i < n; ++i) {
+            std::string origen;
+            const std::string k = clave_de(p[i], &origen);
+            a.push_back({{"id", p[i].id}, {"nombre", p[i].nombre}, {"modelo", p[i].modelo}, {"hay", !k.empty()}, {"clave", k.empty() ? "" : enmascarar(k)},
+                         {"variable", empieza(origen, "variable ") ? origen.substr(9) : ""}, {"guardada", !recortar(clave_guardada(p[i])).empty()}});
+        }
+        return a;
+    }
+
     jsonv plugins_json(bool probar) {
         jsonv suyos = jsonv::array(), conocidos = jsonv::array();
         const auto apagados = plugins_apagados();
@@ -2592,6 +2605,55 @@ class Servidor {
             std::string err;
             if (!t.abrir(p, err)) return error_openai(r, 400, err);
             responder_json(r, tuneles_json());
+        });
+        // ☁️ Las claves de otras IA (OpenAI, Anthropic, Google, Kimi, DeepSeek): se ponen, se prueban y se quitan.  La clave no
+        // vuelve nunca al panel: solo sus primeras y últimas letras.
+        srv_.Get("/api/claves", [this](const httplib::Request &, httplib::Response & r) { responder_json(r, claves_ia_json()); });
+        srv_.Post("/api/claves", [this](const httplib::Request & q, httplib::Response & r) {
+            jsonv j;
+            if (!leer_cuerpo(q, j)) return error_openai(r, 400, "JSON");
+            const Proveedor * p = proveedor_buscar(j.value("proveedor", ""));
+            const std::string que = j.value("accion", "");
+            if (!p) return error_openai(r, 400, "unknown provider");
+            static std::mutex mu;  // (el archivo, de uno en uno)
+            if (que == "poner" || que == "quitar") {
+                const std::string k = recortar(j.value("clave", ""));
+                if (que == "poner") {
+                    bool vale = k.size() >= 8 && k.size() <= 500;
+                    for (unsigned char c : k) vale = vale && c > ' ' && c < 127 && c != '"' && c != '\\';
+                    if (!vale) return error_openai(r, 400, "that key isn't valid: copy it whole, without spaces");
+                }
+                {
+                    std::lock_guard<std::mutex> l(mu);
+                    auto c = leer_claves();
+                    if (que == "poner") c[p->id] = k;
+                    else c.erase(p->id);
+                    if (!escribir_claves(c)) return error_openai(r, 500, "couldn't save it");
+                }
+                // (lo que estuviera abierto de ese proveedor seguiría con la clave de antes)
+                std::vector<std::string> abiertos;
+                {
+                    std::lock_guard<std::mutex> l(mu_pool_);
+                    for (const auto & [n, mc] : cargados_)
+                        if (Destino d; destino_de_texto(n, d) && d.prov == p) abiertos.push_back(n);
+                }
+                for (const auto & n : abiertos) soltar(n);
+                return responder_json(r, claves_ia_json());
+            }
+            if (que == "probar") {
+                const std::string k = clave_de(*p);
+                if (k.empty()) return error_openai(r, 400, "there's no key to test");
+                MotorRemoto m;
+                m.configurar({p, p->modelo}, k, "", 0);
+                std::vector<std::string> ids;
+                std::string err;
+                if (!m.listar_modelos(ids, err)) {
+                    for (size_t i; (i = err.find(k)) != std::string::npos;) err.replace(i, k.size(), enmascarar(k));  // (por si la repite el error)
+                    return error_openai(r, 400, err);
+                }
+                return responder_json(r, {{"ok", true}, {"modelos", ids.size()}});
+            }
+            error_openai(r, 400, "unknown action");
         });
         // 🔑 API keys for cece's API (the key itself only comes back once, when it is created).
         srv_.Get("/api/claves-api", [](const httplib::Request &, httplib::Response & r) { responder_json(r, ClavesApi::una().listar()); });

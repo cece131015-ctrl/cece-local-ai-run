@@ -29,7 +29,7 @@ The usual engine options work too (`--engine`, `--vram`, `--ram-expertos`, `--co
 | `cece api-keys create NAME` | makes a key `cece-…` and shows it **once** |
 | `cece api-keys revoke ID` | revokes it at once (no restart) |
 
-Also in the panel: **Settings → API keys**. Only a SHA-256 hash is stored (`UserAndChats/claves-api.json`) and keys are
+Also in the panel: **API keys**. Only a SHA-256 hash is stored (`UserAndChats/claves-api.json`) and keys are
 compared in constant time. From this computer (`127.0.0.1`) the API needs no key unless `--key` was given.
 
 ## API
