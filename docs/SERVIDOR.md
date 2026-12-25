@@ -173,12 +173,6 @@ What comes through an SSH tunnel looks like it comes from this computer, which c
 - From the Internet the console, the apps and the agents that control the PC are off, unless you add `--control`.
 - `--minutes N` closes it by itself (480; 0: when you close it). At home the traffic is plain HTTP: anyone who controls your network could read it.
 
-## 🐋 DeepSeek Harness
-
-`<data>/harness/` has everything: Node (the official one, checked against its SHA-256), the harness in one exact version, its plugins and its conversations.
-Your own `~/.dsh`, if you have one, isn't touched. Its page only listens on this computer, and not through the tunnels. It's a preview: it can run commands
-and change files in the folder you choose, and it asks first. A plugin made by other people runs with your permissions: add only the ones you trust.
-
 ## 📱 The phone server (port 8090, on your home network)
 
 A second server, only for paired phones (see the README). Without the `cece_movil` cookie (`HttpOnly`,

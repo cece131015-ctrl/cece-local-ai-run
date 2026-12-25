@@ -64,8 +64,13 @@ cece plugins carpeta | restaurar
 The templates are in `plantillas/` (the same for the web and the program; after changing them,
 `python3 scripts/generar_creador_plugins.py` updates the page).
 
-**In other programs:** `cece mcp` offers them all over the Model Context Protocol (stdio). DeepSeek Harness (`cece harness`) uses them by itself; in another
-program, add an MCP server with the command `cece` and the argument `mcp`.
+**On and off:** in the panel, Plugins, or `cece plugins off chrome`. What's off isn't offered to the AI, which then reads less.
+
+**Made by others:** any MCP server that runs on this computer. In the panel, Plugins (a click for the known ones, or paste the JSON its page gives), or
+`cece plugins add NAME COMMAND ARGUMENTS…`. They're kept in `UserAndChats/mcp.json`, in the usual format. They run with your permissions: add only the ones you
+trust. The sessions of the panel use them, asking first unless you gave full access.
+
+**In other programs:** `cece mcp` offers cece's own over the Model Context Protocol (stdio): add an MCP server with the command `cece` and the argument `mcp`.
 
 **Tested** (automatic tests on Linux, Windows with PowerShell 5.1, CMD and Git Bash, and macOS): the built-in plugins;
 chains of up to 14 languages; the fallbacks (no Node → Python, no Python → awk); building the first time; a plugin made on

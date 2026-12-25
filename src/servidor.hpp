@@ -17,7 +17,8 @@
 #include "api_ia.hpp"
 #include "claves_api.hpp"
 #include "continuar.hpp"
-#include "harness.hpp"
+#include "mcp.hpp"
+#include "mcp_cliente.hpp"
 #include "integrar.hpp"
 #include "internet.hpp"
 #include "monitor.hpp"
@@ -376,7 +377,7 @@ class Servidor {
         srv_.listen_after_bind();
         fin = true;
         vigia.join();
-        harness_.parar_todo();
+        ClienteMCP::uno().parar();
         for (auto & t : tuneles_) t.cerrar();
         if (movil_) movil_->parar();
         for (auto & d : descargas_) d->parar = true;
@@ -412,7 +413,6 @@ class Servidor {
     std::atomic<bool> parando_{false};
     std::atomic<uint64_t> rechazadas_{0}, errores_{0}, peticiones_{0};
     httplib::Server srv_;
-    harness::Harness harness_;       // 🐋 DeepSeek Harness, si se abre desde el panel
     tunel::Tunel tuneles_[2];        // 🌍 [0] casa, [1] Internet
     std::unique_ptr<movil::ServidorMovil> movil_;  // 📱 el del móvil (si está encendido)
     Monitor monitor_;
@@ -1502,6 +1502,23 @@ class Servidor {
         return r;
     }
 
+    jsonv plugins_json(bool probar) {
+        jsonv suyos = jsonv::array(), conocidos = jsonv::array();
+        const auto apagados = plugins_apagados();
+        for (const auto & h : cargar_plugins(true)) {
+            if (suyos.empty() || suyos.back()["nombre"] != h.plugin)
+                suyos.push_back({{"nombre", h.plugin}, {"activo", std::find(apagados.begin(), apagados.end(), h.plugin) == apagados.end()}, {"herramientas", jsonv::array()}});
+            suyos.back()["herramientas"].push_back({{"nombre", h.nombre}, {"descripcion", h.descripcion}, {"falta", h.falta}});
+        }
+        const jsonv otros = jsonv::parse(ClienteMCP::uno().estado(probar).dump());
+        for (const auto & p : plugins_conocidos()) {
+            bool puesto = false;
+            for (const auto & o : otros) puesto = puesto || o["nombre"] == p.id;
+            if (!puesto) conocidos.push_back({{"id", p.id}, {"nombre", p.nombre}, {"descripcion", p.descripcion}, {"paquete", p.paquete}, {"de", p.de}, {"variable", p.variable}});
+        }
+        return {{"de_cece", suyos}, {"de_otros", otros}, {"conocidos", conocidos}, {"npx", programa_en_path("npx")}};
+    }
+
     jsonv tuneles_json() {
         jsonv s = jsonv::array();
         for (const auto & x : tunel::servicios()) s.push_back({{"id", x.id}, {"nombre", x.nombre}, {"nota", x.nota}});
@@ -1783,13 +1800,31 @@ class Servidor {
         const bool con_memoria = j.value("memoria", true);
         const bool con_docs = j.value("documentos", false);
         const bool web = j.value("web", true), vivo = j.value("vivo", false);
-        sse(res, [this, chat, texto, agente, pedido, nivel, con_memoria, con_docs, web, vivo, imagenes, adjunto, aviso_adj, con_pantalla](httplib::DataSink & sink) {
+        // 🧭 El modo, la carpeta y el permiso de esta sesión (sin decirlos, los que tenía).
+        if (j.contains("modo")) {
+            const std::string m = j.value("modo", "");
+            if (!m.empty() && m != "chat" && m != "estandar" && m != "plan") return error_openai(res, 400, "unknown mode");
+            chat->modo = m == "chat" ? "" : m;
+        }
+        if (j.contains("acceso")) {
+            const std::string m = j.value("acceso", "");
+            if (!m.empty() && m != "leer" && m != "preguntar" && m != "libre") return error_openai(res, 400, "unknown access");
+            chat->acceso = m;
+        }
+        if (j.contains("carpeta")) {
+            const std::string c = recortar(j.value("carpeta", ""));
+            std::error_code ec;
+            if (!c.empty() && (!ruta(c).is_absolute() || !fs::is_directory(ruta(c), ec))) return error_openai(res, 400, "that folder doesn't exist: " + c);
+            chat->carpeta = c;
+        }
+        const bool sin_herramientas = j.value("sin_herramientas", false);
+        sse(res, [this, chat, sin_herramientas, texto, agente, pedido, nivel, con_memoria, con_docs, web, vivo, imagenes, adjunto, aviso_adj, con_pantalla](httplib::DataSink & sink) {
             EmisorPanel em;
             em.sink = &sink;
             em.corrida = std::make_shared<CorridaChat>();
             em.corrida->numero = ++ultima_corrida_;
             em.ultima = &ultima_corrida_;
-            em.seguir = agente.empty() && !vivo;
+            em.seguir = agente.empty() && chat->modo.empty() && !vivo;
             em.latir();
             if (!aviso_adj.empty()) em.dato({{"tipo", "aviso"}, {"texto", "⚠ " + aviso_adj}});
             Mensaje u;
@@ -1829,7 +1864,12 @@ class Servidor {
             conv.vivo = vivo;
             conv.permisos = std::make_shared<std::set<std::string>>();
             conv.agente = vivo && agente.empty() ? "operador" : agente;  // (en directo, además de ver, actúa)
-            conv.modelo = pedido;
+            const EnCarpeta en_carpeta(chat->carpeta);
+            const bool con_modo = conv.agente.empty() && !chat->modo.empty() && !sin_herramientas;
+            if (con_modo) conv.agente = chat->modo;
+            conv.acceso = chat->modo == "plan" ? "leer" : chat->acceso;
+            conv.tareas = std::make_shared<nlohmann::ordered_json>(chat->tareas);
+            conv.modelo = con_modo && (pedido.empty() || empieza(pedido, "agente:")) ? modelo_defecto() : pedido;
             conv.nivel = nivel;
             conv.sistema = sistema_con_memoria(chat->sistema, memoria);
             if (con_docs) {
@@ -1839,7 +1879,9 @@ class Servidor {
                     em.dato({{"tipo", "aviso"}, {"texto", "📚 With pieces of your documents"}});
                 }
             }
+            if (con_modo) conv.sistema += instrucciones_carpeta(chat->tareas);
             const std::string modelo_usado = correr_agente(conv, chat->mensajes, em);
+            if (conv.tareas) chat->tareas = *conv.tareas;
             chat->modelo = agente.empty() ? modelo_usado : "agente:" + agente;
             if (chat->mensajes.empty()) { borrar_chat(cid); chat->id.clear(); }  // (era nuevo y no se pudo ni empezar)
             guardar_chat(*chat);
@@ -1847,11 +1889,25 @@ class Servidor {
                 std::lock_guard<std::mutex> l(mu_corridas_);
                 if (const auto it = corridas_.find(cid); it != corridas_.end() && it->second == em.corrida) corridas_.erase(it);
             }
-            jsonv fin = {{"tipo", "fin"}, {"chat", chat->id}, {"modelo", modelo_usado}, {"tok_s", conv.tok_s}, {"tokens", conv.tokens}};
+            jsonv fin = {{"tipo", "fin"}, {"chat", chat->id}, {"modelo", modelo_usado}, {"tok_s", conv.tok_s}, {"tokens", conv.tokens}, {"contexto", conv.contexto}, {"usados", conv.usados}, {"pasos", conv.pasos}};
             // (le hablaste justo cuando acababa: que no se pierda; el panel lo manda como un mensaje más)
             if (const std::string resto = em.corrida ? recortar(em.corrida->tomar()) : std::string(); !resto.empty()) fin["sin_leer"] = resto;
             em.dato(fin);
         });
+    }
+
+    // 📁 Lo que el agente sabe de su carpeta: dónde está, sus instrucciones (AGENTS.md o CLAUDE.md) y su lista de antes.
+    static std::string instrucciones_carpeta(const nlohmann::ordered_json & tareas) {
+        const fs::path c = carpeta_espacio();
+        std::string s = "\n\nWork folder: " + ruta_txt(c) + " (paths are relative to it). Today: " + ahora("%Y-%m-%d") + ".";
+        for (const char * n : {"AGENTS.md", "CLAUDE.md"}) {
+            std::string t;
+            if (!leer_archivo(c / n, t) || recortar(t).empty()) continue;
+            s += std::string("\n\n[") + n + ", the instructions of this folder]\n" + cortar(t, 12000);
+            break;
+        }
+        if (tareas.is_array() && !tareas.empty()) s += "\n\nYour list from before: " + tareas.dump();
+        return s;
     }
 
     // 🤖 Una vuelta de agente: el modelo responde y, si pide herramientas, se ejecutan (con permiso) y sigue.  Los
@@ -1903,7 +1959,7 @@ class Servidor {
         }
         const auto ag = conv.agente.empty() ? std::nullopt : agentes_.buscar(conv.agente);
         const std::vector<std::string> permitidas = ag ? ag->herramientas : std::vector<std::string>{};
-        conv.aprobar_auto = ag && ag->aprobar_auto;
+        conv.aprobar_auto = (ag && ag->aprobar_auto) || conv.acceso == "libre";
         conv.emisor = &em;
         // 🤖 Un agente con «equipo» controla el ordenador entero (sin pedir permiso; solo puede preguntar).
         std::unique_ptr<AgenteEquipo> eq;
@@ -1932,7 +1988,8 @@ class Servidor {
         }
         const std::string buscador = cargar_config().value("opciones", jsonv::object()).value("buscador", ajustes().str("--buscador", "auto"));
         const bool ve = mc->motor->ve_imagenes();
-        const long max_rondas = conv.agente.empty() ? 10 : 24;
+        const long max_rondas = conv.agente.empty() ? 10 : conv.agente == "estandar" ? 80 : 24;
+        conv.contexto = ctx;
         // 🎥 El agente mira la pantalla sin parar: nada de fotos (ni en el disco ni en el chat).
         std::unique_ptr<Ojo::Sesion> mirando;
         if (eq) {
@@ -1995,6 +2052,8 @@ class Servidor {
             if (!x.r.error.empty() && x.r.texto.empty() && x.llamadas.empty()) { em.dato({{"tipo", "error"}, {"texto", x.r.error}}); break; }
             conv.tok_s = x.r.tok_s;
             conv.tokens += x.r.tokens;
+            conv.usados = x.tok_entrada + x.r.tokens;
+            ++conv.pasos;
             if (x.r.cortada) em.dato({{"tipo", "aviso"}, {"texto", "✂️ The answer ran out of room: write «continue» and it goes on."}});
             if (x.r.bucle) em.dato({{"tipo", "aviso"}, {"texto", "🔁 Stopped: it kept repeating the same thing (one copy is kept)."}});
             Mensaje ia;
@@ -2100,6 +2159,20 @@ class Servidor {
             return "ERROR: this agent can't use «" + nombre + "».";
         // 🔐 Ejecutar código, escribir archivos o usar un plugin: se pregunta en el panel (salvo «aprobar»: "auto").
         const InfoHerramienta * info = info_herramienta(nombre);
+        if (conv.acceso == "leer" && (es_plugin || (info && info->permiso))) return "ERROR: this session can only look (read-only access): you can't use «" + nombre + "». Tell the user what you would do.";
+        if (nombre == "tareas") {  // ✅ la lista, a la vista
+            nlohmann::ordered_json l = nlohmann::ordered_json::array();
+            if (args.contains("tareas") && args["tareas"].is_array())
+                for (const auto & t : args["tareas"]) {
+                    if (!t.is_object() || l.size() >= 60) continue;
+                    const std::string e = t.contains("estado") && t["estado"].is_string() ? t["estado"].get<std::string>() : "pendiente";
+                    const std::string x = t.contains("texto") && t["texto"].is_string() ? recortar(t["texto"].get<std::string>()) : "";
+                    if (!x.empty()) l.push_back({{"texto", cortar(x, 300)}, {"estado", e == "hecha" || e == "en_curso" ? e : "pendiente"}});
+                }
+            if (conv.tareas) *conv.tareas = l;
+            if (conv.emisor) conv.emisor->dato({{"tipo", "tareas"}, {"lista", l}});
+            return "Noted.";
+        }
         if ((es_plugin || (info && info->permiso)) && !conv.aprobar_auto && !pedir_permiso(nombre, args, conv))
             return "The user didn't allow running «" + nombre + "».";
         if (nombre == "buscar_documentos") return rag_.contexto(args.value("consulta", std::string()), args.value("cuantos", 5));
@@ -2118,6 +2191,7 @@ class Servidor {
             sub.permisos = conv.permisos;
             sub.modelo = conv.modelo;
             sub.nivel = conv.nivel;
+            sub.acceso = conv.acceso;
             sub.sistema = "";
             std::vector<Mensaje> ms;
             Mensaje m;
@@ -2139,6 +2213,7 @@ class Servidor {
             return "[" + otro + " · " + mod + "]\n" + r;
         }
         if (empieza(nombre, "plugin_")) {
+            if (empieza(nombre, "plugin_mcp_")) return ClienteMCP::uno().ejecutar(nombre.substr(7), nlohmann::json::parse(args.dump()));
             const auto plugins = cargar_plugins();
             LlamadaPlugin ll;
             ll.nombre = nombre.substr(7);
@@ -2309,10 +2384,14 @@ class Servidor {
             for (auto & d : descargas_) if (d->id == id && d->mudanza && d->estado == "en marcha") ok = d->parar = true;
             responder_json(r, {{"ok", ok}});
         });
-        srv_.Get("/api/chats", [](const httplib::Request &, httplib::Response & r) {
+        srv_.Get("/api/chats", [](const httplib::Request & q, httplib::Response & r) {
             jsonv a = jsonv::array();
-            for (const auto & c : listar_chats())
-                a.push_back({{"id", c.id}, {"titulo", c.titulo}, {"modelo", c.modelo}, {"actualizado", c.actualizado}, {"mensajes", c.mensajes.size()}});
+            const auto uno = [&](const Chat & c, const std::string & trozo) {
+                a.push_back({{"id", c.id}, {"titulo", c.titulo}, {"modelo", c.modelo}, {"actualizado", c.actualizado}, {"mensajes", c.mensajes.size()}, {"carpeta", c.carpeta}, {"modo", c.modo}});
+                if (!trozo.empty()) a.back()["trozo"] = trozo;
+            };
+            if (const std::string t = recortar(q.get_param_value("q")); !t.empty()) for (const auto & h : buscar_en_chats(t)) uno(h.chat, h.trozo);
+            else for (const auto & c : listar_chats()) uno(c, "");
             responder_json(r, a);
         });
         srv_.Get(R"(/api/chats/([A-Za-z0-9._-]{1,120}))", [](const httplib::Request & q, httplib::Response & r) {
@@ -2422,39 +2501,64 @@ class Servidor {
             }
             error_openai(r, 404, "unknown integration «" + id + "»");
         });
-        // 🐋 DeepSeek Harness: install, open, stop, and its plugins.
-        srv_.Get("/api/harness", [this](const httplib::Request &, httplib::Response & r) { responder_json(r, harness_.estado()); });
-        srv_.Get("/api/harness/plugins", [](const httplib::Request &, httplib::Response & r) {
-            const json j = harness::plugins();
-            if (!j.value("ok", false)) return error_openai(r, 409, j.value("error", "?"));
-            responder_json(r, j["plugins"]);
+        // 📁 Elegir la carpeta de trabajo, y sus archivos (para «@»).
+        srv_.Get("/api/carpetas", [](const httplib::Request & q, httplib::Response & r) {
+            std::error_code ec;
+            std::string t = q.get_param_value("ruta");
+            const fs::path p = t.empty() ? carpeta_casa() : fs::weakly_canonical(ruta(t), ec);
+            if (!p.is_absolute() || !fs::is_directory(p, ec)) return error_openai(r, 404, "that folder doesn't exist");
+            std::vector<std::string> v;
+            for (fs::directory_iterator it(p, fs::directory_options::skip_permission_denied, ec), fin; !ec && it != fin && v.size() < 2000; it.increment(ec)) {
+                std::error_code e2;
+                const std::string n = ruta_txt(it->path().filename());
+                if (!n.empty() && n[0] != '.' && n[0] != '$' && it->is_directory(e2)) v.push_back(n);
+            }
+            std::sort(v.begin(), v.end(), [](const auto & a, const auto & b) { return minus(a) < minus(b); });
+            jsonv j = {{"ruta", ruta_txt(p)}, {"padre", p.has_parent_path() && p.parent_path() != p ? ruta_txt(p.parent_path()) : ""}, {"carpetas", v}, {"de_serie", ruta_txt(carpeta_espacio())}, {"unidades", jsonv::array()}};
+#if defined(_WIN32)
+            const DWORD u = GetLogicalDrives();
+            for (int i = 0; i < 26; ++i) if (u & (1u << i)) j["unidades"].push_back(std::string(1, (char) ('A' + i)) + ":\\");
+#endif
+            responder_json(r, j);
         });
-        srv_.Post("/api/harness", [this](const httplib::Request & q, httplib::Response & r) {
+        srv_.Get("/api/espacio", [](const httplib::Request & q, httplib::Response & r) {
+            const EnCarpeta en(q.get_param_value("carpeta"));
+            const fs::path base = carpeta_espacio();
+            const std::string busca = minus(q.get_param_value("q"));
+            jsonv a = jsonv::array();
+            std::error_code ec;
+            int vistos = 0;
+            for (fs::recursive_directory_iterator it(base, fs::directory_options::skip_permission_denied, ec), fin; !ec && it != fin && vistos < 20000 && a.size() < 30; it.increment(ec), ++vistos) {
+                std::error_code e2;
+                const std::string n = ruta_txt(it->path().filename());
+                const bool dir = it->is_directory(e2);
+                if (dir && ((!n.empty() && n[0] == '.') || n == "node_modules" || n == "__pycache__" || n == "target" || it.depth() > 8)) { it.disable_recursion_pending(); continue; }
+                if (dir) continue;
+                std::string rel = ruta_txt(it->path().lexically_relative(base));
+                std::replace(rel.begin(), rel.end(), '\\', '/');
+                if (busca.empty() || contiene(minus(rel), busca)) a.push_back(rel);
+            }
+            responder_json(r, a);
+        });
+        // 🔌 Los plugins: los de Cece y los de otros (MCP).
+        srv_.Get("/api/plugins", [this](const httplib::Request & q, httplib::Response & r) { responder_json(r, plugins_json(q.get_param_value("probar") == "1")); });
+        srv_.Post("/api/plugins", [this](const httplib::Request & q, httplib::Response & r) {
             jsonv j;
             if (!leer_cuerpo(q, j)) return error_openai(r, 400, "JSON");
-            const std::string que = j.value("accion", "");
-            std::string err, url;
-            if (que == "instalar") {
-                harness_.parar();
-                harness_.instalar_aparte();
-            } else if (harness_.instalando()) {
-                return error_openai(r, 409, "it's still installing");
-            } else if (que == "abrir") {
-                if (!harness_.abrir(contexto_harness(base_url(), o_.clave), 3080, url, err)) return error_openai(r, 500, err);
-            } else if (que == "parar") {
-                harness_.parar();
-            } else if (que == "encender" || que == "apagar" || que == "anadir" || que == "quitar") {
-                const bool abierto = harness_.en_marcha();
-                const json x = harness::cambiar_plugin(que, j.value("plugin", ""));
-                if (!x.value("ok", false)) return error_openai(r, 400, x.value("error", "?"));
-                if (abierto) {  // (un plugin nuevo entra al volver a abrirlo)
-                    harness_.parar();
-                    if (!harness_.abrir(contexto_harness(base_url(), o_.clave), 3080, url, err)) return error_openai(r, 500, "the plugin changed, but the harness doesn't open: " + err);
-                }
-            } else {
-                return error_openai(r, 400, "unknown action");
-            }
-            responder_json(r, harness_.estado());
+            const std::string que = j.value("accion", ""), n = j.value("nombre", "");
+            const bool mcp = j.value("mcp", false);
+            std::string err;
+            bool ok = false;
+            auto & c = ClienteMCP::uno();
+            if (que == "encender" || que == "apagar") ok = mcp ? c.cambiar(n, que == "encender") : plugin_encender(n, que == "encender");
+            else if (que == "quitar" && mcp) ok = c.quitar(n);
+            else if (que == "conocido") ok = c.anadir_conocido(n, j.value("secreto", ""), err);
+            else if (que == "anadir") {
+                std::vector<std::string> puestos;
+                ok = c.anadir(nlohmann::json::parse(j.value("json", ""), nullptr, false), n, puestos, err);
+            } else err = "unknown action";
+            if (!ok) return error_openai(r, 400, err.empty() ? "couldn't change it" : err);
+            responder_json(r, plugins_json(false));
         });
         // 🌍 Los túneles.
         srv_.Get("/api/tuneles", [this](const httplib::Request &, httplib::Response & r) { responder_json(r, tuneles_json()); });

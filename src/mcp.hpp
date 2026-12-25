@@ -1,5 +1,5 @@
 // mcp.hpp - 🔌 `cece mcp`: cece's plugins for other programs, over the Model Context Protocol (stdio: one JSON per line).
-// DeepSeek Harness uses it by itself; it also works with any other program that takes MCP servers.
+// For any program that takes MCP servers (the other way round, others' plugins inside cece: mcp_cliente.hpp).
 #pragma once
 
 #include "plugins.hpp"

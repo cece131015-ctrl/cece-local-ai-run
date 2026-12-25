@@ -2,14 +2,24 @@
 
 Newest first. Back to the [README](../README.md). (Entries before 4.10 are kept in Spanish, as they were written.)
 
-## 🐋🌍 5.7.0: DeepSeek Harness and tunnels
+## 🖤 5.8.0: sessions that work, plugins, and a black panel
 
-- **🐋 [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) inside Cece,** the official open-source agent where everything is a plugin, on
-  your own models. In the panel (🐋 Harness) or with `cece harness`; `cece harness run "…"` does one task from the terminal. Cece installs it in its own
-  folder with its own Node (≈ 1 GB, only if you ask for it), without its telemetry.
-- **🔌 Real plugins that can be swapped:** the official ones are switched on and off with a click (terminals, session search, timeline, connectors, voice, Claude Code
-  and Codex subagents…), and the ones the community publishes are added by their name: `cece harness search`, `add`, `remove`, `on`, `off`.
-- **🔌 Cece's own plugins work in it too,** and in any program that takes MCP servers: `cece mcp`.
+The ideas of [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness), inside Cece itself: nothing else to install or open. (5.7.0 opened it as a
+program apart: that button and its 1 GB download are gone.)
+
+- **🖤 A new panel, all black:** the sessions on the left, by folder; one box to ask for anything; what it did, folded away under each answer, or whole in *Trajectory*.
+- **🧭 Three ways of working.** *Standard*: works in the folder you choose, step by step, until it's done. *Plan*: only looks and proposes, and you say when to
+  carry it out. *Only chat*: no tools.
+- **🔐 What it may do, for each session:** ask before changing, read only, or full access.
+- **✅ A to-do list you can see,** which stays with the session. It also edits pieces of a file instead of writing it all again, searches your earlier sessions, and
+  follows the `AGENTS.md` or `CLAUDE.md` of the folder.
+- **⌨️ `/` for commands and `@` for files.**
+- **🔌 Plugins on and off with a switch,** and any made by others that speaks MCP: six known ones with a click (Playwright's browser, Chrome DevTools, library docs, memory,
+  step-by-step thinking, Notion) or paste its JSON. In the terminal: `cece plugins on|off|add|remove`.
+
+## 🌍 5.7.0: tunnels
+
+- **🔌 Cece's own plugins in any program that takes MCP servers:** `cece mcp`.
 - **🌍 Tunnels** (in the panel, or `cece tunnel`): **at home**, for the devices of your network, and **to the Internet by SSH**, through a server of yours or a free
   service (localhost.run, Pinggy, Serveo), without touching the router. Nobody gets in without the key of the tunnel, new every time; the phone page also asks for
   its code, and the API for an API key. From the Internet nothing can control the PC unless you allow it. They close by themselves.

@@ -909,7 +909,12 @@ class ServidorMovil {
                 if (sin_control(q) && (q.path == "/api/permiso" || q.path == "/api/chat")) {
                     const json j = json::parse(q.body, nullptr, false);
                     const bool con_agente = !j.is_object() || (j.contains("agente") && !(j["agente"].is_string() && j["agente"].get<std::string>().empty()) && !j["agente"].is_null());
-                    if (q.path == "/api/permiso" || con_agente || (j.contains("vivo") && j["vivo"] != false)) return mal(r, 403, sin_control_por(q));
+                    const bool con_modo = j.is_object() && j.contains("modo") && j["modo"] != "" && j["modo"] != "chat";  // (con herramientas)
+                    if (q.path == "/api/permiso" || con_agente || con_modo || (j.contains("vivo") && j["vivo"] != false)) return mal(r, 403, sin_control_por(q));
+                    // (y una conversación que en el PC iba con herramientas, desde aquí sigue sin ellas)
+                    json k = j;
+                    k["sin_herramientas"] = true;
+                    const_cast<httplib::Request &>(q).body = k.dump(-1, ' ', false, json::error_handler_t::replace);
                 }
                 pasar(q, r);
             });

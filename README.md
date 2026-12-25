@@ -9,7 +9,7 @@
 Own C++ engine · OpenAI- and Anthropic-compatible API · web panel · agent that drives the computer · Windows, macOS, Linux, ARM64 and Android
 
 [![Tests](https://github.com/cece131015-ctrl/cece-local-ai-run/actions/workflows/pruebas.yml/badge.svg)](https://github.com/cece131015-ctrl/cece-local-ai-run/actions/workflows/pruebas.yml)
-![Version](https://img.shields.io/badge/version-5.7.0-blue)
+![Version](https://img.shields.io/badge/version-5.8.0-blue)
 ![Systems](https://img.shields.io/badge/Windows%20%7C%20macOS%20%7C%20Linux%20%7C%20ARM64%20%7C%20Android-informational)
 [![License](https://img.shields.io/badge/license-MIT-green)](LICENSE)
 
@@ -64,7 +64,7 @@ cleanly when you close it (the context is saved) and only one can be open.
 ```bash
 cece install qwen3.6-35b-a3b   # downloads the quantization that fits your computer
 cece install gguf: https://huggingface.co/unsloth/Qwen3-4B-GGUF   # 🔗 or paste the link of any GGUF model
-cece harness                   # 🐋 DeepSeek Harness, the agent where everything is a plugin, on your models
+cece plugins                   # 🔌 what the AI can use: switch each one on or off, add others
 cece tunnel internet           # 🌍 Cece from anywhere by SSH, with a key («cece tunnel home»: only your network)
 cece serve --open              # 🌐 web panel + local API on http://127.0.0.1:8080
 cece chat                      # or chat in the terminal

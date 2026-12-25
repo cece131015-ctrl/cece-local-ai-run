@@ -8,6 +8,8 @@
 #pragma once
 
 #include "api_ia.hpp"
+#include "chats.hpp"
+#include "mcp_cliente.hpp"
 #include "plugins.hpp"
 #include "rag.hpp"
 
@@ -37,10 +39,13 @@ struct ConversacionAgente {
     std::string agente, modelo, nivel, sistema;
     int profundidad = 0;
     double tok_s = 0;
-    int tokens = 0;
+    int tokens = 0, usados = 0, pasos = 0;
+    uint32_t contexto = 0;
     bool aprobar_auto = false;
     bool vivo = false;  // 🎥 sesión en directo: ve la pantalla desde el primer momento
     bool web = false;  // 🌐 puede usar internet por su cuenta (el chat del panel y del móvil)
+    std::string acceso;  // 🔐 «leer» (no cambia nada), «preguntar» o «libre» (no pregunta)
+    std::shared_ptr<nlohmann::ordered_json> tareas;  // ✅ su lista de tareas (la enseña el panel)
     EmisorSSE * emisor = nullptr;
     std::shared_ptr<std::set<std::string>> permisos;  // herramientas con «sí a todas» en esta conversación
 };
@@ -62,6 +67,12 @@ inline const std::vector<InfoHerramienta> & herramientas_programa() {
          R"J({"type":"object","properties":{"ruta":{"type":"string","description":"path relative to the workspace"}},"required":["ruta"]})J", false},
         {"escribir_archivo", "Writes (creates or replaces) a text file in the workspace.",
          R"J({"type":"object","properties":{"ruta":{"type":"string"},"contenido":{"type":"string"}},"required":["ruta","contenido"]})J", true},
+        {"editar_archivo", "Changes a piece of a file of the workspace: replaces the exact text «buscar» with «poner». Better than writing the whole file again.",
+         R"J({"type":"object","properties":{"ruta":{"type":"string"},"buscar":{"type":"string","description":"the exact text that is there now, with enough lines to be the only one"},"poner":{"type":"string"},"todas":{"type":"boolean","description":"change every occurrence"}},"required":["ruta","buscar","poner"]})J", true},
+        {"tareas", "Your to-do list for this work: the user sees it. Send the whole list every time it changes. For work with three or more steps; keep one step «en_curso» and mark each one «hecha» as soon as it's done.",
+         R"J({"type":"object","properties":{"tareas":{"type":"array","items":{"type":"object","properties":{"texto":{"type":"string"},"estado":{"type":"string","enum":["pendiente","en_curso","hecha"]}},"required":["texto","estado"]}}},"required":["tareas"]})J", false},
+        {"buscar_chats", "Searches the user's earlier conversations with you, to answer about work done before.",
+         R"J({"type":"object","properties":{"texto":{"type":"string","description":"a few words that were said"}},"required":["texto"]})J", false},
         {"listar_archivos", "Lists files and folders in the workspace.",
          R"J({"type":"object","properties":{"ruta":{"type":"string","description":"folder relative to the workspace (empty: the root)"}}})J", false},
         {"buscar_en_archivos", "Searches text in the workspace files; returns matching lines with file and line number.",
@@ -88,7 +99,19 @@ inline const InfoHerramienta * info_herramienta(const std::string & n) {
     return nullptr;
 }
 
+// 📁 La carpeta de trabajo de esta conversación, si eligió una (cada petición va en su hilo).
+inline thread_local fs::path g_espacio_hilo;
+struct EnCarpeta {
+    explicit EnCarpeta(const std::string & c) : antes_(g_espacio_hilo) {
+        std::error_code ec;
+        if (!c.empty() && fs::is_directory(ruta(c), ec)) g_espacio_hilo = fs::weakly_canonical(ruta(c), ec);
+    }
+    ~EnCarpeta() { g_espacio_hilo = antes_; }
+    fs::path antes_;
+};
+
 inline fs::path carpeta_espacio() {
+    if (!g_espacio_hilo.empty()) return g_espacio_hilo;
     std::string t;
     jsonv j = leer_archivo(carpeta_usuario() / "agentes.json", t) ? jsonv::parse(t, nullptr, false) : jsonv();
     fs::path p = j.is_object() && j.contains("espacio") && j["espacio"].is_string() && !j["espacio"].get<std::string>().empty()
@@ -275,6 +298,37 @@ inline std::string herramienta_local(const std::string & nombre, const jsonv & a
             Engram::global().aprender(c, 64);
             return escribir_archivo(p, c) ? "Written: " + a.value("ruta", "") + " (" + std::to_string(c.size()) + " bytes)" : "ERROR: couldn't write it.";
         }
+        if (nombre == "editar_archivo") {
+            fs::path p;
+            const std::string rel = a.value("ruta", ""), de = a.value("buscar", ""), por = a.value("poner", "");
+            if (rel.empty() || !ruta_en_espacio(rel, p)) return "ERROR: that path is outside the work folder.";
+            std::string t;
+            if (!leer_archivo(p, t)) return "ERROR: it doesn't exist or can't be read.";
+            if (de.empty()) return "ERROR: the text to change is missing.";
+            std::string busca = de, pone = por;
+            if (t.find(busca) == std::string::npos && t.find("\r\n") != std::string::npos) {  // (un archivo de Windows: el modelo escribe \n)
+                const auto crlf = [](const std::string & s) { std::string r; for (size_t i = 0; i < s.size(); ++i) { if (s[i] == '\n' && (i == 0 || s[i - 1] != '\r')) r += '\r'; r += s[i]; } return r; };
+                busca = crlf(de);
+                pone = crlf(por);
+            }
+            int n = 0;
+            for (size_t i = t.find(busca); i != std::string::npos; i = t.find(busca, i + busca.size())) ++n;
+            const bool todas = a.value("todas", false);
+            if (n == 0) return "ERROR: that text isn't in the file. Read it again: it has to match exactly.";
+            if (n > 1 && !todas) return "ERROR: that text is " + std::to_string(n) + " times in the file: give more lines around it, or «todas»: true.";
+            for (size_t i = t.find(busca); i != std::string::npos; i = t.find(busca, i + pone.size())) {
+                t.replace(i, busca.size(), pone);
+                if (!todas) break;
+            }
+            Engram::global().aprender(pone, 64);
+            return escribir_archivo(p, t) ? "Changed: " + rel + (n > 1 ? " (" + std::to_string(n) + " places)" : "") : "ERROR: couldn't write it.";
+        }
+        if (nombre == "buscar_chats") {
+            std::string r;
+            for (const auto & h : buscar_en_chats(a.value("texto", ""), 8))
+                r += "- " + h.chat.actualizado + " · " + h.chat.titulo + (h.trozo.empty() ? "" : "\n  …" + h.trozo) + "\n";
+            return r.empty() ? "Nothing found." : r;
+        }
         if (nombre == "listar_archivos") {
             fs::path p;
             if (!ruta_en_espacio(a.value("ruta", ""), p)) return "ERROR: that path is outside the work folder.";
@@ -375,7 +429,22 @@ class Agentes {
     std::optional<Agente> buscar(const std::string & n) {
         std::lock_guard<std::mutex> l(mu_);
         for (const auto & a : v_) if (minus(a.nombre) == minus(n)) return a;
+        // 🧭 Los modos del chat: no están en agentes.json (los elige el panel, no se listan).
+        if (n == "estandar" || n == "plan") return modo(n == "plan");
         return std::nullopt;
+    }
+    static Agente modo(bool plan) {
+        Agente a;
+        a.nombre = plan ? "plan" : "estandar";
+        a.descripcion = plan ? "Studies the work and proposes a plan, without changing anything." : "Works in the user's folder until the task is done.";
+        a.sistema = plan ? "You are in PLAN mode: you can only look. Read what you need (files, documents, the web), and then answer with a short plan: what you would change, in which "
+                           "files, in what order and how you would check it. If something important isn't clear, ask it at the end. Don't write the finished code: the user will read the plan first."
+                         : "Work in the user's folder with your tools. Look before you change something; make small changes with «editar_archivo»; then check that it works (run it, or its tests). "
+                           "For work with several steps keep the list with «tareas». If the user only talks or asks something you know, just answer, without tools. When you finish, say in a "
+                           "few lines what changed and what you couldn't check.";
+        a.herramientas = {"leer_archivo", "listar_archivos", "buscar_en_archivos", "buscar_documentos", "buscar_chats", "tareas"};
+        if (!plan) a.herramientas.insert(a.herramientas.end(), {"escribir_archivo", "editar_archivo", "ejecutar_codigo", "recordar", "plugins"});
+        return a;
     }
     std::string modelo_de(const std::string & n, const std::string & defecto) {
         const auto a = buscar(n);
@@ -407,6 +476,13 @@ class Agentes {
                     for (auto it = pl.parametros.begin(); it != pl.parametros.end(); ++it)
                         props[it.key()] = {{"type", "string"}, {"description", it.value().is_string() ? it.value().get<std::string>() : ""}};
                     x.parametros = {{"type", "object"}, {"properties", props}};
+                    p.herramientas.push_back(x);
+                }
+                for (const auto & t : ClienteMCP::uno().herramientas()) {  // 🔌 los de otros
+                    HerramientaAPI x;
+                    x.nombre = "plugin_" + t.interno;
+                    x.descripcion = t.descripcion;
+                    x.parametros = jsonv::parse(t.esquema.dump());
                     p.herramientas.push_back(x);
                 }
                 continue;

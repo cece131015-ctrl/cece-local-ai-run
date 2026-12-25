@@ -1567,14 +1567,6 @@ def probar_mcp(env):
     comprobar("mcp: ofrece los plugins de Cece y los ejecuta", c, texto, 0, ["6 respuestas", "cece", "calcular", "hora_actual", "6*7=42", "error=True", "-32601"])
 
 
-def probar_harness(env):
-    """🐋 DeepSeek Harness sin instalar: lo dice, y nada se baja sin permiso.  (Con él instalado se prueba aparte: ocupa 1 GB.)"""
-    c, s = correr([PROGRAMA, "harness", "status"], timeout=60, env=env)
-    comprobar("harness: sin instalar, lo dice", c, s, 0, ["isn't installed"])
-    c, s = correr([PROGRAMA, "harness"], entrada="n\n", timeout=60, env=env)
-    comprobar("harness: pregunta antes de instalarse", c, s, 1, ["where everything is a plugin", "Install it?"], ["Installed."])
-
-
 def probar_tuneles(modelo):
     """🌍 Los túneles: por el de Internet (con un ssh de mentira o, si hay sshd, uno de verdad) y el de casa no entra nadie sin la
     llave; la API, solo con clave; y desde Internet no se controla el PC."""
@@ -1704,6 +1696,142 @@ def probar_tuneles(modelo):
         srv.terminate()
         try: srv.wait(20)
         except subprocess.TimeoutExpired: srv.kill()
+        shutil.rmtree(casa, ignore_errors=True)
+
+
+PLUGIN_MCP = """import sys, json
+for l in sys.stdin:
+    q = json.loads(l)
+    if "id" not in q: continue
+    m, p = q["method"], q.get("params", {})
+    if m == "initialize": r = {"protocolVersion": p["protocolVersion"], "capabilities": {"tools": {}}, "serverInfo": {"name": "p", "version": "1"}}; print("esto no es del protocolo", flush=True)
+    elif m == "tools/list": r = {"tools": [{"name": "del.reves", "description": "Turns a text around", "inputSchema": {"type": "object", "properties": {"t": {"type": "string"}}, "required": ["t"]}}]}
+    else: r = {"content": [{"type": "text", "text": p["arguments"]["t"][::-1] + __import__("os").environ.get("SECRETO", "")}]}
+    print(json.dumps({"jsonrpc": "2.0", "id": q["id"], "result": r}), flush=True)
+"""
+
+
+class ModeloGuion:
+    """Una API de OpenAI de mentira que sigue un guion: cada respuesta, un texto o una lista de (herramienta, argumentos)."""
+    def __init__(self):
+        yo = self
+        self.guion, self.vistas = [], []
+
+        class H(http.server.BaseHTTPRequestHandler):
+            def log_message(self, *a): pass
+            def do_POST(self):
+                b = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+                yo.vistas.append(b)
+                x = yo.guion.pop(0) if yo.guion else "fin del guion"
+                d = {"role": "assistant", "content": x if isinstance(x, str) else "voy" + "".join("\n<tool_call>\n" + json.dumps({"name": n, "arguments": a}) + "\n</tool_call>" for n, a in x)}
+                self.send_response(200); self.send_header("Content-Type", "text/event-stream"); self.end_headers()
+                for t, fin in ((d, None), ({}, "stop")):
+                    self.wfile.write(("data: " + json.dumps({"id": "x", "object": "chat.completion.chunk", "model": "m", "choices": [{"index": 0, "delta": t, "finish_reason": fin}]}) + "\n\n").encode())
+                self.wfile.write(b"data: [DONE]\n\n")
+
+        self.web = http.server.ThreadingHTTPServer(("127.0.0.1", 0), H)
+        self.url = f"http://127.0.0.1:{self.web.server_address[1]}"
+        threading.Thread(target=self.web.serve_forever, daemon=True).start()
+
+
+def probar_sesiones():
+    """🧭 Las sesiones del panel: Standard y Plan en una carpeta, la lista de tareas, editar, el permiso, los plugins de otros (MCP)."""
+    import http.client, socket
+    casa = pathlib.Path(tempfile.mkdtemp(prefix="cece-sesion-"))
+    obra = casa / "mi obra"
+    obra.mkdir()
+    (obra / "a.py").write_bytes(b"def suma(a, b):\r\n    return a - b\r\nprint(suma(2, 3))\r\n")
+    (obra / "AGENTS.md").write_text("Usa siempre tabulas rasas.", encoding="utf-8")
+    (casa / "fuera.txt").write_text("secreto de fuera")
+    (casa / "plugin.py").write_text(PLUGIN_MCP)
+    ia = ModeloGuion()
+    with socket.socket() as x:
+        x.bind(("127.0.0.1", 0)); p_api = x.getsockname()[1]
+    env = dict(ENV, CECE_HOME=str(casa / "d"), OPENAI_API_KEY="clave-de-prueba", OPENAI_BASE_URL=ia.url, NO_PROXY="127.0.0.1", no_proxy="127.0.0.1")
+    c, s = correr([PROGRAMA, "plugins", "off", "chrome", "--sin-color"], timeout=60, env=env)
+    c2, s2 = correr([PROGRAMA, "plugins", "add", "reves", sys.executable, str(casa / "plugin.py"), "--yes", "--sin-color"], timeout=60, env=env)
+    c3, s3 = correr([PROGRAMA, "plugins", "--sin-color"], timeout=60, env=env)
+    comprobar("plugins: apagar uno de Cece y añadir uno de otros", c or c2 or c3, s + s2 + s3, 0, ["chrome: off", "reves: added", "Made by others", "● reves"], [])
+    srv = subprocess.Popen([PROGRAMA, "serve", "openai:m", "--port", str(p_api), "--sin-movil", "--sin-color"], env=env, stdout=subprocess.DEVNULL, stderr=subprocess.STDOUT)
+    token = [""]
+
+    def pedir(metodo, ruta, cuerpo=None):
+        h = http.client.HTTPConnection("127.0.0.1", p_api, timeout=120)
+        try:
+            h.request(metodo, ruta, json.dumps(cuerpo) if cuerpo is not None else None, {"Content-Type": "application/json", "X-Cece-Token": token[0]})
+            r = h.getresponse()
+            return r.status, r.read().decode("utf-8", "replace")
+        except OSError as e:
+            return 0, str(e)
+        finally:
+            h.close()
+
+    def hablar(guion, permiso=None, **mas):
+        """Un mensaje; contesta a los permisos.  Devuelve lo que fue saliendo."""
+        ia.guion, ia.vistas, evs = list(guion), [], []
+        h = http.client.HTTPConnection("127.0.0.1", p_api, timeout=120)
+        h.request("POST", "/api/chat", json.dumps({"mensaje": "hazlo", "modelo": "openai:m", "web": False, "memoria": False, "carpeta": str(obra), **mas}), {"Content-Type": "application/json", "X-Cece-Token": token[0]})
+        r = h.getresponse()
+        if r.status != 200: return [{"tipo": "http", "texto": f"{r.status} {r.read().decode()}"}]
+        for l in r:
+            if l.startswith(b"data: {"):
+                e = json.loads(l[6:])
+                evs.append(e)
+                if e["tipo"] == "permiso": pedir("POST", "/api/permiso", {"id": e["id"], "si": bool(permiso), "siempre": False})
+        h.close()
+        return evs
+
+    ver = lambda evs: "\n".join(json.dumps(e, ensure_ascii=False) for e in evs)
+    try:
+        for _ in range(120):
+            if pedir("GET", "/health")[0] == 200: break
+            time.sleep(0.5)
+        token[0] = re.search(r'const TOKEN = "([^"]+)"', pedir("GET", "/")[1]).group(1)
+        editar = ("editar_archivo", {"ruta": "a.py", "buscar": "    return a - b\n", "poner": "    return a + b\n"})
+        evs = hablar([[("tareas", {"tareas": [{"texto": "arreglar suma", "estado": "en_curso"}, {"texto": "probar", "estado": "pendiente"}]}), ("leer_archivo", {"ruta": "a.py"})],
+                      [editar], [("ejecutar_codigo", {"lenguaje": "python", "codigo": "exec(open('a.py').read())"})], [("plugin_mcp_reves_del_reves", {"t": "abc"})], "Arreglado."], permiso=True, modo="estandar", acceso="preguntar")
+        ofrecidas = lambda: re.findall(r'"name":"(\w+)"', json.dumps([m for m in ia.vistas[0]["messages"] if m["role"] == "system"], ensure_ascii=False).replace("\\", ""))
+        nombres = ofrecidas()
+        t = ver(evs)
+        comprobar("sesión: trabaja en su carpeta, pide permiso, lleva la lista y usa un plugin de otros", 0,
+                  t + f"\npermisos {sum(e['tipo'] == 'permiso' for e in evs)} · {(obra / 'a.py').read_bytes()} · herramientas {nombres}\nsistema: {json.dumps(ia.vistas[0]['messages'][0], ensure_ascii=False)[:6000]}", 0,
+                  ['"tipo": "tareas"', "arreglar suma", "Changed: a.py", "exit code 0", "\\n5", "cba", "Arreglado.", "permisos 3", "return a + b\\r\\n", "plugin_mcp_reves_del_reves", "plugin_calcular", "tabulas rasas", "mi obra", '"pasos": 5'],
+                  ["plugin_chrome", "ERROR"])
+        cid = evs[-1]["chat"]
+        j = json.loads(pedir("GET", "/api/chats/" + cid)[1])
+        comprobar("sesión: se guarda con su carpeta, su modo y su lista", 0, json.dumps({k: j.get(k) for k in ("modo", "carpeta", "acceso", "tareas")}, ensure_ascii=False), 0, ['"estandar"', "mi obra", "preguntar", "arreglar suma"])
+        antes = (obra / "a.py").read_bytes()
+        evs = hablar([[editar, ("leer_archivo", {"ruta": "../fuera.txt"}), ("ejecutar_codigo", {"lenguaje": "python", "codigo": "open('x','w')"}), ("plugin_mcp_reves_del_reves", {"t": "x"})], "Este es el plan."], permiso=True, modo="plan", acceso="libre")
+        nombres = ofrecidas()
+        comprobar("sesión: en Plan solo mira, aunque el modelo insista", 0, ver(evs) + f"\nigual {(obra / 'a.py').read_bytes() == antes} {(obra / 'x').exists()} {nombres}", 0, ["igual True False", "leer_archivo", "outside the work folder", "Este es el plan."],
+                  ["secreto de fuera", "'escribir_archivo'", "'ejecutar_codigo'", "'tipo': 'permiso'", "plugin_calcular"])
+        evs = hablar([[("escribir_archivo", {"ruta": "n.txt", "contenido": "no"})], "vale"], permiso=False, modo="estandar", acceso="preguntar")
+        evs2 = hablar([[("escribir_archivo", {"ruta": "s.txt", "contenido": "si"})], "hecho"], modo="estandar", acceso="libre")
+        evs3 = hablar([[("escribir_archivo", {"ruta": "l.txt", "contenido": "no"})], "vale"], permiso=True, modo="estandar", acceso="leer")
+        comprobar("sesión: el permiso manda (no, acceso total, solo leer)", 0, f"{(obra / 'n.txt').exists()} {(obra / 's.txt').exists()} {(obra / 'l.txt').exists()} preguntas {sum(e['tipo'] == 'permiso' for e in evs2 + evs3)}\n" + ver(evs + evs2 + evs3), 0,
+                  ["False True False preguntas 0", "read-only access"])
+        hablar(["hola"], modo="chat")
+        solo = len(ofrecidas())
+        hablar(["sigo"], chat=cid, sin_herramientas=True)  # (lo que pone el servidor del móvil a lo que llega de Internet)
+        comprobar("sesión: «Only chat» va sin herramientas, y desde fuera una sesión de trabajo también", 0, f"{solo} {len(ofrecidas())}", 0, ["0 0"])
+        r = [pedir("POST", "/api/chat", {"mensaje": "x", **m})[0] for m in ({"modo": "raro"}, {"acceso": "todo"}, {"carpeta": "relativa"}, {"carpeta": str(casa / "nada")})]
+        b = pedir("GET", "/api/chats?q=arreglado%20hazlo")[1]
+        e = pedir("GET", "/api/espacio?q=a.p&carpeta=" + urllib.parse.quote(str(obra)))[1]
+        d = pedir("GET", "/api/carpetas?ruta=" + urllib.parse.quote(str(casa)))[1]
+        comprobar("sesión: valores raros se rechazan; buscar sesiones, archivos y carpetas", 0, f"{r}\n{b}\n{e}\n{d}", 0, ["[400, 400, 400, 400]", cid, '["a.py"]', "mi obra"])
+        malo = json.loads(pedir("POST", "/api/plugins", {"accion": "anadir", "nombre": "x", "json": '{"mcpServers": {"roto": {"command": "no-existe-este-programa"}, "otro": {"command": "%s", "args": ["%s"], "env": {"SECRETO": "!"}}}}' % (sys.executable.replace("\\", "/"), (casa / "plugin.py").as_posix())})[1])
+        k = json.loads(pedir("GET", "/api/plugins?probar=1")[1])
+        q = pedir("POST", "/api/plugins", {"accion": "quitar", "nombre": "roto", "mcp": True})[0]
+        z = [pedir("POST", "/api/plugins", x)[0] for x in ({"accion": "anadir", "nombre": "a b", "json": '{"command": "x"}'}, {"accion": "anadir", "json": "nada"}, {"accion": "conocido", "nombre": "notion"}, {"accion": "encender", "nombre": "no", "mcp": True})]
+        comprobar("plugins: pegar su JSON, uno que no arranca lo dice, y quitarlo", 0, json.dumps(k["de_otros"], ensure_ascii=False) + f" {q} {z}", 0, ['"roto"', '"error": "', "del.reves", "200 [400, 400, 400, 400]"], ["SECRETO"])
+    finally:
+        srv.terminate()
+        try: srv.wait(30)
+        except subprocess.TimeoutExpired: srv.kill()
+        ia.web.shutdown()
+        if os.name != "nt":
+            q = subprocess.run(["pgrep", "-f", str(casa / "plugin.py")], capture_output=True, text=True).stdout
+            comprobar("plugins: al cerrar Cece no queda ninguno abierto", 0, f"quedan: [{q}]", 0, ["quedan: []"])
         shutil.rmtree(casa, ignore_errors=True)
 
 
@@ -2011,7 +2139,7 @@ def main():
     probar_internet()
     probar_vivo()
     probar_mcp(ENV)
-    probar_harness(ENV)
+    probar_sesiones()
     probar_movil(env_api, CLAVE)
     if WIN:
         probar_movil_admin(env_api)

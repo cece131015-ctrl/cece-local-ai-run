@@ -300,10 +300,29 @@ inline PasoPlugin resolver_paso(const nlohmann::json & p, const fs::path & carpe
     return r;
 }
 
+// ------------------------------------------------------------------ encendidos y apagados
+// 🔌 Los apagados no se ofrecen a la IA, pero siguen en el disco: <datos>/UserAndChats/plugins-apagados.json
+inline fs::path archivo_apagados() { return carpeta_usuario() / "plugins-apagados.json"; }
+inline std::vector<std::string> plugins_apagados() {
+    std::string t;
+    std::vector<std::string> v;
+    const nlohmann::json j = leer_archivo(archivo_apagados(), t) ? nlohmann::json::parse(t, nullptr, false) : nlohmann::json();
+    if (j.is_array()) for (const auto & x : j) if (x.is_string()) v.push_back(x.get<std::string>());
+    return v;
+}
+inline bool plugin_encender(const std::string & nombre, bool si) {
+    std::vector<std::string> v = plugins_apagados();
+    v.erase(std::remove(v.begin(), v.end(), nombre), v.end());
+    if (!si) v.push_back(nombre);
+    return escribir_archivo(archivo_apagados(), nlohmann::json(v).dump(2));
+}
+
 // ------------------------------------------------------------------ cargar
 // Con `todas`, también las que no se pueden usar en este equipo (para listarlas y decir qué falta).
 inline std::vector<HerramientaPlugin> cargar_plugins(bool todas = false) {
     std::vector<HerramientaPlugin> v;
+    const std::vector<std::string> apagados = todas ? std::vector<std::string>{} : plugins_apagados();
+    const auto apagado = [&](const std::string & n) { return std::find(apagados.begin(), apagados.end(), n) != apagados.end(); };
     auto integrada = [](const char * n, const char * d, const char * p) {
         HerramientaPlugin h;
         h.plugin = "archivos";
@@ -313,8 +332,10 @@ inline std::vector<HerramientaPlugin> cargar_plugins(bool todas = false) {
         h.integrada = true;
         return h;
     };
-    v.push_back(integrada("leer_archivo", "Reads a text file from the computer", "path of the file"));
-    v.push_back(integrada("listar_carpeta", "Lists the files in a folder", "path of the folder"));
+    if (!apagado("archivos")) {
+        v.push_back(integrada("leer_archivo", "Reads a text file from the computer", "path of the file"));
+        v.push_back(integrada("listar_carpeta", "Lists the files in a folder", "path of the folder"));
+    }
     std::error_code ec;
     // <datos>/plugins y, si existe, ./plugins (la carpeta desde la que lanzas el programa, por ejemplo el repositorio)
     std::vector<fs::path> carpetas = {carpeta_plugins()};
@@ -332,6 +353,7 @@ inline std::vector<HerramientaPlugin> cargar_plugins(bool todas = false) {
                 std::ifstream f(pj, std::ios::binary);
                 const nlohmann::json j = nlohmann::json::parse(f);
                 const std::string nom = j.value("nombre", ruta_txt(dir.filename()));
+                if (apagado(nom)) continue;
                 for (const auto & h : j.value("herramientas", nlohmann::json::array())) {
                     HerramientaPlugin x;
                     x.plugin = nom;

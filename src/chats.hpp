@@ -61,6 +61,9 @@ struct Chat {
     // en `resumen`.  Se siguen guardando y enseñando enteros.
     std::string resumen;
     int resumidos = 0, compactaciones = 0;
+    // 🧭 La sesión del agente: cómo trabaja (estandar, plan o nada), en qué carpeta, con qué permiso y por dónde va su lista.
+    std::string modo, carpeta, acceso;
+    nlohmann::ordered_json tareas = nlohmann::ordered_json::array();
 };
 
 inline fs::path carpeta_chats() { return carpeta_usuario() / "chats"; }
@@ -87,6 +90,10 @@ inline nlohmann::ordered_json chat_a_json(const Chat & c) {
     j["creado"] = c.creado;
     j["actualizado"] = c.actualizado;
     j["sistema"] = c.sistema;
+    if (!c.modo.empty()) j["modo"] = c.modo;
+    if (!c.carpeta.empty()) j["carpeta"] = c.carpeta;
+    if (!c.acceso.empty()) j["acceso"] = c.acceso;
+    if (c.tareas.is_array() && !c.tareas.empty()) j["tareas"] = c.tareas;
     if (c.olvidados > 0) j["olvidados"] = c.olvidados;
     if (!c.resumen.empty()) {
         j["resumen"] = c.resumen;
@@ -140,6 +147,10 @@ inline bool cargar_chat(const std::string & id, Chat & c) {
         c.creado = j.value("creado", "");
         c.actualizado = j.value("actualizado", "");
         c.sistema = j.value("sistema", "");
+        c.modo = j.value("modo", "");
+        c.carpeta = j.value("carpeta", "");
+        c.acceso = j.value("acceso", "");
+        if (j.contains("tareas") && j["tareas"].is_array()) c.tareas = j["tareas"];
         c.olvidados = std::max(0, j.value("olvidados", 0));
         c.resumen = j.value("resumen", "");
         c.resumidos = std::max(0, j.value("resumidos", 0));
@@ -194,6 +205,34 @@ inline bool resolver_chat(const std::string & ref, std::string & id) {
     for (const auto & c : lista)
         if (empieza(c.id, ref)) { id = c.id; return true; }
     return false;
+}
+
+// 🔎 Busca en lo que se dijo en las conversaciones guardadas (todas las palabras, sin mirar mayúsculas).
+struct HalladoChat { Chat chat; std::string trozo; };
+inline std::vector<HalladoChat> buscar_en_chats(const std::string & q, size_t max = 30) {
+    std::vector<std::string> palabras;
+    std::istringstream in(minus(q));
+    for (std::string x; in >> x;) palabras.push_back(x);
+    std::vector<HalladoChat> r;
+    if (palabras.empty()) return r;
+    for (auto & c : listar_chats()) {
+        if (r.size() >= max) break;
+        std::string todo = minus(c.titulo), trozo;
+        for (const auto & m : c.mensajes) {
+            const std::string t = minus(m.texto);
+            todo += "\n" + t;
+            const size_t i = t.find(palabras[0]);
+            if (trozo.empty() && i != std::string::npos && m.texto.find("<tool_response>") == std::string::npos) {
+                size_t a = i > 80 ? i - 80 : 0;
+                while (a < m.texto.size() && ((unsigned char) m.texto[a] & 0xC0) == 0x80) ++a;
+                trozo = cortar(m.texto.substr(std::min(a, m.texto.size())), 240);
+            }
+        }
+        bool si = true;
+        for (const auto & p : palabras) si = si && contiene(todo, p);
+        if (si) r.push_back({std::move(c), trozo});
+    }
+    return r;
 }
 
 inline bool borrar_chat(const std::string & id) {
