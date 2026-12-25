@@ -126,7 +126,7 @@ inline int cpu_take(const CpuBusRates& r, double blob, int n, const std::vector<
 }  // namespace cece::prefill
 // ==================================================================================================================================================
 
-static const char * kVersion = "5.5.1";
+static const char * kVersion = "5.5.2";
 static bool g_verbose = false;
 
 // ------------------------------------------------------------------ argumentos
@@ -1796,7 +1796,9 @@ static bool cargar_ik(MotorIk & motor, const Args & a, const InfoModelo & m, con
     }
     std::printf("\n%s⚡ ik_llama.cpp:%s starting its server on this computer (it reads and writes the whole model)…\n", NEGRITA, RESET);
     { std::string nada; (void) asegurar_borrador(a, m, false, nada); }
-    if (motor.cargar(m, plan, e, err, opciones_ik(a))) {
+    OpcionesIk o = opciones_ik(a);
+    o.magnitude = !magnitude_solo(a) && magnitude_sabe(m.arch) && magnitude_no_cabe(a, m).empty();
+    if (motor.cargar(m, plan, e, err, o)) {
         std::printf("   %s%s%s\n", TENUE, motor.descripcion().c_str(), RESET);
         if (!motor.aviso_gpu().empty()) std::printf("   %s💡 %s%s\n", AMARILLO, motor.aviso_gpu().c_str(), RESET);
         if (a.tiene("--temp")) { motor.muestreo.temp = (float) a.num("--temp", 0.7); motor.muestreo.temp_usuario = true; motor.rehacer_muestreo(); }

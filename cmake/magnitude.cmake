@@ -1,7 +1,8 @@
 # 🌋 Compila Magnitude (github.com/magnitudedev/magnitude, Apache 2.0) en el momento de construir «cece-magnitude».
 #   cmake -DCOMMIT=… -DTRABAJO=<carpeta> -DSALIDA=<carpeta del programa> -P magnitude.cmake
 # 1) Baja su código en el commit fijado (solo ese commit, con git) y le añade magnitude.patch: elegir varias gráficas a la vez
-# (su motor ya sabe repartir un modelo entre ellas, pero su programa suelto no lo dejaba pedir) y decir cuáles ve.  2) Lo compila
+# (su motor ya sabe repartir un modelo entre ellas, pero su programa suelto no lo dejaba pedir), decir cuáles ve y repartirlo según lo
+# que cabe en cada una (él, solo según su velocidad).  2) Lo compila
 # con cargo (su motor, magnitude-engine).  3) Lo deja junto al programa como cece-magnitude(.exe), con su licencia
 # (LICENSE-magnitude.txt).
 cmake_minimum_required(VERSION 3.18)

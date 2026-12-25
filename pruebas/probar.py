@@ -974,7 +974,7 @@ def probar_versiones(repo):
     ik = [re.search(r'set\(CECE_IK_COMMIT "([0-9a-f]{40})"\)', leer(d, "CMakeLists.txt")).group(1) for d in ("lector-ik", "ik-servidor")]
     ik.append(re.search(r'kIkVersion = "([0-9a-f]+)"', leer("src", "motor_ik.hpp")).group(1))
     mag = [re.search(r"set\(CECE_MAGNITUDE_COMMIT ([0-9a-f]{40})\)", leer("CMakeLists.txt")).group(1),
-           re.search(r'kMagnitudeVersion = "([0-9a-f]+)"', leer("src", "motor_magnitude.hpp")).group(1)]
+           re.search(r'kMagnitudeVersion = "([0-9a-f]+)(?:-\d+)?"', leer("src", "motor_magnitude.hpp")).group(1)]
     comprobar("los commits fijados de los motores coinciden", 0 if ik[0] == ik[1] and ik[0].startswith(ik[2]) and mag[0].startswith(mag[1]) else 1, f"{ik} {mag}", 0)
 
 
@@ -1369,7 +1369,12 @@ def probar_no_cabe(modelo):
         reg.write_text("")
         c, s = prog(orden, env=dict(env, CECE_PRUEBA_GPU="2"), entrada="hola\n", timeout=300)
         comprobar("lo fijo no cabe en la gráfica: directo a otro motor, sin intentos", c, s + f"\n· arranques: {len(reg.read_text())}", 0,
-                  ["of this model inside the graphics card", "another engine splits it", "tok/s", "arranques: 0"], no_espera=["didn't start", "Magnitude couldn't"])
+                  ["in the graphics card for this model", "another engine splits it", "tok/s", "arranques: 0"], no_espera=["didn't start", "Magnitude couldn't"])
+        reg.write_text("")
+        c, s = prog(orden + ["--gpu", "both"], env=dict(env, CECE_PRUEBA_GPU="2", CECE_PRUEBA_GPUS=RTX + ";" + RADEON), entrada="hola\n", timeout=300)
+        comprobar("ni entre las dos: cuánta RAM hay que liberar", c, s + f"\n· arranques: {len(reg.read_text())}", 0,
+                  ["in the graphics cards for this model", "the AMD Radeon 780M Graphics uses the RAM: close other programs to free", "another engine splits it", "arranques: 0"],
+                  no_espera=["didn't start", "To share it"])
         # Lo que un motor no sabe leer del modelo: se dice una vez, sin intentos de más, y no se repite al abrirlo otra vez.
         notas = casa / "datos" / "perfiles"
         olvidar = lambda: [f.unlink() for f in notas.glob("*magnitude*.json")]

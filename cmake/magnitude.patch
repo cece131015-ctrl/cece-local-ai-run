@@ -176,6 +176,306 @@ index 0d68f46..89be392 100644
      let (host, engine, _) = ready.into_parts();
      let identity = Identity {
          model: options.served_model.clone(),
+diff --git a/inference/engine/cost-model/src/placement.rs b/inference/engine/cost-model/src/placement.rs
+index 4ad6b14..727ab03 100644
+--- a/inference/engine/cost-model/src/placement.rs
++++ b/inference/engine/cost-model/src/placement.rs
+@@ -3687,6 +3687,12 @@ fn price_uniform_routed_moe(
+     (layers * layer_dec_s, dec_ar_s, layers * layer_pre_s, pre_ar_s)
+ }
+ 
++/// Modified for cece-local-ai-run: the FFN cuts follow each device's speed
++/// alone, so a dense model that fits in several devices only together was
++/// refused whenever the fastest one's share overflowed it (an 8 GiB laptop
++/// GPU beside an integrated one that shares the host's RAM). Such a candidate
++/// is evaluated again with the columns its devices cannot hold moved to those
++/// with room ([`fit_ffn_cuts`]).
+ #[allow(clippy::too_many_arguments)]
+ fn evaluate_candidate_with_modes(
+     input: &PlacementInput,
+@@ -3700,6 +3706,109 @@ fn evaluate_candidate_with_modes(
+     shard_recurrent_mixers: bool,
+     expert_mode: ExpertCandidateMode,
+     closest_shortage: &mut Option<PlacementShortage>,
++) -> Option<(f64, PlacementPlan)> {
++    let mut ffn_cuts: Option<Vec<u64>> = None;
++    // The attention split follows the room the FFN leaves, so one pass may
++    // not settle both.
++    for _ in 0..4 {
++        let mut fitting = None;
++        let candidate = evaluate_candidate_with_cuts(
++            input,
++            model,
++            active_devices,
++            link,
++            norm_dec,
++            norm_pre,
++            ref_decode,
++            ref_prefill,
++            shard_recurrent_mixers,
++            expert_mode,
++            ffn_cuts.as_deref(),
++            &mut fitting,
++            closest_shortage,
++        );
++        if candidate.is_some() || fitting.is_none() {
++            return candidate;
++        }
++        ffn_cuts = fitting;
++    }
++    None
++}
++
++/// Modified for cece-local-ai-run: the FFN cuts of `ranges` after moving the
++/// fewest `k_align` blocks of columns off the ranks that overflow (`room`
++/// below zero) onto those with room, the fastest first; none when the
++/// overflowing ranks hold no such columns or the others cannot take them.
++fn fit_ffn_cuts(
++    devs: &[&DeviceCapability],
++    ranges: &[IndexRange],
++    room: &[i128],
++    col_bytes_all_layers: f64,
++    k_align: u64,
++) -> Option<Vec<u64>> {
++    let block = k_align.max(1);
++    let block_bytes = col_bytes_all_layers * block as f64;
++    if !block_bytes.is_finite() || block_bytes <= 0.0 {
++        return None;
++    }
++    // The bytes are the model's average per column: a rank that gives or
++    // takes columns keeps a little room.
++    let spare = |rank: usize| room[rank] as f64 - devs[rank].vram_available_bytes as f64 / 64.0;
++    let mut columns: Vec<u64> = ranges.iter().map(|range| range.len()).collect();
++    let mut moved = 0u64;
++    for rank in 0..room.len() {
++        if room[rank] < 0 {
++            let blocks = (-spare(rank) / block_bytes).ceil() as u64;
++            columns[rank] = columns[rank]
++                .checked_sub(blocks.checked_mul(block)?)
++                .filter(|&left| left >= block)?;
++            moved += blocks;
++        }
++    }
++    let mut takers: Vec<usize> = (0..room.len()).filter(|&rank| room[rank] >= 0).collect();
++    takers.sort_by(|&a, &b| {
++        devs[b]
++            .bandwidth_bytes_per_sec
++            .total_cmp(&devs[a].bandwidth_bytes_per_sec)
++    });
++    for rank in takers {
++        let blocks = ((spare(rank) / block_bytes).floor().max(0.0) as u64).min(moved);
++        columns[rank] += blocks * block;
++        moved -= blocks;
++    }
++    if moved > 0 {
++        return None;
++    }
++    let mut end = 0;
++    Some(
++        columns[..columns.len() - 1]
++            .iter()
++            .map(|count| {
++                end += count;
++                end
++            })
++            .collect(),
++    )
++}
++
++/// One evaluation of [`evaluate_candidate_with_modes`]: with `ffn_cuts`, or
++/// those of the devices' speeds when none. When the devices do not hold their
++/// shares but would with other cuts, `fitting` is those cuts.
++#[allow(clippy::too_many_arguments)]
++fn evaluate_candidate_with_cuts(
++    input: &PlacementInput,
++    model: &ModelGeometry,
++    active_devices: &[usize],
++    link: Option<&LinkCurve>,
++    norm_dec: f64,
++    norm_pre: f64,
++    ref_decode: f64,
++    ref_prefill: f64,
++    shard_recurrent_mixers: bool,
++    expert_mode: ExpertCandidateMode,
++    ffn_cuts: Option<&[u64]>,
++    fitting: &mut Option<Vec<u64>>,
++    closest_shortage: &mut Option<PlacementShortage>,
+ ) -> Option<(f64, PlacementPlan)> {
+     let is_bank_streamed = model
+         .moe
+@@ -3748,13 +3857,14 @@ fn evaluate_candidate_with_modes(
+     // 2. Static FFN baseline & partitions for recurrent mixers and MoE experts.
+     let k_align = model.k_align.max(1);
+     let ideal_ffn_cuts_by_m = compute_ideal_ffn_cuts(&active_caps, model, k_align);
+-    let static_ffn_cuts = compute_static_ffn_cuts(
++    let speed_ffn_cuts = compute_static_ffn_cuts(
+         &active_caps,
+         model,
+         &ideal_ffn_cuts_by_m,
+         input.workload,
+         k_align,
+     );
++    let static_ffn_cuts = ffn_cuts.map_or_else(|| speed_ffn_cuts.clone(), <[u64]>::to_vec);
+     let static_ffn_ranges = cuts_to_ranges(&static_ffn_cuts, model.ffn_intermediate);
+     let workload_weights = workload_rank_weights(&active_caps, norm_dec, norm_pre);
+     let rank_weights: Vec<u64> = if model.ffn_intermediate > 0 {
+@@ -4018,6 +4128,7 @@ fn evaluate_candidate_with_modes(
+     let mut limiting_req = 0u64;
+     let mut limiting_avail = 0u64;
+     let mut infeasible = false;
++    let mut room = Vec::with_capacity(p);
+     for r in 0..p {
+         let base_w = non_attn_base_bytes[r].checked_add(attn_weight_bytes[r])?;
+         let weight_bytes = non_attn_weight_bytes[r].checked_add(attn_weight_bytes[r])?;
+@@ -4026,6 +4137,7 @@ fn evaluate_candidate_with_modes(
+         let required_with_floor = mandatory
+             .saturating_add(min_streamed_bank_bytes)
+             .saturating_add(overhead_shortfall[r]);
++        room.push(i128::from(effective_vram) - i128::from(required_with_floor));
+         total_required_bytes = total_required_bytes.saturating_add(required_with_floor);
+         total_available_bytes = total_available_bytes.saturating_add(effective_vram);
+         let deficit = required_with_floor.saturating_sub(effective_vram);
+@@ -4059,6 +4171,15 @@ fn evaluate_candidate_with_modes(
+                 max_rank_deficit_bytes: max_rank_deficit,
+             },
+         );
++        if p > 1 && model.moe.is_none() && model.recurrent.is_none() {
++            *fitting = fit_ffn_cuts(
++                &active_caps,
++                &static_ffn_ranges,
++                &room,
++                ffn_col_bytes_all_layers,
++                k_align,
++            );
++        }
+         return None;
+     }
+ 
+@@ -4086,6 +4207,22 @@ fn evaluate_candidate_with_modes(
+         ),
+     };
+ 
++    // `break_even` prices the split by the devices' speeds: cuts that follow
++    // their room instead wait for the device that holds more than its share.
++    if static_ffn_cuts != speed_ffn_cuts {
++        let slower = |rows: u64| {
++            (ffn_time_for_cuts(&active_caps, model, &static_ffn_cuts, rows)
++                - ffn_time_for_cuts(&active_caps, model, &speed_ffn_cuts, rows))
++            .max(0.0)
++        };
++        be.multi_gpu_decode_seconds += slower(1);
++        be.multi_gpu_prefill_seconds += slower(input.workload.prefill_rows.max(1));
++        be.prefer_multi_gpu_decode =
++            !be.single_gpu_fits || be.multi_gpu_decode_seconds < be.single_gpu_decode_seconds;
++        be.prefer_multi_gpu_prefill =
++            !be.single_gpu_fits || be.multi_gpu_prefill_seconds < be.single_gpu_prefill_seconds;
++    }
++
+     // Single per-rank spare-VRAM balance shared across ALL optional consumers
+     // (FFN overlap band, MoE unique slots, MoE hot-expert shadow overlap, and
+     // FullModelOverlap) so no byte can ever be double-spent across consumers.
+@@ -5734,6 +5871,47 @@ mod tests {
+         )
+     }
+ 
++    /// Modified for cece-local-ai-run: Muse Glimmer 1.5 30B (dense, 10.7 GB)
++    /// on a laptop's RTX 5060 (7.5 GB free) and Radeon 780M (6.5 GB of the
++    /// host's RAM). By speed alone the RTX's share takes 9 GB of its 7.5.
++    #[test]
++    fn dense_ffn_moves_to_the_device_with_room() {
++        let mut model = ModelGeometry::dense(6656, 19968, 2, 32, 52, 202_048, 0.385, 256);
++        model.head_dim = Some(128);
++        let input = |integrated: u64| PlacementInput {
++            devices: vec![
++                DeviceCapability::measured(400e9, 12e12, 7_200_000_000, 20e-6),
++                DeviceCapability::measured(36e9, 2e12, integrated, 60e-6),
++            ],
++            group_links: BTreeMap::from([(vec![0, 1], host_staged_link())]),
++            model: model.clone(),
++            target_kv_budget_bytes: 300_000_000,
++            workload: WorkloadPrior { prefill_rows: 512, ..WorkloadPrior::default() },
++        };
++        let plan = solve_placement(&input(6_500_000_000)).expect("it fits in both");
++        assert_eq!(plan.active_devices, [0, 1]);
++        for rank in 0..2 {
++            let used = plan.device_weight_bytes[rank]
++                + plan.device_kv_bytes[rank]
++                + plan.device_overlap_bytes[rank];
++            assert!(used <= input(6_500_000_000).devices[rank].vram_available_bytes);
++        }
++        let ffn = &plan.sublayers.ffn;
++        assert_eq!(ffn.residency[0].exclusive.start, 0);
++        assert_eq!(ffn.residency[1].resident.end, 19968);
++        assert!(ffn.residency[0].resident.len() > ffn.residency[1].resident.len());
++        for dispatch in &ffn.dispatch_by_row_class {
++            for (range, held) in dispatch.ranges.iter().zip(&ffn.residency) {
++                assert!(range.is_empty() || held.resident.contains_range(*range));
++            }
++        }
++        // With no room for it anywhere, the shortage is still the reason.
++        assert!(matches!(
++            solve_placement(&input(2_000_000_000)),
++            Err(PlacementError::Infeasible { shortage: Some(_), .. })
++        ));
++    }
++
+     /// `P = 1` degenerate case: zero overlap, zero exposed submit overhead,
+     /// zero AllReduces, full ranges on device 0.
+     #[test]
+@@ -6052,28 +6230,35 @@ mod tests {
+ 
+     /// Rank-local VRAM deficit on one GPU rejects that split/candidate instead
+     /// of saturating spare VRAM to 0, even when aggregate VRAM exceeds total need.
++    /// Modified for cece-local-ai-run: the FFN then moves to the GPU with room.
+     #[test]
+     fn rank_local_vram_deficit_rejects_candidate_instead_of_saturating() {
+         // ~15 GB Q4_K model + 4 GiB KV (~19 GB total).
+         // Aggregate VRAM = 9 + 12 = 21 GiB > 19 GB, so an aggregate check alone
+         // would think it fits. Neither singleton fits (9 < 19, 12 < 19), and even
+         // after KV-head shifting the speed-weighted 2-GPU split assigns rank 0 (5090)
+-        // ~10.4 GB > 9 GiB -> must reject the 2-GPU candidate instead of saturating!
++        // ~10.4 GB > 9 GiB -> must reject that split instead of saturating!
+         let model = ModelGeometry::dense(5120, 24576, 8, 40, 56, 151936, 0.5625, 256);
+         assert!(
+             model.total_weight_bytes() + 4 * GIB < 21 * GIB,
+             "aggregate VRAM must exceed total need to test rank-local rejection"
+         );
+-        let err = solve_placement(&PlacementInput::two_device(
++        let plan = solve_placement(&PlacementInput::two_device(
+             [rtx_3090(12), rtx_5090(9)],
+             host_staged_link(),
+             model,
+             4 * GIB,
+             WorkloadPrior::default(),
+         ))
+-        .expect_err("rank-local VRAM overflow on rank 0 must reject the 2-GPU candidate");
++        .expect("both hold it with fewer FFN columns on rank 0");
+ 
+-        assert!(matches!(err, PlacementError::Infeasible { .. }));
++        assert_eq!(plan.active_devices, [1, 0]);
++        for (rank, room) in [9 * GIB, 12 * GIB].into_iter().enumerate() {
++            let used = plan.device_weight_bytes[rank]
++                + plan.device_kv_bytes[rank]
++                + plan.device_overlap_bytes[rank];
++            assert!(used <= room, "rank {rank} holds {used} bytes in {room}");
++        }
+     }
+ 
+     /// A slower singleton with larger VRAM is selected when the fastest singleton
+@@ -6081,11 +6266,11 @@ mod tests {
+     #[test]
+     fn slower_singleton_with_larger_vram_selected_when_fastest_cannot_fit() {
+         // ~20 GB model + 4 GiB KV (~24 GB):
+-        // - Device 0: fast 5090 with only 8 GiB VRAM (cannot fit alone OR as rank 0 of pair)
++        // - Device 0: fast 5090 with only 1 GiB VRAM (cannot fit alone OR as rank 0 of pair)
+         // - Device 1: slower 3090 with 32 GiB VRAM (fits alone!)
+         let model = ModelGeometry::dense(5120, 24576, 8, 40, 56, 151936, 0.5625, 256);
+         let plan = solve_placement(&PlacementInput::two_device(
+-            [rtx_5090(8), rtx_3090(32)],
++            [rtx_5090(1), rtx_3090(32)],
+             host_staged_link(),
+             model,
+             4 * GIB,
 diff --git a/inference/engine/src/composition.rs b/inference/engine/src/composition.rs
 index 3e44434..354af07 100644
 --- a/inference/engine/src/composition.rs
@@ -197,3 +497,142 @@ index 3e44434..354af07 100644
      let mut jobs = InProcessJobs::of_load(&catalog, paths, manifest)
          .map_err(internal)?
          .expect("a load with a kernel cache has jobs");
+diff --git a/inference/engine/src/execution.rs b/inference/engine/src/execution.rs
+index 119c088..9dce921 100644
+--- a/inference/engine/src/execution.rs
++++ b/inference/engine/src/execution.rs
+@@ -651,7 +651,8 @@ impl TuningObserver for CountingTuningObserver {
+     }
+ }
+ 
+-fn descriptor_scale_grid(
++// Modified for cece-local-ai-run: `planning` weighs each device's share with it.
++pub(crate) fn descriptor_scale_grid(
+     desc: &magnitude_family_contracts::WeightDescriptor,
+ ) -> Option<seismic::Grid> {
+     desc.transforms.iter().find_map(|t| match t {
+diff --git a/inference/engine/src/planning.rs b/inference/engine/src/planning.rs
+index 04cabf9..fd97854 100644
+--- a/inference/engine/src/planning.rs
++++ b/inference/engine/src/planning.rs
+@@ -736,6 +736,106 @@ pub struct MeshExecutionPlan<C: HeldCharge> {
+     pub primary_draft: Option<ChargedDraft<C>>,
+ }
+ 
++/// Modified for cece-local-ai-run: the bytes of weights each rank of
++/// `placement` holds, from its slices of `load` in the package's encodings.
++fn exact_rank_weight_bytes(
++    manifest: &ExecutionManifest,
++    load: &magnitude_executor::ModelLoadPlan,
++    placement: &magnitude_cost_model::PlacementPlan,
++) -> Option<Vec<u64>> {
++    let mut shards = magnitude_executor::MeshShardPlan::from_definition_for_streamed(
++        &manifest.definition,
++        placement,
++        placement.streamed_experts,
++    )
++    .ok()?;
++    let output = load.weights().find(|weight| {
++        weight.role.scope == magnitude_family_contracts::WeightScope::Target
++            && weight.role.kind == magnitude_family_contracts::WeightKind::Output
++    });
++    if let Some(&rows) = output.and_then(|weight| weight.shape.first()) {
++        shards.clamp_vocab(rows);
++    }
++    let encodings: std::collections::HashMap<&str, _> = manifest
++        .package
++        .target
++        .tensors
++        .iter()
++        .map(|tensor| (tensor.name.as_str(), tensor.encoding))
++        .collect();
++    let encoding = |weight: &magnitude_executor::WeightPlan| {
++        let name = weight.descriptor.name.as_str();
++        encodings
++            .get(name)
++            .map(|encoding| {
++                (*encoding, crate::execution::descriptor_scale_grid(&weight.descriptor))
++            })
++            .ok_or_else(|| PlanError::ResourcePlanning(format!("no tensor `{name}`")))
++    };
++    (0..placement.active_devices.len())
++        .map(|rank| load.sliced_for_rank(&shards, rank, &encoding).ok()?.weight_bytes().ok())
++        .collect()
++}
++
++/// Modified for cece-local-ai-run: [`magnitude_cost_model::solve_placement`]
++/// counts every weight at the model's average bytes, but a mixed quantization
++/// stores each kind of tensor at its own. For a dense model that devices share
++/// up to their last bytes, weigh the slices each rank would really hold and
++/// solve again with its room corrected by the difference, until it settles;
++/// the last plan that truly fits is the one kept.
++fn solve_mesh_placement(
++    input: &magnitude_cost_model::PlacementInput,
++    manifest: &ExecutionManifest,
++    load: Option<&magnitude_executor::ModelLoadPlan>,
++) -> Result<magnitude_cost_model::PlacementPlan, magnitude_cost_model::PlacementError> {
++    const SETTLED_BYTES: u64 = 64 << 20;
++    let mut solved = magnitude_cost_model::solve_placement(input);
++    let Some(load) =
++        load.filter(|_| input.model.moe.is_none() && input.model.recurrent.is_none())
++    else {
++        return solved;
++    };
++    let mut corrected = input.clone();
++    let mut fitting = None;
++    for _ in 0..5 {
++        let Ok(plan) = &solved else { break };
++        if plan.is_single_device() {
++            break;
++        }
++        let Some(exact) = exact_rank_weight_bytes(manifest, load, plan) else {
++            break;
++        };
++        let mut fits = true;
++        let mut settled = true;
++        for (rank, &device) in plan.active_devices.iter().enumerate() {
++            let room = input.devices[device].vram_available_bytes;
++            let counted = plan.device_weight_bytes[rank] + plan.device_overlap_bytes[rank];
++            fits &= exact[rank].saturating_add(plan.device_kv_bytes[rank]) <= room;
++            let target = room.saturating_add(counted).saturating_sub(exact[rank]);
++            let current = &mut corrected.devices[device].vram_available_bytes;
++            settled &= current.abs_diff(target) <= SETTLED_BYTES;
++            *current = target;
++            tracing::info!(
++                "rank {rank} of {}: {} bytes of weights, counted as {counted}, and {} of state in {room}",
++                plan.active_devices.len(),
++                exact[rank],
++                plan.device_kv_bytes[rank],
++            );
++        }
++        if fits {
++            fitting = Some(plan.clone());
++            if settled {
++                break;
++            }
++        }
++        solved = magnitude_cost_model::solve_placement(&corrected);
++    }
++    match fitting {
++        Some(plan) => Ok(plan),
++        None => solved,
++    }
++}
++
+ fn selector_tie_key(selector: seismic::ExecutorSelector) -> (u8, u64, [u8; 16]) {
+     match selector {
+         seismic::ExecutorSelector::Cuda { uuid } => (0, 0, uuid),
+@@ -2859,7 +2959,12 @@ pub fn plan_mesh_execution<C: HeldCharge>(
+             }
+         };
+ 
+-    let (placement, primary_draft) = match magnitude_cost_model::solve_placement(&input) {
++    let solved = solve_mesh_placement(
++        &input,
++        manifest,
++        primary_resident.as_ref().map(|resident| resident.load()),
++    );
++    let (placement, primary_draft) = match solved {
+         Ok(placement) if !placement.is_single_device() => (placement, None),
+         Ok(placement) => {
+             let rank0_idx = placement.rank0_device();

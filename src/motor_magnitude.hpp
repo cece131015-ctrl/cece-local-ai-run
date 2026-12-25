@@ -57,7 +57,7 @@ struct OpcionesMagnitude {
     int espera_s = 3600;       // la primera vez afina los núcleos para tu chip: puede tardar
 };
 
-inline constexpr const char * kMagnitudeVersion = "e441222";  // (0.3.51: el commit de CMakeLists.txt)
+inline constexpr const char * kMagnitudeVersion = "e441222-2";  // (0.3.51: el commit de CMakeLists.txt, y cuántas veces ha cambiado lo que puede con magnitude.patch)
 
 // 🎮 Las gráficas tal como las ve Magnitude («cece-magnitude --list-devices»): cada una por su selector («vulkan:<uuid>»), que es
 // con lo que se eligen.  Una NVIDIA sale dos veces, por CUDA y por Vulkan.
@@ -131,11 +131,19 @@ class MotorMagnitude : public MotorLocal {
     static std::string no_puede(const InfoModelo & m) { return recordar(m, "magnitude", kMagnitudeVersion, "modelo"); }
     // 🧱 Solo los expertos se pueden quedar fuera de la gráfica: lo demás tiene que caber en ella (o entre todas, si son varias).  Un
     // modelo denso más grande no arranca por muchos intentos que se hagan (y cada uno tarda).  Por qué no cabe, o vacío.
-    static std::string no_cabe(const InfoModelo & m, const Equipo & e) { return no_cabe(m, memoria_graficas(e.gpus, e), e.gpus.size() > 1); }
-    static std::string no_cabe(const InfoModelo & m, uint64_t vram, bool varias) {
-        if (vram == 0 || (double) m.bytes_densos() + (double) std::min<uint64_t>(400000000, vram / 20) <= (double) vram) return "";
-        return "Magnitude needs " + gb(m.bytes_densos()) + " of this model inside the graphics card" + (varias ? "s" : "") + ", and there are " + gb(vram) + " free";
+    static std::string no_cabe(const InfoModelo & m, const Equipo & e) { return no_cabe(m, e.gpus, e); }
+    static std::string no_cabe(const InfoModelo & m, const std::vector<Gpu> & gs, const Equipo & e) {
+        const uint64_t vram = memoria_graficas(gs, e);
+        const bool varias = gs.size() > 1;
+        // Además de los pesos: la conversación y las cuentas, y con varias, en cada una.
+        const uint64_t hace_falta = m.bytes_densos() + (varias ? kMasPorGrafica * gs.size() : std::min<uint64_t>(400000000, vram / 20));
+        if (vram == 0 || hace_falta <= vram) return "";
+        std::string integrada;
+        for (const auto & g : gs) if (g.integrada && varias) integrada = nombre_gpu(g);
+        return "Magnitude needs about " + gb(hace_falta) + " in the graphics card" + (varias ? "s" : "") + " for this model, and there are " + gb(vram) + " free" +
+               (integrada.empty() ? "" : " (the " + integrada + " uses the RAM: close other programs to free " + gb(hace_falta - vram) + " more)");
     }
+    static constexpr uint64_t kMasPorGrafica = 600000000;  // (en cada una: su parte de la conversación, las cuentas y la tabla de palabras, que va en todas)
     // Lo que pueden guardar esas gráficas.  Una integrada usa la RAM: cuenta la que hay libre, dejando algo para lo demás.  0: no se sabe
     // (solo integradas: Magnitude decide).
     static uint64_t memoria_graficas(const std::vector<Gpu> & gs, const Equipo & e) {
@@ -146,7 +154,7 @@ class MotorMagnitude : public MotorLocal {
         for (const auto & g : gs) (g.integrada ? integrada : dedicada) = true;
         if (!dedicada) return 0;
         for (const auto & g : gs) if (!g.integrada) s += g.libre;
-        if (integrada && e.ram_libre > 2500000000ull) s += e.ram_libre - 2500000000ull;
+        if (integrada && e.ram_libre > 1500000000ull) s += e.ram_libre - 1500000000ull;
         return s;
     }
 
@@ -186,7 +194,7 @@ class MotorMagnitude : public MotorLocal {
         if (hay_gpu && cabe_en_gpu)
             for (size_t k = 0; k < disp.size(); ++k) {
                 const std::string & d = disp[k];
-                if (k > 0 && !no_cabe(m, memoria_graficas({sola_}, e), false).empty()) break;  // (en una sola no cabe)
+                if (k > 0 && !no_cabe(m, {sola_}, e).empty()) break;  // (en una sola no cabe)
                 anadir({true, hay_vision, hay_esp, ctx_pedido, d});
                 const bool ver = hay_vision && o.vision_obligada;
                 anadir({true, ver, hay_esp, ctx_pedido, d});

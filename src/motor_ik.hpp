@@ -302,6 +302,7 @@ struct OpcionesIk {
     bool vision_obligada = false;  // aunque no quepa todo (hay una imagen que mirar, o «--vision always»)
     bool especulativa = true;  // MTP del modelo o borrador DFlash de su carpeta
     bool gpu = true;           // -ngl + --fit (si se compiló con CUDA)
+    bool magnitude = true;     // ¿decir que Magnitude lo repartiría entre varias gráficas?  (no, si ya se vio que no)
     int espera_s = 3600;       // cargar un modelo grande del disco puede tardar
 };
 
@@ -557,7 +558,7 @@ class MotorIk : public MotorLocal {
         else if (hay_gpu && e.gpus_a_mano) {  // (de las elegidas, las que este motor no usa)
             std::string otras;
             for (const auto & g : e.gpus) if (g.fabricante != Fabricante::NVIDIA) otras += (otras.empty() ? "" : " and the ") + nombre_gpu(g);
-            if (!otras.empty()) aviso_gpu_ = "ik_llama.cpp only uses NVIDIA cards: this time the model goes without the " + otras + ". To share it: --engine magnitude-only";
+            if (!otras.empty()) aviso_gpu_ = "ik_llama.cpp only uses NVIDIA cards: this time the model goes without the " + otras + (o.magnitude ? ". To share it: --engine magnitude-only" : "");
         }
         // Su caché de prompts en la RAM: 8 GB de serie, demasiado con 16 GB.  Un octavo de la RAM, como mucho 4 GB.
         uint64_t cache_mb = std::max<uint64_t>(256, std::min<uint64_t>(4096, e.ram_total / 8 / (1024 * 1024)));

@@ -2,6 +2,16 @@
 
 Newest first. Back to the [README](../README.md). (Entries before 4.10 are kept in Spanish, as they were written.)
 
+## 🎮 5.5.2: two very different cards
+
+Found by sharing Muse Glimmer 1.5 30B (10.7 GB) between an RTX 5060 with 8 GB and the Radeon 780M inside the processor. Magnitude took both, but
+divided the model by their speed alone: it wanted 9.1 GB in the RTX, which has 7.5 free, and gave up.
+
+- **🌋 Magnitude now gives each card what it can hold.** What doesn't fit in the fast one goes to the other, counting the real size of each part of the
+  model ([what changes](../cmake/magnitude.patch)).
+- **💬 When there isn't enough memory for both, Cece says how much RAM to free** (the integrated card uses the RAM), and no longer suggests the engine it has
+  just ruled out.
+
 ## 🚫 5.5.1: why your graphics card isn't there
 
 Found by installing 5.5.0 on a laptop whose RTX had stopped working: it just wasn't in the list.
