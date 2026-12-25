@@ -1009,7 +1009,11 @@ def probar_graficas(modelo):
         comprobar("cece gpu: enseña las dos, la que se usa y si Magnitude puede con ellas", c, s, 0,
                   ["▶ 0", "NVIDIA GeForce RTX 5060 Laptop GPU", "1  AMD Radeon 780M Graphics", "uses the RAM", "Magnitude ✓", "Now: NVIDIA GeForce RTX 5060 Laptop GPU (automatic)", "cece gpu both"])
         c, s = con()
-        comprobar("sin elegir: la mejor, como siempre", c, s, 0, ["y responde", "gráficas: auto"])
+        comprobar("sin elegir: la dedicada, y se le dice a Magnitude", c, s, 0, ["y responde", "gráficas: vulkan:aa"])
+        c, s = con(CECE_PRUEBA_GPUS=RTX)
+        comprobar("con una sola gráfica no hay nada que decir", c, s, 0, ["y responde", "gráficas: auto"])
+        c, s = con(MENTIRA_RARO="antiguo")
+        comprobar("sin elegir, y un Magnitude de antes: como siempre", c, s, 0, ["y responde", "gráficas: auto"], no_espera=["can't be told"])
         c, s = prog(["gpu", "both"], env=env)
         comprobar("cece gpu both", c, s + ajuste(), 0, ["runs on: NVIDIA GeForce RTX 5060 Laptop GPU + AMD Radeon 780M Graphics", "NVIDIA GeForce RTX 5060 Laptop GPU,AMD Radeon 780M Graphics", "20 minutes"])
         c, s = con()
@@ -1212,7 +1216,7 @@ def probar_panel_elegir(modelo):
         tardo = time.time() - t0
         h.join()
         comprobar("panel: responde mientras se abre un modelo, y dice cuál", 0, f"rápido={tardo < 1.5} ({tardo:.2f} s) " + json.dumps(json.loads(vs[-1]).get("cargando"), ensure_ascii=False), 0, ["rápido=True", '"id": "grande"'])
-        comprobar("panel: el estado de después ya no lo dice", 0, json.dumps(json.loads(pedir("/api/estado")[1]).get("cargando")) + " " + graficas(), 0, ["null auto"])
+        comprobar("panel: el estado de después ya no lo dice", 0, json.dumps(json.loads(pedir("/api/estado")[1]).get("cargando")) + " " + graficas(), 0, ["null vulkan:aa"])
         c, s = pedir("/api/graficas")
         comprobar("panel: las gráficas", 0 if c == 200 else c, s, 0, ['"usa":"NVIDIA GeForce RTX 5060 Laptop GPU"', '"nombre":"AMD Radeon 780M Graphics"', '"a_mano":false'])
         c, s = pedir("/api/graficas", {"elegir": "0,1"})

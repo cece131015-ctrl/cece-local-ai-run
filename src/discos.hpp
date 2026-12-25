@@ -8,6 +8,7 @@
 #include "util.hpp"
 
 #include <functional>
+#include <map>
 #include <set>
 
 #if defined(_WIN32)
@@ -252,7 +253,7 @@ inline std::vector<Disco> listar_discos(bool con_tipo = true) {
         static const std::set<std::string> kSistemas = {"ext2", "ext3", "ext4", "xfs", "btrfs", "f2fs", "zfs", "bcachefs", "ntfs", "ntfs3", "fuseblk",
                                                         "exfat", "vfat", "jfs", "reiserfs", "nfs", "nfs4", "cifs", "smb3", "9p", "drvfs", "virtiofs", "overlay"};
         std::ifstream f("/proc/self/mountinfo");
-        std::set<std::string> vistos;
+        std::map<std::string, size_t> vistos;  // el disco → cuál es en `v`
         for (std::string l; std::getline(f, l);) {
             const size_t sep = l.find(" - ");
             if (sep == std::string::npos) continue;
@@ -275,8 +276,13 @@ inline std::vector<Disco> listar_discos(bool con_tipo = true) {
             d.archivos_4gb = b[0] == "vfat";
             struct stat st{};
             const bool bloque = empieza(fuente, "/dev/") && stat(fuente.c_str(), &st) == 0 && S_ISBLK(st.st_mode);
-            // (el mismo disco montado en varios sitios, como / y /home en btrfs: solo el primero)
-            if (!vistos.insert(bloque ? fuente : a[2]).second) continue;
+            d.de_cece = volumen_de(d.raiz) == mio;
+            // (el mismo disco montado en varios sitios, como / y /home en btrfs: solo uno, y mejor aquel donde está Cece)
+            if (const auto ya = vistos.insert({bloque ? fuente : a[2], v.size()}); !ya.second) {
+                Disco & x = v[ya.first->second];
+                if (d.de_cece && !x.de_cece) { x.id = d.id; x.raiz = d.raiz; x.de_cece = true; }
+                continue;
+            }
             if (b[0] == "nfs" || b[0] == "nfs4" || b[0] == "cifs" || b[0] == "smb3") d.tipo = "network";
             else if (b[0] == "9p" || b[0] == "drvfs" || b[0] == "virtiofs") d.tipo = "Windows disk, through WSL";
             else if (bloque && con_tipo) {
@@ -286,7 +292,6 @@ inline std::vector<Disco> listar_discos(bool con_tipo = true) {
                     if (fs::equivalent(x.path(), ruta(fuente), e2)) d.nombre = ruta_txt(x.path().filename());
                 }
             }
-            d.de_cece = volumen_de(d.raiz) == mio;
             v.push_back(d);
         }
     }
@@ -381,7 +386,7 @@ inline double medir_lectura(const fs::path & archivo, double segundos = 1.5) {
     const size_t trozo = 4u << 20, n_max = 4096;
     uint64_t leidos = 0, x = 88172645463325252ull;
     const uint64_t huecos = tam / trozo;
-    const auto t0 = std::chrono::steady_clock::now();
+    auto t0 = std::chrono::steady_clock::now();
     const auto pasa = [&] { return std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count(); };
 #if defined(_WIN32)
     HANDLE h = CreateFileW(archivo.wstring().c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, FILE_FLAG_NO_BUFFERING, nullptr);
@@ -401,7 +406,9 @@ inline double medir_lectura(const fs::path & archivo, double segundos = 1.5) {
     void * b = nullptr;
     if (posix_memalign(&b, 4096, trozo) != 0) b = nullptr;
 #endif
-    for (size_t i = 0; b && i < n_max && pasa() < segundos; ++i) {
+    for (size_t i = 0; b && i < n_max && (i < 2 || pasa() < segundos); ++i) {
+        // (la primera lectura no cuenta: abrir el archivo así obliga a acabar de escribir lo que hubiera pendiente)
+        if (i == 1) { t0 = std::chrono::steady_clock::now(); leidos = 0; }
         x ^= x << 13; x ^= x >> 7; x ^= x << 17;
         const uint64_t donde = (x % huecos) * trozo;
 #if defined(_WIN32)

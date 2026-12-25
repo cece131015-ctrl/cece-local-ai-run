@@ -785,14 +785,14 @@ class Servidor {
             cargando_ = id;
             avance_ = t;
         };
-        if (!remoto) {
-            contar(nombre, "");
-            g_avance_carga = [&](const std::string & t) { contar(nombre, t); };
-        }
-        mc->motor = abrir(nombre, err);
-        if (!remoto) {
-            g_avance_carga = nullptr;
-            contar("", "");
+        {
+            struct AlSalir { std::function<void()> f; ~AlSalir() { if (f) f(); } } fin;  // (también si algo falla por el camino)
+            if (!remoto) {
+                contar(nombre, "");
+                g_avance_carga = [&](const std::string & t) { contar(nombre, t); };
+                fin.f = [&] { g_avance_carga = nullptr; contar("", ""); };
+            }
+            mc->motor = abrir(nombre, err);
         }
         std::lock_guard<std::mutex> l(mu_pool_);
         if (!mc->motor) {

@@ -173,7 +173,8 @@ class MotorMagnitude : public MotorLocal {
         // 🎮 Con qué gráficas: la que elija Magnitude, o las que eligió el usuario (varias se reparten el modelo; si así no va, con la
         // primera sola).
         std::vector<std::string> disp;
-        if (hay_gpu && !elegir_dispositivos(m, e, disp, err)) return false;
+        if (hay_gpu && !elegir_dispositivos(e, disp, err)) return false;
+        const std::string elegidas = disp.empty() || (!e.gpus_a_mano && disp.size() == 1) ? "auto" : disp[0];  // (para la nota)
         std::string no_en_gpu = hay_gpu ? no_cabe(m, e) : std::string();
         const bool cabe_en_gpu = no_en_gpu.empty();
         std::vector<Intento> intentos;
@@ -185,7 +186,7 @@ class MotorMagnitude : public MotorLocal {
         if (hay_gpu && cabe_en_gpu)
             for (size_t k = 0; k < disp.size(); ++k) {
                 const std::string & d = disp[k];
-                if (k > 0 && !no_cabe(m, memoria_graficas({e.gpus[0]}, e), false).empty()) break;  // (en una sola no cabe)
+                if (k > 0 && !no_cabe(m, memoria_graficas({sola_}, e), false).empty()) break;  // (en una sola no cabe)
                 anadir({true, hay_vision, hay_esp, ctx_pedido, d});
                 const bool ver = hay_vision && o.vision_obligada;
                 anadir({true, ver, hay_esp, ctx_pedido, d});
@@ -215,7 +216,7 @@ class MotorMagnitude : public MotorLocal {
             const auto j = nlohmann::json::parse(t);
             const uint64_t antes = j.value("libre", (uint64_t) 0), faltaba = j.value("falta", (uint64_t) 0);
             if (j.value("version", std::string()) == kMagnitudeVersion && j.value("ctx_pedido", 0u) == ctx_pedido && j.value("borrador", std::string()) == ruta_txt(dflash.filename()) && j.value("vision_pedida", false) == hay_vision && j.value("obligada", false) == o.vision_obligada && j.value("gpu", false) == hay_gpu &&
-                j.value("graficas", std::string("auto")) == (disp.empty() ? "auto" : disp[0])) {
+                j.value("graficas", std::string("auto")) == elegidas) {
                 if (faltaba > 0 && libre < antes + faltaba) {
                     err = "it needs " + gb(faltaba) + " more of free memory (close other programs to use Magnitude with this model)";
                     return false;
@@ -227,17 +228,17 @@ class MotorMagnitude : public MotorLocal {
                 else if (faltaba == 0 && libre < antes + 700000000ull)
                     for (size_t i = 0; i < intentos.size(); ++i)
                         if (intentos[i].gpu == hay_gpu && intentos[i].vision == j.value("vision", false) && intentos[i].esp == j.value("esp", false) &&
-                            intentos[i].ctx == j.value("ctx", 0u) && intentos[i].disp == j.value("disp", intentos[i].disp)) { primero = i; break; }
+                            intentos[i].ctx == j.value("ctx", 0u) && (elegidas == "auto" || intentos[i].disp == j.value("disp", intentos[i].disp))) { primero = i; break; }
             }
         } catch (...) {}
         const auto apuntar = [&](uint64_t falta) {
             fs::create_directories(nota.parent_path(), ec);
-            escribir_archivo(nota, nlohmann::json({{"version", kMagnitudeVersion}, {"gpu", hay_gpu}, {"graficas", disp.empty() ? "auto" : disp[0]}, {"disp", disp_}, {"varias_no", varias_no}, {"varias_desde", varias_desde}, {"vision_pedida", hay_vision}, {"obligada", o.vision_obligada}, {"ctx_pedido", ctx_pedido}, {"libre", libre},
+            escribir_archivo(nota, nlohmann::json({{"version", kMagnitudeVersion}, {"gpu", hay_gpu}, {"graficas", elegidas}, {"disp", disp_}, {"varias_no", varias_no}, {"varias_desde", varias_desde}, {"vision_pedida", hay_vision}, {"obligada", o.vision_obligada}, {"ctx_pedido", ctx_pedido}, {"libre", libre},
                                                    {"borrador", ruta_txt(dflash.filename())}, {"falta", falta}, {"vision", vision_}, {"esp", !espec_.empty()}, {"ctx", ctx_}}).dump());
         };
         bool vision_rara = false;  // (no la entiende: no es que falte memoria)
         if (primero < intentos.size() && !disp.empty() && contiene(disp[0], ",") && !contiene(intentos[primero].disp, ",") && !varias_no.empty())
-            std::printf("%s   🎮 With %s alone: this model couldn't be shared between your graphics cards (%s)%s\n", TENUE, nombre_gpu(e.gpus[0]).c_str(),
+            std::printf("%s   🎮 With %s alone: this model couldn't be shared between your graphics cards (%s)%s\n", TENUE, nombre_gpu(sola_).c_str(),
                         varias_no.c_str(), RESET);
         for (size_t intento = primero; intento < intentos.size(); ++intento) {
             const bool con_gpu = intentos[intento].gpu, con_esp = intentos[intento].esp;
@@ -331,7 +332,7 @@ class MotorMagnitude : public MotorLocal {
             }
             const Intento & x = intentos[sig];
             std::printf("%s   ⚠ Magnitude didn't start like that (%s): trying %s%s\n", AMARILLO, cortar(por_que, 200).c_str(),
-                        !x.gpu ? "with the CPU only" : x.disp != disp_ ? ("with " + nombre_gpu(e.gpus[0]) + " alone").c_str() : x.ctx < ctx_ ? "with a shorter context" : !x.esp && con_esp ? "without speculative decoding or vision"
+                        !x.gpu ? "with the CPU only" : x.disp != disp_ ? ("with " + nombre_gpu(sola_) + " alone").c_str() : x.ctx < ctx_ ? "with a shorter context" : !x.esp && con_esp ? "without speculative decoding or vision"
                                                                                                : "without vision", RESET);
             intento = sig - 1;
         }
@@ -348,14 +349,16 @@ class MotorMagnitude : public MotorLocal {
   private:
     std::string disp_ = "auto";
     std::map<std::string, std::string> nombres_;  // selector → el nombre de la tarjeta
+    Gpu sola_;                                    // la que va si no se puede con varias
 
-    // 🎮 Con qué gráficas probar, por orden (lo que va en --device).  Sin elegir nada y con una sola dedicada, «auto»: la mejor para
-    // Magnitude, como siempre.  false: ninguna de las elegidas le vale.
-    bool elegir_dispositivos(const InfoModelo & m, const Equipo & e, std::vector<std::string> & disp, std::string & err) {
-        (void) m;
+    // 🎮 Con qué gráficas probar, por orden (lo que va en --device).  Con una sola en el equipo, «auto».  Con más, siempre se le dice
+    // cuál: por su cuenta coge la primera que ve, y en algunos portátiles esa es la integrada.  false: ninguna de las elegidas le vale.
+    bool elegir_dispositivos(const Equipo & equipo, std::vector<std::string> & disp, std::string & err) {
         disp = {"auto"};
         nombres_.clear();
-        if (e.gpus.empty() || (!e.gpus_a_mano && e.gpus.size() < 2)) return true;
+        if (equipo.gpus.empty() || (!equipo.gpus_a_mano && equipo.vistas.size() < 2)) return true;
+        Equipo e = equipo;
+        identificar_gpus(e);
         const std::vector<GraficaMagnitude> v = graficas_magnitude();
         if (v.empty()) {  // (una copia de Magnitude de antes: coge la mejor, que casi siempre es la primera de la lista)
             if (e.gpus_a_mano && (e.gpus.size() > 1 || e.gpus[0].n != 0))
@@ -371,6 +374,7 @@ class MotorMagnitude : public MotorLocal {
                 no += (no.empty() ? "" : " · ") + nombre_gpu(g) + ": " + cortar(por_que, 160);
                 continue;
             }
+            if (s.empty()) sola_ = g;
             s.push_back(x);
             nombres_[x] = nombre_gpu(g);
         }

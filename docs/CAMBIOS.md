@@ -19,6 +19,9 @@ Newest first. Back to the [README](../README.md). (Entries before 4.10 are kept 
   minutes with Magnitude. Now it keeps working and shows what it's opening and how far it is.
 - **🐛 The panel's download bar stayed at 0 %** (since 5.4.2).
 - **🐛 `--gpu all`, `--gpu auto` and `--gpu no` meant «card 0»,** and the own engine could take the wrong card, because it numbers them in another order.
+- **🎮 With «auto», Magnitude is told which card to use** when there's more than one: by itself it takes the first it sees, and on some laptops that's
+  the integrated one. And with «none» or another card chosen, ik_llama.cpp no longer uses the NVIDIA to read the prompt.
+- **🚦 The queue limit (`settings servir-cola`) let more requests in** than it said if they all arrived at once.
 - **📝 One line, not three,** to say which engine runs a model that doesn't fit in the graphics card.
 
 ## 🔧 5.4.2: big models on a small graphics card · updating with Cece open
