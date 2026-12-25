@@ -154,6 +154,31 @@ offline. Reads text, Markdown, code, CSV/JSON/YAML, HTML and PDF (with `pdftotex
 - `POST /api/actualizar` (panel only) runs the official installer from this repository; `POST /api/apagar` stops cleanly.
 - Downloads run `cece install` with checked names or links (letters, digits and `.-_:/+@`; what follows a `?` is removed from Hugging Face links).
 
+## 🌍 Tunnels
+
+`cece tunnel home` (your network, port 8095) and `cece tunnel internet` (SSH), or 🌍 Tunnels in the panel, with cece open.
+
+What comes through an SSH tunnel looks like it comes from this computer, which cece trusts. That's why a tunnel leads to a door of its own:
+
+| What comes in | What it needs |
+|---|---|
+| the phone page | the key of the tunnel (160 bits, new every time; ten wrong ones stop it for a minute) and then a paired device |
+| `/v1/models`, `/v1/chat/completions`, `/v1/responses`, `/v1/messages` | an API key (`cece api-keys create NAME`), even if at home it needs none |
+| the panel, `/health`, `/metrics` and everything else | never gets in |
+
+- **With a server of yours** (`--server user@host`, with your SSH key) it's only reachable from inside that server, and nobody in between can read it. From another
+  device: `ssh -N -L 8095:127.0.0.1:8095 user@host`, or put an HTTPS web server in front.
+- **With a free service** (`--service localhost.run|pinggy|serveo`) you get a public HTTPS address, but the HTTPS ends on their servers: they could read it. They
+  don't get your SSH keys or settings.
+- From the Internet the console, the apps and the agents that control the PC are off, unless you add `--control`.
+- `--minutes N` closes it by itself (480; 0: when you close it). At home the traffic is plain HTTP: anyone who controls your network could read it.
+
+## 🐋 DeepSeek Harness
+
+`<data>/harness/` has everything: Node (the official one, checked against its SHA-256), the harness in one exact version, its plugins and its conversations.
+Your own `~/.dsh`, if you have one, isn't touched. Its page only listens on this computer, and not through the tunnels. It's a preview: it can run commands
+and change files in the folder you choose, and it asks first. A plugin made by other people runs with your permissions: add only the ones you trust.
+
 ## 📱 The phone server (port 8090, on your home network)
 
 A second server, only for paired phones (see the README). Without the `cece_movil` cookie (`HttpOnly`,

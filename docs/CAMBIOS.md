@@ -2,6 +2,18 @@
 
 Newest first. Back to the [README](../README.md). (Entries before 4.10 are kept in Spanish, as they were written.)
 
+## 🐋🌍 5.7.0: DeepSeek Harness and tunnels
+
+- **🐋 [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) inside Cece,** the official open-source agent where everything is a plugin, on
+  your own models. In the panel (🐋 Harness) or with `cece harness`; `cece harness run "…"` does one task from the terminal. Cece installs it in its own
+  folder with its own Node (≈ 1 GB, only if you ask for it), without its telemetry.
+- **🔌 Real plugins that can be swapped:** the official ones are switched on and off with a click (terminals, session search, timeline, connectors, voice, Claude Code
+  and Codex subagents…), and the ones the community publishes are added by their name: `cece harness search`, `add`, `remove`, `on`, `off`.
+- **🔌 Cece's own plugins work in it too,** and in any program that takes MCP servers: `cece mcp`.
+- **🌍 Tunnels** (in the panel, or `cece tunnel`): **at home**, for the devices of your network, and **to the Internet by SSH**, through a server of yours or a free
+  service (localhost.run, Pinggy, Serveo), without touching the router. Nobody gets in without the key of the tunnel, new every time; the phone page also asks for
+  its code, and the API for an API key. From the Internet nothing can control the PC unless you allow it. They close by themselves.
+
 ## 🔗 5.6.0: paste the link of a model
 
 - **🔗 `cece install gguf: LINK` installs the model of any Hugging Face link:** the repo, one of its folders (`/tree/main/Q4_K_M`), a branch or a single

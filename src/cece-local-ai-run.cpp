@@ -126,7 +126,7 @@ inline int cpu_take(const CpuBusRates& r, double blob, int n, const std::vector<
 }  // namespace cece::prefill
 // ==================================================================================================================================================
 
-static const char * kVersion = "5.6.0";
+static const char * kVersion = "5.7.0";
 static bool g_verbose = false;
 
 // ------------------------------------------------------------------ argumentos
@@ -165,7 +165,7 @@ static bool precision_estricta(const Args & a) { return minus(a.str("--precision
 static const std::map<std::string, std::string> & alias_ordenes() {
     static const std::map<std::string, std::string> m = {
         {"serve", "servir"}, {"integrate", "integrar"}, {"integrations", "integrar"}, {"api-keys", "claves-api"}, {"access-keys", "claves-api"},
-        {"keys", "claves"}, {"install", "instalar"}, {"search", "buscar"}, {"models", "modelos"}, {"computer", "equipo"},
+        {"dsh", "harness"}, {"tunnel", "tunel"}, {"túnel", "tunel"}, {"tunnels", "tunel"}, {"keys", "claves"}, {"install", "instalar"}, {"search", "buscar"}, {"models", "modelos"}, {"computer", "equipo"},
         {"hardware", "equipo"}, {"gpus", "graficas"}, {"drivers", "controladores"}, {"use", "usar"}, {"uninstall", "desinstalar"},
         {"remove", "desinstalar"}, {"profile", "perfil"}, {"profiles", "perfiles"}, {"settings", "config"}, {"complete", "completar"}, {"completion", "completar"},
         {"compress", "comprimir"}, {"quantize", "comprimir"}, {"update", "actualizar"}, {"analyze", "analizar"}, {"dictionary", "diccionario"},
@@ -214,7 +214,7 @@ static Args leer_args(const std::vector<std::string> & a) {
                                       "--ayuda", "-h", "--help", "--version", "--medir", "--sin-especulativa",
                                       "--repetitivo", "--sin-mtp", "--sin-dflash", "--sin-adivino", "--sin-revisar", "--sin-perfil", "--sin-memoria", "--sin-plugins", "--todos",
                                       "--reordenar", "--abrir", "--escribir", "--accion", "--sin-vision", "--sin-engram", "--sin-movil",
-                                      "--auto", "--rehacer", "--conservar", "--sin-optimizar", "--progreso"};
+                                      "--auto", "--control", "--no-abrir", "--rehacer", "--conservar", "--sin-optimizar", "--progreso"};
     Args r;
     for (size_t i = 1; i < a.size(); ++i) {
         std::string x = a[i];
@@ -256,6 +256,9 @@ static void ayuda() {
         "        Anthropic-compatible API (VS Code, OpenCode, Codex, Claude Code…), agents, documents, monitor and the phone.  Panel: http://127.0.0.1:8080\n"
         "  app                         🪟 Cece in its own window: the panel without a browser, the engine started for you\n"
         "  %sintegrate%s [claude-code|codex|opencode|vscode|aider] [--write] [--auto]   adds cece to those tools as an extra option\n"
+        "  harness [run \"TASK\"|plugins|on|off|add|remove|search]   🐋 DeepSeek Harness, the official agent where everything is a plugin, with your models\n"
+        "  tunnel home|internet [--server USER@HOST]   🌍 Cece from the devices at home, or from anywhere by SSH, with a key\n"
+        "  mcp                         🔌 cece's plugins for any program that takes MCP servers (stdio)\n"
         "  api-keys [list|create NAME|revoke ID]   🔑 keys for other programs (your network, your phone) to use cece's API\n"
         "  %schat%s [model] [--continue N|last] [--context 65536] [--system \"...\"] [--think LEVEL]\n"
         "        Chat in the terminal. Chats are saved automatically.\n"
@@ -591,7 +594,7 @@ static int cmd_config(const Args & a) {
 //   bash:        source <(cece-local-ai-run completar bash)
 static int cmd_completar(const Args & a) {
     const std::string sh = a.sueltos.empty() ? "powershell" : minus(a.sueltos[0]);
-    static const char * kOrdenesTab[] = {"chat", "chats", "bench", "analyze", "install", "search", "models", "computer", "gpu", "disk", "gpus", "keys", "api-keys", "integrate",
+    static const char * kOrdenesTab[] = {"chat", "chats", "bench", "analyze", "install", "search", "models", "computer", "gpu", "disk", "gpus", "keys", "api-keys", "integrate", "harness", "tunnel", "mcp",
                                          "update", "use", "uninstall", "compress", "profile", "plugins", "settings", "completion", "help", "agent", "serve", "app", "engram", "optimize", "dflash"};
     static const char * kOtras[] = {"--continuar", "--verbose", "--si", "--prompt", "--gen", "--rep", "--cuant", "--elegir", "--medir",
                                     "--todos", "--proveedor", "--url", "--externo-dir", "--externo-config", "--margen-vram", "--repetitivo", "--sin-mtp", "--sin-dflash",
@@ -4331,6 +4334,30 @@ static int cmd_desinstalar(const Args & a) {
 }
 
 // ------------------------------------------------------------------ 🌐 servir: API local, panel web y agentes
+#include "harness.hpp"
+// 🐋 What DeepSeek Harness needs to know about this cece: the address, the models (the default one first) and the program.
+static harness::Contexto contexto_harness(const std::string & base, const std::string & clave) {
+    harness::Contexto c;
+    c.base = base;
+    c.clave = clave;
+    c.programa = ruta(ruta_txt(ruta_del_programa()));
+    const json cfg = cargar_config();
+    uint64_t ctx = 65536;
+    if (const json op = cfg.value("opciones", json::object()); op.contains("contexto") && op["contexto"].is_string()) ctx = std::strtoull(op["contexto"].get<std::string>().c_str(), nullptr, 10);
+    if (ctx < 4096) ctx = 65536;
+    const std::string def = cfg.value("modelo", "");
+    const json cat = cargar_catalogo();
+    for (const bool primero : {true, false})
+        for (const auto & m : cat["modelos"]) {
+            if (!m.contains("instalado") || (m.value("id", "") == def) != primero) continue;
+            uint64_t suyo = 0;
+            if (m.contains("analisis") && m["analisis"].is_object() && m["analisis"].contains("contexto") && m["analisis"]["contexto"].is_number()) suyo = m["analisis"]["contexto"].get<uint64_t>();
+            c.modelos.push_back({{"id", m.value("id", "")}, {"nombre", m.value("nombre", "")}, {"contexto", suyo > 0 ? std::min(ctx, suyo) : ctx}, {"vision", m.value("vision", false)}});
+        }
+    c.modelos.push_back({{"id", "auto"}, {"nombre", "auto (cece picks)"}, {"contexto", ctx}, {"vision", false}});
+    return c;
+}
+
 #include "servidor.hpp"
 
 static OpcionesServidor opciones_servidor(const Args & a) {
@@ -4348,6 +4375,166 @@ static OpcionesServidor opciones_servidor(const Args & a) {
     o.abrir_panel = a.tiene("--abrir") || a.orden == "app";
     o.como_app = a.orden == "app";
     return o;
+}
+
+// Is cece serve running there?
+static bool servidor_abierto(int puerto) {
+    httplib::Client c("127.0.0.1", puerto);
+    c.set_connection_timeout(2, 0);
+    const auto r = c.Get("/health");
+    return r && r->status == 200;
+}
+
+// 🐋 cece harness [run "TASK" | plugins | add | remove | on | off | search | update | uninstall]: DeepSeek Harness on cece's models.
+static int cmd_harness(const Args & a) {
+    const std::string q = a.sueltos.empty() ? "open" : minus(a.sueltos[0]);
+    std::string resto;
+    for (size_t i = 1; i < a.sueltos.size(); ++i) resto += (resto.empty() ? "" : " ") + a.sueltos[i];
+    const auto decir = [](const std::string & s) { std::printf("   %s\n", s.c_str()); std::fflush(stdout); };
+    const auto mal = [](const std::string & s) { std::printf("%s✗ %s%s\n", ROJO, s.c_str(), RESET); return 1; };
+    instalar_ctrl_c();
+    g_generando = true;  // (Ctrl+C avisa y se cierra con orden)
+    if (q == "uninstall" || q == "desinstalar") {
+        std::error_code ec;
+        if (!fs::exists(harness::carpeta(), ec)) { std::printf("DeepSeek Harness isn't installed.\n"); return 0; }
+        if (!preguntar("Delete DeepSeek Harness, with its plugins, settings and conversations?", a)) return 1;
+        fs::remove_all(harness::carpeta(), ec);
+        if (ec) return mal("couldn't delete everything (is it open?): " + ec.message());
+        std::printf("%s✓ Uninstalled.%s\n", VERDE, RESET);
+        return 0;
+    }
+    if (q == "search" || q == "buscar") {
+        json j;
+        std::string err;
+        if (!hf_json("https://registry.npmjs.org/-/v1/search?size=20&text=" + url_codificar("keywords:dsh-plugin " + resto, false), j, err)) return mal("npm doesn't answer: " + err);
+        std::printf("\n%s🔌 Plugins of DeepSeek Harness%s %s(npm; made by other people: look at each one before adding it)%s\n\n", NEGRITA, RESET, TENUE, RESET);
+        for (const auto & x : j.value("objects", json::array())) {
+            const json p = x.value("package", json::object());
+            std::printf("  %s%-34s%s %s\n", CIAN, p.value("name", "").c_str(), RESET, cortar(p.value("description", ""), 110).c_str());
+        }
+        std::printf("\n  %scece harness add NAME%s\n", CIAN, RESET);
+        return 0;
+    }
+    const std::string hay = harness::instalado();
+    if (hay != harness::kDsh || q == "update" || q == "actualizar") {
+        if (q == "status" || q == "estado") { std::printf("DeepSeek Harness %s\n", hay.empty() ? "isn't installed" : ("is an older version: " + hay).c_str()); return 0; }
+        std::printf("\n%s🐋 DeepSeek Harness %s%s · the official open-source agent (MIT), where everything is a plugin\n", NEGRITA, harness::kDsh, RESET);
+        std::printf("   %sIt goes in %s with its own Node (around 1 GB in all). It's a preview: it can run commands and change files, and it asks you first.%s\n", TENUE,
+                    ruta_txt(harness::carpeta()).c_str(), RESET);
+        if (!preguntar(hay.empty() ? "Install it?" : "Update it?", a)) return 1;
+        std::string err;
+        if (!harness::instalar(decir, nullptr, err)) return mal(err);
+        std::printf("%s✓ Installed.%s\n", VERDE, RESET);
+    }
+    if (q == "update" || q == "actualizar") return 0;
+    if (q == "status" || q == "estado") { std::printf("DeepSeek Harness %s\n", harness::instalado().c_str()); return 0; }
+    if (q == "plugins" || q == "plugin") {
+        const json r = harness::plugins();
+        if (!r.value("ok", false)) return mal(r.value("error", "?"));
+        std::printf("\n%s🔌 Plugins of DeepSeek Harness%s\n\n", NEGRITA, RESET);
+        for (const auto & x : r["plugins"])
+            std::printf("  %s%s %-34s%s %s%s%s\n", x.value("activo", false) ? VERDE : TENUE, x.value("activo", false) ? "●" : "○", x.value("titulo", "").c_str(), RESET, TENUE,
+                        x.value("nombre", "").c_str(), RESET);
+        std::printf("\n  %scece harness on|off NAME%s switches one · %sadd NAME%s · %sremove NAME%s · %ssearch TEXT%s\n", CIAN, RESET, CIAN, RESET, CIAN, RESET, CIAN, RESET);
+        return 0;
+    }
+    static const std::map<std::string, std::string> cambios = {{"on", "encender"}, {"off", "apagar"}, {"add", "anadir"}, {"install", "anadir"}, {"remove", "quitar"}, {"quitar", "quitar"}, {"poner", "anadir"}};
+    if (const auto it = cambios.find(q); it != cambios.end()) {
+        if (resto.empty()) return mal("which one? See them with: cece harness plugins");
+        if (it->second == "anadir" && !empieza(resto, "@deepseek-ai/")) {
+            std::printf("%s⚠ «%s» isn't made by DeepSeek or by cece: a plugin runs on this computer with your permissions.%s\n", AMARILLO, resto.c_str(), RESET);
+            if (!preguntar("Do you trust it?", a)) return 1;
+        }
+        const json r = harness::cambiar_plugin(it->second, resto);
+        if (!r.value("ok", false)) return mal(r.value("error", "?"));
+        std::printf("%s✓ %s: %s%s (it applies the next time the harness opens)\n", VERDE, r.value("plugin", "").c_str(), it->second == "encender" || it->second == "anadir" ? "on" : it->second == "apagar" ? "off" : "removed", RESET);
+        return 0;
+    }
+    const bool tarea = q == "run" || q == "tarea";
+    if (!tarea && q != "open" && q != "abrir") return mal("I don't know «" + q + "»: open, run, plugins, on, off, add, remove, search, update, uninstall");
+    if (tarea && resto.empty()) return mal("which task? cece harness run \"…\"");
+    const OpcionesServidor o = opciones_servidor(Args{});
+    if (!servidor_abierto(o.puerto)) return mal("cece isn't open: start it in another window with «cece serve» (or open the app) and try again");
+    const harness::Contexto c = contexto_harness("http://127.0.0.1:" + std::to_string(o.puerto), o.clave);
+    if (tarea) {
+        const json r = harness::preparar(c);
+        if (!r.value("ok", false)) return mal(r.value("error", "?"));
+        json j = harness::peticion("tarea");
+        j["tarea"] = resto;
+        j["clave"] = o.clave;
+        j["carpeta"] = ruta_txt(fs::current_path());
+        return ::cece::ejecutar(harness::orden(j));
+    }
+    harness::Harness h;
+    std::string url, err;
+    std::printf("%s🐋 Opening DeepSeek Harness…%s\n", TENUE, RESET);
+    if (!h.abrir(c, 3080, url, err)) return mal(err);
+    std::printf("%s✓ DeepSeek Harness:%s %s%s%s\n   %sCtrl+C to stop.%s\n", VERDE, RESET, CIAN, url.c_str(), RESET, TENUE, RESET);
+    std::fflush(stdout);
+    if (!a.tiene("--no-abrir")) Servidor::abrir_navegador(url);
+    while (!hay_que_parar() && h.en_marcha()) std::this_thread::sleep_for(std::chrono::milliseconds(200));
+    return 0;
+}
+
+// 🌍 cece tunnel [internet|home]: Cece from outside, or from the other devices at home.  Open until Ctrl+C.
+static int cmd_tunel(const Args & a) {
+    const std::string q = a.sueltos.empty() ? "" : minus(a.sueltos[0]);
+    const auto mal = [](const std::string & s) { std::printf("%s✗ %s%s\n", ROJO, s.c_str(), RESET); return 1; };
+    const bool casa = q == "home" || q == "lan" || q == "casa", internet = q == "internet" || q == "ssh";
+    if (!casa && !internet) {
+        std::printf("\n%s🌍 Tunnels%s: use Cece from other devices, always with a key (also in the panel: 🌍 Tunnels)\n\n", NEGRITA, RESET);
+        std::printf("  %scece tunnel home%s                       for the devices of your network\n", CIAN, RESET);
+        std::printf("  %scece tunnel internet%s                   from anywhere, by SSH, with a free service:\n", CIAN, RESET);
+        for (const auto & s : tunel::servicios()) std::printf("      --service %-14s %s%s%s\n", s.id, TENUE, s.nota, RESET);
+        std::printf("  %scece tunnel internet --server USER@HOST%s by SSH with a server of yours: nobody in between\n", CIAN, RESET);
+        std::printf("  --minutes N   it closes by itself (480; 0: when you close it)   --port N   (8095)\n"
+                    "  --control     from the Internet, also the console, the apps and the agents that control this PC\n");
+        return q.empty() ? 0 : 1;
+    }
+    const OpcionesServidor o = opciones_servidor(Args{});
+    if (!servidor_abierto(o.puerto)) return mal("cece isn't open: start it in another window with «cece serve» (or open the app) and try again");
+    tunel::Pedido p;
+    p.internet = internet;
+    p.destino = a.str("--server");
+    p.servicio = p.destino.empty() ? minus(a.str("--service", "localhost.run")) : "propio";
+    p.puerto = (int) a.num("--puerto", 8095);
+    p.minutos = std::max(0, (int) a.num("--minutes", 480));
+    p.control = a.tiene("--control");
+    p.puerto_panel = o.puerto;
+    p.puerto_movil = (int) a.num("--movil-puerto", 8090);
+    {
+        httplib::Client c("127.0.0.1", p.puerto_movil);
+        c.set_connection_timeout(2, 0);
+        if (!c.Get("/movil/icono.svg")) p.puerto_movil = 0;
+    }
+    p.clave_api = o.clave;
+    if (p.puerto < 1 || p.puerto > 65535) return mal("that port isn't valid");
+    if (internet && p.servicio != "propio")
+        std::printf("%s⚠ The traffic goes through the servers of %s, which could read it.%s With a server of yours (--server) it couldn't be read by anyone.\n", AMARILLO, p.servicio.c_str(), RESET);
+    if (internet && p.control) std::printf("%s⚠ --control: whoever has the key and a paired phone can run commands on this PC from the Internet.%s\n", AMARILLO, RESET);
+    if (internet && !preguntar("Open Cece to the Internet?", a)) return 1;
+    instalar_ctrl_c();
+    g_generando = true;
+    tunel::Tunel t;
+    std::string err, dicho, url;
+    if (!t.abrir(p, err)) return mal(err);
+    std::printf("%s🌍 Opening the tunnel…%s\n", TENUE, RESET);
+    while (!hay_que_parar()) {
+        const json j = t.estado();
+        if (!j.value("abierto", false)) return mal(j.value("error", "").empty() ? "closed" : j.value("error", ""));
+        if (const std::string e = j.value("error", ""); !e.empty() && e != dicho) { dicho = e; std::printf("%s   ⚠ %s: trying again…%s\n", AMARILLO, e.c_str(), RESET); }
+        if (const std::string u = j.value("url", ""); !u.empty() && u != url) {
+            url = u;
+            if (j.contains("como")) std::printf("\n   On the other device, first:  %s%s%s\n", CIAN, j.value("como", "").c_str(), RESET);
+            std::printf("\n%s✓ Open:%s %s%s%s\n   Key: %s%s%s\n", VERDE, RESET, CIAN, u.c_str(), RESET, NEGRITA, j.value("clave", "").c_str(), RESET);
+            if (j.value("pagina", false) && !j.contains("como")) std::printf("%s\n", movil::qr_terminal(j.value("enlace", "")).c_str());
+            std::printf("   %sAPI: %s/v1 (with a key of «cece api-keys create NAME») · Ctrl+C closes it%s\n", TENUE, u.c_str(), RESET);
+        }
+        std::fflush(stdout);
+        std::this_thread::sleep_for(std::chrono::milliseconds(300));
+    }
+    std::printf("\n%s✓ Closed.%s\n", VERDE, RESET);
+    return 0;
 }
 
 static int cmd_servir(const Args & a, const Equipo & e) {
@@ -4564,7 +4751,7 @@ int main(int argc, char ** argv) {
                                           "graficas", "gráficas", "controladores", "actualizar", "update", "usar", "desinstalar",
                                           "perfil", "perfiles", "plugins", "plugin", "config", "configurar", "ajustes",
                                           "completar", "comprimir", "cuantizar", "claves", "api", "apikeys", "__probar-ik", "__cpu-ik", "__ik", "servir", "serve",
-                                          "servidor", "integrar", "integraciones", "claves-api", "agente", "agent", "__probar-vision", "__probar-internet", "__probar-vivo", "__probar-equipo", "__probar-cuant", "__probar-navegador", "__probar-ocr", "__probar-bucles", "__probar-generar", "__probar-permisos", "app", "engram", "diccionario", "optimizar", "dflash", "gpu", "disco"};
+                                          "servidor", "integrar", "integraciones", "claves-api", "harness", "tunel", "mcp", "agente", "agent", "__probar-vision", "__probar-internet", "__probar-vivo", "__probar-equipo", "__probar-cuant", "__probar-navegador", "__probar-ocr", "__probar-bucles", "__probar-generar", "__probar-permisos", "app", "engram", "diccionario", "optimizar", "dflash", "gpu", "disco"};
         bool conocida = false;
         for (const char * o : kOrdenes) conocida |= a.orden == o;
         if (!conocida) {
@@ -4572,6 +4759,10 @@ int main(int argc, char ** argv) {
                         CIAN, RESET);
             return 1;
         }
+    }
+    if (a.orden == "mcp") {  // (antes de escribir nada: por la salida solo va el protocolo)
+        instalar_plugins_de_serie();
+        return servir_mcp(kVersion);
     }
     instalar_plugins_de_serie();  // los plugins que trae el programa (solo escribe lo que falte o haya cambiado)
     // 🤖 «agente» es el chat en modo agente (controla el equipo).
@@ -4632,6 +4823,8 @@ int main(int argc, char ** argv) {
     }
     if (a.orden == "integrar" || a.orden == "integraciones") return cmd_integrar(a);
     if (a.orden == "claves-api") return cmd_claves_api(a);
+    if (a.orden == "harness") return cmd_harness(a);
+    if (a.orden == "tunel") return cmd_tunel(a);
     if (a.orden == "disco") return cmd_disco(a);
     if (a.orden == "chat") {   // ☁️ por API: sin cargar gráficas ni llama.cpp
         const int rc = chat_remoto(a);

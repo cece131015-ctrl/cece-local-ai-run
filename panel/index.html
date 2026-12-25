@@ -99,6 +99,7 @@ details.razon div{white-space:pre-wrap;font-size:12.5px;border-left:2px solid va
 .vacio{color:var(--tenue);text-align:center;margin-top:20vh}
 .aviso-top{position:fixed;right:18px;bottom:18px;background:var(--panel);border:1px solid var(--borde);border-radius:12px;padding:10px 14px;box-shadow:var(--sombra);display:none;max-width:440px;z-index:9}
 @media (max-width:860px){.app{grid-template-columns:1fr}nav{flex-direction:row;overflow:auto}nav .pie,nav .logo small,nav .sep{display:none}main{padding:18px}.chat{grid-template-columns:1fr}.lista-chats{display:none}}
+a.btn{text-decoration:none;color:inherit}a.btn.prim{color:#111}#harness-plugins .btn{white-space:nowrap}
 </style>
 </head>
 <body>
@@ -114,7 +115,9 @@ details.razon div{white-space:pre-wrap;font-size:12.5px;border-left:2px solid va
   <div class="sep"></div>
   <button data-v="ajustes">⚙️ Settings</button>
   <button data-v="integrar">🔌 Integrations</button>
+  <button data-v="harness">🐋 Harness</button>
   <button data-v="movil">📱 Phone</button>
+  <button data-v="tuneles">🌍 Tunnels</button>
   <div class="pie" id="pie">…</div>
 </nav>
 <main>
@@ -246,6 +249,19 @@ details.razon div{white-space:pre-wrap;font-size:12.5px;border-left:2px solid va
   <div id="movil"></div>
 </section>
 
+<section class="vista" id="v-harness">
+  <h1>🐋 DeepSeek Harness</h1>
+  <p class="sub">DeepSeek's official open-source agent, on your own models. In it <b>everything is a plugin</b>: switch them on and off, and add the ones the community makes. It also uses cece's plugins (web, notes, calculator, Chrome and yours).</p>
+  <div id="harness"></div>
+  <div id="harness-plugins"></div>
+</section>
+
+<section class="vista" id="v-tuneles">
+  <h1>🌍 Tunnels</h1>
+  <p class="sub">Use cece from other devices. Nothing gets in without the key of the tunnel, which is new every time; and the phone page also asks for its pairing code.</p>
+  <div id="tuneles"></div>
+</section>
+
 <section class="vista" id="v-integrar">
   <h1>🔌 Integrations</h1>
   <p class="sub">Claude Code, OpenCode, Codex, VS Code… can use your local models through cece. <b>Connect</b> adds cece as an <b>extra option</b>: their usual account stays the default. The model <code>auto</code> is picked by the router.</p>
@@ -280,7 +296,7 @@ function ver(v) {
   if (!document.getElementById("v-" + v)) v = "inicio";
   document.querySelectorAll("nav button").forEach(b => b.classList.toggle("activo", b.dataset.v === v));
   document.querySelectorAll(".vista").forEach(s => s.classList.toggle("activa", s.id === "v-" + v));
-  ({chat: cargarChat, modelos: cargarModelos, agentes: cargarAgentes, docs: cargarDocs, memoria: cargarMemoria, ajustes: cargarAjustes, integrar: cargarIntegrar, movil: cargarMovil})[v]?.();
+  ({chat: cargarChat, modelos: cargarModelos, agentes: cargarAgentes, docs: cargarDocs, memoria: cargarMemoria, ajustes: cargarAjustes, integrar: cargarIntegrar, movil: cargarMovil, harness: cargarHarness, tuneles: cargarTuneles})[v]?.();
   location.hash = v;
 }
 
@@ -801,6 +817,84 @@ async function cargarMovil(nuevo) {
     c.querySelectorAll("[data-q]").forEach(b => b.onclick = async () => { await api("/api/movil/quitar", {id: b.dataset.q}).catch(e => toast(e.message, true)); cargarMovil(); });
     if (document.querySelector("#v-movil.activa")) cargarMovil.t = setTimeout(() => cargarMovil(), 30000);
   } catch (e) { toast(e.message, true); }
+}
+
+// ---------- DeepSeek Harness
+async function cargarHarness() {
+  clearTimeout(cargarHarness.t);
+  let h;
+  try { h = await api("/api/harness"); } catch (e) { return toast(e.message, true); }
+  const viejo = h.instalado && h.instalado !== h.version;
+  $("#harness").innerHTML = `<div class="tarjeta">${h.instalando ? `<b>Installing…</b><div class="tenue" role="status">${esc(h.paso || "getting ready")}</div>`
+    : !h.instalado ? `<b>Not installed</b><p class="tenue">Around 1 GB, in cece's own folder and with its own Node: nothing on your system changes. It's a preview by DeepSeek: it can run commands and change files, and it asks you first.</p><button class="btn prim" data-h="instalar">Install</button>`
+    : `<div class="fila" style="justify-content:space-between"><div><b>${h.en_marcha ? "● Running" : "Ready"}</b> <span class="tenue">· version ${esc(h.instalado)}</span></div>
+       <div class="fila">${viejo ? '<button class="btn" data-h="instalar">Update</button>' : ""}${h.en_marcha ? `<a class="btn prim" href="${esc(h.url)}" target="_blank" rel="noreferrer">Open its page</a><button class="btn" data-h="parar">Stop</button>` : '<button class="btn prim" data-h="abrir">Open</button>'}</div></div>`}
+    ${h.error ? `<p style="color:var(--mal)">✗ ${esc(h.error)}</p>` : ""}</div>`;
+  document.querySelectorAll("[data-h]").forEach(b => b.onclick = async () => {
+    b.disabled = true;
+    const v = b.dataset.h === "abrir" ? window.open("", "_blank") : null;  // (opened with the click: later the browser would block it)
+    if (v) v.document.body.textContent = "Opening DeepSeek Harness…";
+    try { const r = await api("/api/harness", {accion: b.dataset.h}); if (v) { v.opener = null; v.location.replace(r.url); } } catch (e) { v?.close(); toast(e.message, true, 9000); }
+    cargarHarness();
+  });
+  if (h.instalado && !h.instalando) { if (!$("#harness-plugins").innerHTML) harnessPlugins(); } else $("#harness-plugins").innerHTML = "";
+  if (document.querySelector("#v-harness.activa")) cargarHarness.t = setTimeout(cargarHarness, h.instalando ? 2000 : 15000);
+}
+async function harnessPlugins() {
+  const c = $("#harness-plugins");
+  c.innerHTML = '<h2>🔌 Plugins</h2><p class="tenue">Reading them…</p>';
+  try {
+    const l = await api("/api/harness/plugins");
+    const fila = x => `<div class="tarjeta fila" style="justify-content:space-between;margin-bottom:8px;flex-wrap:nowrap;align-items:flex-start"><div><b>${esc(x.titulo)}</b>${x.oficial ? "" : ' <span class="tenue">· made by other people</span>'}<div class="tenue">${esc(x.descripcion)}</div><code class="tenue">${esc(x.nombre)}</code></div>
+      <div class="fila" style="flex-wrap:nowrap">${x.quitable ? `<button class="btn peq peligro" data-p="quitar" data-n="${esc(x.nombre)}">Remove</button>` : ""}<button class="btn peq${x.activo ? "" : " prim"}" data-p="${x.activo ? "apagar" : "encender"}" data-n="${esc(x.nombre)}">${x.activo ? "Switch off" : x.instalado ? "Switch on" : "Install"}</button></div></div>`;
+    c.innerHTML = `<h2>🔌 Plugins</h2>
+      <div class="fila" style="margin-bottom:12px"><input type="text" id="h-nuevo" placeholder="add one from npm by its name (e.g. dsh-paste-dock)" aria-label="Name of the plugin" style="flex:1;min-width:240px"><button class="btn prim" id="h-anadir">Add</button><a class="btn" href="https://www.npmjs.com/search?q=keywords:dsh-plugin" target="_blank" rel="noreferrer">See the community's</a></div>
+      <h3>On</h3>${l.filter(x => x.activo).map(fila).join("") || '<p class="tenue">None.</p>'}<h3>Off</h3>${l.filter(x => !x.activo).map(fila).join("")}`;
+    const cambiar = async (b, accion, plugin) => { b.disabled = true; b.textContent = "…"; try { await api("/api/harness", {accion, plugin}); toast("✓ Done"); } catch (e) { toast(e.message, true, 9000); } harnessPlugins(); cargarHarness(); };
+    c.querySelectorAll("[data-p]").forEach(b => b.onclick = () => cambiar(b, b.dataset.p, b.dataset.n));
+    $("#h-anadir").onclick = () => { const n = $("#h-nuevo").value.trim(); if (n && confirm("«" + n + "» isn't made by cece. A plugin runs on this computer with your permissions: add it only if you trust it.")) cambiar($("#h-anadir"), "anadir", n); };
+  } catch (e) { c.innerHTML = `<h2>🔌 Plugins</h2><p style="color:var(--mal)">${esc(e.message)}</p>`; }
+}
+
+// ---------- tunnels
+async function cargarTuneles(datos) {
+  clearTimeout(cargarTuneles.t);
+  let d;
+  try { d = datos?.casa ? datos : await api("/api/tuneles"); } catch (e) { return toast(e.message, true); }
+  const c = $("#tuneles"), firma = JSON.stringify([d.casa.abierto, d.casa.url, d.internet.abierto, d.internet.url, d.casa.error, d.internet.error, d.claves_api]);
+  if (firma !== cargarTuneles.firma || !c.innerHTML) {
+    cargarTuneles.firma = firma;
+    const abierto = (t, cual) => `<div style="display:flex;gap:22px;flex-wrap:wrap;align-items:center">${t.qr && t.pagina && t.servicio !== "propio" ? `<div style="width:200px;height:200px;background:#fff;border-radius:14px;padding:6px">${t.qr}</div>` : ""}
+      <div style="flex:1;min-width:240px">${!t.listo ? `<b role="status">Connecting…</b>` : `<div class="tenue">Address</div><div style="font-size:17px;overflow-wrap:anywhere"><b>${esc(t.url)}</b></div>`}
+        <div class="tenue" style="margin-top:8px">Key</div><code style="overflow-wrap:anywhere">${esc(t.clave)}</code>
+        ${t.como ? `<p class="tenue">On the other device, first: <code>${esc(t.como)}</code></p>` : ""}
+        ${t.pagina ? `<p class="tenue">The first time, that device also asks for the pairing code: <b data-codigo>${esc(d.codigo)}</b></p>` : '<p class="tenue">The phone page is off: there is only the API.</p>'}
+        <p class="tenue">API: <code>${esc((t.url || "…") + "/v1")}</code> ${d.claves_api ? "with one of your API keys" : "(first create an API key in Settings)"}</p>
+        ${cual === "internet" ? `<p class="tenue">${t.control ? "⚠ From outside it can control this PC." : "From outside: chat and library. Not the console, the apps or the agents."}</p>` : ""}
+        <p class="tenue" data-vivo="${cual}"></p>
+        <div class="fila">${t.enlace && t.servicio !== "propio" ? `<button class="btn" data-copiar="${esc(t.enlace)}">Copy link with key</button>` : ""}<button class="btn peligro" data-cerrar="${cual}">Close</button></div></div></div>`;
+    const error = t => t.error ? `<p style="color:var(--mal)">⚠ ${esc(t.error)}</p>` : "";
+    c.innerHTML = `<div class="tarjeta" style="margin-bottom:14px"><h2 style="margin-top:0">🏠 At home</h2>${error(d.casa)}${d.casa.abierto ? abierto(d.casa, "casa") + (d.windows ? `<p class="tenue">Does the other device not get in? <button class="btn peq" id="t-firewall">Allow it in the firewall</button> (asks for administrator permission)</p>` : "")
+        : `<p class="tenue">For the devices on your Wi-Fi or cable: phones, tablets, other computers. It doesn't go out to the Internet.</p><button class="btn prim" data-abrir="casa">Open</button>`}</div>
+      <div class="tarjeta"><h2 style="margin-top:0">🌍 Internet, by SSH</h2>${error(d.internet)}${d.internet.abierto ? abierto(d.internet, "internet") : `<p class="tenue">From anywhere. It doesn't touch your router.</p>
+        <div class="fila" style="margin-bottom:10px"><label>Through <select id="t-servicio">${d.servicios.map(s => `<option value="${esc(s.id)}">${esc(s.nombre)} — ${esc(s.nota)}</option>`).join("")}<option value="propio">A server of mine</option></select></label>
+          <input type="text" id="t-destino" placeholder="user@my-server.com" aria-label="Your server" style="display:none;flex:1;min-width:200px">
+          <label>Closes after <select id="t-minutos"><option value="60">1 hour</option><option value="480" selected>8 hours</option><option value="1440">1 day</option><option value="0">when I close it</option></select></label></div>
+        <p><label><input type="checkbox" id="t-control"> Also let it control this PC (console, apps and agents). Whoever got the key and a paired phone could do anything on it.</label></p>
+        <p class="tenue" id="t-aviso">That service's servers pass the traffic on and could read it: don't use it for private things.</p>
+        <button class="btn prim" data-abrir="internet">Open to the Internet</button>`}</div>`;
+    const sv = $("#t-servicio");
+    if (sv) sv.onchange = () => { const p = sv.value === "propio"; $("#t-destino").style.display = p ? "" : "none"; $("#t-aviso").textContent = p ? "With your SSH key (no password). It's only reachable from inside that server: nobody in between can read it." : "That service's servers pass the traffic on and could read it: don't use it for private things."; };
+    const pedir = async (b, x) => { b.disabled = true; try { cargarTuneles(await api("/api/tuneles", x)); } catch (e) { toast(e.message, true, 9000); b.disabled = false; } };
+    c.querySelectorAll("[data-abrir]").forEach(b => b.onclick = () => pedir(b, b.dataset.abrir === "casa" ? {cual: "casa", abrir: true, minutos: 0}
+      : {cual: "internet", abrir: true, servicio: sv.value, destino: $("#t-destino").value, minutos: +$("#t-minutos").value, control: $("#t-control").checked}));
+    c.querySelectorAll("[data-cerrar]").forEach(b => b.onclick = () => pedir(b, {cual: b.dataset.cerrar, abrir: false}));
+    c.querySelectorAll("[data-copiar]").forEach(b => b.onclick = () => navigator.clipboard.writeText(b.dataset.copiar).then(() => toast("✓ Copied")));
+    if ($("#t-firewall")) $("#t-firewall").onclick = async () => { try { await api("/api/movil/firewall", {}); toast("✓ Done"); } catch (e) { toast(e.message, true); } };
+  }
+  for (const cual of ["casa", "internet"]) { const e = c.querySelector(`[data-vivo="${cual}"]`), t = d[cual]; if (e) e.textContent = `${t.entradas} requests in · ${t.rechazos} rejected` + (t.quedan >= 0 ? ` · closes in ${Math.floor(t.quedan / 60)} h ${t.quedan % 60} min` : ""); }
+  c.querySelectorAll("[data-codigo]").forEach(e => e.textContent = d.codigo);
+  if (document.querySelector("#v-tuneles.activa")) cargarTuneles.t = setTimeout(cargarTuneles, d.internet.abierto && !d.internet.listo ? 1000 : 5000);
 }
 
 // ---------- integrations

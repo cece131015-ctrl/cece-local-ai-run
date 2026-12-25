@@ -1550,6 +1550,163 @@ def probar_enlaces(modelo):
         shutil.rmtree(casa, ignore_errors=True)
 
 
+def probar_mcp(env):
+    """🔌 «cece mcp»: los plugins de Cece para otros programas (Model Context Protocol, por la entrada y la salida)."""
+    dicho = [{"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "p", "version": "1"}}},
+             {"jsonrpc": "2.0", "method": "notifications/initialized"}, {"jsonrpc": "2.0", "id": 2, "method": "tools/list"},
+             {"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "calcular", "arguments": {"expresion": "6*7"}}},
+             {"jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": {"name": "no_existe", "arguments": {}}}, {"jsonrpc": "2.0", "id": 5, "method": "nada"}]
+    c, s = correr([PROGRAMA, "mcp"], entrada="".join(json.dumps(x) + "\n" for x in dicho) + "esto no es JSON\n", timeout=120, env=env)
+    try:
+        r = [json.loads(x) for x in s.splitlines() if x.strip()]  # (por la salida, solo el protocolo)
+        por = {x.get("id"): x for x in r}
+        texto = f"{len(r)} respuestas · {por[1]['result']['serverInfo']['name']} · " + " ".join(t["name"] for t in por[2]["result"]["tools"]) + \
+                f" · 6*7={por[3]['result']['content'][0]['text'].strip()} · error={por[4]['result']['isError']} · {por[5]['error']['code']}"
+    except (ValueError, KeyError) as e:
+        texto = f"{e!r}\n{s}"
+    comprobar("mcp: ofrece los plugins de Cece y los ejecuta", c, texto, 0, ["6 respuestas", "cece", "calcular", "hora_actual", "6*7=42", "error=True", "-32601"])
+
+
+def probar_harness(env):
+    """🐋 DeepSeek Harness sin instalar: lo dice, y nada se baja sin permiso.  (Con él instalado se prueba aparte: ocupa 1 GB.)"""
+    c, s = correr([PROGRAMA, "harness", "status"], timeout=60, env=env)
+    comprobar("harness: sin instalar, lo dice", c, s, 0, ["isn't installed"])
+    c, s = correr([PROGRAMA, "harness"], entrada="n\n", timeout=60, env=env)
+    comprobar("harness: pregunta antes de instalarse", c, s, 1, ["where everything is a plugin", "Install it?"], ["Installed."])
+
+
+def probar_tuneles(modelo):
+    """🌍 Los túneles: por el de Internet (con un ssh de mentira o, si hay sshd, uno de verdad) y el de casa no entra nadie sin la
+    llave; la API, solo con clave; y desde Internet no se controla el PC."""
+    import http.client, socket
+    casa = pathlib.Path(tempfile.mkdtemp(prefix="cece-tunel-"))
+    def libre():
+        with socket.socket() as x:
+            x.bind(("127.0.0.1", 0))
+            return x.getsockname()[1]
+    p_api, p_movil, p_tunel = libre(), libre(), libre()
+    # El ssh de mentira: apunta con qué lo llaman, dice una dirección como localhost.run y espera.
+    falso = casa / ("ssh.cmd" if os.name == "nt" else "ssh")
+    if os.name != "nt":
+        falso.write_text(f"#!/bin/sh\necho \"$@\" > '{casa}/ssh.txt'\necho 'https://admin.localhost.run/ to manage'\necho 'abc123.lhr.life tunneled with tls termination, https://abc123.lhr.life'\nexec sleep 600\n")
+        falso.chmod(0o755)
+    env = dict(ENV, CECE_HOME=str(casa / "d"), CECE_PRUEBA_IP_LAN="127.0.0.2" if platform.system() == "Linux" else "", CECE_PRUEBA_SSH=str(falso), NO_PROXY="127.0.0.1", no_proxy="127.0.0.1", CECE_PRUEBA_SIN_ESPERA="1")
+    correr([PROGRAMA, "settings", "servir-puerto", str(p_api)], timeout=60, env=env)
+    c, s = correr([PROGRAMA, "tunnel", "internet", "--yes"], timeout=60, env=env)
+    comprobar("túnel: si Cece no está abierto, lo dice", c, s, 1, ["cece isn't open"])
+    clave_api = re.search(r"cece-[0-9a-f]{40}", correr([PROGRAMA, "api-keys", "create", "prueba"], timeout=60, env=env)[1]).group(0)
+    srv = subprocess.Popen([PROGRAMA, "serve", str(modelo), "--port", str(p_api), "--phone-port", str(p_movil), "--sin-color"], env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    lineas = []
+    threading.Thread(target=lambda: [lineas.append(x.decode("utf-8", "replace")) for x in srv.stdout], daemon=True).start()
+
+    def pedir(puerto, metodo, ruta, cuerpo=None, cab=None, host="127.0.0.1"):
+        h = http.client.HTTPConnection(host, puerto, timeout=60)
+        try:
+            h.request(metodo, ruta, json.dumps(cuerpo) if cuerpo is not None else None, {**({"Content-Type": "application/json"} if cuerpo is not None else {}), **(cab or {})})
+            r = h.getresponse()
+            return r.status, r.read().decode("utf-8", "replace"), r
+        except OSError as e:
+            return 0, str(e), None
+        finally:
+            h.close()
+
+    try:
+        for _ in range(120):
+            if pedir(p_api, "GET", "/health")[0] == 200: break
+            time.sleep(0.5)
+        token = re.search(r'const TOKEN = "([^"]+)"', pedir(p_api, "GET", "/")[1]).group(1)
+        panel = {"X-Cece-Token": token}
+        tun = lambda x: json.loads(pedir(p_api, "POST", "/api/tuneles", x, panel)[1])
+        malos = [pedir(p_api, "POST", "/api/tuneles", {"cual": "internet", "abrir": True, "servicio": "propio", "destino": d}, panel)[0] for d in ("-oProxyCommand=x", "a b@c", "host", "u@h:99999")]
+        sin = pedir(p_api, "POST", "/api/tuneles", {"cual": "internet", "abrir": True})[0]
+        comprobar("túnel: solo lo abre el panel, y un servidor raro se rechaza", 0, f"{malos} {sin}", 0, ["[400, 400, 400, 400] 403"])
+        if os.name == "nt":
+            return
+        tun({"cual": "internet", "abrir": True, "servicio": "localhost.run", "minutos": 60})
+        for _ in range(50):
+            t = json.loads(pedir(p_api, "GET", "/api/tuneles", None, panel)[1])["internet"]
+            if t.get("listo"): break
+            time.sleep(0.2)
+        orden = (casa / "ssh.txt").read_text()
+        comprobar("túnel: ssh, sin tus claves ni tus ajustes, y da con la dirección", 0, orden + json.dumps({k: v for k, v in t.items() if k != "qr"}), 0,
+                  ["BatchMode=yes", "IdentityAgent=none", "-F none", "nokey@localhost.run", '"url": "https://abc123.lhr.life"', "https://abc123.lhr.life/#k="])
+        puerta = int(re.search(r"127\.0\.0\.1:(\d+)", orden).group(1))
+        cerrado = {f"{m} {r}": pedir(puerta, m, r, *x)[0] for m, r, *x in (("GET", "/"), ("GET", "/movil"), ("GET", "/api/estado"), ("GET", "/api/estado", None, panel), ("GET", "/v1/models"),
+                   ("GET", "/v1/../api/estado", None, {"x-api-key": clave_api}), ("GET", "/v1/models", None, {"x-api-key": "cece-" + "0" * 40}), ("GET", "/health"), ("GET", "/metrics"),
+                   ("POST", "/movil/vincular", {"codigo": "000000"}), ("POST", "/puerta", {"clave": "mala"}), ("POST", "/api/chat", {}, {"Cookie": "cece_puerta=x"}))}
+        dentro_no = token in pedir(puerta, "GET", "/")[1] or "tunnel" not in pedir(puerta, "GET", "/")[1]
+        comprobar("túnel: sin la llave no se entra a nada", 0, f"{cerrado} token fuera: {dentro_no}", 0,
+                  ["'GET /': 200", "'GET /movil': 200", "'GET /api/estado': 401", "'GET /v1/models': 401", "'GET /v1/../api/estado': 40", "'GET /health': 401", "'GET /metrics': 401",
+                   "'POST /movil/vincular': 401", "'POST /puerta': 403", "'POST /api/chat': 401", "token fuera: False"])
+        a = pedir(puerta, "GET", "/v1/models", None, {"Authorization": "Bearer " + clave_api})
+        b = pedir(puerta, "POST", "/v1/chat/completions", {"model": "auto", "stream": True, "max_tokens": 5, "messages": [{"role": "user", "content": "hola"}]}, {"x-api-key": clave_api})
+        comprobar("túnel: la API, con su clave, y en directo", 0, f"{a[0]} {a[1][:80]} · {b[0]} {b[1][-60:]}", 0, ["200", '"auto"', "· 200", "[DONE]"])
+        r = pedir(puerta, "POST", "/puerta", {"clave": t["clave"]})
+        galleta = r[2].getheader("Set-Cookie")
+        sesion = galleta.split(";")[0]
+        codigo = json.loads(pedir(p_api, "GET", "/api/movil", None, panel)[1])["codigo"]
+        r1 = pedir(puerta, "GET", "/api/estado", None, {"Cookie": sesion})[0]
+        r2 = pedir(puerta, "POST", "/movil/vincular", {"codigo": codigo, "nombre": "fuera"}, {"Cookie": sesion})
+        dentro = {"Cookie": sesion + "; " + r2[2].getheader("Set-Cookie").split(";")[0]}
+        r3 = pedir(puerta, "GET", "/api/estado", None, dentro)[0]
+        r4 = pedir(puerta, "POST", "/api/movil/consola", {"orden": "echo no", "shell": "bash"}, dentro)
+        r5 = pedir(puerta, "POST", "/api/chat", {"agente": "programador", "texto": "x"}, dentro)[0]
+        (casa / "d" / "UserAndChats" / "biblioteca" / "peli.mp4").write_bytes(bytes(range(256)) * 400)
+        r6 = pedir(puerta, "GET", "/movil/archivo?ruta=peli.mp4", None, {**dentro, "Range": "bytes=1000-1099"})
+        comprobar("túnel: con la llave y vinculado se entra, pero desde Internet no se controla el PC", 0,
+                  f"{galleta}\nsin vincular {r1} · vincular {r2[0]} · dentro {r3} · consola {r4[0]} {r4[1]} · agente {r5} · trozo {r6[0]} {len(r6[1])} {r6[2].getheader('Content-Range')}", 0,
+                  ["HttpOnly; SameSite=Strict; Secure", "sin vincular 401", "vincular 200", "dentro 200", "consola 403", "off from the Internet", "agente 403", "trozo 206", "bytes 1000-1099/102400"])
+        for _ in range(12): pedir(puerta, "POST", "/puerta", {"clave": "mala"})
+        f1, f2 = pedir(puerta, "POST", "/puerta", {"clave": t["clave"]})[0], pedir(puerta, "GET", "/api/estado", None, dentro)[0]
+        comprobar("túnel: probar llaves a lo loco se frena, y quien ya estaba sigue", 0, f"{f1} {f2}", 0, ["429 200"])
+        tun({"cual": "internet", "abrir": False})
+        comprobar("túnel: cerrado, no queda nada", 0, f"{pedir(puerta, 'GET', '/')[0]} ssh vivo: {subprocess.run(['pgrep', '-f', str(casa) + '/ssh'], capture_output=True).returncode == 0}", 0, ["0 ssh vivo: False"])
+
+        # 🏠 El de casa: otra puerta, en la dirección de la red.
+        t = tun({"cual": "casa", "abrir": True, "puerto": p_tunel})
+        if "casa" in t and t["casa"].get("listo"):
+            ip = re.match(r"http://([\d.]+):", t["casa"]["url"]).group(1)
+            r = [pedir(p_tunel, "GET", "/api/estado", None, None, ip)[0], pedir(p_tunel, "POST", "/puerta", {"clave": t["casa"]["clave"]}, None, ip)[0], pedir(p_tunel, "GET", "/")[0] if ip != "127.0.0.1" else 0]
+            comprobar("túnel de casa: con llave, y solo en la red de casa", 0, f"{r}", 0, ["[401, 200, 0]"])
+
+        # 🔐 Un ssh de verdad: un sshd en este equipo hace de servidor propio.
+        sshd = shutil.which("sshd") or ("/usr/sbin/sshd" if os.path.exists("/usr/sbin/sshd") else None)
+        if platform.system() == "Linux" and sshd and shutil.which("ssh-keygen") and shutil.which("ssh"):
+            k, p_ssh = casa / "k", libre()
+            k.mkdir(mode=0o700)
+            for n in ("host", "yo"): subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", str(k / n)], check=True)
+            shutil.copy(k / "yo.pub", k / "autorizadas")
+            (k / "conf").write_text(f"Port {p_ssh}\nListenAddress 127.0.0.1\nHostKey {k}/host\nAuthorizedKeysFile {k}/autorizadas\nPidFile {k}/pid\nStrictModes no\nUsePAM no\nPasswordAuthentication no\n")
+            (k / "ssh").write_text(f"#!/bin/sh\nexec ssh -i {k}/yo -o IdentitiesOnly=yes -o UserKnownHostsFile={k}/conocidos \"$@\"\n")
+            (k / "ssh").chmod(0o755)
+            try: os.makedirs("/run/sshd", exist_ok=True)
+            except OSError: pass
+            de = subprocess.Popen([sshd, "-D", "-e", "-f", str(k / "conf")], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            time.sleep(1)
+            import getpass
+            p_fuera = libre()
+            t2 = subprocess.Popen([PROGRAMA, "tunnel", "internet", "--server", f"{getpass.getuser()}@127.0.0.1:{p_ssh}", "--port", str(p_fuera), "--phone-port", str(p_movil), "--yes", "--sin-color"],
+                                  env=dict(env, CECE_PRUEBA_SSH=str(k / "ssh")), stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+            dicho = []
+            threading.Thread(target=lambda: [dicho.append(x.decode("utf-8", "replace")) for x in t2.stdout], daemon=True).start()
+            for _ in range(60):
+                if "Key:" in "".join(dicho) or t2.poll() is not None: break
+                time.sleep(0.25)
+            r = [pedir(p_fuera, "GET", "/v1/models")[0], pedir(p_fuera, "GET", "/v1/models", None, {"x-api-key": clave_api})[0], pedir(p_fuera, "GET", "/api/estado")[0]]
+            t2.send_signal(2)
+            try: fin = t2.wait(20)
+            except subprocess.TimeoutExpired: fin = "no se cierra"
+            comprobar("túnel: con un ssh de verdad y un servidor propio (la orden cece tunnel)", fin, "".join(dicho) + f"\npor el túnel: {r} · cerrado: {pedir(p_fuera, 'GET', '/')[0]}", 0,
+                      ["On the other device, first:  ssh -N -L", "Open: http://127.0.0.1:", "por el túnel: [401, 200, 401] · cerrado: 0", "Closed."])
+            tun({"cual": "casa", "abrir": False})
+            de.terminate()
+    finally:
+        srv.terminate()
+        try: srv.wait(20)
+        except subprocess.TimeoutExpired: srv.kill()
+        shutil.rmtree(casa, ignore_errors=True)
+
+
 def con_pantalla(env, pagina):
     """Una pantalla virtual (Xvfb) con Chrome enseñando `pagina`.  Devuelve (env, cerrar) o (None, None)."""
     chrome = shutil.which("google-chrome") or shutil.which("chromium") or shutil.which("chromium-browser")
@@ -1853,6 +2010,8 @@ def main():
     probar_versiones(repo)
     probar_internet()
     probar_vivo()
+    probar_mcp(ENV)
+    probar_harness(ENV)
     probar_movil(env_api, CLAVE)
     if WIN:
         probar_movil_admin(env_api)
@@ -2052,6 +2211,7 @@ def main():
         if (m / "prueba-moe-F16.gguf").is_file():
             probar_dflash(m / "prueba-moe-F16.gguf")
             probar_enlaces(m / "prueba-moe-F16.gguf")
+            probar_tuneles(m / "prueba-moe-F16.gguf")
         probar_charla_panel(moe)
         p("analizar", ["analizar", "llama-moe"], ["Kitchen plan"])
         p("chat, motor propio", ["chat", "llama-moe", "--motor", "cece", "--max", "6", "--sin-revisar"], ["tok/s", "Chat saved"], entrada="hola\n")

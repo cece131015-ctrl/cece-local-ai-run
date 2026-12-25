@@ -17,12 +17,14 @@
 #include "api_ia.hpp"
 #include "claves_api.hpp"
 #include "continuar.hpp"
+#include "harness.hpp"
 #include "integrar.hpp"
 #include "internet.hpp"
 #include "monitor.hpp"
 #include "movil.hpp"
 #include "optimizar.hpp"
 #include "panel_web.hpp"
+#include "tunel.hpp"
 
 #include <cpp-httplib/httplib.h>
 
@@ -374,6 +376,8 @@ class Servidor {
         srv_.listen_after_bind();
         fin = true;
         vigia.join();
+        harness_.parar_todo();
+        for (auto & t : tuneles_) t.cerrar();
         if (movil_) movil_->parar();
         for (auto & d : descargas_) d->parar = true;
         for (auto & h : mudanzas_) h.join();
@@ -408,6 +412,8 @@ class Servidor {
     std::atomic<bool> parando_{false};
     std::atomic<uint64_t> rechazadas_{0}, errores_{0}, peticiones_{0};
     httplib::Server srv_;
+    harness::Harness harness_;       // 🐋 DeepSeek Harness, si se abre desde el panel
+    tunel::Tunel tuneles_[2];        // 🌍 [0] casa, [1] Internet
     std::unique_ptr<movil::ServidorMovil> movil_;  // 📱 el del móvil (si está encendido)
     Monitor monitor_;
     std::string token_panel_;
@@ -488,6 +494,7 @@ class Servidor {
     // ---------------------------------------------------------------- utilidades
     static bool es_local(const std::string & h) { return h == "127.0.0.1" || h == "localhost" || h == "::1"; }
 
+  public:
     static void abrir_navegador(const std::string & url) {
 #if defined(_WIN32)
         ::cece::ejecutar({"cmd", "/c", "start", "", url});
@@ -498,6 +505,7 @@ class Servidor {
 #endif
     }
 
+  private:
     // 🪟 El panel en una ventana propia, sin barras ni pestañas: Chrome, Chromium o Edge con --app (si no hay, el navegador).
     static void abrir_como_app(const std::string & url) {
 #if defined(_WIN32)
@@ -1494,6 +1502,18 @@ class Servidor {
         return r;
     }
 
+    jsonv tuneles_json() {
+        jsonv s = jsonv::array();
+        for (const auto & x : tunel::servicios()) s.push_back({{"id", x.id}, {"nombre", x.nombre}, {"nota", x.nota}});
+#if defined(_WIN32)
+        const bool windows = true;
+#else
+        const bool windows = false;
+#endif
+        return {{"casa", tuneles_[0].estado()}, {"internet", tuneles_[1].estado()}, {"servicios", s}, {"claves_api", ClavesApi::una().hay() || !o_.clave.empty()},
+                {"codigo", movil_ ? movil_->vinculos().codigo() : ""}, {"windows", windows}};
+    }
+
     jsonv cuants_json(const std::string & id) {
         json cat = cargar_catalogo();
         const EnlaceHF enlace = leer_enlace_hf(limpiar_pegado(id));  // 🔗 un enlace pegado
@@ -2401,6 +2421,65 @@ class Servidor {
                 return;
             }
             error_openai(r, 404, "unknown integration «" + id + "»");
+        });
+        // 🐋 DeepSeek Harness: install, open, stop, and its plugins.
+        srv_.Get("/api/harness", [this](const httplib::Request &, httplib::Response & r) { responder_json(r, harness_.estado()); });
+        srv_.Get("/api/harness/plugins", [](const httplib::Request &, httplib::Response & r) {
+            const json j = harness::plugins();
+            if (!j.value("ok", false)) return error_openai(r, 409, j.value("error", "?"));
+            responder_json(r, j["plugins"]);
+        });
+        srv_.Post("/api/harness", [this](const httplib::Request & q, httplib::Response & r) {
+            jsonv j;
+            if (!leer_cuerpo(q, j)) return error_openai(r, 400, "JSON");
+            const std::string que = j.value("accion", "");
+            std::string err, url;
+            if (que == "instalar") {
+                harness_.parar();
+                harness_.instalar_aparte();
+            } else if (harness_.instalando()) {
+                return error_openai(r, 409, "it's still installing");
+            } else if (que == "abrir") {
+                if (!harness_.abrir(contexto_harness(base_url(), o_.clave), 3080, url, err)) return error_openai(r, 500, err);
+            } else if (que == "parar") {
+                harness_.parar();
+            } else if (que == "encender" || que == "apagar" || que == "anadir" || que == "quitar") {
+                const bool abierto = harness_.en_marcha();
+                const json x = harness::cambiar_plugin(que, j.value("plugin", ""));
+                if (!x.value("ok", false)) return error_openai(r, 400, x.value("error", "?"));
+                if (abierto) {  // (un plugin nuevo entra al volver a abrirlo)
+                    harness_.parar();
+                    if (!harness_.abrir(contexto_harness(base_url(), o_.clave), 3080, url, err)) return error_openai(r, 500, "the plugin changed, but the harness doesn't open: " + err);
+                }
+            } else {
+                return error_openai(r, 400, "unknown action");
+            }
+            responder_json(r, harness_.estado());
+        });
+        // 🌍 Los túneles.
+        srv_.Get("/api/tuneles", [this](const httplib::Request &, httplib::Response & r) { responder_json(r, tuneles_json()); });
+        srv_.Post("/api/tuneles", [this](const httplib::Request & q, httplib::Response & r) {
+            jsonv j;
+            if (!leer_cuerpo(q, j)) return error_openai(r, 400, "JSON");
+            tunel::Pedido p;
+            p.internet = j.value("cual", "") == "internet";
+            auto & t = tuneles_[p.internet ? 1 : 0];
+            if (!j.value("abrir", false)) {
+                t.cerrar();
+                return responder_json(r, tuneles_json());
+            }
+            p.servicio = j.value("servicio", p.servicio);
+            p.destino = recortar(j.value("destino", ""));
+            p.puerto = j.value("puerto", p.puerto);
+            p.minutos = std::clamp(j.value("minutos", p.minutos), 0, 100000);
+            p.control = j.value("control", false);
+            p.puerto_panel = o_.puerto;
+            p.puerto_movil = movil_ ? movil_->puerto() : 0;
+            p.clave_api = o_.clave;
+            if (p.puerto < 1 || p.puerto > 65535) return error_openai(r, 400, "that port isn't valid");
+            std::string err;
+            if (!t.abrir(p, err)) return error_openai(r, 400, err);
+            responder_json(r, tuneles_json());
         });
         // 🔑 API keys for cece's API (the key itself only comes back once, when it is created).
         srv_.Get("/api/claves-api", [](const httplib::Request &, httplib::Response & r) { responder_json(r, ClavesApi::una().listar()); });

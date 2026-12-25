@@ -60,7 +60,13 @@ inline bool sin_control() {
     return false;
 #endif
 }
+// 🌍 By the tunnel to the Internet (the door marks it), the same: nothing that controls the PC, unless it was turned on there.
+inline bool sin_control(const httplib::Request & q) { return sin_control() || !q.get_header_value("X-Cece-Fuera").empty(); }
 inline const char * const kSinControl = "off while Cece runs as administrator on the PC: open Cece normally to use it from the phone";
+
+inline const char * sin_control_por(const httplib::Request & q) {
+    return sin_control() ? kSinControl : "off from the Internet: turn it on in the PC, when opening the tunnel";
+}
 
 using json = nlohmann::json;
 
@@ -613,7 +619,7 @@ inline std::string permitir_en_firewall(int puerto) {
     const std::wstring nombre = wide_de(kReglaFirewall);
     std::wstring args = L"-NoProfile -Command \"Remove-NetFirewallRule -DisplayName '" + nombre + L"' -ErrorAction SilentlyContinue; "
                         L"New-NetFirewallRule -DisplayName '" + nombre + L"' -Direction Inbound -Action Allow -Protocol TCP -LocalPort " +
-                        std::to_wstring(puerto) + L" -Program '" + std::wstring(exe, n) + L"' -Profile Private,Public | Out-Null\"";
+                        std::to_wstring(puerto) + L",8095 -Program '" + std::wstring(exe, n) + L"' -Profile Private,Public | Out-Null\"";
     SHELLEXECUTEINFOW e{};
     e.cbSize = sizeof e;
     e.fMask = SEE_MASK_NOCLOSEPROCESS;
@@ -893,17 +899,17 @@ class ServidorMovil {
         srv_.Get(R"(/api/chats/([A-Za-z0-9._-]{1,120})/marcha)", [this](const httplib::Request & q, httplib::Response & r) { pasar(q, r); });
         srv_.Post(R"(/api/chats/([A-Za-z0-9._-]{1,120})/parar)", [this](const httplib::Request & q, httplib::Response & r) { pasar(q, r); });
         srv_.Post(R"(/api/chats/([A-Za-z0-9._-]{1,120})/decir)", [this](const httplib::Request & q, httplib::Response & r) {
-            if (sin_control()) return mal(r, 403, kSinControl);  // (podría dar órdenes a un agente)
+            if (sin_control(q)) return mal(r, 403, sin_control_por(q));  // (podría dar órdenes a un agente)
             pasar(q, r);
         });
         srv_.Delete(R"(/api/chats/([A-Za-z0-9._-]{1,120}))", [this](const httplib::Request & q, httplib::Response & r) { pasar(q, r); });
         srv_.Get(R"(/api/captura/([A-Za-z0-9_\-]+\.(png|jpg|gif|bmp|webp)))", [this](const httplib::Request & q, httplib::Response & r) { pasar(q, r); });
         for (const char * p : {"/api/chat", "/api/descargas", "/api/modelos/cargar", "/api/modelos/defecto", "/api/respuesta", "/api/permiso"})
             srv_.Post(p, [this](const httplib::Request & q, httplib::Response & r) {
-                if (sin_control() && (q.path == "/api/permiso" || q.path == "/api/chat")) {
+                if (sin_control(q) && (q.path == "/api/permiso" || q.path == "/api/chat")) {
                     const json j = json::parse(q.body, nullptr, false);
                     const bool con_agente = !j.is_object() || (j.contains("agente") && !(j["agente"].is_string() && j["agente"].get<std::string>().empty()) && !j["agente"].is_null());
-                    if (q.path == "/api/permiso" || con_agente || (j.contains("vivo") && j["vivo"] != false)) return mal(r, 403, kSinControl);
+                    if (q.path == "/api/permiso" || con_agente || (j.contains("vivo") && j["vivo"] != false)) return mal(r, 403, sin_control_por(q));
                 }
                 pasar(q, r);
             });
@@ -933,7 +939,7 @@ class ServidorMovil {
             responder(r, a);
         });
         srv_.Post("/api/movil/abrir", [](const httplib::Request & q, httplib::Response & r) {
-            if (sin_control()) return mal(r, 403, kSinControl);
+            if (sin_control(q)) return mal(r, 403, sin_control_por(q));
             const json j = json::parse(q.body, nullptr, false);
             const std::string que = j.is_object() ? j.value("abrir", "") : "";
             if (recortar(que).empty()) return mal(r, 400, "missing what to open");
@@ -947,7 +953,7 @@ class ServidorMovil {
             responder(r, {{"ok", true}});
         });
         srv_.Post("/api/movil/consola", [this](const httplib::Request & q, httplib::Response & r) {
-            if (sin_control()) return mal(r, 403, kSinControl);
+            if (sin_control(q)) return mal(r, 403, sin_control_por(q));
             const json j = json::parse(q.body, nullptr, false);
             if (!j.is_object() || recortar(j.value("orden", "")).empty()) return mal(r, 400, "the command is missing");
             responder(r, consola(token_de(q), j.value("orden", ""), j.value("shell", "powershell")));
