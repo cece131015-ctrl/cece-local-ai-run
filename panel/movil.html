@@ -259,7 +259,11 @@ async function cargarModelosChat() {
     var ops = ['<option value="">' + esc("Model: " + (m.defecto || "the default")) + "</option>"];
     (m.catalogo || []).forEach(function (x) { if (x.instalado) ops.push('<option value="' + esc(x.id) + '">' + esc(x.nombre || x.id) + "</option>"); });
     (m.sueltos || []).forEach(function (x) { ops.push('<option value="' + esc(x.id) + '">' + esc(x.id) + "</option>"); });
-    (m.api || []).forEach(function (x) { if (x.clave) ops.push('<option value="' + esc(x.id) + '">☁ ' + esc(x.id) + "</option>"); });
+    (m.api || []).forEach(function (x) {
+      if (!x.clave) return;
+      var l = [x.id]; (x.modelos || []).forEach(function (y) { y = x.prov + ":" + y; if (l.indexOf(y) < 0) l.push(y); });
+      ops.push('<optgroup label="' + esc(x.proveedor) + '">' + l.map(function (y) { return '<option value="' + esc(y) + '">☁ ' + esc(y) + "</option>"; }).join("") + "</optgroup>");
+    });
     s.innerHTML = ops.join("");
   } catch (e) {}
 }

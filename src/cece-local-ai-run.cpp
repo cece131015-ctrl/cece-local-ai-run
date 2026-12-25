@@ -126,7 +126,7 @@ inline int cpu_take(const CpuBusRates& r, double blob, int n, const std::vector<
 }  // namespace cece::prefill
 // ==================================================================================================================================================
 
-static const char * kVersion = "5.8.3";
+static const char * kVersion = "5.9.0";
 static bool g_verbose = false;
 
 // ------------------------------------------------------------------ argumentos
@@ -262,7 +262,7 @@ static void ayuda() {
         "  %schat%s [model] [--continue N|last] [--context 65536] [--system \"...\"] [--think LEVEL]\n"
         "        Chat in the terminal. Chats are saved automatically.\n"
         "  chat openai:gpt-5.5 · anthropic:claude-sonnet-5-5 · google:gemini-3.1-pro-preview · kimi:kimi-k3 · deepseek:deepseek-v4-pro\n"
-        "        ☁️  Models by API key, with the same --think levels.  Keys: keys [set|remove|test|models] PROVIDER\n"
+        "        ☁️  Models by API key, with the same --think levels.  Keys: keys [set|remove|test|models|model] PROVIDER\n"
         "  %smodels%s                       the catalog (✓ = installed)\n"
         "  %sinstall%s <model>              from the catalog, hf:user/repo[:QUANT] or your own .gguf\n"
         "  install gguf: <link>         🔗 the model of any Hugging Face link (the repo, a folder or a file), or a .gguf on the web\n"
@@ -2104,11 +2104,11 @@ static int chat_remoto(const Args & a) {
     if (a.tiene("--proveedor")) {
         d.prov = proveedor_buscar(a.str("--proveedor"));
         if (!d.prov) {
-            std::printf("%s✗ I don't know the provider «%s».%s There are: openai, anthropic, google, kimi and deepseek.\n", ROJO, a.str("--proveedor").c_str(), RESET);
+            std::printf("%s✗ I don't know the provider «%s».%s There are: %s.\n", ROJO, a.str("--proveedor").c_str(), RESET, lista_proveedores(" and ").c_str());
             return 1;
         }
         Destino x;
-        d.modelo = destino_de_texto(nombre, x) ? x.modelo : (a.sueltos.empty() ? std::string(d.prov->modelo) : nombre);
+        d.modelo = destino_de_texto(nombre, x) ? x.modelo : (a.sueltos.empty() ? modelo_de(*d.prov) : nombre);
     } else if (!destino_de_texto(nombre, d)) {
         // «chat openai» a secas: el modelo de siempre de ese proveedor (si no hay un modelo local que se llame así).
         const Proveedor * p = proveedor_buscar(nombre);
@@ -2117,7 +2117,7 @@ static int chat_remoto(const Args & a) {
         bool en_cat = false;
         if (!p || resolver_modelo(nombre, f, id, en_cat)) return -1;
         d.prov = p;
-        d.modelo = p->modelo;
+        d.modelo = modelo_de(*p);
     }
     std::string origen;
     const std::string clave = clave_de(*d.prov, &origen);
@@ -2161,15 +2161,27 @@ static int probar_ik_aqui(const std::string & ruta, bool reordenar) {
 }
 
 // 🔑 Las API keys: claves · claves poner P [CLAVE] · claves quitar P · claves probar P · claves modelos P
+// ☁️ Sin la clave de una empresa: fuera el modelo que elegiste de ella y, si era el de las sesiones nuevas, vuelve el del equipo.
+static void olvidar_empresa(const Proveedor & p) {
+    if (!clave_de(p).empty()) return;  // (la clave sigue en una variable del sistema)
+    cambiar_modelos_ia(p, [](nlohmann::ordered_json & x) { x.clear(); });
+    auto c = cargar_config();
+    Destino d;
+    if (c.contains("modelo") && c["modelo"].is_string() && destino_de_texto(c["modelo"].get<std::string>(), d) && d.prov == &p) {
+        c.erase("modelo");
+        guardar_config(c);
+    }
+}
+
 static int cmd_claves(const Args & a) {
     std::vector<std::string> s = a.sueltos;
     const std::string q = s.empty() ? "ver" : minus(s[0]);
     size_t n = 0;
     const Proveedor * t = proveedores(n);
     auto proveedor_de = [&](size_t i) -> const Proveedor * {
-        if (s.size() <= i) { std::printf("The provider is missing: openai, anthropic, google, kimi or deepseek.\n"); return nullptr; }
+        if (s.size() <= i) { std::printf("The provider is missing: %s.\n", lista_proveedores().c_str()); return nullptr; }
         const Proveedor * p = proveedor_buscar(s[i]);
-        if (!p) std::printf("%s✗ I don't know the provider «%s».%s There are: openai, anthropic, google, kimi and deepseek.\n", ROJO, s[i].c_str(), RESET);
+        if (!p) std::printf("%s✗ I don't know the provider «%s».%s There are: %s.\n", ROJO, s[i].c_str(), RESET, lista_proveedores(" and ").c_str());
         return p;
     };
     if (q == "ver" || q == "lista" || q == "list") {
@@ -2180,12 +2192,13 @@ static int cmd_claves(const Args & a) {
             std::printf("  %s %s%-10s%s %-17s %s%s%s\n", k.empty() ? " " : "✓", CIAN, t[i].id, RESET, t[i].nombre,
                         k.empty() ? TENUE : VERDE, k.empty() ? ("no key (" + std::string(t[i].clave1) + ")").c_str()
                                                          : (enmascarar(k) + " · " + origen).c_str(), RESET);
-            std::printf("    %sdefault model: %s · chat %s:%s%s\n", TENUE, t[i].modelo, t[i].id, t[i].modelo, RESET);
+            const std::string md = modelo_de(t[i]);
+            std::printf("    %sdefault model: %s · chat %s:%s%s\n", TENUE, md.c_str(), t[i].id, md.c_str(), RESET);
         }
         std::printf("\n  Set:   %scece-local-ai-run keys set openai%s (asks for it without showing it)   ·   remove: %skeys remove openai%s\n"
-                    "  Test:  %skeys test openai%s   ·   see its models: %skeys models openai%s\n"
+                    "  Test:  %skeys test openai%s   ·   see its models: %skeys models openai%s   ·   choose one: %skeys model openai%s\n"
                     "  Use:   %scece-local-ai-run chat openai:gpt-5.5 --think medium%s  (same levels: low, medium, high, extra, max, xmax, custom)\n",
-                    CIAN, RESET, CIAN, RESET, CIAN, RESET, CIAN, RESET, CIAN, RESET);
+                    CIAN, RESET, CIAN, RESET, CIAN, RESET, CIAN, RESET, CIAN, RESET, CIAN, RESET);
         return 0;
     }
     if (q == "poner" || q == "set" || q == "añadir" || q == "anadir") {
@@ -2203,6 +2216,7 @@ static int cmd_claves(const Args & a) {
         json j = leer_claves();
         j[p->id] = k;
         if (!escribir_claves(j)) { std::printf("%s✗ I couldn't save the key.%s\n", ROJO, RESET); return 1; }
+        cambiar_modelos_ia(*p, [](json & x) { x.erase("lista"); x.erase("cuando"); });  // (otra clave puede ver otros)
         std::printf("%s✓ %s key saved%s (%s) in %s, for your user only.\n", VERDE, p->nombre, RESET, enmascarar(k).c_str(),
                     ruta_txt(ruta_claves()).c_str());
         if (!recortar(entorno(p->clave1)).empty() || (*p->clave2 && !recortar(entorno(p->clave2)).empty()))
@@ -2215,10 +2229,12 @@ static int cmd_claves(const Args & a) {
         json j = leer_claves();
         j.erase(p->id);
         escribir_claves(j);
+        olvidar_empresa(*p);
         std::printf("%s✓ %s key removed.%s\n", VERDE, p->nombre, RESET);
         return 0;
     }
-    if (q == "probar" || q == "modelos" || q == "test") {
+    if (q == "probar" || q == "modelos" || q == "test" || q == "modelo" || q == "model") {
+        const bool elegir = q == "modelo" || q == "model";
         const Proveedor * p = proveedor_de(1);
         if (!p) return 1;
         std::string origen;
@@ -2228,7 +2244,30 @@ static int cmd_claves(const Args & a) {
         m.configurar({p, p->modelo}, k, a.str("--url"), 0);
         std::vector<std::string> ids;
         std::string err;
+        if (elegir && s.size() > 2) {  // keys model groq NAME
+            std::string x = s[2];
+            if (empieza(x, std::string(p->id) + ":")) x = x.substr(std::strlen(p->id) + 1);
+            if (!nombre_de_modelo_vale(x) || !elegir_modelo(*p, x)) { std::printf("%s✗ I couldn't save that model.%s\n", ROJO, RESET); return 1; }
+            std::printf("%s✓ %s: from now on, %s%s\n", VERDE, p->nombre, x.c_str(), RESET);
+            return 0;
+        }
         if (!m.listar_modelos(ids, err)) { std::printf("%s✗ %s%s\n", ROJO, err.c_str(), RESET); return 1; }
+        if (a.str("--url").empty()) guardar_modelos(*p, ids);
+        if (elegir) {
+            const ModelosDe md = modelos_de(*p);
+            const std::vector<std::string> v = modelos_para_chat(*p, ids);
+            std::printf("\n%s☁️  %s: which model?%s\n", NEGRITA, p->nombre, RESET);
+            for (size_t i = 0; i < v.size(); ++i) std::printf("  %s%2zu%s  %s%s\n", CIAN, i + 1, RESET, v[i].c_str(), v[i] == md.modelo ? "  ← now" : "");
+            std::printf("Number or name (Enter: leave it as it is): ");
+            std::fflush(stdout);
+            std::string x;
+            if (!leer_linea(x) || (x = recortar(x)).empty()) { std::printf("\n"); return 0; }
+            const int num = std::atoi(x.c_str());
+            if (x.find_first_not_of("0123456789") == std::string::npos && num >= 1 && num <= (int) v.size()) x = v[(size_t) num - 1];
+            if (!nombre_de_modelo_vale(x) || !elegir_modelo(*p, x)) { std::printf("%s✗ I couldn't save that model.%s\n", ROJO, RESET); return 1; }
+            std::printf("%s✓ %s: from now on, %s%s\n", VERDE, p->nombre, x.c_str(), RESET);
+            return 0;
+        }
         if (q == "modelos") {
             std::printf("\n%s☁️  %s models%s %s(%zu)%s\n", NEGRITA, p->nombre, RESET, TENUE, ids.size(), RESET);
             for (const auto & x : ids) std::printf("  %s%s:%s%s\n", CIAN, p->id, x.c_str(), RESET);
@@ -2238,7 +2277,7 @@ static int cmd_claves(const Args & a) {
         }
         return 0;
     }
-    std::printf("Usage: cece-local-ai-run keys [set|remove|test|models] <openai|anthropic|google|kimi|deepseek>\n");
+    std::printf("Usage: cece-local-ai-run keys [set|remove|test|models|model] <%s>\n", lista_proveedores("|", "|").c_str());
     return 1;
 }
 

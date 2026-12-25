@@ -10,6 +10,7 @@ import tempfile
 import base64, http.server, json, os, re, struct, threading, time, zlib
 
 CLAVE = "clave-prueba"
+GROQ = ("llama-3.3-70b-versatile", "meta-models/muse-spark-open", "openai/gpt-oss-120b", "openai/gpt-oss-20b", "qwen/qwen3-vieja", "qwen/qwen3.8-27b")
 
 
 def _adjuntos_openai(mensajes):
@@ -68,6 +69,9 @@ class _Manejador(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
         if not self._clave_ok():
             return self._json(401, {"error": {"message": "Incorrect API key provided"}})
+        if self.path.startswith("/groq/models"):  # (como la de verdad: también voz, filtros y retirados)
+            return self._json(200, {"object": "list", "data": [{"id": x, "object": "model", "active": x != "retirado-1b", "context_window": 131072} for x in
+                (*GROQ, "whisper-large-v3", "canopylabs/orpheus-v1-english", "meta-llama/llama-prompt-guard-2-22m", "retirado-1b")]})
         if self.path.startswith("/models") or self.path.startswith("/v1/models"):
             if "pageSize" in self.path:
                 return self._json(200, {"models": [{"name": "models/gemini-3.1-pro-preview"}, {"name": "models/gemini-2.5-flash"}]})
@@ -80,7 +84,9 @@ class _Manejador(http.server.BaseHTTPRequestHandler):
         if not self._clave_ok():
             return self._json(401, {"error": {"message": "invalid x-api-key", "type": "authentication_error"}})
         try:
-            if self.path.endswith("/chat/completions"):
+            if self.path == "/groq/chat/completions":
+                self._groq(cuerpo)
+            elif self.path.endswith("/chat/completions"):
                 self._openai(cuerpo)
             elif self.path.endswith("/messages"):
                 self._anthropic(cuerpo)
@@ -103,6 +109,48 @@ class _Manejador(http.server.BaseHTTPRequestHandler):
                 self._json(404, {"error": {"message": "ruta desconocida"}})
         except (BrokenPipeError, ConnectionResetError):
             pass  # el programa cortó (razonamiento pasado de presupuesto o Ctrl+C)
+
+    # ------------------------------------------------------------------ Groq (tan estricto como el de verdad)
+    def _groq(self, c):
+        m, msgs = c.get("model", ""), c.get("messages", [])
+        esf, fmt, tope = c.get("reasoning_effort"), c.get("reasoning_format"), c.get("max_completion_tokens")
+        mal = lambda t, codigo=400: self._json(codigo, {"error": {"message": t, "type": "invalid_request_error"}})
+        if m.split("-prueba")[0] not in GROQ:
+            return mal(f"The model `{m}` does not exist or you do not have access to it.", 404)
+        for i, x in enumerate(msgs):
+            for k in x:
+                if k not in ("role", "content"):
+                    return mal(f"'messages.{i}' : for 'role:{x['role']}' the following must be satisfied[('messages.{i}' : property '{k}' is unsupported)]")
+        vale = next((v for k, v in (("gpt-oss", ("low", "medium", "high")), ("qwen3.8", ("none", "default", "low", "medium", "high")),
+                                    ("qwen3-vieja", ("none", "default")), ("muse", ("low", "medium", "high", "xhigh"))) if k in m), ())
+        if esf and not vale:
+            return mal("`reasoning_effort` is not supported with this model")
+        if esf and esf not in vale:
+            return mal(f"`reasoning_effort` must be one of {', '.join(vale)}")
+        if fmt and "qwen" not in m and "muse" not in m:
+            return mal("`reasoning_format` is not supported with this model")
+        if "max_tokens" in c:
+            return mal("max_tokens is deprecated")
+        imgs = sum(p.get("type") == "image_url" for x in msgs if isinstance(x.get("content"), list) for p in x["content"])
+        if imgs > 3:
+            return mal("Too many images provided. This model supports up to 3 images")
+        lleno = lambda pedido, resto, codigo: mal(f"R{resto[0]} for model `{m}` in organization `org_1` service tier `on_demand` on tokens per minute (TPM): Limit 8000, {resto[1]}Requested {pedido}, {resto[2]}", codigo)
+        if "-prueba-minuto" in m and 1500 + (tope or 65536) > 8000:
+            return lleno(1500 + (tope or 65536), ("equest too large", "", "please reduce your message size and try again."), 413)
+        if "-prueba-enorme" in m:
+            return lleno(52000, ("equest too large", "", "please reduce your message size and try again."), 413)
+        if "-prueba-espera" in m:
+            _Manejador.esperas = getattr(_Manejador, "esperas", 0) + 1
+            if _Manejador.esperas % 2:
+                return lleno(1200, ("ate limit reached", "Used 7900, ", "Please try again in 1.5s. Need more tokens?"), 429)
+        self._sse()
+        piensa = "gpt-oss" in m or "muse" in m or (esf not in (None, "none", "default"))
+        if piensa:
+            self._dato({"choices": [{"index": 0, "delta": {"reasoning": "pienso. ", "content": ""}}]})
+        eco = f"eco: groq modelo={m} esfuerzo={esf} formato={fmt} tope={tope} turnos={sum(x['role'] == 'user' for x in msgs)} imagenes={imgs}"
+        self._dato({"choices": [{"index": 0, "delta": {"content": eco}}]})
+        self._dato({"choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}], "x_groq": {"id": "req_1", "usage": {"prompt_tokens": 41, "completion_tokens": 17}}})
+        self.wfile.write(b"data: [DONE]\n\n")
 
     # ------------------------------------------------------------------ OpenAI, Kimi y DeepSeek
     def _openai(self, c):

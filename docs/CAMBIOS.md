@@ -2,6 +2,13 @@
 
 Newest first. Back to the [README](../README.md). (Entries before 4.10 are kept in Spanish, as they were written.)
 
+## ☁️ 5.9.0: Groq, and choose the model of each company
+
+- **Choose the model:** in the panel's **API keys** each company has a list with the models your key sees; the one you choose is the one it uses. In the chat (also on
+  the phone) you can choose any of them for that session. In the terminal: `cece keys model openai`. Those that aren't for chatting (voice, images…) don't show up.
+- **Groq:** `cece keys set groq` or the panel, and `groq:openai/gpt-oss-120b`, with the same thinking levels. It respects the limits per minute of its free plan: it asks
+  for shorter answers if needed, and if the company says to wait a few seconds, it waits and goes on by itself (with OpenAI too).
+
 ## 🔑 5.8.3: a place for your API keys
 
 - **🔑 API keys, in the side bar of the panel:** paste your key of OpenAI, Anthropic, Google, Kimi or DeepSeek, and Cece saves it and tests it. Their models then show up

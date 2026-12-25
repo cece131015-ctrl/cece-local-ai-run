@@ -212,6 +212,7 @@ struct EmisorPanel : EmisorSSE {
     bool seguir = false;                              // puede acabar sin nadie al otro lado
     std::atomic<bool> con_estado{false}, fin{false};
     std::atomic<int64_t> pensando{0};                 // desde cuándo se espera el primer token
+    std::atomic<int64_t> espera_api{0};               // ☁️ hasta cuándo ha pedido esperar la empresa (límite por minuto)
     int64_t sin_nadie = 0;
     std::thread latido;
 
@@ -241,7 +242,10 @@ struct EmisorPanel : EmisorSSE {
                 std::this_thread::sleep_for(std::chrono::milliseconds(250));
                 if (i % 8 != 0 || fin) continue;
                 const int64_t ya = segundos_unix(), desde = pensando;
-                if (desde > 0 && ya - desde >= 4) {
+                if (const int64_t hasta = espera_api; hasta > ya) {
+                    con_estado = true;
+                    dato({{"tipo", "estado"}, {"texto", "⏳ Your plan's limit per minute was reached: going on in " + std::to_string(hasta - ya) + " s"}});
+                } else if (desde > 0 && ya - desde >= 4) {
                     con_estado = true;
                     dato({{"tipo", "estado"}, {"texto", "⏳ Reading the conversation… " + std::to_string(ya - desde) + " s"}});
                     if (pensando == 0) quitar_estado();
@@ -909,7 +913,8 @@ class Servidor {
         optimizar::despierto();
         preparar_imagenes(p.mensajes, mc.motor->ve_imagenes());  // 👁 si no ve imágenes, una nota en su lugar
         const bool con_herr = !p.herramientas.empty() && !p.sin_herramientas;
-        if (auto * ep = dynamic_cast<EmisorPanel *>(&em)) ep->pensando = segundos_unix();
+        struct Espera { ~Espera() { g_espera_api = nullptr; } } espera;
+        if (auto * ep = dynamic_cast<EmisorPanel *>(&em)) { ep->pensando = segundos_unix(); g_espera_api = &ep->espera_api; }
         std::string sistema = p.sistema;
         if (con_herr) sistema += (sistema.empty() ? "" : "\n\n") + bloque_herramientas(p.herramientas);
         NivelPensar nivel;
@@ -1414,7 +1419,11 @@ class Servidor {
         for (const auto & f : modelos_sueltos(cat)) anadir(nombre_suelto(f), "cece-local");
         size_t n = 0;
         const Proveedor * pv = proveedores(n);
-        for (size_t i = 0; i < n; ++i) if (!clave_de(pv[i]).empty()) anadir(std::string(pv[i].id) + ":" + pv[i].modelo, pv[i].id);
+        for (size_t i = 0; i < n; ++i) if (!clave_de(pv[i]).empty()) {
+            const ModelosDe md = modelos_de(pv[i]);
+            anadir(std::string(pv[i].id) + ":" + md.modelo, pv[i].id);
+            for (const auto & x : md.lista) if (x != md.modelo) anadir(std::string(pv[i].id) + ":" + x, pv[i].id);
+        }
         for (const auto & ag : agentes_.lista()) anadir("agente:" + ag.nombre, "cece-agente");
         const std::string def = modelo_defecto();
         bool esta = def.empty();
@@ -1495,7 +1504,12 @@ class Servidor {
         size_t n = 0;
         const Proveedor * pv = proveedores(n);
         for (size_t i = 0; i < n; ++i)
-            r["api"].push_back({{"id", std::string(pv[i].id) + ":" + pv[i].modelo}, {"proveedor", pv[i].nombre}, {"clave", !clave_de(pv[i]).empty()}});
+        {
+            const ModelosDe md = modelos_de(pv[i]);
+            const bool hay = !clave_de(pv[i]).empty();
+            r["api"].push_back({{"id", std::string(pv[i].id) + ":" + md.modelo}, {"prov", pv[i].id}, {"proveedor", pv[i].nombre}, {"clave", hay},
+                                {"modelos", hay ? jsonv(md.lista) : jsonv::array()}, {"vieja", hay && md.vieja()}});
+        }
         std::string t;
         jsonv rend = leer_archivo(carpeta_usuario() / "rendimiento.json", t) ? jsonv::parse(t, nullptr, false) : jsonv::object();
         r["rendimiento"] = rend.is_object() ? rend.value("modelos", jsonv::object()) : jsonv::object();
@@ -1509,7 +1523,8 @@ class Servidor {
         for (size_t i = 0; i < n; ++i) {
             std::string origen;
             const std::string k = clave_de(p[i], &origen);
-            a.push_back({{"id", p[i].id}, {"nombre", p[i].nombre}, {"modelo", p[i].modelo}, {"hay", !k.empty()}, {"clave", k.empty() ? "" : enmascarar(k)},
+            const ModelosDe md = modelos_de(p[i]);
+            a.push_back({{"id", p[i].id}, {"nombre", p[i].nombre}, {"modelo", md.modelo}, {"modelos", md.lista}, {"vieja", !k.empty() && md.vieja()}, {"hay", !k.empty()}, {"clave", k.empty() ? "" : enmascarar(k)},
                          {"variable", empieza(origen, "variable ") ? origen.substr(9) : ""}, {"guardada", !recortar(clave_guardada(p[i])).empty()}});
         }
         return a;
@@ -2630,6 +2645,8 @@ class Servidor {
                     else c.erase(p->id);
                     if (!escribir_claves(c)) return error_openai(r, 500, "couldn't save it");
                 }
+                cambiar_modelos_ia(*p, [&](nlohmann::ordered_json & x) { x.erase("lista"); x.erase("cuando"); });  // (otra clave puede ver otros)
+                if (que == "quitar") olvidar_empresa(*p);
                 // (lo que estuviera abierto de ese proveedor seguiría con la clave de antes)
                 std::vector<std::string> abiertos;
                 {
@@ -2638,6 +2655,13 @@ class Servidor {
                         if (Destino d; destino_de_texto(n, d) && d.prov == p) abiertos.push_back(n);
                 }
                 for (const auto & n : abiertos) soltar(n);
+                return responder_json(r, claves_ia_json());
+            }
+            if (que == "modelo") {  // el que se usa de esa empresa si no se dice cuál
+                std::string m = recortar(j.value("modelo", ""));
+                if (empieza(m, std::string(p->id) + ":")) m = m.substr(std::strlen(p->id) + 1);
+                if (!m.empty() && !nombre_de_modelo_vale(m)) return error_openai(r, 400, "that isn't the name of a model");
+                if (!elegir_modelo(*p, m)) return error_openai(r, 500, "couldn't save it");
                 return responder_json(r, claves_ia_json());
             }
             if (que == "probar") {
@@ -2651,6 +2675,7 @@ class Servidor {
                     for (size_t i; (i = err.find(k)) != std::string::npos;) err.replace(i, k.size(), enmascarar(k));  // (por si la repite el error)
                     return error_openai(r, 400, err);
                 }
+                guardar_modelos(*p, ids);
                 return responder_json(r, {{"ok", true}, {"modelos", ids.size()}});
             }
             error_openai(r, 400, "unknown action");

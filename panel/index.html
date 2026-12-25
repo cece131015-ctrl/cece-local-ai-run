@@ -261,7 +261,7 @@ a.btn{text-decoration:none;color:inherit}a.btn.prim{color:#000}
 
 <section class="vista" id="v-claves">
   <h1>API keys</h1>
-  <p class="sub">Use other companies' AIs from cece, with your own key. When you choose one of their models, what you write goes to that company, and it charges you for it. With your local models nothing leaves this computer.</p>
+  <p class="sub">Use other companies' AIs from cece, with your own key: save it and choose the model, here or in each session. When you choose one of theirs, what you write goes to that company, and it charges you for it. With your local models nothing leaves this computer.</p>
   <h2>Your keys for other AIs</h2>
   <div id="claves-ia"></div>
   <p class="tenue">They're kept on this computer, in <code>UserAndChats/claves.json</code>, as plain text: anyone who can open your user's files can read them. Here you only see their first and last letters.</p>
@@ -475,7 +475,9 @@ for (const [id, k] of [["#c-modo", "modo"], ["#c-acceso", "acceso"], ["#c-nivel"
   if ([...$(id).options].some(o => o.value === guardado(k)) && guardado(k)) $(id).value = guardado(k);
   $(id).addEventListener("change", () => { guardado(k, $(id).value); pintarModo(); });
 }
-$("#c-modelo").addEventListener("change", pintarModo); pintarModo();
+let modeloNuevas = "";  // the one you chose for new sessions; an old one goes back to its own
+$("#c-modelo").addEventListener("change", () => { modeloNuevas = $("#c-modelo").value; pintarModo(); }); pintarModo();
+function ponerModelo(id) { const s = $("#c-modelo"); s.value = [...s.options].some(o => o.value === id) ? id : ""; }
 async function cargarChat() {
   try {
     const [mods, ags] = await Promise.all([api("/api/modelos"), api("/api/agentes"), cargarSesiones()]);
@@ -483,13 +485,24 @@ async function cargarChat() {
     const ops = [["", mods.defecto || "No model yet"], ["auto", "Auto (cece picks)"]];
     mods.catalogo.filter(m => m.instalado && m.id !== mods.defecto).forEach(m => ops.push([m.id, m.id + " · " + m.instalado.cuant]));
     mods.sueltos.forEach(m => ops.push([m.id, m.id]));
-    mods.api.filter(m => m.clave).forEach(m => ops.push([m.id, "☁️ " + m.id]));
-    (ags.agentes || []).forEach(a => ops.push(["agente:" + a.nombre, "🤖 " + a.nombre]));
-    sel.innerHTML = ops.map(([v, t]) => `<option value="${esc(v)}">${esc(t)}</option>`).join("");
+    const opcion = ([v, t]) => `<option value="${esc(v)}">${esc(t)}</option>`, grupo = (n, l) => l.length ? `<optgroup label="${esc(n)}">${l.map(opcion).join("")}</optgroup>` : "";
+    sel.innerHTML = ops.map(opcion).join("") +
+      mods.api.filter(m => m.clave).map(m => grupo(m.proveedor + " (with your key)", [...new Set([m.id, ...m.modelos.map(x => m.prov + ":" + x)])].map(x => [x, "☁️ " + x]))).join("") +
+      grupo("Agents", (ags.agentes || []).map(a => ["agente:" + a.nombre, "🤖 " + a.nombre]));
+    mirarModelos(mods.api.filter(m => m.clave && m.vieja).map(m => m.prov), cargarChat);
     if (antes) sel.value = antes;
     if (sel.selectedIndex < 0) sel.value = "";
     pintarModo();
   } catch (e) { toast(e.message, true); }
+}
+// ☁️ Which models each key sees: asked to the company once a day (it's free).
+const miradas = new Set();
+async function mirarModelos(provs, luego) {
+  const l = provs.filter(p => !miradas.has(p));
+  if (!l.length) return;
+  l.forEach(p => miradas.add(p));
+  const r = await Promise.allSettled(l.map(p => api("/api/claves", {accion: "probar", proveedor: p})));
+  if (r.some(x => x.status === "fulfilled")) luego();
 }
 // The sessions, by folder.
 async function cargarSesiones() {
@@ -517,7 +530,7 @@ function pintarTareas(l) {
 function nuevoChat() {
   if (controlador) { toast("It's still working: stop it first, or wait"); return; }
   chatId = ""; $("#mensajes").innerHTML = '<div class="vacio">What are we cooking today?<small>Pick a folder and tell me what to do in it, or just talk.</small></div>';
-  $("#chat").classList.add("vacia"); $("#c-titulo").textContent = "New session"; $("#c-info").textContent = ""; pintarTareas([]); ponerCarpeta(guardado("carpeta")); cargarChat();
+  $("#chat").classList.add("vacia"); $("#c-titulo").textContent = "New session"; $("#c-info").textContent = ""; pintarTareas([]); ponerCarpeta(guardado("carpeta")); ponerModelo(modeloNuevas); cargarChat();
 }
 async function abrirChat(id) {
   if (controlador && enMarcha !== id) { toast("It's still working in the other session: stop it first, or wait"); return; }
@@ -539,7 +552,8 @@ async function abrirChat(id) {
     if (ll.length) { if (t) paso(d, t); sinResultado = ll.filter(x => x.name).map(x => herramienta(d, x.name, x.arguments)); } else pintar(d, t);
   }
   if (d) acabarPasos(d);
-  if (c.modelo.startsWith("agente:")) $("#c-modelo").value = c.modelo; else { if (esAgente()) $("#c-modelo").value = ""; $("#c-modo").value = c.modo || "chat"; if (c.acceso) $("#c-acceso").value = c.acceso; }
+  ponerModelo(c.modelo);
+  if (!esAgente()) { $("#c-modo").value = c.modo || "chat"; if (c.acceso) $("#c-acceso").value = c.acceso; }
   ponerCarpeta(c.carpeta); pintarTareas(c.tareas); pintarModo(); cargarSesiones(); z.scrollTop = z.scrollHeight;
 }
 async function borrarChat(id) { if (!confirm("Delete this chat?")) return; await api("/api/chats/" + encodeURIComponent(id), null, "DELETE"); if (id === chatId) nuevoChat(); else cargarChat(); }
@@ -844,8 +858,8 @@ async function cargarModelos() {
     $("#catalogo").innerHTML = "<table><tr><th>Model</th><th>Kind</th><th></th></tr>" + j.catalogo.map(m => `<tr><td><b>${esc(m.id)}</b> ${m.instalado ? '<span class="chip ok">✓</span>' : ""}
       <div class="tenue" style="font-size:12px">${esc(m.nota)}</div></td><td>${esc(m.tipo)}</td><td class="fila"><button class="btn peq" data-a="${esc(m.id)}" onclick="verCuants(this.dataset.a)">Quantizations</button>
       <button class="btn peq prim" data-a="${esc(m.id)}" onclick="descargar(this.dataset.a,'')">Install the one that fits</button></td></tr>`).join("") + "</table>";
-    $("#api").innerHTML = j.api.map(a => `<span class="chip ${a.clave ? "ok" : ""}">${a.clave ? "✓" : "○"} ${esc(a.id)}</span>`).join(" ") +
-      '<div class="tenue" style="margin-top:6px">Add a key with <code>cece-local-ai-run keys set openai</code> (or anthropic, google, kimi, deepseek).</div>';
+    $("#api").innerHTML = j.api.map(a => `<span class="chip ${a.clave ? "ok" : ""}">${a.clave ? "✓ " + esc(a.id) : "○ " + esc(a.proveedor)}</span>`).join(" ") +
+      '<div style="margin-top:8px"><button class="btn peq" onclick="ver(\'claves\')">Keys and models of each company</button></div>';
     descargas();
   } catch (e) { toast(e.message, true); }
 }
@@ -1025,26 +1039,41 @@ async function actualizar() {
   try { const r = await api("/api/actualizar", {}); toast(r.mensaje); } catch (e) { toast(e.message, true); $("#b-actualizar").disabled = false; }
 }
 // ☁️ Keys for other AIs.  The whole key only travels once, to be saved.
-const DONDE = {openai: "https://platform.openai.com/api-keys", anthropic: "https://console.anthropic.com/settings/keys", google: "https://aistudio.google.com/apikey", kimi: "https://platform.moonshot.ai/console/api-keys", deepseek: "https://platform.deepseek.com/api_keys"};
+const DONDE = {openai: "https://platform.openai.com/api-keys", anthropic: "https://console.anthropic.com/settings/keys", google: "https://aistudio.google.com/apikey", kimi: "https://platform.moonshot.ai/console/api-keys", deepseek: "https://platform.deepseek.com/api_keys", groq: "https://console.groq.com/keys"};
+const fichaIA = prov => $(`#claves-ia [data-prov="${prov}"]`);
+function diceIA(prov, texto, mal) { const e = fichaIA(prov)?.querySelector("[role=status]"); if (e) { e.textContent = texto; e.style.color = mal === undefined ? "" : mal ? "var(--mal)" : "var(--ok)"; } }
 async function cargarClavesIA(datos) {
   const c = $("#claves-ia");
   let l;
   try { l = Array.isArray(datos) ? datos : await api("/api/claves"); } catch (e) { c.innerHTML = `<div class="tenue">${esc(e.message)}</div>`; return; }
+  const aMedias = [...c.querySelectorAll("form")].map(f => [f.dataset.prov, f.clave.value, f.contains(document.activeElement) && document.activeElement === f.clave]);  // (another key half pasted)
+  const modelos = p => [...new Set([p.modelo, ...p.modelos])].map(m => `<option value="${esc(m)}">${esc(m)}${p.modelos.length && !p.modelos.includes(m) ? " (not in your key's list)" : ""}</option>`).join("") + '<option value="*">Another one…</option>';
   c.innerHTML = l.map(p => `<form class="tarjeta" data-prov="${esc(p.id)}" style="margin-bottom:8px"><div class="fila" style="justify-content:space-between"><div><b>${esc(p.nombre)}</b> ${p.hay ? `<span class="chip">key set</span> <code class="tenue">${esc(p.clave)}</code>` : '<span class="chip">no key</span>'}</div>
       <a href="${esc(DONDE[p.id] || "#")}" target="_blank" rel="noreferrer">Get a key</a></div>
     ${p.variable ? `<p class="tenue" style="margin:6px 0 0">It comes from the variable <code>${esc(p.variable)}</code> of your system, which wins over the one you save here.</p>` : ""}
     <div class="fila" style="margin-top:8px"><input type="password" name="clave" autocomplete="off" spellcheck="false" placeholder="${p.guardada ? "paste a new one to change it" : "paste your key"}" aria-label="${esc(p.nombre)} key" style="flex:1;min-width:200px"><button class="btn prim">Save</button>
       ${p.hay ? '<button class="btn" type="button" data-que="probar">Test</button>' : ""}${p.guardada ? '<button class="btn peligro" type="button" data-que="quitar">Remove</button>' : ""}</div>
-    <div class="tenue" role="status" style="margin-top:6px">${p.hay ? "In the chat, choose the model <code>" + esc(p.id + ":" + p.modelo) + "</code>" : ""}</div></form>`).join("");
-  c.querySelectorAll("form").forEach(f => {
-    const prov = f.dataset.prov, dice = (t, mal) => { const e = f.querySelector("[role=status]"); e.textContent = t; e.style.color = mal ? "var(--mal)" : "var(--ok)"; };
-    const probar = async f2 => { const e = f2.querySelector("[role=status]"); e.textContent = "Testing…"; e.style.color = "";
-      try { const r = await api("/api/claves", {accion: "probar", proveedor: prov}); e.textContent = `✓ It works: it sees ${r.modelos} models. In the chat, choose ${prov}:…`; e.style.color = "var(--ok)"; } catch (x) { e.textContent = "✗ " + x.message; e.style.color = "var(--mal)"; } };
+    ${p.hay ? `<div class="fila" style="margin-top:8px"><label class="tenue" for="mod-${esc(p.id)}">Model</label><select id="mod-${esc(p.id)}" name="modelo" style="flex:1;min-width:200px">${modelos(p)}</select><button class="btn" type="button" data-que="defecto">Use in new sessions</button></div>` : ""}
+    <div class="tenue" role="status" style="margin-top:6px"></div></form>`).join("");
+  for (const [prov, v, foco] of aMedias) { const f = fichaIA(prov); if (f) { f.clave.value = v; if (foco) f.clave.focus(); } }
+  l.forEach(p => {
+    const f = fichaIA(p.id), prov = p.id, mal = e => diceIA(prov, "✗ " + e.message, true);
     f.onsubmit = async ev => { ev.preventDefault(); const clave = f.clave.value.trim(); if (!clave) return f.clave.focus();
-      dice("Saving…"); try { const l2 = await api("/api/claves", {accion: "poner", proveedor: prov, clave}); f.clave.value = ""; await cargarClavesIA(l2); probar($(`#claves-ia [data-prov="${prov}"]`)); } catch (e) { dice("✗ " + e.message, true); } };
-    f.querySelector("[data-que=probar]")?.addEventListener("click", () => probar(f));
-    f.querySelector("[data-que=quitar]")?.addEventListener("click", async () => { if (!confirm("Remove this key from cece? (It stays valid at the company until you delete it there.)")) return; try { cargarClavesIA(await api("/api/claves", {accion: "quitar", proveedor: prov})); } catch (e) { dice("✗ " + e.message, true); } });
+      miradas.add(prov); diceIA(prov, "Saving…");
+      try { const l2 = await api("/api/claves", {accion: "poner", proveedor: prov, clave}); f.clave.value = ""; await cargarClavesIA(l2); probarClave(prov); } catch (e) { mal(e); } };
+    f.querySelector("[data-que=probar]")?.addEventListener("click", () => probarClave(prov));
+    f.querySelector("[data-que=quitar]")?.addEventListener("click", async () => { if (!confirm("Remove this key from cece? (It stays valid at the company until you delete it there.)")) return; try { await cargarClavesIA(await api("/api/claves", {accion: "quitar", proveedor: prov})); } catch (e) { mal(e); } });
+    f.modelo?.addEventListener("change", async () => {
+      let modelo = f.modelo.value;
+      if (modelo === "*") { modelo = (prompt(`Exact name of the ${p.nombre} model`) || "").trim(); if (!modelo) { f.modelo.value = p.modelo; return; } }
+      try { await cargarClavesIA(await api("/api/claves", {accion: "modelo", proveedor: prov, modelo})); diceIA(prov, `✓ ${p.nombre}: ${modelo}`, false); } catch (e) { f.modelo.value = p.modelo; mal(e); } });
+    f.querySelector("[data-que=defecto]")?.addEventListener("click", async () => { try { await api("/api/modelos/defecto", {id: prov + ":" + p.modelo}); diceIA(prov, `✓ New sessions start with ${prov}:${p.modelo}`, false); estado(); } catch (e) { mal(e); } });
   });
+  mirarModelos(l.filter(p => p.vieja).map(p => p.id), cargarClavesIA);
+}
+async function probarClave(prov) {
+  miradas.add(prov); diceIA(prov, "Testing…");
+  try { const r = await api("/api/claves", {accion: "probar", proveedor: prov}); await cargarClavesIA(); diceIA(prov, `✓ It works: it sees ${r.modelos} models`, false); } catch (e) { diceIA(prov, "✗ " + e.message, true); }
 }
 // 🔑 Keys of cece's own API
 async function cargarClaves() {

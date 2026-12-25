@@ -9,7 +9,7 @@
 Own C++ engine · OpenAI- and Anthropic-compatible API · web panel · agent that drives the computer · Windows, macOS, Linux, ARM64 and Android
 
 [![Tests](https://github.com/cece131015-ctrl/cece-local-ai-run/actions/workflows/pruebas.yml/badge.svg)](https://github.com/cece131015-ctrl/cece-local-ai-run/actions/workflows/pruebas.yml)
-![Version](https://img.shields.io/badge/version-5.8.3-blue)
+![Version](https://img.shields.io/badge/version-5.9.0-blue)
 ![Systems](https://img.shields.io/badge/Windows%20%7C%20macOS%20%7C%20Linux%20%7C%20ARM64%20%7C%20Android-informational)
 [![License](https://img.shields.io/badge/license-MIT-green)](LICENSE)
 
@@ -330,7 +330,8 @@ the library at the phone's storage and starts by itself with Termux:Boot.
 ```bash
 cece keys set openai                    # asks for the key without showing it
 cece chat openai:gpt-5.5 --think alto
-cece chat anthropic:claude-sonnet-5-5   # also google:… · kimi:… · deepseek:…
+cece chat anthropic:claude-sonnet-5-5   # also google:… · kimi:… · deepseek:… · groq:…
+cece keys model groq                    # choose which of their models to use
 ```
 
 Keys live in `UserAndChats/claves.json`, readable only by your user. They never go on the command line.

@@ -1860,6 +1860,8 @@ def probar_claves_panel():
         env[f"{v}_BASE_URL"] = ia.url
         if v != "MOONSHOT": env.pop(f"{v}_API_KEY", None)
     env.pop("GOOGLE_API_KEY", None)
+    env.pop("GROQ_API_KEY", None)
+    env["GROQ_BASE_URL"] = ia.url + "/groq"
     registro = open(casa / "salida.txt", "wb")
     srv = subprocess.Popen([PROGRAMA, "serve", "--port", str(puerto), "--sin-movil", "--sin-color"], env=env, stdout=registro, stderr=subprocess.STDOUT)
     token, todo = [""], []
@@ -1900,6 +1902,23 @@ def probar_claves_panel():
                   ["200 (400,", "the key isn't valid", "· False", '"modelos":2', "200 {", "eco", "openai:gpt-5.5"])
         q = pedir("POST", "/api/claves", {"accion": "quitar", "proveedor": "openai"})[1]
         h3 = hablar()[1]
+        pon = lambda accion, **x: pedir("POST", "/api/claves", {"accion": accion, "proveedor": "groq", **x})
+        ficha = lambda: next(x for x in json.loads(pedir("GET", "/api/claves")[1]) if x["id"] == "groq")
+        en_chat = lambda: next(x for x in json.loads(pedir("GET", "/api/modelos")[1])["api"] if x["prov"] == "groq")
+        pon("poner", clave=CLAVE)
+        f0, _, f1, e1 = ficha(), pon("probar"), ficha(), en_chat()
+        m1 = [pon("modelo", modelo=x)[0] for x in ("con espacios dentro", "groq:qwen/qwen3.8-27b")]
+        f2, e2 = ficha(), en_chat()
+        v1 = [x["id"] for x in json.loads(pedir("GET", "/v1/models")[1])["data"] if x["id"].startswith("groq:")]
+        d1 = pedir("POST", "/api/modelos/defecto", {"id": "groq:"})[1]
+        h4 = pedir("POST", "/v1/chat/completions", {"model": "groq:llama-3.3-70b-versatile", "messages": [{"role": "user", "content": "hola"}]})[1]
+        pon("quitar")
+        f3, def3 = ficha(), json.loads(pedir("GET", "/api/modelos")[1])["defecto"]
+        comprobar("panel: Groq y el modelo de cada empresa (lista, elegir, usar otro en el chat, quitar)", 0,
+                  f"{f0['modelo']} {f0['modelos']} {f0['vieja']} · {f1['modelos']} {f1['vieja']} · {e1['id']} {len(e1['modelos'])}\n{m1} {f2['modelo']} {e2['id']} · {v1}\n{d1} · {h4[:400]}\nal quitar: {f3['modelo']} {f3['modelos']} [{def3}]", 0,
+                  ["openai/gpt-oss-120b [] True · ['llama-3.3-70b-versatile', 'meta-models/muse-spark-open', 'openai/gpt-oss-120b', 'openai/gpt-oss-20b', 'qwen/qwen3-vieja', 'qwen/qwen3.8-27b'] False",
+                   "groq:openai/gpt-oss-120b 6", "[400, 200] qwen/qwen3.8-27b groq:qwen/qwen3.8-27b · ['groq:qwen/qwen3.8-27b', 'groq:llama", '"defecto":"groq:qwen/qwen3.8-27b"',
+                   "modelo=llama-3.3-70b-versatile", "al quitar: openai/gpt-oss-120b [] []"])
         registro.flush()
         junto = "\n".join(todo) + (casa / "salida.txt").read_text("utf-8", "replace")
         comprobar("claves del panel: quitada, deja de funcionar; y la clave no vuelve al panel ni sale en el registro", 0,
@@ -2197,6 +2216,8 @@ def main():
         env_api[f"{v}_BASE_URL"] = ia.url
         env_api.pop(f"{v}_API_KEY", None)
     env_api.pop("GOOGLE_API_KEY", None)
+    env_api.pop("GROQ_API_KEY", None)
+    env_api["GROQ_BASE_URL"] = ia.url + "/groq"
     env_api.pop("KIMI_API_KEY", None)
 
     def api(nombre, args, espera=(), rc=0, entrada="hola\n", no_espera=(), env=None):
@@ -2204,9 +2225,9 @@ def main():
         comprobar(nombre, c, s, rc, espera, no_espera)
         return s
 
-    api("claves: sin ninguna", ["claves"], ["openai", "anthropic", "google", "kimi", "deepseek", "no key"])
+    api("claves: sin ninguna", ["claves"], ["openai", "anthropic", "google", "kimi", "deepseek", "groq", "no key"])
     api("chat por API sin clave", ["chat", "openai:gpt-5.5"], ["API key is missing", "keys set openai"], rc=1)
-    for prov in ("openai", "anthropic", "google", "kimi", "deepseek"):
+    for prov in ("openai", "anthropic", "google", "kimi", "deepseek", "groq"):
         api(f"claves: poner {prov} (oculta)", ["claves", "poner", prov], ["key saved"], entrada=CLAVE + "\n", no_espera=[CLAVE])
     api("claves: probar", ["claves", "probar", "openai"], ["The OpenAI key works", "sees 2 models"])
     api("claves: modelos de Google", ["claves", "modelos", "google"], ["google:gemini-3.1-pro-preview", "google:gemini-2.5-flash"])
@@ -2238,6 +2259,12 @@ def main():
         ("kimi:kimi-k3", "bajo", "esfuerzo=low"), ("kimi:kimi-k3", "max", "esfuerzo=max"),
         ("deepseek:deepseek-v4-pro", "alto", "esfuerzo=high thinking=enabled"), ("deepseek:deepseek-v4-pro", "no", "thinking=disabled"),
     ]
+    niveles += [
+        ("groq:openai/gpt-oss-120b", "alto", "esfuerzo=high formato=None tope=None"), ("groq:openai/gpt-oss-120b", "max", "esfuerzo=high"),
+        ("groq:openai/gpt-oss-20b", "no", "esfuerzo=low"), ("groq:qwen/qwen3.8-27b", "no", "esfuerzo=none formato=parsed"),
+        ("groq:qwen/qwen3.8-27b", "medio", "esfuerzo=medium formato=parsed"), ("groq:qwen/qwen3-vieja", "medio", "esfuerzo=default"),
+        ("groq:meta-models/muse-spark-open", "extra", "esfuerzo=xhigh"), ("groq:llama-3.3-70b-versatile", "alto", "esfuerzo=None formato=None"),
+    ]
     for modelo, nivel, eco in niveles:
         api(f"API {modelo} --pensar {nivel}", ["chat", modelo, "--pensar", nivel], [eco, "saved"])
     api("API: --pensar personalizado", ["chat", "anthropic:claude-sonnet-4-5", "--entrada", "8000", "--salida", "6000"],
@@ -2250,6 +2277,18 @@ def main():
         ["raise --max"], no_espera=["reasoning closed"])
     api("API: dos turnos (Kimi recibe su razonamiento)", ["chat", "kimi:kimi-k3"], ["turnos=2 razones=1"], entrada="hola\notra\n")
     api("API: continuar el chat", ["chat", "--continuar", "1"], ["Kimi", "turnos=3 razones=2"], entrada="sigue\n")
+    # ☁️ Groq y el modelo de cada empresa.
+    g = "groq:openai/gpt-oss-120b"
+    api("Groq: el primero, sin decir cuál; dos turnos y la cuenta de tokens", ["chat", "groq"], ["modelo=openai/gpt-oss-120b", "turnos=2", "41 input tokens", "17 output"], entrada="hola\notra\n")
+    api("Groq: solo se ven los de chatear", ["claves", "modelo", "groq"], [" 1  llama-3.3-70b-versatile", " 6  qwen/qwen3.8-27b", "gpt-oss-120b  ← now", "from now on, qwen/qwen3.8-27b"],
+        entrada="6\n", no_espera=["whisper", "orpheus", "guard", "retirado"])
+    api("Groq: usa el elegido", ["chat", "groq", "--pensar", "no"], ["modelo=qwen/qwen3.8-27b"])
+    api("Groq: elegirlo por su nombre", ["keys", "model", "groq", g], ["from now on, openai/gpt-oss-120b"])
+    api("Groq: --max llega como max_completion_tokens", ["chat", g, "--max", "900"], ["tope=900"])
+    api("Groq: no cabe en el minuto con tanta respuesta → pide menos", ["chat", g + "-prueba-minuto"], ["Groq allows 8000 tokens per minute", "eco: groq", "tope="])
+    api("Groq: hay que esperar un poco → espera y sigue sola", ["chat", g + "-prueba-espera"], ["waiting 2 s", "eco: groq"], no_espera=["✗"])
+    api("Groq: la conversación no cabe en el plan → lo explica", ["chat", g + "-prueba-enorme"], ["too big for your plan (8000 tokens per minute)"])
+    api("Groq: un modelo que no existe", ["chat", "groq:inventado"], ["does not exist"])
     # 🗜 Compactación (como Hermes Agent): lo antiguo lo resume el modelo y después solo va el último intercambio.
     api("API: /compactar resume lo antiguo", ["chat", "openai:gpt-5.5", "--pensar", "no"],
         ["Chat compacted", "4 messages", "turnos=2"], entrada="uno\ndos\ntres\n/compactar\ncuatro\n",

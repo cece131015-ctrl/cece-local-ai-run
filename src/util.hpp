@@ -368,6 +368,7 @@ inline std::atomic<bool> g_esperando{false};
 // petición se corta por su cuenta (`g_parar_hilo`, p. ej. si el cliente se va) sin parar las demás.
 using DestinoTrozo = std::function<bool(const std::string & trozo, bool razonamiento)>;
 inline thread_local DestinoTrozo * g_destino = nullptr;
+inline thread_local std::atomic<int64_t> * g_espera_api = nullptr;  // ☁️ hasta cuándo se espera a la empresa (límite por minuto): lo cuenta el panel
 inline thread_local bool g_parar_hilo = false;
 inline thread_local bool g_cortar_hilo = false;  // 🔁 el vigía de bucles corta esta generación (no es una parada del usuario)
 inline bool hay_que_parar() { return g_parar.load() || g_parar_hilo || g_cortar_hilo; }
