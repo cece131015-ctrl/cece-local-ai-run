@@ -3,7 +3,7 @@
 //
 //   <datos>/UserAndChats/agentes.json   los agentes, las reglas del router y la carpeta de trabajo
 //
-// Las herramientas de archivos solo ven la carpeta de trabajo (por defecto UserAndChats/espacio).  Ejecutar código o
+// Las herramientas de archivos solo ven la carpeta de trabajo (por defecto UserAndChats/projects).  Ejecutar código o
 // escribir archivos pide permiso en el panel, salvo que el agente lo tenga como «aprobar»: "auto".
 #pragma once
 
@@ -116,7 +116,7 @@ inline fs::path carpeta_espacio() {
     jsonv j = leer_archivo(carpeta_usuario() / "agentes.json", t) ? jsonv::parse(t, nullptr, false) : jsonv();
     fs::path p = j.is_object() && j.contains("espacio") && j["espacio"].is_string() && !j["espacio"].get<std::string>().empty()
                      ? ruta(j["espacio"].get<std::string>())
-                     : carpeta_usuario() / "espacio";
+                     : carpeta_proyectos();
     std::error_code ec;
     fs::create_directories(p, ec);
     return fs::weakly_canonical(p, ec);

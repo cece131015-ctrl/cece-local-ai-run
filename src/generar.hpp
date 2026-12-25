@@ -9,7 +9,7 @@
 //     saltos), o un pase de imágenes; con audio si se quiere.  Lo monta ffmpeg (MP4, WebM o GIF).
 //   · PDF: un documento en HTML impreso a PDF.
 //
-// Lo que sale va a donde diga el modelo (cualquier carpeta) o a UserAndChats/agente/generado.
+// Lo que sale va a donde diga el modelo (cualquier carpeta) o a UserAndChats/projects.
 #pragma once
 
 #include "adjuntos.hpp"
@@ -36,9 +36,9 @@ struct Hecho {
 
 inline Hecho mal(const std::string & e) { return {"ERROR: " + e, ""}; }
 
-inline fs::path carpeta() { return carpeta_usuario() / "agente" / "generado"; }
+inline fs::path carpeta() { return carpeta_proyectos(); }
 
-// Dónde va: lo que pidió el modelo (con la extensión de siempre si no trae) o generado/TIPO-FECHA.ext.
+// Dónde va: lo que pidió el modelo (con la extensión de siempre si no trae) o projects/TIPO-FECHA.ext.
 inline fs::path destino(const fs::path & pedido, const std::string & tipo, const std::string & ext) {
     fs::path p = pedido;
     if (p.empty()) p = carpeta() / (tipo + "-" + ahora("%Y%m%d-%H%M%S") + "-" + id_aleatorio("", 4) + ext);

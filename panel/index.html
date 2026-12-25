@@ -255,7 +255,7 @@ a.btn{text-decoration:none;color:inherit}a.btn.prim{color:#000}
     </div>
   </div>
   <dialog id="d-carpeta"><h2>Work folder</h2><div class="fila"><button class="btn peq" id="car-sube">↑ Up</button><input type="text" id="car-ruta" aria-label="Folder" style="flex:1"></div>
-    <div id="car-lista"></div><div class="fila" style="justify-content:flex-end"><button class="btn" id="car-serie" style="margin-right:auto">Cece's own folder</button><button class="btn" id="car-no">Cancel</button><button class="btn prim" id="car-si">Open this one</button></div></dialog>
+    <div id="car-lista"></div><div class="fila" style="justify-content:flex-end"><button class="btn" id="car-serie" style="margin-right:auto">Use projects</button><button class="btn" id="car-no">Cancel</button><button class="btn prim" id="car-si">Open this one</button></div></dialog>
 </section>
 
 <section class="vista" id="v-plugins">
@@ -455,7 +455,7 @@ const guardado = (k, v) => { try { if (v === undefined) return localStorage.getI
 const icono = n => `<svg class="ico" aria-hidden="true"><use href="#i-${n}"/></svg>`;
 const nombreDe = r => r.split(/[\\/]/).filter(Boolean).pop() || r;
 const esAgente = () => $("#c-modelo").value.startsWith("agente:");
-function ponerCarpeta(r) { carpeta = r || ""; $("#c-carpeta span").textContent = carpeta ? nombreDe(carpeta) : "Cece's folder"; $("#c-carpeta").title = "Work folder: " + (carpeta || "Cece's own"); }
+function ponerCarpeta(r) { carpeta = r || ""; $("#c-carpeta span").textContent = carpeta ? nombreDe(carpeta) : "projects"; $("#c-carpeta").title = "Work folder: " + (carpeta || "UserAndChats/projects"); }
 function pintarModo() {
   const a = esAgente() || $("#c-directo").checked, m = $("#c-modo").value;
   $("#c-modo").hidden = a; $("#c-acceso").hidden = a || m !== "estandar"; $("#c-carpeta").hidden = !a && m === "chat";
@@ -487,7 +487,7 @@ async function cargarSesiones() {
   const q = $("#ses-busca").hidden ? "" : $("#ses-busca").value.trim();
   const l = await api("/api/chats" + (q ? "?q=" + encodeURIComponent(q) : "")), g = new Map();
   for (const c of l) { const k = c.carpeta || ""; if (!g.has(k)) g.set(k, []); g.get(k).push(c); }
-  $("#chats").innerHTML = [...g].map(([k, v]) => `<div class="grupo" title="${esc(k)}">${icono("carpeta")} ${esc(k ? nombreDe(k) : "Cece")}</div>` + v.map(c =>
+  $("#chats").innerHTML = [...g].map(([k, v]) => `<div class="grupo" title="${esc(k)}">${icono("carpeta")} ${esc(k ? nombreDe(k) : "projects")}</div>` + v.map(c =>
     `<div class="c ${c.id === chatId ? "activo" : ""}" role="button" tabindex="0" data-a="${esc(c.id)}" title="${esc(c.modelo + " · " + c.actualizado)}"><span>${esc(c.titulo || "(untitled)")}${c.trozo ? `<small>${esc(c.trozo)}</small>` : ""}</span><button data-b="${esc(c.id)}" aria-label="Delete this session">✕</button></div>`).join("")).join("")
     || `<div class="tenue" style="padding:8px 10px">${q ? "Nothing found." : "No sessions yet."}</div>`;
 }

@@ -99,6 +99,7 @@ Inside the data folder (`%LOCALAPPDATA%\cece-local-ai` on Windows):
 ```
 Modelos/<id>/<quant>/…                         the GGUF files
 UserAndChats/chats/YYYYMMDD-HHMMSS-title.json  one file per chat
+UserAndChats/projects/                         what the AI creates, unless you choose another folder
 UserAndChats/contexto/*.kv                     what the model already read in each chat
 UserAndChats/memoria.json                      long-term memory
 UserAndChats/config.json                       settings

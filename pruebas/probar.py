@@ -1744,6 +1744,8 @@ def probar_sesiones():
     (obra / "AGENTS.md").write_text("Usa siempre tabulas rasas.", encoding="utf-8")
     (casa / "fuera.txt").write_text("secreto de fuera")
     (casa / "plugin.py").write_text(PLUGIN_MCP)
+    (casa / "d" / "UserAndChats" / "espacio").mkdir(parents=True)
+    (casa / "d" / "UserAndChats" / "espacio" / "viejo.txt").write_text("de antes")
     ia = ModeloGuion()
     with socket.socket() as x:
         x.bind(("127.0.0.1", 0)); p_api = x.getsockname()[1]
@@ -1810,6 +1812,10 @@ def probar_sesiones():
         evs3 = hablar([[("escribir_archivo", {"ruta": "l.txt", "contenido": "no"})], "vale"], permiso=True, modo="estandar", acceso="leer")
         comprobar("sesión: el permiso manda (no, acceso total, solo leer)", 0, f"{(obra / 'n.txt').exists()} {(obra / 's.txt').exists()} {(obra / 'l.txt').exists()} preguntas {sum(e['tipo'] == 'permiso' for e in evs2 + evs3)}\n" + ver(evs + evs2 + evs3), 0,
                   ["False True False preguntas 0", "read-only access"])
+        # 📁 Sin elegir carpeta, a UserAndChats/projects (y lo que había en «espacio», también).
+        evs = hablar([[("escribir_archivo", {"ruta": "juego/index.html", "contenido": "hola"})], "hecho"], modo="estandar", acceso="libre", carpeta="")
+        pr = casa / "d" / "UserAndChats" / "projects"
+        comprobar("sesión: sin elegir carpeta, se guarda en UserAndChats/projects", 0, ver(evs) + f"\n{(pr / 'juego' / 'index.html').exists()} {(pr / 'viejo.txt').exists()} {(casa / 'd' / 'UserAndChats' / 'espacio').exists()}", 0, ["True True False"])
         hablar(["hola"], modo="chat")
         solo = len(ofrecidas())
         hablar(["sigo"], chat=cid, sin_herramientas=True)  # (lo que pone el servidor del móvil a lo que llega de Internet)

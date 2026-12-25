@@ -787,6 +787,15 @@ inline fs::path carpeta_modelos_de(const fs::path & p) {
     return {};
 }
 inline fs::path carpeta_usuario() { organizar_carpetas(); return ruta_usuario(); }
+// 📁 Donde se guarda lo que hace la IA si no se elige otra carpeta.  (Antes de la 5.8.1 era «espacio»: lo que había pasa aquí.)
+inline fs::path carpeta_proyectos() {
+    static std::once_flag una;
+    const fs::path p = carpeta_usuario() / "projects";
+    std::call_once(una, [&] { mover_a(carpeta_usuario() / "espacio", p); });
+    std::error_code ec;
+    fs::create_directories(p, ec);
+    return p;
+}
 
 inline uint64_t disco_libre(const fs::path & p) {
     std::error_code ec;

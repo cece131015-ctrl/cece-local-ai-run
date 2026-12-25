@@ -2,6 +2,12 @@
 
 Newest first. Back to the [README](../README.md). (Entries before 4.10 are kept in Spanish, as they were written.)
 
+## 📁 5.8.1: everything in `projects`
+
+- **📁 What the AI creates is saved by itself in `UserAndChats/projects`:** the files of the sessions, those of the agent that controls the PC, and the images, videos
+  and audio. Each new project in a folder of its own. It still goes elsewhere if you choose a folder or say where.
+- What was in `UserAndChats/espacio` moves there by itself.
+
 ## 🖤 5.8.0: sessions that work, plugins, and a black panel
 
 The ideas of [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness), inside Cece itself: nothing else to install or open. (5.7.0 opened it as a

@@ -1900,6 +1900,7 @@ class Servidor {
     static std::string instrucciones_carpeta(const nlohmann::ordered_json & tareas) {
         const fs::path c = carpeta_espacio();
         std::string s = "\n\nWork folder: " + ruta_txt(c) + " (paths are relative to it). Today: " + ahora("%Y-%m-%d") + ".";
+        if (g_espacio_hilo.empty()) s += " It's where all your projects are kept: for something new, make a folder with its name and put its files inside.";
         for (const char * n : {"AGENTS.md", "CLAUDE.md"}) {
             std::string t;
             if (!leer_archivo(c / n, t) || recortar(t).empty()) continue;
@@ -1965,6 +1966,7 @@ class Servidor {
         std::unique_ptr<AgenteEquipo> eq;
         if (ag && std::find(ag->herramientas.begin(), ag->herramientas.end(), "equipo") != ag->herramientas.end()) {
             eq = std::make_unique<AgenteEquipo>();
+            eq->carpeta = carpeta_espacio();
             eq->ve_imagenes = mc && mc->motor->ve_imagenes();
             // 🔐 «ask»: cada acción se pregunta en el panel.  «admin» sin haber abierto Cece como administrador: el aviso de
             // Windows sale con cada orden que lo necesite.

@@ -85,7 +85,7 @@ inline const std::vector<HerramientaAPI> & herramientas_equipo() {
                           "with everything inside), mover (ruta → destino; also to rename), borrar (ruta: a file, or a folder with "
                           "everything inside; it goes to Cece's recycle bin), info (type, size, dates).",
               R"J({"type":"object","properties":{"accion":{"type":"string","enum":["crear_carpeta","copiar","mover","borrar","info"]},"ruta":{"type":"string"},"destino":{"type":"string"}},"required":["accion","ruta"]})J");
-        poner("generar", "Creates media files and saves them anywhere (archivo; default UserAndChats/agente/generado). tipo: "
+        poner("generar", "Creates media files and saves them anywhere (archivo; default UserAndChats/projects). tipo: "
                          "«imagen»: with AI from a descripcion (local Stable Diffusion, or the OpenAI/Google API), or drawn exactly "
                          "by you in svg or html (icons, logos, diagrams, charts, posters, UI…; use absolute file:/// paths for local "
                          "pictures); «audio»: speech of a texto (voz, idioma like es or en; .wav, .mp3…); «video»: an html animation "
@@ -180,7 +180,7 @@ class AgenteEquipo {
         );
         return !h.empty() ? ruta(h) : fs::current_path();
     }
-    AgenteEquipo() : carpeta(casa()) {}
+    AgenteEquipo() : carpeta(carpeta_proyectos()) {}
 
     // Las instrucciones del modo agente (van en el mensaje de sistema, con las herramientas).
     std::string instrucciones() const {
@@ -230,7 +230,7 @@ class AgenteEquipo {
             "[Tarea] note repeats the user's task so you don't lose it.\n"
             "- When the task is finished, answer with a short summary of what you did and what you checked, without calling tools.\n"
             "- Answer the user in their language.\n"
-            "Working folder: " + ruta_txt(carpeta) + " · today: " + ahora("%Y-%m-%d") + ".";
+            "Working folder: " + ruta_txt(carpeta) + " (what you create goes there, unless the user says another place) · the user's home: " + ruta_txt(casa()) + " · today: " + ahora("%Y-%m-%d") + ".";
         if (vivo && ve_imagenes) {
             s += "\nYou are watching the screen live, like a video call: every message you get carries what is on the screen at that very "
                  "moment, and after each action you see the result by yourself. Never ask for screenshots: act, look at what you see now, and go "
