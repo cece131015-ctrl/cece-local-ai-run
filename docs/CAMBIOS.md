@@ -2,6 +2,16 @@
 
 Newest first. Back to the [README](../README.md). (Entries before 4.10 are kept in Spanish, as they were written.)
 
+## 🚫 5.5.1: why your graphics card isn't there
+
+Found by installing 5.5.0 on a laptop whose RTX had stopped working: it just wasn't in the list.
+
+- **🚫 A card that's in the computer but can't be used is now shown, with the reason and what to do:** Windows stopped it (error 43), it's off on
+  battery, it's disabled, or it has no driver. In `cece gpu`, `cece computer`, the panel, and when a model opens, because without it the AI is much slower.
+  On Linux, the same for an NVIDIA without its driver.
+- **🎮 You can choose a card that's off now** (`cece gpu both` on battery): it's saved, and used as soon as it's back.
+- **🧹 No more «ggml_cuda_init: failed to initialize CUDA»** in every command.
+
 ## 🎮💽 5.5.0: choose the graphics card and the disk
 
 - **🎮 Choose the graphics card: one, the other or both.** `cece gpu` shows them and asks; also `cece gpu both`, `cece gpu radeon`, or the

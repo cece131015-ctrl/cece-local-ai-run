@@ -271,8 +271,8 @@ async function api(ruta, cuerpo, metodo) {
   if (!r.ok) throw new Error(j.error?.message || ("HTTP " + r.status));
   return j;
 }
-function toast(t, mal) { const e = $("#toast"); e.textContent = t; e.style.display = "block"; e.style.borderColor = mal ? "var(--mal)" : "var(--borde)";
-  clearTimeout(toast.t); toast.t = setTimeout(() => e.style.display = "none", 4000); }
+function toast(t, mal, ms = 4000) { const e = $("#toast"); e.textContent = t; e.style.display = "block"; e.style.borderColor = mal ? "var(--mal)" : "var(--borde)";
+  clearTimeout(toast.t); toast.t = setTimeout(() => e.style.display = "none", ms); }
 
 // ---------- navigation
 document.querySelectorAll("nav button").forEach(b => b.onclick = () => ver(b.dataset.v));
@@ -325,7 +325,11 @@ async function estado() {
       <div class="tarjeta"><div class="t">RAM</div><div>${gb(e.ram_total)}</div><div class="s">${e.ram_gbs ? e.ram_gbs.toFixed(1) + " GB/s measured" : "not measured"}</div></div>
       <div class="tarjeta"><div class="t">Backends</div><div>${esc((e.backends || []).join(", "))}</div><div class="s">${e.memoria_unificada ? "unified memory" : ""}</div></div>
       ${(e.gpus || []).map(g => `<div class="tarjeta"><div class="t">${esc(g.backend)}${g.integrada ? " · integrated" : ""}</div><div>${esc(g.nombre)}</div>
-        <div class="s">${gb(g.total)}${g.ancho_banda ? " · " + g.ancho_banda.toFixed(0) + " GB/s" : ""}${g.enlace ? " · RAM→GPU " + g.enlace.toFixed(1) + " GB/s" : ""}</div></div>`).join("")}</div>`;
+        <div class="s">${gb(g.total)}${g.ancho_banda ? " · " + g.ancho_banda.toFixed(0) + " GB/s" : ""}${g.enlace ? " · RAM→GPU " + g.enlace.toFixed(1) + " GB/s" : ""}</div></div>`).join("")}
+      ${(e.paradas || []).map(p => `<div class="tarjeta" ${p.avisar ? 'style="border-color:var(--aviso)"' : ""}><div class="t">🚫 Not available</div><div>${esc(p.nombre)}</div><div class="s">${esc(p.por_que)}</div></div>`).join("")}</div>`;
+    const parada = (e.paradas || []).find(p => p.avisar), dicho = parada ? parada.nombre + ": " + parada.por_que : "";
+    if (dicho && dicho !== estado.dicho) toast("🚫 " + dicho, true, 15000);  // (una vez, y otra si cambia)
+    estado.dicho = dicho;
   } catch (e) { $("#pie").textContent = "offline: " + e.message; }
   finally { estado.pidiendo = false; }
 }
@@ -696,7 +700,8 @@ function pintarGraficas(j) {
   cartas("#aj-gpu", "gpu", lista, j.solo_cpu ? "none" : !j.a_mano ? "auto" : usadas || "none", async v => {
     try { const n = await api("/api/graficas", {elegir: v}); pintarGraficas(n); toast("✓ The AI runs on: " + n.usa + ". From your next message."); }
     catch (e) { toast(e.message, true); pintarGraficas(j); } });
-  $("#aj-gpu-nota").innerHTML = (j.faltan.length ? `<div>⚠ The one you chose isn't there now: ${esc(j.faltan.join(", "))}. Many laptops turn it off on battery. Using ${esc(j.usa)}.</div>` : "") +
+  $("#aj-gpu-nota").innerHTML = (j.faltan.length ? `<div>⚠ The one you chose isn't there now: ${esc(j.faltan.join(", "))}.${j.paradas.length ? "" : " Many laptops turn it off on battery."} Using ${esc(j.usa)}.</div>` : "") +
+    j.paradas.map(p => `<div>🚫 <b>${esc(p.nombre)}</b>: ${esc(p.por_que)}</div>`).join("") +
     j.notas.map(n => `<div>${esc(n)}</div>`).join("");
 }
 function pintarDiscos(j) {

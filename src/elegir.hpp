@@ -11,12 +11,21 @@ static bool guardar_gpus(const std::string & texto, const Equipo & e, std::strin
     std::string v;
     if (q.modo == EleccionGpu::NINGUNA) v = "none";
     else if (q.modo == EleccionGpu::ESTAS) {
-        if (!q.faltan.empty() || q.cuales.empty()) {
-            err = q.faltan.empty() ? "I can't see any graphics card" : "I can't see «" + q.faltan[0] + "»";
-            return false;
+        // (la que ahora no va también se puede elegir: se usará cuando vuelva)
+        std::vector<std::string> luego;
+        for (const std::string & x : q.faltan) {
+            const auto p = elegir_paradas(x, e.paradas);
+            if (p.empty()) { err = "I can't see «" + x + "»"; return false; }
+            for (const GpuParada * y : p) luego.push_back(y->nombre);
         }
+        if (q.faltan.empty() && (t == "both" || t == "las dos" || t == "las 2" || t == "ambas"))
+            for (const GpuParada & p : e.paradas) if (p.avisar) luego.push_back(p.nombre);
+        if (q.cuales.empty() && luego.empty()) { err = "I can't see any graphics card"; return false; }
         if (t == "all" || t == "todas" || t == "todos" || t == "*") v = "all";
-        else for (const int i : q.cuales) v += (v.empty() ? "" : ",") + clave_gpu(e.vistas, (size_t) i);
+        else {
+            for (const std::string & n : luego) v += (v.empty() ? "" : ",") + n;
+            for (const int i : q.cuales) v += (v.empty() ? "" : ",") + clave_gpu(e.vistas, (size_t) i);
+        }
     }
     json c = cargar_config();
     if (!c.contains("opciones") || !c["opciones"].is_object()) c["opciones"] = json::object();
@@ -62,6 +71,7 @@ static void imprimir_gpus(const Equipo & e, bool con_magnitude) {
         std::printf(" %s%s%s %s%d%s  %s%-34s%s %s%s · %s%s%s\n", VERDE, usada ? "▶" : " ", RESET, CIAN, g.n, RESET, usada ? NEGRITA : "", clave_gpu(e.vistas, (size_t) g.n).c_str(),
                     RESET, TENUE, g.integrada ? "uses the RAM" : (gb(g.total) + " of its own").c_str(), por.c_str(), m.c_str(), RESET);
     }
+    for (const GpuParada & p : e.paradas) std::printf(" %s🚫 %s%s\n      %s%s%s\n", AMARILLO, p.nombre.c_str(), RESET, TENUE, p.por_que.c_str(), RESET);
 }
 
 // 🎮 cece gpu [0 | 1 | 0,1 | both | NOMBRE | auto | none]
@@ -95,6 +105,11 @@ static int cmd_gpu(const Args & a, Equipo & e) {
     const json c = cargar_config();
     b.v["--gpu"] = c["opciones"].value("gpu", std::string());
     Equipo n = detectar_equipo(preferencias_gpu(b, false));
+    if (!n.gpus_que_faltan.empty()) {
+        std::printf("%s✓ Saved: %s%s\n", VERDE, b.str("--gpu").c_str(), RESET);
+        avisar_gpus(n, false);
+        return 0;
+    }
     std::printf("%s✓ From now on the AI runs on: %s%s%s\n", VERDE, nombres_gpus(n.gpus).c_str(), n.gpus_a_mano ? "" : " (automatic)", RESET);
     for (const auto & x : notas_gpus(n)) std::printf("   %s%s%s\n", TENUE, x.c_str(), RESET);
     std::printf("   %sIt works with every engine (Magnitude too). If the AI is open in another window, open it again.%s\n", TENUE, RESET);

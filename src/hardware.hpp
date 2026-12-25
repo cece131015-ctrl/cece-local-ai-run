@@ -16,6 +16,10 @@
 #include <set>
 #include <thread>
 
+#if defined(_WIN32)
+#include <setupapi.h>
+#include <cfgmgr32.h>
+#endif
 #if defined(__APPLE__)
 #include <mach/mach.h>
 #include <sys/sysctl.h>
@@ -62,6 +66,13 @@ struct Gpu {
     int vulkan = -1;                                // su número en Vulkan (el del motor propio)
 };
 
+// 🚫 Una gráfica que el equipo tiene pero ahora no se puede usar: apagada, parada por Windows, sin driver…
+struct GpuParada {
+    std::string nombre, por_que;  // «it's off…»: qué le pasa y qué hacer
+    bool integrada = false;
+    bool avisar = true;           // decirlo también al abrir un modelo (si no, solo en «cece gpu», «cece computer» y el panel)
+};
+
 struct Equipo {
     std::vector<Gpu> gpus;            // las que se van a usar: una por tarjeta física, con su mejor backend
     std::vector<Gpu> vistas;          // todas las tarjetas que se ven (para `equipo`), se usen o no
@@ -72,7 +83,9 @@ struct Equipo {
     std::string cpu = "CPU";
     bool memoria_unificada = false;   // Apple Silicon o solo gráficas integradas
     bool gpus_a_mano = false;         // 🎮 las eligió el usuario (--gpu, «cece gpu» o el panel); si no, las dedicadas
+    bool gpus_todas = false;          // («all»: también las que ahora no van)
     std::vector<std::string> gpus_que_faltan;  // las que eligió y ahora no están (un portátil con batería apaga la dedicada)
+    std::vector<GpuParada> paradas;   // las que tiene el equipo y ahora no se pueden usar
     bool identificadas = false;       // (ya se buscó su uuid y su número en Vulkan)
 
     uint64_t vram_libre() const {
@@ -425,6 +438,127 @@ inline EleccionGpu elegir_gpus(const std::string & texto, const std::vector<Gpu>
     return r;
 }
 
+// Por qué no se puede usar y qué hacer, con el número de error que le pone Windows (0: ahora mismo no está).
+inline std::string por_que_parada(int error, const std::string & marca, bool con_bateria) {
+    switch (error) {
+        case 0: return con_bateria ? "it's off: many laptops turn it off on battery. Plug in the charger and open Cece again." : "it's off or not connected.";
+        case 14: return "Windows has to restart before using it. Restart the computer.";
+        case 22: return "it's disabled in Windows. Enable it in Device Manager → Display adapters.";
+        case 1: case 18: case 28: return "it has no driver. Install the one from " + marca + ".";
+        default: return "Windows stopped it (error " + std::to_string(error) + ", usually its driver). Restart the computer; if it happens again, reinstall its driver.";
+    }
+}
+
+// 🚫 Las gráficas del equipo que ahora no van.  Un portátil que acaba de quedarse sin su RTX iría mucho más lento sin decir por qué.
+inline std::vector<GpuParada> gpus_paradas(const std::vector<Gpu> & vistas, bool con_backends) {
+    std::vector<GpuParada> r;
+    const auto poner = [&](const std::string & nombre, const std::string & marca, int error, bool con_bateria) {
+        Gpu g;
+        g.descripcion = nombre;
+        g.fabricante = fabricante_de(nombre, "");
+        rellenar_ficha(g);
+        GpuParada p;
+        p.nombre = nombre_gpu(g);
+        p.integrada = g.integrada || (g.fabricante == Fabricante::INTEL && !contiene(minus(nombre), "arc"));
+        p.avisar = !p.integrada && (error != 0 || con_bateria);
+        p.por_que = por_que_parada(error, marca, con_bateria);
+        // (de una que no está pueden quedar varias fichas viejas, o ser la misma que ya se ve)
+        const auto misma = [&](const std::string & x) { return desc_normalizada(x) == desc_normalizada(nombre); };
+        if (error == 0 && (std::any_of(vistas.begin(), vistas.end(), [&](const Gpu & x) { return misma(x.descripcion); }) ||
+                           std::any_of(r.begin(), r.end(), [&](const GpuParada & x) { return misma(x.nombre); }))) return;
+        r.push_back(p);
+    };
+    // (solo pruebas: «nombre|error de Windows|1 si va con batería;…»)
+    if (const std::string falsas = entorno("CECE_PRUEBA_PARADAS"); !falsas.empty() || !entorno("CECE_PRUEBA_GPUS").empty()) {
+        for (const std::string & x : partir(falsas, ';')) {
+            const auto c = partir(x, '|');
+            if (c.size() == 3) poner(c[0], nombre_fabricante(fabricante_de(c[0], "")), std::atoi(c[1].c_str()), c[2] == "1");
+        }
+        return r;
+    }
+#if defined(_WIN32)
+    (void) con_backends;
+    SYSTEM_POWER_STATUS luz{};
+    const bool se_sabe = GetSystemPowerStatus(&luz) != 0 && luz.BatteryFlag != 255;
+    const bool portatil = se_sabe && !(luz.BatteryFlag & 128), con_bateria = portatil && luz.ACLineStatus == 0;
+    const HDEVINFO lista = SetupDiGetClassDevsW(nullptr, L"PCI", nullptr, DIGCF_ALLCLASSES);  // (también las que ahora no están)
+    if (lista == INVALID_HANDLE_VALUE) return r;
+    std::vector<std::pair<std::string, std::string>> apagadas;  // nombre y marca
+    SP_DEVINFO_DATA d{};
+    d.cbSize = sizeof(d);
+    for (DWORD i = 0; SetupDiEnumDeviceInfo(lista, i, &d); ++i) {
+        const auto dato = [&](DWORD cual) {
+            wchar_t t[1024];
+            DWORD n = 0;
+            if (!SetupDiGetDeviceRegistryPropertyW(lista, &d, cual, nullptr, reinterpret_cast<BYTE *>(t), sizeof(t), &n)) return std::string();
+            std::wstring w(t, std::min<size_t>(n / sizeof(wchar_t), std::size(t)));
+            while (!w.empty() && w.back() == L'\0') w.pop_back();
+            for (wchar_t & c : w) if (c == L'\0') c = L'\n';  // (los ids son varios)
+            return utf8_de(w);
+        };
+        const std::string ids = minus(dato(SPDRP_HARDWAREID));
+        if (!contiene(ids, "&cc_03")) continue;  // (03: lo que saca imagen)
+        const std::string marca = contiene(ids, "ven_10de") ? "NVIDIA" : contiene(ids, "ven_1002") || contiene(ids, "ven_1022") ? "AMD" : contiene(ids, "ven_8086") ? "Intel" : "";
+        if (marca.empty()) continue;
+        std::string nombre = dato(SPDRP_FRIENDLYNAME);
+        if (nombre.empty()) nombre = dato(SPDRP_DEVICEDESC);
+        ULONG estado = 0, error = 0;
+        if (CM_Get_DevNode_Status(&estado, &error, d.DevInst, 0) != CR_SUCCESS) {
+            // (en un PC de mesa, una que no está es la que se cambió por otra)
+            if (portatil && fabricante_de(nombre, "") != Fabricante::OTRO) apagadas.push_back({nombre, marca});
+            continue;
+        }
+        if (!(estado & DN_HAS_PROBLEM)) {
+            if (minus(dato(SPDRP_SERVICE)) != "basicdisplay") continue;  // (va bien)
+            error = 28;  // el de serie de Windows: imagen y nada más
+        }
+        const bool sin_nombre = error == 1 || error == 18 || error == 28;
+        poner(sin_nombre || nombre.empty() ? marca + " graphics card" : nombre, marca, (int) error, false);
+    }
+    SetupDiDestroyDeviceInfoList(lista);
+    for (const auto & [nombre, marca] : apagadas) poner(nombre, marca, 0, con_bateria);
+#elif defined(__linux__) && !defined(__ANDROID__)
+    // Una NVIDIA sin su driver (tras cambiar de núcleo es lo normal) desaparece igual, sin decir nada.
+    std::error_code ec;
+    if (con_backends)
+        for (fs::directory_iterator it("/sys/bus/pci/devices", ec), fin; !ec && it != fin; it.increment(ec)) {
+            std::string clase, marca;
+            if (!leer_archivo(it->path() / "class", clase) || !empieza(clase, "0x03") || !leer_archivo(it->path() / "vendor", marca) || !empieza(marca, "0x10de")) continue;
+            const std::string id = minus(it->path().filename().string());
+            if (std::any_of(vistas.begin(), vistas.end(), [&](const Gpu & g) { return minus(g.id) == id || (g.id.empty() && g.fabricante == Fabricante::NVIDIA); })) continue;
+            std::error_code e2;
+            const std::string driver = fs::read_symlink(it->path() / "driver", e2).filename().string();
+            if (empieza(driver, "vfio") || driver == "pci-stub") continue;  // (prestada a una máquina virtual)
+            GpuParada p;
+            p.nombre = "NVIDIA graphics card (" + id + ")";
+            p.por_que = driver.empty() ? "its driver isn't loaded. Install NVIDIA's (or reinstall it, if the kernel was updated) and restart."
+                      : driver == "nouveau" || driver == "nova" ? "it runs with the " + driver + " driver, and the AI needs NVIDIA's. Install it and restart."
+                                                                : "neither CUDA nor Vulkan can see it. Check that «nvidia-smi» works; if not, restart or reinstall its driver.";
+            r.push_back(p);
+        }
+#else
+    (void) con_backends;
+#endif
+    return r;
+}
+
+// Las que casan con lo que se escribió («rtx», «both»…) entre las que ahora no van.
+inline std::vector<const GpuParada *> elegir_paradas(const std::string & texto, const std::vector<GpuParada> & paradas) {
+    std::vector<Gpu> v;
+    for (const auto & p : paradas) {
+        Gpu g;
+        g.descripcion = p.nombre;
+        g.fabricante = fabricante_de(p.nombre, "");
+        g.integrada = p.integrada;
+        v.push_back(g);
+    }
+    std::vector<const GpuParada *> r;
+    const std::string t = recortar(texto);
+    if (!t.empty() && std::all_of(t.begin(), t.end(), [](unsigned char c) { return std::isdigit(c); }) && t.size() < 3) return r;  // (los números son de las que se ven)
+    for (const int i : elegir_gpus(t, v).cuales) r.push_back(&paradas[(size_t) i]);
+    return r;
+}
+
 // Agrupa las vistas de cada tarjeta física y elige el mejor backend de cada una.  Devuelve todas las tarjetas
 // (dedicadas primero) y, en `usar`, las que se van a usar.  Función pura: se puede probar sin hardware.
 inline std::vector<Gpu> agrupar_gpus(const std::vector<Gpu> & crudas, const PreferenciasGpu & pref, std::vector<Gpu> & usar,
@@ -543,6 +677,8 @@ inline Equipo detectar_equipo(const PreferenciasGpu & pref = {}) {
     e.vistas = agrupar_gpus(crudas, pref, e.gpus, &q);
     e.gpus_a_mano = !pref.sin_gpu && (q.modo == EleccionGpu::NINGUNA || (q.modo == EleccionGpu::ESTAS && !q.cuales.empty()));
     if (!pref.sin_gpu) e.gpus_que_faltan = q.faltan;
+    e.gpus_todas = minus(recortar(pref.elegir)) == "all";
+    e.paradas = gpus_paradas(e.vistas, ggml_backend_dev_by_type(GGML_BACKEND_DEVICE_TYPE_GPU) != nullptr || e.backends.size() > 1);
 #if defined(__APPLE__) && (defined(__aarch64__) || defined(__arm64__))
     e.memoria_unificada = true;
 #endif

@@ -414,6 +414,10 @@ class Servidor {
     Agentes agentes_;
     Rag rag_;
 
+    std::mutex mu_paradas_;     // 🚫 las gráficas que no van (ver paradas_json)
+    jsonv paradas_;
+    std::chrono::steady_clock::time_point paradas_de_{};
+
     std::mutex mu_pool_;        // la lista de modelos abiertos (nunca mientras se abre uno: el panel la mira cada segundo)
     std::map<std::string, std::shared_ptr<ModeloCargado>> cargados_;
     std::set<std::string> mudando_;   // 💽 archivos que se están llevando a otro disco
@@ -661,7 +665,7 @@ class Servidor {
             version_vista_ = version_equipo_;
             e_ahora_ = equipo_de_ahora();
         }
-        avisar_gpus(e_ahora_);
+        avisar_gpus(e_ahora_, true);
         if (!g_perfil) {
             refrescar_memoria(e_ahora_);
             medir_sitio_otra_vez(e_ahora_);
@@ -1423,6 +1427,7 @@ class Servidor {
         for (const auto & g : e.gpus)
             eq["gpus"].push_back({{"nombre", g.descripcion.empty() ? g.nombre : g.descripcion}, {"backend", g.backend}, {"familia", g.familia},
                                   {"total", g.total}, {"libre", g.libre}, {"integrada", g.integrada}, {"ancho_banda", g.ancho_banda}, {"enlace", g.enlace}});
+        eq["paradas"] = paradas_json();
         j["equipo"] = eq;
         j["monitor"] = monitor_.json(120);
         j["modelo_defecto"] = modelo_defecto();
@@ -1621,12 +1626,28 @@ class Servidor {
         return true;
     }
 
+    // 🚫 Las gráficas que no van, miradas ahora (cada 10 s): la que vuelve a ir no se puede usar hasta abrir Cece otra vez.
+    jsonv paradas_json() {
+        std::lock_guard<std::mutex> l(mu_paradas_);
+        const auto t = std::chrono::steady_clock::now();
+        if (!paradas_.is_null() && t - paradas_de_ < std::chrono::seconds(10)) return paradas_;
+        const Equipo e = equipo_de_ahora();
+        const std::vector<GpuParada> ahora = gpus_paradas(e.vistas, true);
+        paradas_ = jsonv::array();
+        for (const GpuParada & p : ahora) paradas_.push_back({{"nombre", p.nombre}, {"por_que", p.por_que}, {"avisar", p.avisar}});
+        for (const GpuParada & p : e.paradas)
+            if (p.avisar && std::none_of(ahora.begin(), ahora.end(), [&](const GpuParada & x) { return x.nombre == p.nombre; }))
+                paradas_.push_back({{"nombre", p.nombre}, {"por_que", "it works again. Close Cece and open it to use it."}, {"avisar", true}});
+        paradas_de_ = t;
+        return paradas_;
+    }
+
     // 🎮 Las gráficas del equipo y cuáles usa la IA.
     jsonv graficas_json() {
         const Equipo e = equipo_de_ahora();
         const jsonv op = cargar_config().value("opciones", jsonv::object());
         const Args a = ajustes();
-        jsonv r = {{"elegido", op.value("gpu", std::string())}, {"a_mano", e.gpus_a_mano}, {"solo_cpu", a.tiene("--cpu") || minus(a.str("--backend")) == "cpu"}, {"usa", nombres_gpus(e.gpus)}, {"faltan", e.gpus_que_faltan}, {"notas", notas_gpus(e)},
+        jsonv r = {{"elegido", op.value("gpu", std::string())}, {"a_mano", e.gpus_a_mano}, {"solo_cpu", a.tiene("--cpu") || minus(a.str("--backend")) == "cpu"}, {"usa", nombres_gpus(e.gpus)}, {"faltan", e.gpus_que_faltan}, {"paradas", paradas_json()}, {"notas", notas_gpus(e)},
                    {"gpus", jsonv::array()}};
         for (const Gpu & g : e.vistas) {
             jsonv b = jsonv::array();

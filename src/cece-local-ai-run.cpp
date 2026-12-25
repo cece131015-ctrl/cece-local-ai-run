@@ -126,7 +126,7 @@ inline int cpu_take(const CpuBusRates& r, double blob, int n, const std::vector<
 }  // namespace cece::prefill
 // ==================================================================================================================================================
 
-static const char * kVersion = "5.5.0";
+static const char * kVersion = "5.5.1";
 static bool g_verbose = false;
 
 // ------------------------------------------------------------------ argumentos
@@ -717,14 +717,25 @@ static PreferenciasGpu preferencias_gpu(const Args & a, bool avisar) {
     return pref;
 }
 
-// 🎮 Las que eligió el usuario y ahora no están: se dice cuál falta y con qué se sigue.
-static void avisar_gpus(const Equipo & e) {
-    if (e.gpus_que_faltan.empty()) return;
-    std::string faltan, usa;
-    for (const auto & x : e.gpus_que_faltan) faltan += (faltan.empty() ? "" : ", ") + x;
+// 🎮 Las que eligió el usuario y ahora no están: se dice cuál falta, por qué y con qué se sigue.  Y si no eligió ninguna, la dedicada
+// que no va (`al_usarla`: solo si se va a abrir un modelo).
+static void avisar_gpus(const Equipo & e, bool al_usarla) {
+    std::string usa;
     for (const Gpu & g : e.gpus) usa += (usa.empty() ? "" : " + ") + nombre_gpu(g);
-    std::printf("%s⚠ The graphics card you chose isn't there now: %s (many laptops turn it off on battery). Using %s. To choose again: cece gpu%s\n", AMARILLO,
-                faltan.c_str(), usa.empty() ? "the CPU" : usa.c_str(), RESET);
+    if (usa.empty()) usa = "the CPU";
+    if (!e.gpus_que_faltan.empty()) {
+        std::string faltan, por_que;
+        for (const auto & x : e.gpus_que_faltan) {
+            faltan += (faltan.empty() ? "" : ", ") + x;
+            for (const GpuParada * p : elegir_paradas(x, e.paradas)) if (por_que.empty()) por_que = p->por_que;
+        }
+        std::printf("%s⚠ The graphics card you chose isn't there now: %s%s Using %s. To choose again: cece gpu%s\n", AMARILLO, faltan.c_str(),
+                    por_que.empty() ? " (many laptops turn it off on battery)." : (" — " + por_que).c_str(), usa.c_str(), RESET);
+        return;
+    }
+    if (!al_usarla || (e.gpus_a_mano && !e.gpus_todas)) return;
+    for (const GpuParada & p : e.paradas)
+        if (p.avisar) std::printf("%s⚠ %s: %s Meanwhile, it uses %s.%s\n", AMARILLO, p.nombre.c_str(), p.por_que.c_str(), usa.c_str(), RESET);
 }
 
 static OpcionesCece opciones_cece(const Args & a, const InfoModelo * m = nullptr, const Equipo * e = nullptr) {
@@ -3813,6 +3824,7 @@ static int cmd_equipo(const Equipo & e) {
         if (g.fabricante == Fabricante::NVIDIA && minus(g.backend) == "vulkan")
             std::printf("     %s💡 It runs on Vulkan; built with CUDA it would be faster (install: cuda).%s\n", TENUE, RESET);
     }
+    for (const GpuParada & p : e.paradas) std::printf("  %s🚫 %s: %s%s\n", AMARILLO, p.nombre.c_str(), p.por_que.c_str(), RESET);
     std::printf("  🧑‍🍳 RAM: %s free of %s%s%s\n", gb(e.ram_libre).c_str(), gb(e.ram_total).c_str(),
                 e.ram_gbs > 0 ? fmt(" · reads at %.0f GB/s", e.ram_gbs).c_str() : "", e.memoria_unificada ? " · unified memory" : "");
     std::printf("  🏃 CPU: %s · %d cores / %d threads\n", e.cpu.c_str(), e.nucleos, e.hilos);
@@ -4456,6 +4468,7 @@ int main(int argc, char ** argv) {
     }
     Engram::global().activar(!a.tiene("--sin-engram") && minus(a.str("--engram", "si")) != "no");  // 📖
     llama_log_set([](ggml_log_level nivel, const char * texto, void *) {
+        if (!g_verbose && std::strstr(texto, "failed to initialize CUDA") != nullptr) return;  // (la NVIDIA no va: lo explican avisar_gpus y «cece gpu»)
         if (nivel == GGML_LOG_LEVEL_ERROR && g_silenciar_llama.load()) anotar_error_llama(texto);
         if (g_verbose || (nivel == GGML_LOG_LEVEL_ERROR && !g_silenciar_llama.load())) std::fputs(texto, stderr);
     }, nullptr);
@@ -4631,7 +4644,7 @@ int main(int argc, char ** argv) {
         return rc;
     }
     if (e.gpus_a_mano || e.gpus.size() > 1) identificar_gpus(e);
-    avisar_gpus(e);
+    avisar_gpus(e, a.orden == "chat" || a.orden == "bench");
     medir_sitio_otra_vez(e);
     if (g_perfil) {
         limitar_equipo(e, *g_perfil);

@@ -1044,6 +1044,22 @@ def probar_graficas(modelo):
         c, s = con(**solo_radeon)
         comprobar("la elegida no está ahora: se avisa y va con la otra", c, s + ajuste(), 0,
                   ["isn't there now: NVIDIA GeForce RTX 5060 Laptop GPU", "on battery", "Using AMD Radeon 780M Graphics", "y responde", "NVIDIA GeForce RTX 5060 Laptop GPU"])
+        # 🚫 Si se sabe qué le pasa (Windows la paró, está apagada…), se dice, y qué hacer.
+        parada = dict(solo_radeon, CECE_PRUEBA_PARADAS="NVIDIA GeForce RTX 5060 Laptop GPU|43|0")
+        c, s = con(**parada)
+        comprobar("la elegida la paró Windows: por qué y qué hacer", c, s, 0,
+                  ["isn't there now: NVIDIA GeForce RTX 5060 Laptop GPU — Windows stopped it (error 43", "Restart the computer", "Using AMD Radeon 780M Graphics", "y responde"], ["on battery"])
+        prog(["gpu", "auto"], env=env)
+        c, s = con(**parada)
+        comprobar("sin elegir ninguna, la dedicada parada se dice al abrir un modelo", c, s, 0,
+                  ["⚠ NVIDIA GeForce RTX 5060 Laptop GPU: Windows stopped it (error 43", "Meanwhile, it uses AMD Radeon 780M Graphics", "y responde"])
+        c, s = prog(["gpu"], env=dict(env, **parada))
+        comprobar("cece gpu: también la que no va, con su motivo", c, s, 0, ["▶ 0  AMD Radeon 780M Graphics", "🚫 NVIDIA GeForce RTX 5060 Laptop GPU", "error 43"])
+        c, s = prog(["gpu", "both"], env=dict(env, **dict(parada, CECE_PRUEBA_PARADAS="NVIDIA GeForce RTX 5060 Laptop GPU|0|1")))
+        comprobar("elegir las dos con la RTX apagada: se guardan las dos", c, s + ajuste(), 0,
+                  ["✓ Saved: NVIDIA GeForce RTX 5060 Laptop GPU,AMD Radeon 780M Graphics", "Plug in the charger", "NVIDIA GeForce RTX 5060 Laptop GPU,AMD Radeon 780M Graphics"])
+        c, s = con(CECE_PRUEBA_PARADAS="NVIDIA GeForce RTX 5060 Laptop GPU|0|1;Intel(R) UHD Graphics|28|0")
+        comprobar("y cuando vuelve, corre en las dos, sin avisar de lo que no importa", c, s, 0, ["y responde", "gráficas: vulkan:aa,vulkan:bb"], ["isn't there now", "it's off", "no driver"])
         c, s = prog(["gpu", "none"], env=env)
         comprobar("cece gpu none: solo la CPU", c, s + ajuste(), 0, ["runs on: the CPU", "none"])
         c, s = con()
@@ -1235,7 +1251,7 @@ def probar_panel_elegir(modelo):
         x.bind(("127.0.0.1", 0))
         puerto = x.getsockname()[1]
     reg = casa / "arranques.txt"
-    env = dict(ENV, CECE_HOME=str(casa / "datos"), CECE_MAGNITUDE=str(falso), CECE_PRUEBA_SIN_SITIO="1", CECE_PRUEBA_GPUS=RTX + ";" + RADEON, CECE_SIN_DFLASH="1", MENTIRA_TARDA="3",
+    env = dict(ENV, CECE_HOME=str(casa / "datos"), CECE_MAGNITUDE=str(falso), CECE_PRUEBA_SIN_SITIO="1", CECE_PRUEBA_GPUS=RTX + ";" + RADEON, CECE_PRUEBA_PARADAS="NVIDIA GeForce GTX 1060|22|0", CECE_SIN_DFLASH="1", MENTIRA_TARDA="3",
                CECE_PRUEBA_DISCOS=f"{casa}|Windows|NVMe SSD;{otro}|Datos|SSD", REGISTRO_MENTIRA=str(reg), NO_PROXY="127.0.0.1", no_proxy="127.0.0.1")
     m = casa / "datos" / "Modelos" / "grande"
     m.mkdir(parents=True)
@@ -1275,6 +1291,8 @@ def probar_panel_elegir(modelo):
         comprobar("panel: el estado de después ya no lo dice", 0, json.dumps(json.loads(pedir("/api/estado")[1]).get("cargando")) + " " + graficas(), 0, ["null vulkan:aa"])
         c, s = pedir("/api/graficas")
         comprobar("panel: las gráficas", 0 if c == 200 else c, s, 0, ['"usa":"NVIDIA GeForce RTX 5060 Laptop GPU"', '"nombre":"AMD Radeon 780M Graphics"', '"a_mano":false'])
+        comprobar("panel: la que no va, con su motivo", 0, s + json.dumps(json.loads(pedir("/api/estado")[1])["equipo"]["paradas"]), 0,
+                  ['"nombre":"NVIDIA GeForce GTX 1060","por_que":"it\'s disabled in Windows', '"nombre": "NVIDIA GeForce GTX 1060"', '"avisar": true'])
         c, s = pedir("/api/graficas", {"elegir": "0,1"})
         reg.write_text("")
         ev = decir()
