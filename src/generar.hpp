@@ -36,7 +36,8 @@ struct Hecho {
 
 inline Hecho mal(const std::string & e) { return {"ERROR: " + e, ""}; }
 
-inline fs::path carpeta() { return carpeta_proyectos(); }
+inline thread_local fs::path g_en;  // (la carpeta del proyecto en el que se trabaja)
+inline fs::path carpeta() { return g_en.empty() ? carpeta_proyectos() : g_en; }
 
 // Dónde va: lo que pidió el modelo (con la extensión de siempre si no trae) o projects/TIPO-FECHA.ext.
 inline fs::path destino(const fs::path & pedido, const std::string & tipo, const std::string & ext) {

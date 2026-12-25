@@ -1813,9 +1813,14 @@ def probar_sesiones():
         comprobar("sesión: el permiso manda (no, acceso total, solo leer)", 0, f"{(obra / 'n.txt').exists()} {(obra / 's.txt').exists()} {(obra / 'l.txt').exists()} preguntas {sum(e['tipo'] == 'permiso' for e in evs2 + evs3)}\n" + ver(evs + evs2 + evs3), 0,
                   ["False True False preguntas 0", "read-only access"])
         # 📁 Sin elegir carpeta, a UserAndChats/projects (y lo que había en «espacio», también).
-        evs = hablar([[("escribir_archivo", {"ruta": "juego/index.html", "contenido": "hola"})], "hecho"], modo="estandar", acceso="libre", carpeta="")
+        uno = lambda n, t, **m: hablar([[("escribir_archivo", {"ruta": n, "contenido": "hola"})], "hecho"], modo="estandar", acceso="libre", carpeta="", mensaje=t, **m)
+        evs = uno("index.html", "Créame un juego de naves en HTML, por favor")
+        hablar([[("escribir_archivo", {"ruta": "mas.js", "contenido": "x"})], "hecho"], modo="estandar", acceso="libre", mensaje="sigue", chat=evs[-1]["chat"], carpeta=evs[-1]["carpeta"])
+        uno("otro.js", "mejora el juego de naves")
+        uno("index.html", "haz un juego de naves en html")
+        hablar(["hola"], modo="estandar", carpeta="", mensaje="¿qué tal estás?")
         pr = casa / "d" / "UserAndChats" / "projects"
-        comprobar("sesión: sin elegir carpeta, se guarda en UserAndChats/projects", 0, ver(evs) + f"\n{(pr / 'juego' / 'index.html').exists()} {(pr / 'viejo.txt').exists()} {(casa / 'd' / 'UserAndChats' / 'espacio').exists()}", 0, ["True True False"])
+        comprobar("sesión: sin elegir carpeta, una por proyecto en UserAndChats/projects", 0, ver(evs) + f"\n{(pr / 'viejo.txt').exists()} {sorted(x.relative_to(pr).as_posix() for x in pr.rglob('*'))} {(casa / 'd' / 'UserAndChats' / 'espacio').exists()}", 0, ["True ['juego-de-naves', 'juego-de-naves-2', 'juego-de-naves-2/index.html', 'juego-de-naves/index.html', 'juego-de-naves/mas.js', 'juego-de-naves/otro.js', 'viejo.txt'] False"])
         hablar(["hola"], modo="chat")
         solo = len(ofrecidas())
         hablar(["sigo"], chat=cid, sin_herramientas=True)  # (lo que pone el servidor del móvil a lo que llega de Internet)

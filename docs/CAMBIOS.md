@@ -2,10 +2,15 @@
 
 Newest first. Back to the [README](../README.md). (Entries before 4.10 are kept in Spanish, as they were written.)
 
+## 🗂 5.8.2: one folder for each project
+
+- **🗂 Each project gets its own folder in `projects`,** made by Cece with the name of what you ask for: «hazme un juego de naves» → `projects/juego-de-naves`. If you
+  name one that's already there («mejora el juego de naves»), it goes on in that one. If nothing is saved, no folder is left.
+
 ## 📁 5.8.1: everything in `projects`
 
 - **📁 What the AI creates is saved by itself in `UserAndChats/projects`:** the files of the sessions, those of the agent that controls the PC, and the images, videos
-  and audio. Each new project in a folder of its own. It still goes elsewhere if you choose a folder or say where.
+  and audio. It still goes elsewhere if you choose a folder or say where.
 - What was in `UserAndChats/espacio` moves there by itself.
 
 ## 🖤 5.8.0: sessions that work, plugins, and a black panel

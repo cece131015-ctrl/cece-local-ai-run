@@ -255,7 +255,7 @@ a.btn{text-decoration:none;color:inherit}a.btn.prim{color:#000}
     </div>
   </div>
   <dialog id="d-carpeta"><h2>Work folder</h2><div class="fila"><button class="btn peq" id="car-sube">↑ Up</button><input type="text" id="car-ruta" aria-label="Folder" style="flex:1"></div>
-    <div id="car-lista"></div><div class="fila" style="justify-content:flex-end"><button class="btn" id="car-serie" style="margin-right:auto">Use projects</button><button class="btn" id="car-no">Cancel</button><button class="btn prim" id="car-si">Open this one</button></div></dialog>
+    <div id="car-lista"></div><div class="fila" style="justify-content:flex-end"><button class="btn" id="car-serie" style="margin-right:auto">A new one in projects</button><button class="btn" id="car-no">Cancel</button><button class="btn prim" id="car-si">Open this one</button></div></dialog>
 </section>
 
 <section class="vista" id="v-plugins">
@@ -455,7 +455,7 @@ const guardado = (k, v) => { try { if (v === undefined) return localStorage.getI
 const icono = n => `<svg class="ico" aria-hidden="true"><use href="#i-${n}"/></svg>`;
 const nombreDe = r => r.split(/[\\/]/).filter(Boolean).pop() || r;
 const esAgente = () => $("#c-modelo").value.startsWith("agente:");
-function ponerCarpeta(r) { carpeta = r || ""; $("#c-carpeta span").textContent = carpeta ? nombreDe(carpeta) : "projects"; $("#c-carpeta").title = "Work folder: " + (carpeta || "UserAndChats/projects"); }
+function ponerCarpeta(r) { carpeta = r || ""; $("#c-carpeta span").textContent = carpeta ? nombreDe(carpeta) : "New project"; $("#c-carpeta").title = "Work folder: " + (carpeta || "a new one in UserAndChats/projects"); }
 function pintarModo() {
   const a = esAgente() || $("#c-directo").checked, m = $("#c-modo").value;
   $("#c-modo").hidden = a; $("#c-acceso").hidden = a || m !== "estandar"; $("#c-carpeta").hidden = !a && m === "chat";
@@ -627,7 +627,7 @@ async function enviar() {
           else if (ev.tipo === "permiso") permiso(d, ev);
           else if (ev.tipo === "aviso") { const e = evento(d, esc(ev.texto)); if (ev.imagen) captura(e, ev.imagen); }
           else if (ev.tipo === "error") fuera(d, "✗ " + esc(ev.texto)).style.color = "var(--mal)";
-          else if (ev.tipo === "fin") { chatId = ev.chat; sinLeer = ev.sin_leer || ""; const seg = (performance.now() - t0) / 1000; acabarPasos(d, seg);
+          else if (ev.tipo === "fin") { chatId = ev.chat; sinLeer = ev.sin_leer || ""; const seg = (performance.now() - t0) / 1000; acabarPasos(d, seg); if (ev.carpeta) ponerCarpeta(ev.carpeta);
             d.querySelector(".quien").textContent = ev.modelo + (ev.tok_s ? " · " + ev.tok_s.toFixed(1) + " tok/s" : "");
             $("#c-info").textContent = `${ev.pasos || 1} step${ev.pasos > 1 ? "s" : ""} · ${ev.tokens} tokens in ${seg.toFixed(1)} s` + (ev.contexto && ev.usados ? ` · context ${Math.min(100, Math.round(100 * ev.usados / ev.contexto))}% of ${Math.round(ev.contexto / 1024)}K` : "");
             if (cuerpo.modo === "plan" && ev.tokens) { const b = document.createElement("button"); b.className = "btn prim"; b.textContent = "Carry out this plan"; b.onclick = () => { b.remove(); $("#c-modo").value = "estandar"; pintarModo(); $("#c-texto").value = "Carry out the plan."; enviar(); }; fuera(d, "").appendChild(b); } }

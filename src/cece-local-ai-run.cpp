@@ -126,7 +126,7 @@ inline int cpu_take(const CpuBusRates& r, double blob, int n, const std::vector<
 }  // namespace cece::prefill
 // ==================================================================================================================================================
 
-static const char * kVersion = "5.8.1";
+static const char * kVersion = "5.8.2";
 static bool g_verbose = false;
 
 // ------------------------------------------------------------------ argumentos
@@ -2295,6 +2295,7 @@ static int conversar(M & motor, const Args & a, const InfoModelo & m, const Equi
     const bool agente = modo == "agente";
     g_programando = agente;  // 🧑‍💻 el agente programa: muestreo de código (sin presence_penalty)
     AgenteEquipo ag;
+    std::unique_ptr<ProyectoNuevo> proyecto;
     std::unique_ptr<Ojo::Sesion> mirando;  // 🎥 el agente mira la pantalla sin parar, sin sacar fotos
     std::set<std::string> ag_siempre;  // 🔐 «sí a todas» en esta sesión
     if (agente) {
@@ -2653,6 +2654,16 @@ static int conversar(M & motor, const Args & a, const InfoModelo & m, const Equi
         pend_img.clear();
         pend_txt.clear();
         chat.mensajes.push_back(u);
+        if (agente && !a.tiene("--carpeta")) {  // 📁 una carpeta por proyecto
+            std::error_code ec;
+            if (proyecto && proyecto->usado() && chat.carpeta.empty() && chat.mensajes.size() > 1) chat.carpeta = ruta_txt(proyecto->p);
+            if (!chat.carpeta.empty() && fs::is_directory(ruta(chat.carpeta), ec)) ag.carpeta = ruta(chat.carpeta);
+            else {
+                proyecto.reset();
+                proyecto = std::make_unique<ProyectoNuevo>(texto);
+                ag.carpeta = proyecto->p;
+            }
+        }
         std::printf("%sAI ›%s ", MAGENTA, RESET);
         std::fflush(stdout);
         // 🗜 Si la conversación casi no cabe, se compacta (resumen de lo antiguo) antes de responder.

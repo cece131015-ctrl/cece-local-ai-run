@@ -1864,7 +1864,11 @@ class Servidor {
             conv.vivo = vivo;
             conv.permisos = std::make_shared<std::set<std::string>>();
             conv.agente = vivo && agente.empty() ? "operador" : agente;  // (en directo, además de ver, actúa)
-            const EnCarpeta en_carpeta(chat->carpeta);
+            const bool con_manos = !conv.agente.empty() || (chat->modo == "estandar" && !sin_herramientas);
+            std::unique_ptr<ProyectoNuevo> proyecto;  // 📁 sin carpeta elegida, la de su proyecto
+            if (con_manos && chat->carpeta.empty() && carpeta_espacio() == fs::weakly_canonical(carpeta_proyectos()))
+                proyecto = std::make_unique<ProyectoNuevo>(chat->mensajes.size() > 1 && !chat->titulo.empty() && recortar(texto).size() < 25 ? chat->titulo : texto);
+            const EnCarpeta en_carpeta(proyecto ? ruta_txt(proyecto->p) : chat->carpeta);
             const bool con_modo = conv.agente.empty() && !chat->modo.empty() && !sin_herramientas;
             if (con_modo) conv.agente = chat->modo;
             conv.acceso = chat->modo == "plan" ? "leer" : chat->acceso;
@@ -1882,6 +1886,7 @@ class Servidor {
             if (con_modo) conv.sistema += instrucciones_carpeta(chat->tareas);
             const std::string modelo_usado = correr_agente(conv, chat->mensajes, em);
             if (conv.tareas) chat->tareas = *conv.tareas;
+            if (proyecto && proyecto->usado()) chat->carpeta = ruta_txt(proyecto->p);
             chat->modelo = agente.empty() ? modelo_usado : "agente:" + agente;
             if (chat->mensajes.empty()) { borrar_chat(cid); chat->id.clear(); }  // (era nuevo y no se pudo ni empezar)
             guardar_chat(*chat);
@@ -1889,7 +1894,7 @@ class Servidor {
                 std::lock_guard<std::mutex> l(mu_corridas_);
                 if (const auto it = corridas_.find(cid); it != corridas_.end() && it->second == em.corrida) corridas_.erase(it);
             }
-            jsonv fin = {{"tipo", "fin"}, {"chat", chat->id}, {"modelo", modelo_usado}, {"tok_s", conv.tok_s}, {"tokens", conv.tokens}, {"contexto", conv.contexto}, {"usados", conv.usados}, {"pasos", conv.pasos}};
+            jsonv fin = {{"tipo", "fin"}, {"chat", chat->id}, {"modelo", modelo_usado}, {"tok_s", conv.tok_s}, {"tokens", conv.tokens}, {"contexto", conv.contexto}, {"usados", conv.usados}, {"pasos", conv.pasos}, {"carpeta", chat->carpeta}};
             // (le hablaste justo cuando acababa: que no se pierda; el panel lo manda como un mensaje más)
             if (const std::string resto = em.corrida ? recortar(em.corrida->tomar()) : std::string(); !resto.empty()) fin["sin_leer"] = resto;
             em.dato(fin);
@@ -1900,7 +1905,8 @@ class Servidor {
     static std::string instrucciones_carpeta(const nlohmann::ordered_json & tareas) {
         const fs::path c = carpeta_espacio();
         std::string s = "\n\nWork folder: " + ruta_txt(c) + " (paths are relative to it). Today: " + ahora("%Y-%m-%d") + ".";
-        if (g_espacio_hilo.empty()) s += " It's where all your projects are kept: for something new, make a folder with its name and put its files inside.";
+        std::error_code ec;
+        if (c.parent_path() == fs::weakly_canonical(carpeta_proyectos(), ec)) s += " It's the folder of this project alone: put its files right in it.";
         for (const char * n : {"AGENTS.md", "CLAUDE.md"}) {
             std::string t;
             if (!leer_archivo(c / n, t) || recortar(t).empty()) continue;

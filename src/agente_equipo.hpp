@@ -554,6 +554,7 @@ class AgenteEquipo {
         }
         if (n == "archivos") return archivos(texto("accion"), ruta_de(texto("ruta")), texto("destino").empty() ? fs::path() : ruta_de(texto("destino")));
         if (n == "generar") {
+            generar::g_en = esta_dentro(carpeta, carpeta_proyectos()) ? carpeta : fs::path();
             const generar::Hecho h = generar::hacer(a, [this](const std::string & s) { return ruta_de(s); });
             r.texto = h.texto;
             if (ve_imagenes && !h.imagen.empty()) r.imagen = h.imagen;

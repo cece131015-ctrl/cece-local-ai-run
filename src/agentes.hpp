@@ -110,6 +110,52 @@ struct EnCarpeta {
     fs::path antes_;
 };
 
+// 📁 Una carpeta por proyecto dentro de projects, con el nombre de lo que se pide: «hazme un juego de naves» → juego-de-naves.
+// Si no es algo nuevo y se nombra un proyecto que ya está («mejora el juego de naves»), ese.
+inline fs::path proyecto_para(const std::string & texto) {
+    static const std::set<std::string> sobran = {"haz", "hazme", "hazlo", "haceme", "crea", "creame", "crear", "hacer", "programa", "programame", "construye", "genera", "generame", "escribe", "escribeme", "quiero", "necesito",
+        "que", "me", "hagas", "crees", "un", "una", "unos", "unas", "el", "la", "los", "las", "de", "en", "con", "por", "favor", "porfa", "hola", "cece", "puedes", "make", "create", "build", "write", "a", "an", "the", "please", "can", "you", "i", "want", "new", "nuevo", "nueva"};
+    static const std::set<std::string> de_hacer = {"haz", "hazme", "haceme", "crea", "creame", "crear", "hacer", "programa", "programame", "construye", "genera", "generame", "hagas", "crees", "make", "create", "build", "new", "nuevo", "nueva"};
+    const fs::path base = carpeta_proyectos();
+    std::vector<std::string> palabras;
+    std::istringstream in(slug(cortar(texto, 600), 600));
+    for (std::string x; std::getline(in, x, '-');) if (!x.empty()) palabras.push_back(x);
+    bool nuevo = false;
+    for (size_t i = 0; i < palabras.size() && i < 8; ++i) nuevo = nuevo || de_hacer.count(palabras[i]) > 0;
+    std::string junto = "-";
+    for (const auto & p : palabras) junto += p + "-";
+    std::error_code ec;
+    if (!nuevo) {
+        std::string mejor;
+        for (fs::directory_iterator it(base, ec), fin; !ec && it != fin; it.increment(ec)) {
+            std::error_code e2;
+            const std::string n = ruta_txt(it->path().filename()), s = slug(n, 200);
+            if (it->is_directory(e2) && s.size() >= 4 && contiene(junto, "-" + s + "-") && s.size() > slug(mejor, 200).size()) mejor = n;
+        }
+        if (!mejor.empty()) return base / ruta(mejor);
+    }
+    size_t i = 0;
+    while (i < palabras.size() && sobran.count(palabras[i])) ++i;
+    std::string n;
+    // (hasta donde empiezan los detalles: «un juego de naves en HTML que…» → juego-de-naves)
+    static const std::set<std::string> detalles = {"en", "que", "con", "por", "para", "y", "donde", "usando", "sin", "in", "that", "with", "for", "and", "using", "where", "without", "please"};
+    for (int k = 0; i < palabras.size() && !detalles.count(palabras[i]) && k < 6 && n.size() + palabras[i].size() < 40; ++i, ++k) n += (n.empty() ? "" : "-") + palabras[i];
+    static const std::set<std::string> de_windows = {"con", "prn", "aux", "nul"};
+    if (n.empty() || de_windows.count(n) || std::regex_match(n, std::regex("(com|lpt)[0-9]"))) n = "project-" + (n.empty() ? ahora("%Y%m%d-%H%M") : n);
+    fs::path p = base / ruta(n);
+    for (int k = 2; fs::exists(p, ec) && k < 1000; ++k) p = base / ruta(n + "-" + std::to_string(k));
+    return p;
+}
+// La crea y, si al final no se guardó nada en ella, la quita.
+struct ProyectoNuevo {
+    explicit ProyectoNuevo(const std::string & texto) : p(proyecto_para(texto)) { std::error_code ec; fs::create_directories(p, ec); }
+    ProyectoNuevo(const ProyectoNuevo &) = delete;
+    ProyectoNuevo & operator=(const ProyectoNuevo &) = delete;
+    ~ProyectoNuevo() { std::error_code ec; if (!usado()) fs::remove(p, ec); }  // (remove solo borra una carpeta vacía)
+    bool usado() const { std::error_code ec; return fs::is_directory(p, ec) && !fs::is_empty(p, ec); }
+    fs::path p;
+};
+
 inline fs::path carpeta_espacio() {
     if (!g_espacio_hilo.empty()) return g_espacio_hilo;
     std::string t;
