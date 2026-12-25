@@ -761,7 +761,7 @@ class ServidorMovil {
         httplib::Client c("127.0.0.1", o_.puerto_panel);
         c.set_read_timeout(600, 0);
         httplib::Result x = q.method == "GET"    ? c.Get(destino, h)
-                            : q.method == "POST" ? c.Post(destino, h, q.body, "application/json")
+                            : q.method == "POST" ? c.Post(destino, h, q.body, q.path == "/api/adjuntos/subir" ? "application/octet-stream" : "application/json")
                                                  : c.Delete(destino, h);
         if (!x) return mal(r, 502, "Cece's server doesn't answer");
         r.status = x->status;
@@ -849,7 +849,7 @@ class ServidorMovil {
                     return httplib::Server::HandlerResponse::Handled;
                 }
             }
-            const bool subir = q.path == "/api/movil/biblioteca/subir";
+            const bool subir = q.path == "/api/movil/biblioteca/subir" || (q.path == "/api/adjuntos/subir" && q.get_header_value("Content-Type") == "application/octet-stream" && q.get_header_value_u64("Content-Length") <= (32u << 20));
             if (q.method == "POST" && !subir && !contiene(minus(q.get_header_value("Content-Type")), "json")) {
                 mal(r, 415, "Content-Type has to be application/json");
                 return httplib::Server::HandlerResponse::Handled;
@@ -904,6 +904,7 @@ class ServidorMovil {
         });
         srv_.Delete(R"(/api/chats/([A-Za-z0-9._-]{1,120}))", [this](const httplib::Request & q, httplib::Response & r) { pasar(q, r); });
         srv_.Get(R"(/api/captura/([A-Za-z0-9_\-]+\.(png|jpg|gif|bmp|webp)))", [this](const httplib::Request & q, httplib::Response & r) { pasar(q, r); });
+        srv_.Post("/api/adjuntos/subir", [this](const httplib::Request & q, httplib::Response & r) { pasar(q, r); });  // 🎬 un vídeo, en trozos
         for (const char * p : {"/api/chat", "/api/descargas", "/api/modelos/cargar", "/api/modelos/defecto", "/api/respuesta", "/api/permiso"})
             srv_.Post(p, [this](const httplib::Request & q, httplib::Response & r) {
                 if (sin_control(q) && (q.path == "/api/permiso" || q.path == "/api/chat")) {

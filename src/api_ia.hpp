@@ -252,6 +252,18 @@ inline std::string texto_de_contenido(const jsonv & c, std::vector<std::string> 
             if (!f.empty()) imagenes->push_back(f);
             else r += imagenes ? "[an image that couldn't be read: send it in base64 (data:image/…;base64,…)]" : "[image: this model can't see images]";
         }
+        else if (t == "video_url" || t == "input_video" || t == "video") {  // 🎬 {"type":"video_url","video_url":{"url":"data:video/mp4;base64,…"}}
+            const char * k = p.contains("video_url") ? "video_url" : p.contains("input_video") ? "input_video" : "video";
+            const jsonv u = p.contains(k) ? p[k] : jsonv();
+            std::string b = u.is_string() ? u.get<std::string>() : u.is_object() ? u.value("url", u.value("data", std::string())) : std::string();
+            if (empieza(b, "data:")) b = b.find(',') == std::string::npos ? "" : b.substr(b.find(',') + 1);
+            std::string nota = "[video: this model can't see images]";
+            if (imagenes) {
+                nota = "[a video that couldn't be read: send it in base64 (data:video/mp4;base64,…)]";
+                if (adjuntos::g_video_de_bytes && !b.empty()) adjuntos::g_video_de_bytes(adjuntos::desde_base64(b), nota, *imagenes);
+            }
+            r += (r.empty() || r.back() == '\n' ? "" : "\n") + nota + "\n";
+        }
         else if (t == "tool_result") r += texto_de_contenido(p.contains("content") ? p["content"] : jsonv(), imagenes);
         else if (p.contains("text")) r += p.value("text", "");
     }

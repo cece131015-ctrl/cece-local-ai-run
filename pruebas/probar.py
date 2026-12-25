@@ -367,6 +367,16 @@ def probar_movil(env, ia_clave):
         cuerpo = (f"--{lim}\r\nContent-Disposition: form-data; name=\"archivo\"; filename=\"capitulo.es.srt\"\r\n\r\n").encode() + srt.encode() + \
             f"\r\n--{lim}--\r\n".encode()
         pedir(mv + "/api/movil/biblioteca/subir?ruta=series", cuerpo, cab=yo, tipo="multipart/form-data; boundary=" + lim)
+        # 🎬 Un vídeo en el chat del móvil: sube por aquí, en trozos, y el PC saca lo que ve el modelo.  Sin vincular, no.
+        if shutil.which("ffmpeg"):
+            gif = pathlib.Path(tempfile.mkdtemp()) / "clip.mp4"
+            subprocess.run(["ffmpeg", "-hide_banner", "-loglevel", "error", "-y", "-f", "lavfi", "-i", "testsrc=size=320x240:rate=10:duration=2", "-c:v", "mpeg4", str(gif)], check=True, timeout=60)
+            d, sube = gif.read_bytes(), "/api/adjuntos/subir?nombre=clip.mp4&desde={}&total={}&id={}"
+            sin = pedir(mv + sube.format(0, len(d), ""), d, tipo="application/octet-stream")[0]
+            c1, j1, _ = pedir(mv + sube.format(0, len(d), ""), d[:5000], cab=yo, tipo="application/octet-stream")
+            c, j, _ = pedir(mv + sube.format(5000, len(d), j1["id"] if isinstance(j1, dict) else ""), d[5000:], cab=yo, tipo="application/octet-stream")
+            foto = pedir(mv + "/api/captura/" + j["imagenes"][0], cab=yo, crudo=True)[1][:3] if isinstance(j, dict) and j.get("imagenes") else b""
+            comprobar("móvil: un vídeo para el chat, en trozos", c, f"sin vincular {sin} · {c1} · {j} · {foto!r}", 200, ["sin vincular 401 · 200", "clip.mp4 (0:02.0, 4 frames)", "xff"])
         c, t, _ = pedir(mv + "/movil/subtitulos?ruta=" + urllib.parse.quote("series/capitulo.es.srt"), cab=yo)
         c2, t2, _ = pedir(mv + "/movil/subtitulos?ruta=" + urllib.parse.quote("series/capitulo.es.srt") + "&t=2", cab=yo)
         comprobar("móvil: subtítulos .srt a WebVTT (y corridos al saltar en el vídeo)", 0 if c == 200 and str(t).startswith("WEBVTT") and
@@ -1932,6 +1942,114 @@ def probar_claves_panel():
         shutil.rmtree(casa, ignore_errors=True)
 
 
+def probar_videos(modelo_ojos=None):
+    """🎬 Los vídeos: en trozos desde el panel, por la API, en una sesión y en la terminal.  Lo que llega al modelo se mira de verdad."""
+    import base64, http.client
+    ff = shutil.which("ffmpeg")
+    if not ff:
+        print("(sin ffmpeg: los vídeos no se prueban)")
+        return
+    casa = pathlib.Path(tempfile.mkdtemp(prefix="cece-video-"))
+    obra = casa / "obra"
+    obra.mkdir()
+    hacer = lambda *a: subprocess.run([ff, "-hide_banner", "-loglevel", "error", "-y", *map(str, a)], check=True, timeout=120)
+    # 12 segundos: rojo, verde y azul, cuatro de cada (con ruido, para que pese más de un trozo), y sonido.
+    colores = ";".join(f"color=c={c}:s=640x360:r=10:d=4[{c}]" for c in ("red", "lime", "blue"))
+    hacer("-filter_complex", colores + ";[red][lime][blue]concat=n=3:v=1,noise=alls=12:allf=t[v]", "-f", "lavfi", "-i", "sine=d=12", "-map", "[v]", "-map", "0:a", "-c:v", "mpeg4", "-q:v", "2", "-c:a", "aac", obra / "tres colores.mp4")
+    hacer("-f", "lavfi", "-i", "color=c=blue:s=300x200:d=0.1", "-frames:v", "1", obra / "foto.png")
+    hacer("-f", "lavfi", "-i", "sine=d=1", obra / "solo sonido.mkv")
+    (obra / "notas.txt").write_text("hola")
+    (casa / "fuera.png").write_bytes((obra / "foto.png").read_bytes())
+    video = (obra / "tres colores.mp4").read_bytes()
+    ia = ModeloGuion()
+    with socket.socket() as x:
+        x.bind(("127.0.0.1", 0)); p_api = x.getsockname()[1]
+    env = dict(ENV, CECE_HOME=str(casa / "d"), OPENAI_API_KEY="clave-de-prueba", OPENAI_BASE_URL=ia.url, DEEPSEEK_API_KEY="clave-de-prueba", DEEPSEEK_BASE_URL=ia.url, NO_PROXY="127.0.0.1", no_proxy="127.0.0.1")
+    if modelo_ojos:  # (uno instalado que ve, para describírselo al que no)
+        d = casa / "d" / "Modelos" / "con-ojos"
+        d.mkdir(parents=True)
+        for f in modelo_ojos: shutil.copy(f, d)
+    srv = subprocess.Popen([PROGRAMA, "serve", "openai:m", "--port", str(p_api), "--sin-movil", "--sin-color"], env=env, stdout=subprocess.DEVNULL, stderr=subprocess.STDOUT)
+    token = [""]
+
+    def pedir(metodo, ruta, cuerpo=None, tipo="application/json"):
+        h = http.client.HTTPConnection("127.0.0.1", p_api, timeout=300)
+        try:
+            h.request(metodo, ruta, cuerpo if isinstance(cuerpo, bytes) else json.dumps(cuerpo) if cuerpo is not None else None, {"Content-Type": tipo, "X-Cece-Token": token[0]})
+            r = h.getresponse()
+            return r.status, r.read().decode("utf-8", "replace")
+        except OSError as e:
+            return 0, str(e)
+        finally:
+            h.close()
+
+    def subir(datos, nombre, trozo=4 << 20, salto=0):
+        num, r = "", (0, "")
+        for d in range(0, len(datos), trozo):
+            r = pedir("POST", "/api/adjuntos/subir?" + urllib.parse.urlencode({"id": num, "desde": d + (salto if d else 0), "total": len(datos), "nombre": nombre}), datos[d:d + trozo], "application/octet-stream")
+            if r[0] != 200: return r
+            num = json.loads(r[1])["id"]
+        return r
+
+    def visto(i=-1):
+        """Lo que le llegó al modelo en su último mensaje: el texto y, de cada lámina, el color de cada fotograma."""
+        c = [x for x in ia.vistas[i]["messages"] if x["role"] == "user"][-1]["content"]
+        if isinstance(c, str): return c, []
+        laminas = []
+        for x in c:
+            if x["type"] != "image_url": continue
+            r = subprocess.run([ff, "-hide_banner", "-loglevel", "error", "-i", "-", "-vf", "format=gbrp,scale=2:2:flags=area", "-f", "rawvideo", "-pix_fmt", "rgb24", "-"], input=base64.b64decode(x["image_url"]["url"].split(",", 1)[1]), capture_output=True, timeout=60).stdout
+            laminas.append("".join("RVA"[max(range(3), key=lambda k: r[p * 3 + k])] for p in range(4)) if len(r) == 12 else "?")
+        return "\n".join(x["text"] for x in c if x["type"] == "text"), laminas
+
+    chat = lambda **m: pedir("POST", "/api/chat", {"mensaje": "que pasa", "modelo": "openai:gpt-5.5", "web": False, "memoria": False, **m})[1]
+    try:
+        for _ in range(120):
+            if pedir("GET", "/health")[0] == 200: break
+            time.sleep(0.5)
+        token[0] = re.search(r'const TOKEN = "([^"]+)"', pedir("GET", "/")[1]).group(1)
+        trozo = max(1000, len(video) // 3)
+        s1, r1 = subir(video, "tres colores.mp4", trozo)
+        j1 = json.loads(r1) if s1 == 200 else {}
+        malos = [subir(video, "x.mp4", trozo, salto=5)[0], subir(b"\0\1\2" * 999, "x.mp4")[0], subir((obra / "solo sonido.mkv").read_bytes(), "s.mkv"), pedir("POST", "/api/adjuntos/subir?id=../../x&desde=0&total=3", b"abc", "application/octet-stream")[0],
+                 pedir("POST", "/api/adjuntos/subir?desde=0&total=3", b"abc", "text/plain")[0]]
+        ia.vistas, ia.guion = [], ["Un vídeo de colores."]
+        fin = chat(subidos=[j1.get("id", "")])
+        t, l = visto()
+        resto = [f.name for f in (casa / "d" / "UserAndChats" / "adjuntos").iterdir() if not f.name.startswith("img-")]
+        titulo = json.loads(pedir("GET", "/api/chats")[1])[0]["titulo"]
+        comprobar("vídeo: subido en trozos, el modelo ve sus fotogramas en orden y sabe el minuto", 0, f"{s1} {j1.get('resumen')} {len(j1.get('imagenes', []))} · malos {malos}\n{l}\n{t}\nquedan {resto} · título «{titulo}» · {fin[-200:]}", 0,
+                  ["200 🎬 tres colores.mp4 (0:12, 8 frames) 2", "malos [409, 422, (422,", "only sound", ", 400, 415]", "['RRRV', 'VAAA']", "0:12 · 640x360 · it has sound, which you can't hear", "Picture 1: 0:00.7 · 0:02.2 · 0:03.7 · 0:05.2",
+                   "Picture 2: 0:06.7", "que pasa", "quedan []", "título «que pasa»"])
+        # 🧭 En una sesión: mira un vídeo y una foto de su carpeta (y no lo de fuera); de cerca, solo un trozo.
+        ia.vistas, ia.guion = [], [[("ver_archivo", {"ruta": "tres colores.mp4", "desde": 8.5, "hasta": 11})], [("ver_archivo", {"ruta": "foto.png"})], [("ver_archivo", {"ruta": "../fuera.png"})], [("ver_archivo", {"ruta": "notas.txt"})], "Visto."]
+        fin = chat(modo="estandar", carpeta=str(obra), acceso="leer")
+        v = [visto(i) for i in range(1, len(ia.vistas))]
+        comprobar("sesión: ver_archivo enseña vídeos y fotos de la carpeta", 0, "\n".join(f"{b} {a[:420]}" for a, b in v) + "\n" + fin[-300:], 0,
+                  ["['AAAA'] ", "only from 0:08.5 to 0:11.0", "['AAAA'] <tool_response>\nHere's the image", "[] <tool_response>\nERROR: that path is outside", "It isn't an image or a video: read it with leer_archivo", "Visto."])
+        # 🔌 Por la API, como otros programas; y un modelo que no ve (con uno instalado que sí, se lo describe).
+        ia.vistas, ia.guion = [], ["ok"]
+        parte = {"type": "video_url", "video_url": {"url": "data:video/mp4;base64," + base64.b64encode(video).decode()}}
+        s = pedir("POST", "/v1/chat/completions", {"model": "openai:gpt-5.5", "messages": [{"role": "user", "content": [{"type": "text", "text": "mira"}, parte]}]})[0]
+        t, l = visto()
+        ia.vistas, ia.guion = [], ["ok"]
+        s2 = pedir("POST", "/v1/chat/completions", {"model": "deepseek:deepseek-v4-pro", "messages": [{"role": "user", "content": [{"type": "text", "text": "mira"}, parte]}]})[0]
+        t2, l2 = visto()
+        comprobar("vídeo por la API, y para un modelo que no ve", 0, f"{s} {l} {t[:120]}\n{s2} {l2} {re.findall(r'.👁[^:]*:', t2)} {t2[-120:]}", 0,
+                  ["200 ['RRRV', 'VAAA'] mira", "🎬 Video «video»", "200 [] "] + (["The image, described by prueba-moe"] if modelo_ojos else ["this model can't see images"]))
+        c, s = correr([PROGRAMA, "chat", "openai:gpt-5.5", "--sin-color"], entrada=f'/video "{obra / "tres colores.mp4"}" que se ve\n/salir\n', timeout=120, env=env)
+        ia.guion = []
+        c2, s2 = correr([PROGRAMA, "chat", "openai:gpt-5.5", "--sin-color"], entrada=f'/video "{obra / "solo sonido.mkv"}"\n/salir\n', timeout=120, env=env)
+        c3, s3 = (0, "needs ffmpeg") if WIN else correr([PROGRAMA, "chat", "openai:gpt-5.5", "--sin-color"], entrada=f'/video "{obra / "tres colores.mp4"}"\n/salir\n', timeout=120, env=dict(env, PATH="/nada"))
+        comprobar("vídeo en la terminal; uno sin imagen y sin ffmpeg, dicho claro", c or c2 or c3, s[-700:] + s2[-500:] + s3[-500:], 0, ["🎬 tres colores.mp4 (0:12, 8 frames)", "it has no picture, only sound", "needs ffmpeg"])
+    finally:
+        srv.terminate()
+        try: srv.wait(20)
+        except subprocess.TimeoutExpired: srv.kill()
+        ia.web.shutdown()
+        shutil.rmtree(casa, ignore_errors=True)
+
+
 def con_pantalla(env, pagina):
     """Una pantalla virtual (Xvfb) con Chrome enseñando `pagina`.  Devuelve (env, cerrar) o (None, None)."""
     chrome = shutil.which("google-chrome") or shutil.which("chromium") or shutil.which("chromium-browser")
@@ -2240,6 +2358,8 @@ def main():
     probar_mcp(ENV)
     probar_sesiones()
     probar_claves_panel()
+    ojos = [pathlib.Path(a.modelos).resolve() / x for x in ("prueba-moe-F16.gguf", "vision/mmproj-prueba-F32.gguf")] if a.modelos else []
+    probar_videos(ojos if ojos and all(x.is_file() for x in ojos) else None)
     probar_movil(env_api, CLAVE)
     if WIN:
         probar_movil_admin(env_api)

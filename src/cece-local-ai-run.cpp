@@ -126,7 +126,7 @@ inline int cpu_take(const CpuBusRates& r, double blob, int n, const std::vector<
 }  // namespace cece::prefill
 // ==================================================================================================================================================
 
-static const char * kVersion = "5.9.0";
+static const char * kVersion = "5.10.0";
 static bool g_verbose = false;
 
 // ------------------------------------------------------------------ argumentos
@@ -324,7 +324,7 @@ static void ayuda() {
 static std::string orden_chat(const std::string & texto) {
     static const std::map<std::string, std::string> m = {
         {"/new", "/nuevo"}, {"/open", "/abrir"}, {"/delete", "/borrar"}, {"/system", "/sistema"}, {"/think", "/pensar"},
-        {"/quit", "/salir"}, {"/image", "/imagen"}, {"/file", "/archivo"}, {"/screen", "/pantalla"}, {"/live", "/directo"},
+        {"/quit", "/salir"}, {"/image", "/imagen"}, {"/file", "/archivo"}, {"/video", "/archivo"}, {"/vídeo", "/archivo"}, {"/screen", "/pantalla"}, {"/live", "/directo"},
         {"/attachments", "/adjuntos"}, {"/remember", "/recordar"}, {"/memory", "/memoria"}, {"/forget", "/olvidar"},
         {"/compact", "/compactar"}, {"/help", "/ayuda"}};
     const std::string c = minus(texto.substr(0, texto.find(' ')));
@@ -1399,7 +1399,7 @@ static void mostrar_historial(const Chat & c, size_t ultimos = 6) {
 
 static void ayuda_chat() {
     std::printf("%s  /new · /chats · /open N · /delete N · /system TEXT · /think LEVEL · /temp X · /plan · /quit   (also in Spanish: /nuevo, /salir…)\n"
-                "  👁 /image PATH [question] · /file PATH (text, code, PDF or folder) · /screen [question] · /live\n"
+                "  👁 /image PATH [question] · /video PATH [question] · /file PATH (text, code, PDF or folder) · /screen [question] · /live\n"
                 "     (a fresh screenshot with each message) · /attachments [quitar] · or drag a file into the terminal\n"
                 "  💭 /think low (1024) · medium (4096) · high (12000) · extra (20000) · max (56000) · xmax · no · N\n"
                 "     · custom INPUT OUTPUT (tokens to read and to write)\n"
@@ -2386,7 +2386,7 @@ static int conversar(M & motor, const Args & a, const InfoModelo & m, const Equi
                         "«cece-local-ai-run install qwen3.5-9b», which comes with its vision file, or one from OpenAI, Anthropic or Google by API).%s\n",
                         TENUE, RESET);
     } else if (motor.ve_imagenes()) {
-        std::printf("%s👁 It sees images: /image PATH · /file PATH · /screen · /live (or drag a file here)%s\n", TENUE, RESET);
+        std::printf("%s👁 It sees images and videos: /image PATH · /video PATH · /file PATH · /screen · /live (or drag a file here)%s\n", TENUE, RESET);
     }
     // 📎 Lo que se adjunta al próximo mensaje (imágenes y archivos) y el modo «en directo» (una captura con cada mensaje).
     std::vector<std::string> pend_img;
@@ -2417,7 +2417,7 @@ static int conversar(M & motor, const Args & a, const InfoModelo & m, const Equi
         if (!camino.empty() && camino[0] == '~') camino = ruta_txt(AgenteEquipo::casa()) + camino.substr(1);
         const adjuntos::Adjunto x = adjuntos::leer(ruta(camino));
         if (!x.ok) { std::printf("%s✗ %s%s\n", ROJO, x.error.c_str(), RESET); return false; }
-        if (solo_imagen && x.imagenes.empty()) { std::printf("%s✗ It isn't an image (PNG, JPG, GIF, BMP or WebP).%s\n", ROJO, RESET); return false; }
+        if (solo_imagen && x.imagenes.empty()) { std::printf("%s✗ It isn't an image (PNG, JPG, GIF, BMP or WebP) or a video.%s\n", ROJO, RESET); return false; }
         if (!x.imagenes.empty()) {
             if (!motor.ve_imagenes()) { no_ve(); return false; }
             std::string d;
@@ -2688,6 +2688,7 @@ static int conversar(M & motor, const Args & a, const InfoModelo & m, const Equi
         Mensaje u;
         u.rol = "user";
         u.texto = pend_txt.empty() ? texto : pend_txt + "\n\n" + texto;
+        u.adjunto = pend_txt.empty() ? 0 : pend_txt.size() + 2;
         u.imagenes = pend_img;
         u.hora = ahora();
         pend_img.clear();

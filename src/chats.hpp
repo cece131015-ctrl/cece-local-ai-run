@@ -15,6 +15,7 @@ struct Mensaje {
     std::string texto, razonamiento, hora;
     double tok_s = 0;
     std::vector<std::string> imagenes;  // 🖼 imágenes que van con el mensaje: adjuntas o capturas de pantalla (rutas)
+    size_t adjunto = 0;                 // 📎 los primeros bytes de `texto` que son de lo adjunto (lo que se escribió va detrás)
 };
 
 // Llega una captura nueva: las anteriores dejan de ir al modelo (siguen en el disco).  Las imágenes adjuntas se quedan.
@@ -29,15 +30,17 @@ inline void quitar_capturas(std::vector<Mensaje> & v) {
 // miles de tokens); de las que ya no van queda una nota.  Las que ya no existen en el disco, fuera.
 inline void preparar_imagenes(std::vector<Mensaje> & v, bool ve, size_t max_img = 4) {
     size_t adjuntas = 0;
-    bool captura = false;
+    bool captura = false, ultima = true;  // (en el último mensaje con imágenes caben seis: dos vídeos)
     for (auto it = v.rbegin(); it != v.rend(); ++it) {
         if (it->imagenes.empty()) continue;
         std::vector<std::string> quedan;
         size_t fuera = 0;
+        const size_t caben = ultima && std::any_of(it->imagenes.begin(), it->imagenes.end(), [](const std::string & f) { return !adjuntos::es_captura(f); }) ? std::max<size_t>(max_img, 6) : max_img;
+        if (caben > max_img) ultima = false;
         for (auto k = it->imagenes.rbegin(); k != it->imagenes.rend(); ++k) {
             const bool cap = adjuntos::es_captura(*k);
             if (!adjuntos::existe_imagen(*k)) continue;
-            if (ve && (cap ? !captura : adjuntas < max_img)) {
+            if (ve && (cap ? !captura : adjuntas < caben)) {
                 quedan.insert(quedan.begin(), *k);
                 if (cap) captura = true;
                 else ++adjuntas;
@@ -111,6 +114,7 @@ inline nlohmann::ordered_json chat_a_json(const Chat & c) {
         std::vector<std::string> guardadas;  // (lo que vio en directo no se guarda)
         for (const auto & f : m.imagenes) if (!adjuntos::es_memoria(f)) guardadas.push_back(f);
         if (!guardadas.empty()) x["imagenes"] = guardadas;
+        if (m.adjunto > 0 && m.adjunto < m.texto.size()) x["adjunto"] = m.adjunto;
         j["mensajes"].push_back(x);
     }
     return j;
@@ -123,7 +127,7 @@ inline bool guardar_chat(Chat & c) {
     if (c.id.empty()) {
         std::string primero;
         for (const auto & m : c.mensajes)
-            if (m.rol == "user") { primero = m.texto; break; }
+            if (m.rol == "user") { primero = m.adjunto < m.texto.size() ? m.texto.substr(m.adjunto) : m.texto; break; }
         c.id = ahora("%Y%m%d-%H%M%S") + "-" + slug(primero, 32);
         std::error_code ec;
         for (int n = 2; fs::exists(carpeta_chats() / (c.id + ".json"), ec) && n < 1000; ++n)  // dos chats en el mismo segundo
@@ -162,6 +166,7 @@ inline bool cargar_chat(const std::string & id, Chat & c) {
             m.razonamiento = x.value("razonamiento", "");
             m.hora = x.value("hora", "");
             m.tok_s = x.value("tok_s", 0.0);
+            m.adjunto = x.value("adjunto", (size_t) 0);
             if (x.contains("imagenes") && x["imagenes"].is_array())
                 for (const auto & i : x["imagenes"]) if (i.is_string()) m.imagenes.push_back(i.get<std::string>());
             c.mensajes.push_back(m);

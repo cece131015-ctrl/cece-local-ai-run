@@ -131,6 +131,8 @@ details.herr pre{max-height:320px;margin:4px 0;color:var(--tenue)}
 .adjunto{display:flex;align-items:center;gap:6px;border:1px solid var(--borde);border-radius:8px;padding:3px 8px;font-size:12px}
 .adjunto img{height:34px;border-radius:4px}.adjunto button{background:none;border:0;color:inherit;cursor:pointer}
 .captura{display:block;max-width:100%;max-height:340px;margin-top:6px;border-radius:8px;border:1px solid var(--borde);cursor:zoom-in}
+.fotos{display:flex;flex-wrap:wrap;gap:8px;justify-content:flex-end}.m.user .captura{max-height:150px;margin:0}
+.traia{text-align:right;font-size:12.5px;color:var(--tenue)}.traia summary{cursor:pointer}.traia pre{text-align:left;white-space:pre-wrap;max-height:260px;overflow:auto;background:var(--panel);border:1px solid var(--borde);border-radius:8px;padding:8px 10px}
 .permiso{border:1px solid var(--aviso);background:color-mix(in srgb,var(--aviso) 9%,transparent);border-radius:12px;padding:10px 12px;margin:8px 0;color:var(--texto)}
 .abajo{width:100%;max-width:828px;margin:0 auto;padding:0 24px 12px;position:relative}
 .compositor{background:var(--panel);border:1px solid var(--borde);border-radius:20px;padding:12px 10px 10px;box-shadow:var(--sombra)}
@@ -234,7 +236,7 @@ a.btn{text-decoration:none;color:inherit}a.btn.prim{color:#000}
         <input type="file" id="c-archivo" multiple hidden>
         <div class="controles">
           <details class="mas" id="c-mas"><summary class="redondo" aria-label="Add and options" title="Add and options"><svg class="ico" aria-hidden="true"><use href="#i-mas"/></svg></summary><div class="menu">
-            <button onclick="$('#c-archivo').click()">📎 Images and files <small>or drag, or paste</small></button>
+            <button onclick="$('#c-archivo').click()">📎 Images, videos and files <small>or drag, or paste</small></button>
             <button id="c-pantalla" onclick="pedirPantalla()">🖥 A screenshot of this PC</button>
             <button id="c-voz" style="display:none" title="Your browser turns your voice into text with its own service (Google in Chrome, Microsoft in Edge)">🎤 Talk to it</button>
             <label title="The AI searches the internet, opens pages and looks at images by itself when it needs to"><input type="checkbox" id="c-web" checked> 🌐 Internet</label>
@@ -544,7 +546,9 @@ async function abrirChat(id) {
   for (const m of c.mensajes) {
     const res = [...m.texto.matchAll(/<tool_response>\s*([\s\S]*?)\s*<\/tool_response>/g)].map(x => x[1]);
     if (m.rol === "user" && res.length) { res.forEach(t => { const f = sinResultado.shift(); if (f) resultado(f, t); }); sinResultado = []; for (const f of m.imagenes || []) if (d) captura(evento(d, ""), nombreDe(f)); continue; }
-    if (m.rol === "user") { if (d) acabarPasos(d); d = null; const u = burbuja("user", "you"); pintar(u, m.texto); for (const f of m.imagenes || []) captura(fuera(u, ""), nombreDe(f)); continue; }
+    if (m.rol === "user") { if (d) acabarPasos(d); d = null; const u = burbuja("user", "you"), [adjunto, dicho] = separarAdjunto(m); pintar(u, dicho);
+      if (adjunto) fuera(u, `<details class="traia"><summary>${esc(adjunto.split("\n")[0].slice(0, 120))}</summary><pre>${esc(adjunto)}</pre></details>`);
+      if (m.imagenes?.length) { const z2 = fuera(u, ""); z2.classList.add("fotos"); for (const f of m.imagenes) captura(z2, nombreDe(f)); } continue; }
     if (!d) d = burbuja("assistant", c.modelo);
     if (m.razonamiento) razon(d, true).textContent = m.razonamiento;
     const ll = [...m.texto.matchAll(/<tool_call>\s*([\s\S]*?)\s*<\/tool_call>/g)].map(x => { try { return JSON.parse(x[1]); } catch { return {name: "?", arguments: x[1]}; } });
@@ -555,6 +559,12 @@ async function abrirChat(id) {
   ponerModelo(c.modelo);
   if (!esAgente()) { $("#c-modo").value = c.modo || "chat"; if (c.acceso) $("#c-acceso").value = c.acceso; }
   ponerCarpeta(c.carpeta); pintarTareas(c.tareas); pintarModo(); cargarSesiones(); z.scrollTop = z.scrollHeight;
+}
+// 📎 What was attached goes before what you wrote (its length comes in bytes).
+function separarAdjunto(m) {
+  if (!m.adjunto) return ["", m.texto];
+  const b = new TextEncoder().encode(m.texto), d = new TextDecoder();
+  return [d.decode(b.slice(0, m.adjunto)).trim(), d.decode(b.slice(m.adjunto))];
 }
 async function borrarChat(id) { if (!confirm("Delete this chat?")) return; await api("/api/chats/" + encodeURIComponent(id), null, "DELETE"); if (id === chatId) nuevoChat(); else cargarChat(); }
 function burbuja(rol, quien) {
@@ -580,7 +590,7 @@ function evento(d, html, clase) { const e = document.createElement("div"); e.cla
 function fuera(d, html) { const e = document.createElement("div"); e.className = "evento"; e.innerHTML = html; d.querySelector(".fuera").appendChild(e); return e; }
 function paso(d, texto) { const e = document.createElement("div"); e.className = "dicho-paso"; e.textContent = texto; dentro(d).appendChild(e); d.razon = null; }
 const HACE = {ejecutar_codigo: "Run code", leer_archivo: "Read", escribir_archivo: "Write", editar_archivo: "Edit", listar_archivos: "List", buscar_en_archivos: "Search files", buscar_documentos: "Search documents", buscar_chats: "Search sessions",
-  recordar: "Remember", buscar_web: "Search the web", leer_web: "Open page", ver_imagen: "Look at image", delegar: "Delegate", tareas: "To-do"};
+  recordar: "Remember", buscar_web: "Search the web", leer_web: "Open page", ver_imagen: "Look at image", ver_archivo: "Look at", delegar: "Delegate", tareas: "To-do"};
 function herramienta(d, nombre, args) {
   const e = document.createElement("details"); e.className = "herr"; d.razon = null;
   const n = HACE[nombre] || nombre.replace(/^plugin_(mcp_)?/, "").replace(/_/g, " "), a = args && typeof args === "object" ? args : {"": args};
@@ -606,6 +616,7 @@ async function enviar() {
   }
   if (controlador) { if (enMarcha) api("/api/chats/" + encodeURIComponent(enMarcha) + "/parar", {}).catch(() => {}); controlador.abort(); return; }
   if (!texto && !adjuntos.length && !pantallaPedida) return;
+  if (adjuntos.some(a => a.video && !a.subido)) return toast("The video is still going up: a moment");
   ta.value = "";
   const d0 = burbuja("user", "you");
   pintar(d0, texto);
@@ -616,10 +627,11 @@ async function enviar() {
   const cuerpo = {mensaje: texto, chat: chatId, nivel: $("#c-nivel").value, memoria: $("#c-mem").checked, documentos: $("#c-docs").checked, web: $("#c-web").checked};
   // 📎 Attachments: images (data URL) and files (base64); the screen if «live» is on or 🖥 was pressed.
   cuerpo.imagenes = adjuntos.filter(a => a.imagen).map(a => a.datos);
-  cuerpo.archivos = adjuntos.filter(a => !a.imagen).map(a => ({nombre: a.nombre, datos: a.datos}));
+  cuerpo.subidos = adjuntos.filter(a => a.subido).map(a => a.subido);
+  cuerpo.archivos = adjuntos.filter(a => !a.imagen && !a.subido).map(a => ({nombre: a.nombre, datos: a.datos}));
   cuerpo.pantalla = pantallaPedida;
   cuerpo.vivo = $("#c-directo").checked;
-  for (const a of adjuntos) fuera(d0, a.imagen ? `<img class="captura" src="${a.datos}">` : "📎 " + esc(a.nombre));
+  for (const a of adjuntos) fuera(d0, a.imagen ? `<img class="captura" src="${a.datos}">` : a.mini ? `<img class="captura" src="${a.mini}" alt=""><div>🎬 ${esc(a.nombre)}</div>` : "📎 " + esc(a.nombre));
   adjuntos = []; pantallaPedida = false; pintarAdjuntos();
   if (modelo.startsWith("agente:")) cuerpo.agente = modelo.slice(7); else { cuerpo.modelo = modelo; cuerpo.modo = cuerpo.vivo ? "chat" : $("#c-modo").value; }
   cuerpo.carpeta = carpeta; cuerpo.acceso = $("#c-acceso").value;
@@ -709,23 +721,56 @@ async function esperarChat(id, d) {
 let adjuntos = [], pantallaPedida = false;
 function pintarAdjuntos() {
   const z = $("#c-adjuntos"); z.innerHTML = "";
-  adjuntos.forEach((a, i) => {
+  adjuntos.forEach(a => {
     const e = document.createElement("div"); e.className = "adjunto";
-    e.innerHTML = (a.imagen ? `<img src="${a.datos}">` : "📎") + " " + esc(a.nombre) + ' <button title="Remove">✕</button>';
-    e.querySelector("button").onclick = () => { adjuntos.splice(i, 1); pintarAdjuntos(); };
+    e.innerHTML = (a.imagen ? `<img src="${a.datos}" alt="">` : a.mini ? `<img src="${a.mini}" alt="">` : a.video ? "🎬" : "📎") + ` <span>${esc(a.nombre)}${a.estado ? ` <span class="tenue">${esc(a.estado)}</span>` : ""}</span> <button title="Remove" aria-label="Remove ${esc(a.nombre)}">✕</button>`;
+    e.querySelector("button").onclick = () => { a.fuera = true; adjuntos = adjuntos.filter(x => x !== a); pintarAdjuntos(); };
     z.appendChild(e);
   });
   if (pantallaPedida) { const e = document.createElement("div"); e.className = "adjunto"; e.textContent = "🖥 screenshot"; z.appendChild(e); }
 }
-function leerAdjunto(f) {
-  if (f.size > 40 * 1024 * 1024) { toast(f.name + ": too big (over 40 MB)", true); return; }
-  const r = new FileReader();
-  r.onload = () => {
-    const url = r.result, imagen = /^data:image\/(png|jpe?g|gif|bmp|webp);base64,/.test(url);
-    adjuntos.push({nombre: f.name, imagen, datos: imagen ? url : url.slice(url.indexOf(",") + 1)});
+const ES_VIDEO = /\.(mp4|m4v|mov|mkv|webm|avi|mpe?g|3gp|wmv|flv|mts|m2ts|ogv)$/i, urlDe = f => new Promise((bien, mal) => { const r = new FileReader(); r.onload = () => bien(r.result); r.onerror = () => mal(new Error("can't be read")); r.readAsDataURL(f); });
+async function leerAdjunto(f) {
+  if (f.type.startsWith("video/") || ES_VIDEO.test(f.name) || f.size > 40 * 1024 * 1024) return subirAdjunto(f);
+  try {
+    if (/^image\/(png|jpe?g|gif|bmp|webp|avif)$/.test(f.type)) {
+      let datos = await urlDe(f);
+      // Big photos, made smaller (and upright); WebP and AVIF, to JPG: every engine reads it.
+      if (f.type !== "image/gif") try {
+        const im = await createImageBitmap(f), k = Math.min(1, 2048 / Math.max(im.width, im.height));
+        if (k < 1 || /webp|avif/.test(f.type)) {
+          const c = document.createElement("canvas"); c.width = Math.round(im.width * k); c.height = Math.round(im.height * k);
+          const x = c.getContext("2d"); x.fillStyle = "#fff"; x.fillRect(0, 0, c.width, c.height); x.drawImage(im, 0, 0, c.width, c.height); datos = c.toDataURL("image/jpeg", .9);
+        }
+        im.close();
+      } catch {}
+      adjuntos.push({nombre: f.name, imagen: true, datos});
+    } else { const url = await urlDe(f); adjuntos.push({nombre: f.name, datos: url.slice(url.indexOf(",") + 1)}); }
     pintarAdjuntos();
-  };
-  r.readAsDataURL(f);
+  } catch (e) { toast(f.name + ": " + e.message, true); }
+}
+// 🎬 Videos (and big files) go up in pieces, straight to the disk; cece takes the frames out of it.
+async function subirAdjunto(f) {
+  const a = {nombre: f.name, video: true, estado: "0%"}, T = 4 << 20; adjuntos.push(a); pintarAdjuntos();
+  try {
+    let id = "";
+    for (let d = 0; d < f.size || !d; d += T) {
+      if (a.fuera) return;
+      if (d + T >= f.size) { a.estado = "looking at it…"; pintarAdjuntos(); }
+      const r = await fetch("/api/adjuntos/subir?" + new URLSearchParams({id, desde: d, total: f.size, nombre: f.name}), {method: "POST", headers: {"X-Cece-Token": TOKEN, "Content-Type": "application/octet-stream"}, body: f.slice(d, d + T)});
+      const j = await r.json().catch(() => ({}));
+      if (!r.ok) throw new Error(j.error?.message || "HTTP " + r.status);
+      id = j.id;
+      if (j.listo) { a.subido = id; a.estado = ""; a.laminas = j.imagenes; a.mini = j.imagenes[0] ? await urlCaptura(j.imagenes[0]).catch(() => "") : ""; }
+      else a.estado = Math.round(100 * (d + T) / f.size) + "%";
+      if (!a.fuera) pintarAdjuntos();
+    }
+  } catch (e) { adjuntos = adjuntos.filter(x => x !== a); pintarAdjuntos(); toast(e.message.startsWith(f.name) ? e.message : f.name + ": " + e.message, true); }
+}
+async function urlCaptura(nombre) {
+  const r = await fetch("/api/captura/" + encodeURIComponent(nombre), {headers: {"X-Cece-Token": TOKEN}});
+  if (!r.ok) throw new Error("HTTP " + r.status);
+  return URL.createObjectURL(await r.blob());
 }
 function pedirPantalla() { pantallaPedida = !pantallaPedida; pintarAdjuntos(); }
 $("#c-archivo").addEventListener("change", e => { for (const f of e.target.files) leerAdjunto(f); e.target.value = ""; });
@@ -734,15 +779,8 @@ document.addEventListener("dragover", e => { if (e.dataTransfer.types.includes("
 document.addEventListener("drop", e => { if (!e.dataTransfer.files.length) return; e.preventDefault(); for (const f of e.dataTransfer.files) leerAdjunto(f); });
 // 🖼 Screenshots from the agent that controls the computer (with the panel header: they go through fetch).
 async function captura(e, nombre) {
-  try {
-    const r = await fetch("/api/captura/" + encodeURIComponent(nombre), {headers: {"X-Cece-Token": TOKEN}});
-    if (!r.ok) return;
-    const img = document.createElement("img");
-    img.src = URL.createObjectURL(await r.blob());
-    img.className = "captura";
-    img.onclick = () => window.open(img.src);
-    e.appendChild(img);
-  } catch (_) {}
+  const img = document.createElement("img"); img.className = "captura"; img.alt = ""; img.hidden = true; e.appendChild(img);  // (its place first: they load in any order)
+  try { img.src = await urlCaptura(nombre); img.hidden = false; img.onclick = () => window.open(img.src); } catch (_) { img.remove(); }
 }
 // ❓ The agent asks you something (the only thing it does with you).
 function pregunta(d, ev) {

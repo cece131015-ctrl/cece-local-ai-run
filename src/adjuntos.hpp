@@ -1,4 +1,5 @@
 // adjuntos.hpp - 📎 Lo que el usuario le enseña al modelo: imágenes, archivos (texto, código, PDF), carpetas y la pantalla.
+// Los vídeos van como fotogramas (video.hpp).
 //
 // Las imágenes se copian a UserAndChats/adjuntos (así el chat sigue viéndolas aunque el original se mueva o se borre) y
 // van al modelo como imagen si la ve (un modelo local con su mmproj o uno por API con visión).  Los archivos de texto y
@@ -9,6 +10,7 @@
 #include "equipo.hpp"
 #include "imagenes.hpp"
 #include "util.hpp"
+#include "video.hpp"
 
 #include <string>
 #include <vector>
@@ -55,10 +57,10 @@ struct Adjunto {
 };
 
 // Lee lo que hay en `p` para enseñárselo al modelo.  `max_texto`: lo más largo que entra (se quita el centro).
-inline Adjunto leer(const fs::path & p, size_t max_texto = 60000) {
+inline Adjunto leer(const fs::path & p, size_t max_texto = 60000, const std::string & su_nombre = "") {
     Adjunto a;
     std::error_code ec;
-    const std::string nombre = ruta_txt(p.filename().empty() ? p.parent_path().filename() : p.filename());
+    const std::string nombre = !su_nombre.empty() ? su_nombre : ruta_txt(p.filename().empty() ? p.parent_path().filename() : p.filename());
     if (!fs::exists(p, ec)) { a.error = "doesn't exist: " + ruta_txt(p); return a; }
     if (fs::is_directory(p, ec)) {
         std::string t;
@@ -82,11 +84,25 @@ inline Adjunto leer(const fs::path & p, size_t max_texto = 60000) {
         a.ok = true;
         return a;
     }
+    auto como_video = [&]() {
+        const Video v = ver_video(p, nombre);
+        a.ok = v.ok;
+        a.error = v.error;
+        a.texto = v.texto;
+        a.imagenes = v.laminas;
+        a.resumen = v.resumen;
+        return a;
+    };
+    const std::string cab = cabecera(p);  // (un vídeo no se lee entero: puede ser enorme)
+    if (parece_video(cab)) return como_video();
+    if (const auto t = fs::file_size(p, ec); !ec && t > (300u << 20)) { a.error = nombre + " is too big (" + gb(t) + ")"; return a; }
     std::string d;
     if (!leer_archivo(p, d)) { a.error = "can't be read: " + ruta_txt(p); return a; }
     const std::string tipo = mime(d);
+    if (gif_animado(d) && hay_ffmpeg()) { if (como_video().ok) return a; a = Adjunto{}; }
     if (!tipo.empty()) {
-        const std::string g = guardar_imagen(d);
+        std::string g = legible_en_local(tipo) ? std::string() : a_jpg(p);  // (WebP: los motores locales no la leen)
+        if (g.empty()) g = guardar_imagen(d);
         if (g.empty()) { a.error = "couldn't copy the image"; return a; }
         a.imagenes.push_back(g);
         a.resumen = "🖼 " + nombre + " (" + tipo.substr(6) + ", " + gb(d.size()) + ")";
@@ -106,7 +122,14 @@ inline Adjunto leer(const fs::path & p, size_t max_texto = 60000) {
     } else if (parece_texto(d)) {
         texto = d;
     } else {
-        a.error = nombre + " is a binary file: only images, text, code and PDF can be shown";
+        if (const std::string g = contiene(cab.substr(0, 40), "avif") || empieza(cab, std::string("II*\0", 4)) || empieza(cab, std::string("MM\0*", 4)) ? a_jpg(p) : ""; !g.empty()) {
+            a.imagenes.push_back(g);
+            a.resumen = "🖼 " + nombre + " (" + gb(d.size()) + ")";
+            a.ok = true;
+            return a;
+        }
+        const bool heic = contiene(cab.substr(0, 40), "heic") || contiene(cab.substr(0, 40), "mif1");
+        a.error = heic ? nombre + " is a HEIC photo (iPhone): save it as JPG first" : nombre + " is a binary file: only images, videos, text, code and PDF can be shown";
         return a;
     }
     const size_t bytes = texto.size();

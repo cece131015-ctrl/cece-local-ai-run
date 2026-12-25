@@ -65,6 +65,8 @@ inline const std::vector<InfoHerramienta> & herramientas_programa() {
          true},
         {"leer_archivo", "Reads a text file from the workspace.",
          R"J({"type":"object","properties":{"ruta":{"type":"string","description":"path relative to the workspace"}},"required":["ruta"]})J", false},
+        {"ver_archivo", "Shows you an image or a video of the workspace, so that you see it (a video: frames of it, each with its time).",
+         R"J({"type":"object","properties":{"ruta":{"type":"string","description":"path relative to the workspace"},"desde":{"type":"number","description":"for a video, to look closer: from this second"},"hasta":{"type":"number","description":"up to this second"}},"required":["ruta"]})J", false},
         {"escribir_archivo", "Writes (creates or replaces) a text file in the workspace.",
          R"J({"type":"object","properties":{"ruta":{"type":"string"},"contenido":{"type":"string"}},"required":["ruta","contenido"]})J", true},
         {"editar_archivo", "Changes a piece of a file of the workspace: replaces the exact text «buscar» with «poner». Better than writing the whole file again.",
@@ -331,6 +333,7 @@ inline std::string herramienta_local(const std::string & nombre, const jsonv & a
             if (!ruta_en_espacio(a.value("ruta", ""), p)) return "ERROR: that path is outside the work folder.";
             std::string t;
             if (!leer_archivo(p, t)) return "ERROR: it doesn't exist or can't be read.";
+            if (t.substr(0, 1024).find('\0') != std::string::npos) return "ERROR: it isn't text. If it's an image or a video, look at it with ver_archivo.";
             Engram::global().aprender(t, 64);  // 📖
             if (t.size() > 60000) t = t.substr(0, 60000) + "\n[… trimmed]";
             return t;
@@ -488,7 +491,7 @@ class Agentes {
                          : "Work in the user's folder with your tools. Look before you change something; make small changes with «editar_archivo»; then check that it works (run it, or its tests). "
                            "For work with several steps keep the list with «tareas». If the user only talks or asks something you know, just answer, without tools. When you finish, say in a "
                            "few lines what changed and what you couldn't check.";
-        a.herramientas = {"leer_archivo", "listar_archivos", "buscar_en_archivos", "buscar_documentos", "buscar_chats", "tareas"};
+        a.herramientas = {"leer_archivo", "ver_archivo", "listar_archivos", "buscar_en_archivos", "buscar_documentos", "buscar_chats", "tareas"};
         if (!plan) a.herramientas.insert(a.herramientas.end(), {"escribir_archivo", "editar_archivo", "ejecutar_codigo", "recordar", "plugins"});
         return a;
     }

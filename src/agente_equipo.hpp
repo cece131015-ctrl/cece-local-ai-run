@@ -76,7 +76,7 @@ inline const std::vector<HerramientaAPI> & herramientas_equipo() {
                           "code and output. Use it to build, run tests, install packages, use git, etc. segundo_plano: starts it and "
                           "returns at once (servers, apps); its output goes to the log file it tells you.",
               R"J({"type":"object","properties":{"orden":{"type":"string"},"carpeta":{"type":"string"},"segundos":{"type":"integer","description":"time limit, default 120"},"segundo_plano":{"type":"boolean"},"admin":{"type":"boolean","description":"run it as administrator (the user has to accept); only if it fails without it"}},"required":["orden"]})J");
-        poner("leer_archivo", "Reads a text file, a PDF or an image (you see it, if you can see images) anywhere (absolute path, or relative to the working folder). desde/lineas: a range of lines.",
+        poner("leer_archivo", "Reads a text file, a PDF, an image or a video (you see them, if you can see images) anywhere (absolute path, or relative to the working folder). desde/lineas: a range of lines; in a video, from which second and how many seconds.",
               R"J({"type":"object","properties":{"ruta":{"type":"string"},"desde":{"type":"integer"},"lineas":{"type":"integer"}},"required":["ruta"]})J");
         poner("escribir_archivo", "Creates or replaces a file anywhere on the computer (creates the folders). For binary files, put the "
                                   "bytes in base64 and base64=true.",
@@ -511,6 +511,14 @@ class AgenteEquipo {
         if (n == "leer_archivo") {
             std::string t;
             const fs::path p = ruta_de(texto("ruta"));
+            if (adjuntos::parece_video(adjuntos::cabecera(p))) {  // 🎬 en una sola lámina
+                if (!ve_imagenes) { r.texto = "It's a video, but this model can't see images."; return r; }
+                const int de = entero("desde", 0), n = entero("lineas", 0);
+                const adjuntos::Video v = adjuntos::ver_video(p, "", de, n > 0 ? de + n : 0, 1);
+                r.texto = v.ok ? v.texto : "ERROR: " + v.error;
+                if (v.ok) r.imagen = v.laminas[0];
+                return r;
+            }
             if (!leer_archivo(p, t)) { r.texto = "ERROR: it doesn't exist or can't be read: " + ruta_txt(p); return r; }
             // 👁 Una imagen: el modelo la ve (si puede).  Un PDF: su texto.
             if (!adjuntos::mime(t).empty()) {

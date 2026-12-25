@@ -122,6 +122,9 @@ inline std::string desde_base64(const std::string & b) {
     return r;
 }
 
+// 🎬 Un vídeo de una API (sus bytes) → fotogramas y el texto que los explica.  Lo pone video.hpp.
+inline bool (*g_video_de_bytes)(const std::string & datos, std::string & texto, std::vector<std::string> & imagenes) = nullptr;
+
 // Una imagen de una API: «data:image/png;base64,....» o base64 suelto → guardada en adjuntos.  "" si no es una imagen.
 // (Las URL http(s) no se descargan: el servidor no sale a internet por su cuenta.)
 inline std::string imagen_de_api(const std::string & url_o_b64) {

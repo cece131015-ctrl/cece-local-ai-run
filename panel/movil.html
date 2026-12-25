@@ -55,7 +55,7 @@ pre.salida{background:#000;color:#cfe3cf;border-radius:10px;padding:10px;white-s
 <section class="vista activa" id="v-chat">
   <div class="fila" style="margin-bottom:6px"><select id="chat-modelo"></select><button class="sec" id="b-nuevo" style="flex:0 0 auto">New</button></div>
   <div id="mensajes"></div>
-  <div class="fila" style="position:sticky;bottom:72px;background:var(--fondo);padding-top:6px"><label class="boton sec" style="flex:0 0 auto" title="Photo">📷<input type="file" id="foto" accept="image/*" multiple style="display:none"></label><textarea id="t-chat" rows="1" placeholder="Type…"></textarea><button id="b-enviar">➤</button></div>
+  <div class="fila" style="position:sticky;bottom:72px;background:var(--fondo);padding-top:6px"><label class="boton sec" style="flex:0 0 auto" title="Photos and videos">📷<input type="file" id="foto" accept="image/*,video/*" multiple style="display:none"></label><textarea id="t-chat" rows="1" placeholder="Type…"></textarea><button id="b-enviar">➤</button></div>
 </section>
 
 <section class="vista" id="v-tareas">
@@ -145,7 +145,7 @@ function ver(v) {
 }
 
 // ---------------------------------------------------------------- chat y tareas (la misma conversación por SSE)
-var chatId = "", tareaId = "", enMarcha = "", fotosChat = [];
+var chatId = "", tareaId = "", enMarcha = "", fotosChat = [], videosChat = [], subiendoVideo = 0;
 // 📡 The phone went to sleep or lost the Wi-Fi halfway: the answer goes on in the PC.  Wait for it and show it whole.
 async function esperarChat(id, d, alAcabar) {
   var s = evento(d, "📡 Connection lost. The answer goes on in the PC: it will show up here when it finishes.");
@@ -177,9 +177,23 @@ function reducir(f) {
     i.src = u;
   });
 }
+// 🎬 A video goes up in pieces; the PC takes the frames out of it.
+async function subirVideo(f) {
+  for (var d = 0, id = "", T = 4 << 20; ; d += T) {
+    toast("🎬 " + (d + T >= f.size ? "Looking at the video…" : "Sending the video: " + Math.round(100 * d / f.size) + "%"));
+    var r = await fetch("/api/adjuntos/subir?" + new URLSearchParams({id: id, desde: d, total: f.size, nombre: f.name || "video"}), {method: "POST", credentials: "same-origin", headers: {"Content-Type": "application/octet-stream"}, body: f.slice(d, d + T)}), j;
+    try { j = await r.json(); } catch (e) { j = {}; }
+    if (!r.ok) throw new Error((j.error && j.error.message) || ("HTTP " + r.status));
+    id = j.id;
+    if (j.listo) return id;
+  }
+}
 $("#foto").onchange = async function () {
   var fs = Array.prototype.slice.call(this.files); this.value = "";
-  for (var i = 0; i < fs.length; i++) try { fotosChat.push(await reducir(fs[i])); } catch (e) { toast(e.message, true); }
+  for (var i = 0; i < fs.length; i++) try {
+    if (fs[i].type.indexOf("video/") === 0) { subiendoVideo++; try { videosChat.push(await subirVideo(fs[i])); toast("🎬 The video goes with your next message"); } finally { subiendoVideo--; } }
+    else fotosChat.push(await reducir(fs[i]));
+  } catch (e) { toast(e.message, true); }
   if (fotosChat.length) { toast("📷 " + fotosChat.length + (fotosChat.length === 1 ? " photo" : " photos") + " with your next message"); $("#t-chat").focus(); }
 };
 async function conversar(caja, texto, opciones, alAcabar) {
@@ -242,9 +256,10 @@ function permiso(d, ev) {
 var respondiendo = false;
 $("#b-enviar").onclick = async function () {
   if (respondiendo) { if (enMarcha) api("/api/chats/" + encodeURIComponent(enMarcha) + "/parar", {}).catch(function () {}); return; }  // ■
-  var t = $("#t-chat").value.trim(); if (!t && !fotosChat.length) return; $("#t-chat").value = "";
+  var t = $("#t-chat").value.trim(); if (subiendoVideo) { toast("The video is still going up: a moment"); return; } if (!t && !fotosChat.length && !videosChat.length) return; $("#t-chat").value = "";
   var o = {chat: chatId}; if ($("#chat-modelo").value) o.modelo = $("#chat-modelo").value;
   if (fotosChat.length) { o.imagenes = fotosChat; fotosChat = []; }
+  if (videosChat.length) { o.subidos = videosChat; videosChat = []; }
   respondiendo = true; this.textContent = "■";
   try { await conversar($("#mensajes"), t || "What do you see?", o, function (id) { chatId = id; }); } finally { respondiendo = false; $("#b-enviar").textContent = "➤"; }
 };

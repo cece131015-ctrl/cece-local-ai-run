@@ -1089,12 +1089,12 @@ class Servidor {
                 if (fs::exists(ruta(f), ec) && !fs::exists(nota(f), ec)) faltan.push_back(f);
             }
         if (faltan.size() > 4) faltan.erase(faltan.begin(), faltan.end() - 4);
-        if (!faltan.empty() && mc->motor->local()) {
+        if (!faltan.empty()) {
             const auto probado = [&](bool apuntar) {
                 std::lock_guard<std::mutex> l(mu_corridas_);
                 return apuntar ? !sin_ojos_.insert(modelo).second : sin_ojos_.count(modelo) > 0;
             };
-            if (tiene_ojos(modelo) && !probado(false)) {
+            if (mc->motor->local() && tiene_ojos(modelo) && !probado(false)) {
                 std::printf("%s👁 There's an image: opening %s again with its vision%s\n", TENUE, modelo.c_str(), RESET);
                 mc.reset();
                 mc = abrir_con_vision(modelo, err);
@@ -1102,9 +1102,15 @@ class Servidor {
                 probado(true);
                 if (!mc && !(mc = obtener(modelo, err))) return;
             }
-            std::string otro;
-            for (const auto & m : cargar_catalogo()["modelos"])
-                if (otro.empty() && m.contains("instalado") && m.value("id", "") != modelo && tiene_ojos(m.value("id", ""))) otro = m.value("id", "");
+            std::string otro;  // (de los instalados, el más pequeño: el que antes se abre)
+            uint64_t pesa = 0;
+            const auto mirar_otro = [&](const std::string & id, uint64_t b) {
+                if (id != modelo && (otro.empty() || b < pesa) && tiene_ojos(id)) { otro = id; pesa = b; }
+            };
+            const json cat = cargar_catalogo();
+            for (const auto & m : cat["modelos"])
+                if (m.contains("instalado")) mirar_otro(m.value("id", ""), m["instalado"].is_object() ? m["instalado"].value("bytes", (uint64_t) 0) : 0);
+            for (const auto & f : modelos_sueltos(cat)) { std::error_code ec; mirar_otro(nombre_suelto(f), fs::file_size(f, ec)); }
             if (!otro.empty()) {
                 std::printf("%s👁 %s can't see: %s looks at the image for it%s\n", TENUE, modelo.c_str(), otro.c_str(), RESET);
                 mc.reset();
@@ -1114,7 +1120,7 @@ class Servidor {
                         Mensaje q;
                         q.rol = "user";
                         q.texto = "Describe this image in detail for someone who can't see it: what there is, where, colors, people's actions, and every text "
-                                  "in it copied exactly. Just the description.";
+                                  "in it copied exactly. If it's a grid of frames of a video, tell what happens from the first to the last. Just the description.";
                         q.imagenes = {f};
                         NivelPensar no;
                         no.nombre = "no";
@@ -1815,6 +1821,20 @@ class Servidor {
                 imagenes.insert(imagenes.end(), a.imagenes.begin(), a.imagenes.end());
                 if (!a.texto.empty()) adjunto += (adjunto.empty() ? "" : "\n\n") + a.texto;
             }
+        std::vector<std::string> laminas;  // (las de los vídeos van delante: su texto las cuenta desde la primera)
+        if (j.contains("subidos") && j["subidos"].is_array())  // 🎬 lo que ya se subió en trozos
+            for (const auto & x : j["subidos"]) {
+                const std::string id = x.is_string() ? x.get<std::string>() : "";
+                std::string t;
+                if (!std::regex_match(id, std::regex("[A-Za-z0-9]{20}")) || !leer_archivo(adjuntos::carpeta() / ("subido-" + id + ".json"), t)) { aviso_adj += "an attachment got lost: attach it again. "; continue; }
+                const jsonv a = jsonv::parse(t, nullptr, false);
+                if (!a.is_object()) continue;
+                for (const auto & f : a.value("imagenes", std::vector<std::string>{})) laminas.push_back(f);
+                if (const std::string y = a.value("texto", std::string()); !y.empty()) adjunto += (adjunto.empty() ? "" : "\n\n") + y;
+                std::error_code ec;
+                fs::remove(adjuntos::carpeta() / ("subido-" + id + ".json"), ec);
+            }
+        imagenes.insert(imagenes.begin(), laminas.begin(), laminas.end());
         const bool con_pantalla = j.value("pantalla", false);
         if (recortar(texto).empty() && imagenes.empty() && adjunto.empty() && !con_pantalla) return error_openai(res, 400, "the message is missing");
         if (recortar(texto).empty()) texto = "What do you see?";
@@ -1858,6 +1878,7 @@ class Servidor {
             Mensaje u;
             u.rol = "user";
             u.texto = adjunto.empty() ? texto : adjunto + "\n\n" + texto;
+            u.adjunto = adjunto.empty() ? 0 : adjunto.size() + 2;
             u.imagenes = imagenes;
             if (con_pantalla) {  // 🖥 la pantalla de este equipo, ahora (las capturas anteriores dejan de ir al modelo)
                 std::string err;
@@ -2126,6 +2147,31 @@ class Servidor {
                         web_imagenes.push_back(x2.imagen);
                     }
                     em.dato(ev);
+                } else if (ll.nombre == "ver_archivo" && !conv.agente.empty() &&
+                           (permitidas.empty() || std::find(permitidas.begin(), permitidas.end(), ll.nombre) != permitidas.end())) {  // 👁 una imagen o un vídeo de la carpeta
+                    const auto num = [&](const char * k) {
+                        if (!ll.args.is_object() || !ll.args.contains(k)) return 0.0;
+                        return ll.args[k].is_number() ? ll.args[k].get<double>() : ll.args[k].is_string() ? std::atof(ll.args[k].get<std::string>().c_str()) : 0.0;
+                    };
+                    const std::string rel = ll.args.is_object() && ll.args.contains("ruta") && ll.args["ruta"].is_string() ? ll.args["ruta"].get<std::string>() : "";
+                    fs::path p2;
+                    std::error_code ec;
+                    std::vector<std::string> ve_estas;
+                    if (rel.empty() || !ruta_en_espacio(rel, p2)) r = "ERROR: that path is outside the work folder.";
+                    else if (!fs::is_regular_file(p2, ec)) r = "ERROR: it doesn't exist.";
+                    else if (adjuntos::parece_video(adjuntos::cabecera(p2))) {
+                        const adjuntos::Video v = adjuntos::ver_video(p2, "", num("desde"), num("hasta"));
+                        r = v.ok ? v.texto : "ERROR: " + v.error;
+                        ve_estas = v.laminas;
+                    } else {
+                        const adjuntos::Adjunto a = adjuntos::leer(p2);
+                        ve_estas = a.imagenes;
+                        r = !a.ok ? "ERROR: " + a.error : a.imagenes.empty() ? "It isn't an image or a video: read it with leer_archivo." : a.texto.empty() ? "Here's the image (you have it in front of you)." : a.texto;
+                    }
+                    jsonv ev = {{"tipo", "resultado"}, {"nombre", ll.nombre}, {"texto", cortar(r, 700)}};
+                    if (!ve_estas.empty()) ev["imagen"] = ruta_txt(ruta(ve_estas[0]).filename());
+                    web_imagenes.insert(web_imagenes.end(), ve_estas.begin(), ve_estas.end());
+                    em.dato(ev);
                 } else if (conv.agente.empty()) {
                     r = "ERROR: there's no tool «" + ll.nombre + "».";
                 } else {
@@ -2269,7 +2315,8 @@ class Servidor {
             if (v1 && !clave_valida(q)) { error_openai(r, 401, "missing the API key (Authorization: Bearer …)", "authentication_error"); return httplib::Server::HandlerResponse::Handled; }
             if (api && !panel_valido(q)) { error_openai(r, 403, "only from the panel"); return httplib::Server::HandlerResponse::Handled; }
             // Un POST desde otra web con «text/plain» no necesita permiso del navegador: se exige JSON.
-            if ((v1 || api) && q.method == "POST" && !contiene(minus(q.get_header_value("Content-Type")), "json")) {
+            const bool trozo = q.path == "/api/adjuntos/subir" && q.get_header_value("Content-Type") == "application/octet-stream";  // (tampoco lo manda otra web sin permiso)
+            if ((v1 || api) && q.method == "POST" && !trozo && !contiene(minus(q.get_header_value("Content-Type")), "json")) {
                 error_openai(r, 415, "Content-Type has to be application/json");
                 return httplib::Server::HandlerResponse::Handled;
             }
@@ -2620,6 +2667,42 @@ class Servidor {
             std::string err;
             if (!t.abrir(p, err)) return error_openai(r, 400, err);
             responder_json(r, tuneles_json());
+        });
+        // 🎬 Un vídeo (o un archivo grande) llega en trozos, directo al disco: sin límite de memoria.  Con el último se saca lo que ve
+        // el modelo y se borra.  El mensaje luego solo dice su número («subidos»).
+        srv_.Post("/api/adjuntos/subir", [](const httplib::Request & q, httplib::Response & r) {
+            const std::string nombre = cortar(ruta_txt(ruta(q.get_param_value("nombre")).filename()), 200);
+            std::string id = q.get_param_value("id");
+            const uint64_t desde = std::strtoull(q.get_param_value("desde").c_str(), nullptr, 10), total = std::strtoull(q.get_param_value("total").c_str(), nullptr, 10);
+            std::error_code ec;
+            const fs::path dir = adjuntos::carpeta();
+            fs::create_directories(dir, ec);
+            if (id.empty() && desde == 0) {
+                for (const auto & e : fs::directory_iterator(dir, ec)) {  // (los que se quedaron a medias)
+                    const std::string n = ruta_txt(e.path().filename());
+                    if ((empieza(n, "subiendo-") || empieza(n, "tmp-")) && fs::file_time_type::clock::now() - fs::last_write_time(e.path(), ec) > std::chrono::hours(12)) fs::remove_all(e.path(), ec);
+                }
+                const auto sitio = fs::space(dir, ec);
+                if (total == 0 || total > (8ull << 30)) return error_openai(r, 413, "too big: up to 8 GB");
+                if (!ec && sitio.available < total + (500ull << 20)) return error_openai(r, 507, "there's no room on the disk for it");
+                id = id_aleatorio("", 20);
+            } else if (!std::regex_match(id, std::regex("[A-Za-z0-9]{20}"))) return error_openai(r, 400, "unknown upload");
+            const fs::path f = dir / ("subiendo-" + id);
+            if (desde > 0 && (!fs::exists(f, ec) || fs::file_size(f, ec) != desde)) { fs::remove(f, ec); return error_openai(r, 409, "a piece is missing: start again"); }
+            if (desde + q.body.size() > total) return error_openai(r, 400, "more than it said");
+            {
+                std::ofstream s(f, std::ios::binary | (desde > 0 ? std::ios::app : std::ios::trunc));
+                s.write(q.body.data(), (std::streamsize) q.body.size());
+                if (!s) { s.close(); fs::remove(f, ec); return error_openai(r, 507, "couldn't write it to the disk"); }
+            }
+            if (desde + q.body.size() < total) return responder_json(r, {{"id", id}, {"listo", false}});
+            const adjuntos::Adjunto a = adjuntos::leer(f, 60000, nombre.empty() ? "file" : nombre);
+            fs::remove(f, ec);
+            if (!a.ok) return error_openai(r, 422, a.error);
+            escribir_archivo(dir / ("subido-" + id + ".json"), jsonv{{"texto", a.texto}, {"imagenes", a.imagenes}}.dump(-1, ' ', false, jsonv::error_handler_t::replace));
+            jsonv fotos = jsonv::array();
+            for (const auto & x : a.imagenes) fotos.push_back(ruta_txt(ruta(x).filename()));
+            responder_json(r, {{"id", id}, {"listo", true}, {"resumen", a.resumen}, {"imagenes", fotos}});
         });
         // ☁️ Las claves de otras IA (OpenAI, Anthropic, Google, Kimi, DeepSeek): se ponen, se prueban y se quitan.  La clave no
         // vuelve nunca al panel: solo sus primeras y últimas letras.

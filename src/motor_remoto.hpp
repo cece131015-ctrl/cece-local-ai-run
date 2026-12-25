@@ -834,6 +834,7 @@ class MotorRemoto {
                 const size_t sobran = x->imagenes.size() > quedan ? x->imagenes.size() - quedan : 0;
                 x->imagenes.erase(x->imagenes.begin(), x->imagenes.begin() + (std::ptrdiff_t) sobran);
                 x->tipos.erase(x->tipos.begin(), x->tipos.begin() + (std::ptrdiff_t) std::min(sobran, x->tipos.size()));
+                if (sobran > 0) x->texto += "\n[" + std::to_string(sobran) + " earlier images left out: this provider takes three at a time]";
                 quedan -= x->imagenes.size();
             }
         }

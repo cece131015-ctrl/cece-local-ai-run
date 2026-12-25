@@ -2,6 +2,16 @@
 
 Newest first. Back to the [README](../README.md). (Entries before 4.10 are kept in Spanish, as they were written.)
 
+## 🎬 5.10.0: the AIs see videos
+
+- **Videos:** attach one in the panel (button, drag or paste), on the phone, or with `/video PATH` in the terminal. Cece takes frames of the whole video, tells the AI the
+  minute of each one, and it answers about what happens. It works with any model that sees images, local or by API: up to 27 frames, in 3 pictures. Of any size: it goes
+  straight to the disk. The AI doesn't hear the sound. It needs ffmpeg (the installer puts it).
+- **In a session,** the AI can look by itself at the images and videos of the folder, and look closer at a piece of a video.
+- **Models that can't see** (also those by API, like DeepSeek) get images and videos described by the smallest of your installed models that can.
+- **Images:** WebP and AVIF, and very big photos, now work with every engine. Animated GIFs are seen moving.
+- **API:** `{"type":"video_url","video_url":{"url":"data:video/mp4;base64,…"}}`.
+
 ## ☁️ 5.9.0: Groq, and choose the model of each company
 
 - **Choose the model:** in the panel's **API keys** each company has a list with the models your key sees; the one you choose is the one it uses. In the chat (also on
