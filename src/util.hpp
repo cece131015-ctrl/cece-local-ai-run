@@ -799,6 +799,7 @@ inline fs::path carpeta_proyectos() {
 }
 
 inline uint64_t disco_libre(const fs::path & p) {
+    if (const std::string f = entorno("CECE_PRUEBA_SITIO"); !f.empty()) return (uint64_t) (std::atof(f.c_str()) * 1e9);  // (solo pruebas, en GB)
     std::error_code ec;
     fs::path q = p;
     while (!q.empty() && !fs::exists(q, ec) && q.has_parent_path() && q.parent_path() != q) q = q.parent_path();

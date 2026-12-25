@@ -316,7 +316,7 @@ inline EnlaceHF leer_enlace_hf(const std::string & url) {
         if (!r.empty()) {
             if (termina(minus(r), ".gguf")) e.archivo = r;
             else if (p[2] == "tree") e.carpeta = r + "/";
-            else { e.error = "«" + p.back() + "» isn't a .gguf file"; return e; }
+            // (otro archivo del repo, su README o un .safetensors: lo que se quiere es el modelo)
         }
     }
     // (al pulsar un .gguf en la página del repo, el enlace lleva ?show_file_info=archivo.gguf)
@@ -379,6 +379,12 @@ struct RepoEncontrado {
     double puntos = 0;
 };
 
+inline bool cuantizador_conocido(const std::string & id) {
+    for (const char * c : {"unsloth/", "bartowski/", "ggml-org/", "lmstudio-community/", "mradermacher/", "ista-daslab/", "qwen/", "deepseek-ai/", "moonshotai/"})
+        if (empieza(minus(id), c)) return true;
+    return false;
+}
+
 // Repos GGUF que encajan con el texto, los mejores primero.
 inline std::vector<RepoEncontrado> hf_buscar(const std::string & texto, std::string & err, int limite = 30) {
     std::vector<RepoEncontrado> r;
@@ -387,8 +393,6 @@ inline std::vector<RepoEncontrado> hf_buscar(const std::string & texto, std::str
                             "&filter=gguf&sort=downloads&direction=-1&limit=" + std::to_string(limite);
     if (!hf_json(url, j, err) || !j.is_array()) return r;
     const std::string q = normalizar(texto);
-    static const char * conocidos[] = {"unsloth/", "bartowski/", "ggml-org/", "lmstudio-community/", "mradermacher/",
-                                       "ista-daslab/", "qwen/", "deepseek-ai/", "moonshotai/"};
     for (const auto & m : j) {
         RepoEncontrado e;
         e.id = m.value("id", m.value("modelId", ""));
@@ -398,8 +402,7 @@ inline std::vector<RepoEncontrado> hf_buscar(const std::string & texto, std::str
         e.puntos = std::log10(1.0 + (double) e.descargas);
         if (contiene(nid, q)) e.puntos += 4;              // el nombre buscado está entero en el repo
         if (contiene(nid, q + "gguf") || nid == q + "gguf") e.puntos += 2;
-        for (const char * c : conocidos)
-            if (empieza(minus(e.id), c)) e.puntos += 3;   // cuantizadores de confianza
+        if (cuantizador_conocido(e.id)) e.puntos += 3;    // cuantizadores de confianza
         r.push_back(e);
     }
     std::sort(r.begin(), r.end(), [](const auto & a, const auto & b) { return a.puntos > b.puntos; });
@@ -411,7 +414,7 @@ struct ArchivoRepo {
     uint64_t bytes = 0;
 };
 
-inline bool hf_archivos(const std::string & repo, std::vector<ArchivoRepo> & out, std::string & err) {
+inline bool hf_archivos(const std::string & repo, std::vector<ArchivoRepo> & out, std::string & err, json * ficha = nullptr) {
     json j;
     const auto [r, rama] = partir_rama(repo);
     if (!hf_json(hf_base() + "/api/models/" + url_codificar(r, true) + (rama == "main" ? "" : "/revision/" + url_codificar(rama, false)) + "?blobs=true", j, err)) return false;
@@ -426,6 +429,7 @@ inline bool hf_archivos(const std::string & repo, std::vector<ArchivoRepo> & out
         if (s.contains("lfs") && s["lfs"].is_object()) a.bytes = s["lfs"].value("size", a.bytes);
         if (!a.ruta.empty()) out.push_back(a);
     }
+    if (ficha) { j.erase("siblings"); *ficha = j; }
     return true;
 }
 
@@ -533,9 +537,31 @@ inline std::vector<Cuant> agrupar_cuant(const std::vector<ArchivoRepo> & archivo
     return r;
 }
 
+// Con cuánta memoria contar para un modelo que se va a quedar: la del equipo, no la que haya libre en este momento (con el
+// navegador abierto tocaría siempre la peor).  Se deja sitio para el sistema y los programas, y cuenta la gráfica que un portátil
+// apaga con la batería.
+struct Sitio {
+    double ram = 0, vram = 0;
+    std::string apagada;  // la gráfica que cuenta aunque ahora no se vea
+    double pesos() const { return std::max(0.0, ram + vram - 1.5e9); }  // (menos el contexto y lo del motor)
+    std::string texto() const {
+        return gb((uint64_t) ram) + " of RAM" + (vram > 0 ? " + " + gb((uint64_t) vram) + " of graphics card" : "") + (apagada.empty() ? "" : " (counting the " + apagada + ", which is off now)");
+    }
+};
+inline Sitio sitio_para_modelos(const Equipo & e) {
+    Sitio s;
+    const double total = (double) e.ram_total;
+    s.ram = std::max({(double) e.ram_libre * 0.85, total - std::max(6e9, total * 0.25), total * 0.4});
+    for (const auto & g : e.gpus) if (!g.integrada) s.vram += std::max((double) g.libre, (double) g.total * 0.9);
+    if (!e.gpus_a_mano || !e.gpus_que_faltan.empty())
+        for (const auto & p : e.paradas) if (!p.integrada && p.vram > 0) { s.vram += (double) p.vram * 0.9; s.apagada = p.nombre; }
+    return s;
+}
+
 // La mayor que quepa en la memoria rápida (VRAM + RAM); si ninguna cabe, la más pequeña (irá desde el SSD).
+// `tabla`: lo que del archivo se lee del disco y no ocupa memoria (ver tabla_de).
 inline const Cuant * elegir_cuant(const std::vector<Cuant> & cs, const Equipo & e, uint64_t disco, const std::string & pedida,
-                                  bool & desde_ssd, std::string & motivo) {
+                                  bool & desde_ssd, std::string & motivo, uint64_t tabla = 0) {
     desde_ssd = false;
     if (cs.empty()) { motivo = "there are no GGUF files"; return nullptr; }
     if (!pedida.empty()) {
@@ -550,8 +576,8 @@ inline const Cuant * elegir_cuant(const std::vector<Cuant> & cs, const Equipo & 
         motivo = "there's no quantization " + pedida;
         return nullptr;
     }
-    const double ram = (double) e.ram_libre * 0.85;
-    const double rapida = (e.memoria_unificada ? ram : ram + (double) e.vram_libre()) - 1.5e9;
+    const Sitio sitio = sitio_para_modelos(e);
+    const double rapida = sitio.pesos() + (double) tabla;
     const Cuant * mejor = nullptr;
     for (const auto & c : cs) {
         if ((double) c.falta() * 1.03 > (double) disco) continue;
@@ -559,7 +585,7 @@ inline const Cuant * elegir_cuant(const std::vector<Cuant> & cs, const Equipo & 
         if ((double) c.bytes <= rapida) mejor = &c;  // van ordenadas de menor a mayor
     }
     if (mejor) {
-        motivo = fmt("the biggest that fits in your fast memory (%s)", gb((uint64_t) std::max(0.0, rapida)).c_str());
+        motivo = "the best that fits in this computer: " + sitio.texto() + (tabla ? "; its table of " + gb(tabla) + " stays on the disk" : "");
         return mejor;
     }
     for (const auto & c : cs)

@@ -1489,7 +1489,7 @@ def probar_dflash(modelo):
 def probar_enlaces(modelo):
     """🔗 «cece instalar gguf: ENLACE»: la página de un repo, una carpeta, una rama o un archivo, tal como se pega, con un
     Hugging Face de mentira.  El repo imita a uno de verdad: LoRA suelto, un modelo repetido en una carpeta y nombres casi iguales."""
-    import urllib.parse
+    import http.client, http.server, urllib.parse
     casa = pathlib.Path(tempfile.mkdtemp(prefix="cece-enlaces-"))
     dato = pathlib.Path(modelo).read_bytes()
     n = "Prueba-1214-GSQ-RCO-"
@@ -1498,7 +1498,28 @@ def probar_enlaces(modelo):
              ("Alguien/Prueba-1214-GSQ-RCO-GGUF", "v2"): {"Rama-Q4_K_M.gguf": dato},
              ("Otro/Prueba-1214-GSQ-RCO-GGUF", "main"): {"Otro-Q4_K_M.gguf": dato},
              ("Alguien/Sin", "main"): {"model.safetensors": b"x"}}
-    pedidos = []
+    # 🧭 Como los de verdad: el original no trae GGUF, y Hugging Face dice qué repos son versiones suyas («base_model:quantized:…»).
+    cuanto, de = {}, {}  # tamaños de mentira · las etiquetas de cada repo
+    def cabecera(tabla, pesos):  # un GGUF sin sus datos: una tabla (se lee del disco) y lo demás, y 5 MB de vocabulario
+        t = lambda x: struct.pack("<Q", len(x)) + x
+        r = b"GGUF" + struct.pack("<IQQ", 3, 2, 2) + t(b"general.architecture") + struct.pack("<I", 8) + t(b"llama") + t(b"x.relleno") + struct.pack("<I", 8) + t(b"v" * 5_000_000)
+        lugar = 0
+        for nombre, tam in ((b"per_layer_token_embd.weight", tabla), (b"token_embd.weight", pesos)):
+            r += t(nombre) + struct.pack("<IQQIQ", 2, 1000, tam // 4000, 0, lugar)
+            lugar += tam
+        return r + b"\0" * 64
+    repos[("Autor/Modelo-9B", "main")] = {"model-00001-of-00002.safetensors": b"x", "model-00002-of-00002.safetensors": b"x", "README.md": b"x"}
+    cuanto["Autor/Modelo-9B"] = {"model-00001-of-00002.safetensors": 9 * 10**9, "model-00002-of-00002.safetensors": 9 * 10**9}
+    for r_, q_ in (("Autor/Modelo-9B-GGUF", "Q4_K_M"), ("unsloth/Modelo-9B-GGUF", "Q5_K_M"), ("Otro/Modelo-9B-GGUF", "Q8_0"), ("Alguien/Suelto-9B-GGUF", "Q4_0"), ("Otro/Sin-9B-GGUF", "Q8_0")):
+        repos[(r_, "main")] = {f"{r_.split('/')[1][:-5]}-{q_}.gguf": dato, "mmproj-BF16.gguf": b"GGUF"}
+    de.update({"Autor/Modelo-9B": ["safetensors", "base_model:finetune:Qwen/Base"], "Autor/Modelo-9B-GGUF": ["gguf", "base_model:quantized:Autor/Modelo-9B"], "unsloth/Modelo-9B-GGUF": ["gguf", "base_model:quantized:Autor/Modelo-9B"],
+               "Otro/Modelo-9B-GGUF": ["gguf", "base_model:quantized:Otro/Modelo-9B"], "Otro/Sin-9B-GGUF": ["gguf", "base_model:quantized:Otro/Sin-9B"], "Alguien/Suelto-9B-GGUF": ["gguf"],
+               "Mlx/Modelo-9B-4bit": ["mlx", "base_model:quantized:Autor/Modelo-9B"], "Autor/Un-Lora": ["base_model:adapter:Autor/Modelo-9B"], "Autor/Tabla-GGUF": ["gguf", "base_model:quantized:Autor/Tabla"]})
+    for r_ in ("Mlx/Modelo-9B-4bit", "Autor/Un-Lora", "Autor/Suelto-9B", "Autor/Sin-9B", "Autor/Tabla"): repos[(r_, "main")] = {"model.safetensors": b"x"}
+    tamanos = {"Q2_K": 10, "Q4_K_M": 14, "Q6_K": 24, "Q8_0": 40, "BF16": 70}
+    repos[("Autor/Tabla-GGUF", "main")] = {f"Tabla-{k}.gguf": cabecera(9 * 10**9, v * 10**9 - 9 * 10**9) for k, v in tamanos.items()}
+    cuanto["Autor/Tabla-GGUF"] = {f"Tabla-{k}.gguf": v * 10**9 for k, v in tamanos.items()}
+    pedidos, servido = [], [0]
 
     class H(http.server.BaseHTTPRequestHandler):
         def log_message(self, *a): pass
@@ -1506,14 +1527,25 @@ def probar_enlaces(modelo):
             p = urllib.parse.unquote(urllib.parse.urlparse(self.path).path).strip("/").split("/")
             pedidos.append("/".join(p))
             d = None
-            if p == ["api", "models"]: d = b"[]"
+            q = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
+            if p == ["api", "models"]:
+                f = [x for x in q.get("filter", []) if x != "gguf"]
+                s = "".join(q.get("search", [])).lower()
+                d = json.dumps([{"id": k, "downloads": 9000 if k.startswith("unsloth") else 50, "tags": t} for k, t in de.items()
+                                if "gguf" in t and all(x in t for x in f) and (f or s in k.lower())]).encode()
             elif p[:2] == ["api", "models"]:
                 r = repos.get(("/".join(p[2:4]), p[5] if len(p) > 5 else "main"))
-                if r: d = json.dumps({"siblings": [{"rfilename": k, "size": len(v)} for k, v in r.items()]}).encode()
+                yo = "/".join(p[2:4])
+                if r: d = json.dumps({"id": yo, "tags": de.get(yo, []), "siblings": [{"rfilename": k, "size": cuanto.get(yo, {}).get(k, len(v))} for k, v in r.items()]}).encode()
             elif len(p) > 4 and p[2] == "resolve": d = repos.get(("/".join(p[:2]), p[3]), {}).get("/".join(p[4:]))
             elif p[0] == "web": d = dato
             if d is None: return self.send_error(404)
-            self.send_response(200); self.send_header("Content-Length", str(len(d))); self.end_headers(); self.wfile.write(d)
+            if m := re.match(r"bytes=(\d+)-(\d+)$", self.headers.get("Range", "")):  # (solo un trozo: la cabecera)
+                d = d[int(m[1]):int(m[2]) + 1]
+                servido[0] += len(d)
+                self.send_response(206)
+            else: self.send_response(200)
+            self.send_header("Content-Length", str(len(d))); self.end_headers(); self.wfile.write(d)
 
     web = http.server.ThreadingHTTPServer(("127.0.0.1", 0), H)
     threading.Thread(target=web.serve_forever, daemon=True).start()
@@ -1521,10 +1553,10 @@ def probar_enlaces(modelo):
     repo = f"{base}/Alguien/Prueba-1214-GSQ-RCO-GGUF"
     vez = [0]
 
-    def instalar(trozos, entrada=None, misma=False, orden="instalar"):
+    def instalar(trozos, entrada=None, misma=False, orden="instalar", si=True, mas={}):
         vez[0] += 0 if misma else 1
-        env = dict(ENV, CECE_HOME=str(casa / f"d{vez[0]}"), HF_ENDPOINT=base, NO_PROXY="127.0.0.1", no_proxy="127.0.0.1", CECE_PRUEBA_SIN_ESPERA="1", CECE_SIN_DFLASH="1")
-        c, s = correr([PROGRAMA, orden, *trozos, "--si", "--sin-color"], entrada=entrada, timeout=120, env=env)
+        env = dict(ENV, CECE_HOME=str(casa / f"d{vez[0]}"), HF_ENDPOINT=base, NO_PROXY="127.0.0.1", no_proxy="127.0.0.1", CECE_PRUEBA_SIN_ESPERA="1", CECE_SIN_DFLASH="1", **mas)
+        c, s = correr([PROGRAMA, orden, *trozos, *(["--si"] if si else []), "--sin-color"], entrada=entrada, timeout=120, env=env)
         return c, s + "\nhay: " + str(sorted(x.relative_to(casa / f"d{vez[0]}").as_posix().split("/", 1)[-1] for x in (casa / f"d{vez[0]}").rglob("*.gguf")))
 
     try:
@@ -1547,8 +1579,66 @@ def probar_enlaces(modelo):
         c, s = instalar(["gguf:", repo], misma=True)
         c2, s2 = instalar(["gguf:", base + "/Otro/Prueba-1214-GSQ-RCO-GGUF"], misma=True)
         comprobar("enlace: dos repos que se llaman igual no se pisan", c or c2, s2, 0, ["Otro-Q4_K_M.gguf", "Rama-Q4_K_M.gguf", "RCO-Q8_0.gguf"])
+        # 🧭 La página del modelo a secas: encuentra sus GGUF, los de su autor antes que otros más bajados, y no los de otro que se llama igual.
+        md = f"[Autor/Modelo-9B · Hugging Face]({base}/Autor/Modelo-9B)"
+        for que, u, e in (("la página del original, como se copia", md, "Autor/Modelo-9B is the original model (18.0 GB, not GGUF)"),
+                          ("un archivo suyo que no es GGUF", base + "/Autor/Modelo-9B/blob/main/README.md", "is the original model"),
+                          ("la de un MLX: los de su original", base + "/Mlx/Modelo-9B-4bit", "is a version for other programs, of Autor/Modelo-9B")):
+            c, s = instalar([u], orden="install")
+            comprobar("enlace sin GGUF: " + que, c, s, 0, [e, "✓ Autor/Modelo-9B-GGUF (same author", "Modelo-9B-Q4_K_M.gguf", "Installed."], ["Q8_0", "Q5_K_M"])
+        antes = len(pedidos)
+        c, s = instalar(["gguf:", base + "/Mlx/Modelo-9B-4bit"], misma=True)
+        comprobar("enlace sin GGUF: otra vez el mismo, ya está", c, s, 0, ["already installed"])
+        c, s = instalar(["gguf:", base + "/Autor/Suelto-9B"])
+        comprobar("enlace sin GGUF: uno que no dice de quién es, solo si se llama igual", c, s, 0, ["✓ Alguien/Suelto-9B-GGUF (50 downloads)", "Installed."])
+        for que, u, texto in (("nadie lo ha publicado (y otro que se llama igual no vale)", base + "/Autor/Sin-9B", "nobody has published a GGUF version of Autor/Sin-9B"),
+                              ("un LoRA", base + "/Autor/Un-Lora", "adapter (LoRA) for Autor/Modelo-9B")):
+            c, s = instalar(["gguf:", u])
+            comprobar("enlace sin GGUF: " + que, c, s, 1, [texto, "hay: []"], ["Installed."])
+        # 🎯 La cuantización: por el equipo que es, no por la memoria libre en ese momento; la tabla que se lee del disco no cuenta.
+        apagada = "NVIDIA GeForce RTX 5060 Laptop GPU|0|1|8.5"
+        for que, con, e in (("con la RAM llena y la RTX apagada por la batería", dict(CECE_PRUEBA_GPUS=RADEON, CECE_PRUEBA_PARADAS=apagada), ["· Q6_K (24.0 GB)", "RTX 5060 Laptop GPU, which is off now", "its table of 9.0 GB stays on the disk"]),
+                            ("con la RTX encendida, la misma", dict(CECE_PRUEBA_GPUS=RTX + ";" + RADEON), ["· Q6_K (24.0 GB)"]),
+                            ("sin gráfica dedicada", dict(CECE_PRUEBA_GPUS=RADEON), ["· Q4_K_M (14.0 GB)"])):
+            servido[0] = 0
+            c, s = instalar([base + "/Autor/Tabla"], entrada="n\n", si=False, mas=dict(con, CECE_PRUEBA_RAM="16.4|1.4", CECE_PRUEBA_SITIO="400"))
+            comprobar("cuantización: " + que, c, s + f"\nbajado para saberlo: {servido[0] / 1e6:.0f} MB", 1, [*e, "Download ", "hay: []", "bajado para saberlo: 5 MB"], ["Installed."])
+        # 🖥 En el panel, pegado igual: enseña sus versiones, dice cuál es la de este equipo y por qué, y la instala.
+        with socket.socket() as x:
+            x.bind(("127.0.0.1", 0)); p_api = x.getsockname()[1]
+        env = dict(ENV, CECE_HOME=str(casa / "panel"), HF_ENDPOINT=base, NO_PROXY="127.0.0.1", no_proxy="127.0.0.1", CECE_PRUEBA_SIN_ESPERA="1", CECE_SIN_DFLASH="1", CECE_PRUEBA_GPUS=RADEON,
+                   CECE_PRUEBA_PARADAS=apagada, CECE_PRUEBA_RAM="16.4|1.4", CECE_PRUEBA_SITIO="400")
+        srv = subprocess.Popen([PROGRAMA, "serve", "--port", str(p_api), "--sin-movil", "--sin-color"], env=env, stdout=subprocess.DEVNULL, stderr=subprocess.STDOUT)
+        ficha = [""]
+        def pedir(ruta, cuerpo=None):
+            h = http.client.HTTPConnection("127.0.0.1", p_api, timeout=120)
+            try:
+                h.request("POST" if cuerpo else "GET", ruta, json.dumps(cuerpo) if cuerpo else None, {"Content-Type": "application/json", "X-Cece-Token": ficha[0]})
+                return h.getresponse().read().decode("utf-8", "replace")
+            except OSError as e:
+                return str(e)
+            finally:
+                h.close()
+        try:
+            for _ in range(120):
+                if '"' in pedir("/health"): break
+                time.sleep(0.5)
+            ficha[0] = re.search(r'const TOKEN = "([^"]+)"', pedir("/")).group(1)
+            j = json.loads(pedir("/api/cuants?modelo=" + urllib.parse.quote(f"[Autor/Tabla · Hugging Face]({base}/Autor/Tabla)")))
+            j2 = json.loads(pedir("/api/cuants?modelo=" + urllib.parse.quote(base + "/Autor/Sin-9B")))
+            pedir("/api/descargas", {"modelo": md})
+            for _ in range(120):
+                d = json.loads(pedir("/api/descargas"))[0]
+                if d["estado"] != "en marcha": break
+                time.sleep(0.5)
+            comprobar("enlace en el panel: la página del modelo, tal como se copia", 0, f"{j.get('original')} → {j['repo']} · para este equipo {[x['nombre'] for x in j['cuants'] if x['mejor']]} · caben {[x['nombre'] for x in j['cuants'] if x['cabe']]}\n"
+                      f"{j.get('motivo')}\nsin GGUF: {j2.get('error')}\ninstalar: {d['estado']} {d['registro'][-300:]}", 0,
+                      ["Autor/Tabla → Autor/Tabla-GGUF · para este equipo ['Q6_K'] · caben ['Q2_K', 'Q4_K_M', 'Q6_K']", "which is off now", "sin GGUF: nobody has published", "instalar: hecha", "Installed."])
+        finally:
+            srv.terminate()
+            try: srv.wait(20)
+            except subprocess.TimeoutExpired: srv.kill()
         for que, u, texto in (("a un LoRA, lo dice", repo + "/blob/main/lora/Prueba-LoRA.gguf", "isn't a model"),
-                              ("a un repo sin GGUF no instala otro", base + "/Alguien/Sin", "has no GGUF model"),
                               ("a un repo que no existe no instala otro", base + "/Alguien/Nada-GGUF", "doesn't show it"),
                               ("a algo que no es un modelo", base + "/datasets/a/b", "isn't a model"),
                               ("a una web cualquiera", "http://localhost:9/pagina", "isn't a .gguf file")):

@@ -70,6 +70,7 @@ struct Gpu {
 struct GpuParada {
     std::string nombre, por_que;  // «it's off…»: qué le pasa y qué hacer
     bool integrada = false;
+    uint64_t vram = 0;            // su memoria, si se sabe y puede volver sola (con el cargador, al reiniciar)
     bool avisar = true;           // decirlo también al abrir un modelo (si no, solo en «cece gpu», «cece computer» y el panel)
 };
 
@@ -243,6 +244,12 @@ inline std::string desc_normalizada(const std::string & d) {
 }
 
 inline void leer_ram(uint64_t & total, uint64_t & libre) {
+    // (solo pruebas: «total|libre», en GB)
+    if (const auto f = partir(entorno("CECE_PRUEBA_RAM"), '|'); f.size() == 2) {
+        total = (uint64_t) (std::atof(f[0].c_str()) * 1e9);
+        libre = (uint64_t) (std::atof(f[1].c_str()) * 1e9);
+        return;
+    }
 #if defined(_WIN32)
     MEMORYSTATUSEX ms{};
     ms.dwLength = sizeof ms;
@@ -452,7 +459,7 @@ inline std::string por_que_parada(int error, const std::string & marca, bool con
 // 🚫 Las gráficas del equipo que ahora no van.  Un portátil que acaba de quedarse sin su RTX iría mucho más lento sin decir por qué.
 inline std::vector<GpuParada> gpus_paradas(const std::vector<Gpu> & vistas, bool con_backends) {
     std::vector<GpuParada> r;
-    const auto poner = [&](const std::string & nombre, const std::string & marca, int error, bool con_bateria) {
+    const auto poner = [&](const std::string & nombre, const std::string & marca, int error, bool con_bateria, uint64_t vram) {
         Gpu g;
         g.descripcion = nombre;
         g.fabricante = fabricante_de(nombre, "");
@@ -462,6 +469,7 @@ inline std::vector<GpuParada> gpus_paradas(const std::vector<Gpu> & vistas, bool
         p.integrada = g.integrada || (g.fabricante == Fabricante::INTEL && !contiene(minus(nombre), "arc"));
         p.avisar = !p.integrada && (error != 0 || con_bateria);
         p.por_que = por_que_parada(error, marca, con_bateria);
+        if (error != 22 && error != 28 && error != 1 && error != 18 && (error != 0 || con_bateria)) p.vram = vram;
         // (de una que no está pueden quedar varias fichas viejas, o ser la misma que ya se ve)
         const auto misma = [&](const std::string & x) { return desc_normalizada(x) == desc_normalizada(nombre); };
         if (error == 0 && (std::any_of(vistas.begin(), vistas.end(), [&](const Gpu & x) { return misma(x.descripcion); }) ||
@@ -472,7 +480,7 @@ inline std::vector<GpuParada> gpus_paradas(const std::vector<Gpu> & vistas, bool
     if (const std::string falsas = entorno("CECE_PRUEBA_PARADAS"); !falsas.empty() || !entorno("CECE_PRUEBA_GPUS").empty()) {
         for (const std::string & x : partir(falsas, ';')) {
             const auto c = partir(x, '|');
-            if (c.size() == 3) poner(c[0], nombre_fabricante(fabricante_de(c[0], "")), std::atoi(c[1].c_str()), c[2] == "1");
+            if (c.size() >= 3) poner(c[0], nombre_fabricante(fabricante_de(c[0], "")), std::atoi(c[1].c_str()), c[2] == "1", c.size() > 3 ? (uint64_t) (std::atof(c[3].c_str()) * 1e9) : 0);
         }
         return r;
     }
@@ -483,7 +491,8 @@ inline std::vector<GpuParada> gpus_paradas(const std::vector<Gpu> & vistas, bool
     const bool portatil = se_sabe && !(luz.BatteryFlag & 128), con_bateria = portatil && luz.ACLineStatus == 0;
     const HDEVINFO lista = SetupDiGetClassDevsW(nullptr, L"PCI", nullptr, DIGCF_ALLCLASSES);  // (también las que ahora no están)
     if (lista == INVALID_HANDLE_VALUE) return r;
-    std::vector<std::pair<std::string, std::string>> apagadas;  // nombre y marca
+    struct Apagada { std::string nombre, marca; uint64_t vram; };
+    std::vector<Apagada> apagadas;
     SP_DEVINFO_DATA d{};
     d.cbSize = sizeof(d);
     for (DWORD i = 0; SetupDiEnumDeviceInfo(lista, i, &d); ++i) {
@@ -502,10 +511,17 @@ inline std::vector<GpuParada> gpus_paradas(const std::vector<Gpu> & vistas, bool
         if (marca.empty()) continue;
         std::string nombre = dato(SPDRP_FRIENDLYNAME);
         if (nombre.empty()) nombre = dato(SPDRP_DEVICEDESC);
+        // (su memoria la apunta el driver en el registro, y ahí sigue aunque esté apagada)
+        uint64_t vram = 0;
+        if (const std::string clave = dato(SPDRP_DRIVER); !clave.empty()) {
+            const std::string k = "SYSTEM\\CurrentControlSet\\Control\\Class\\" + clave;
+            DWORD n = sizeof(vram);
+            if (RegGetValueW(HKEY_LOCAL_MACHINE, std::wstring(k.begin(), k.end()).c_str(), L"HardwareInformation.qwMemorySize", RRF_RT_ANY, nullptr, &vram, &n) != ERROR_SUCCESS || vram > (1ull << 40)) vram = 0;
+        }
         ULONG estado = 0, error = 0;
         if (CM_Get_DevNode_Status(&estado, &error, d.DevInst, 0) != CR_SUCCESS) {
             // (en un PC de mesa, una que no está es la que se cambió por otra)
-            if (portatil && fabricante_de(nombre, "") != Fabricante::OTRO) apagadas.push_back({nombre, marca});
+            if (portatil && fabricante_de(nombre, "") != Fabricante::OTRO) apagadas.push_back({nombre, marca, vram});
             continue;
         }
         if (!(estado & DN_HAS_PROBLEM)) {
@@ -513,10 +529,10 @@ inline std::vector<GpuParada> gpus_paradas(const std::vector<Gpu> & vistas, bool
             error = 28;  // el de serie de Windows: imagen y nada más
         }
         const bool sin_nombre = error == 1 || error == 18 || error == 28;
-        poner(sin_nombre || nombre.empty() ? marca + " graphics card" : nombre, marca, (int) error, false);
+        poner(sin_nombre || nombre.empty() ? marca + " graphics card" : nombre, marca, (int) error, false, vram);
     }
     SetupDiDestroyDeviceInfoList(lista);
-    for (const auto & [nombre, marca] : apagadas) poner(nombre, marca, 0, con_bateria);
+    for (const auto & x : apagadas) poner(x.nombre, x.marca, 0, con_bateria, x.vram);
 #elif defined(__linux__) && !defined(__ANDROID__)
     // Una NVIDIA sin su driver (tras cambiar de núcleo es lo normal) desaparece igual, sin decir nada.
     std::error_code ec;

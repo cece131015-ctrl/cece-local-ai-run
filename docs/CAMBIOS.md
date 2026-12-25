@@ -2,6 +2,17 @@
 
 Newest first. Back to the [README](../README.md). (Entries before 4.10 are kept in Spanish, as they were written.)
 
+## 🔗 5.11.0: paste the page of a model, and that's it
+
+- **Any page of a model on Hugging Face:** `cece install https://huggingface.co/Qwen/Qwen3-4B` (or the box in the panel). If it's the original, which has no GGUF, or a version
+  for other programs (AWQ, MLX…), Cece finds its GGUF: first the one of the same author, then the ones of those who do this for everybody. Until now it said «has no GGUF
+  model» and stopped. It never installs another model with a similar name; if nobody has published it, or it's a LoRA, it says so.
+- **🎯 The quantization is chosen by the computer you have,** not by the memory free at that moment: with a browser open it always got the worst one. It leaves room for
+  the system, and counts the graphics card that a laptop turns off on battery.
+- **Models with an Engram table:** the table is read from the disk and takes no memory, so it doesn't count: they get a better quantization. Cece knows it by reading the
+  first megabytes of the file.
+- The panel shows which one is for your computer and why, and the reason when a download fails.
+
 ## 🎬 5.10.0: the AIs see videos
 
 - **Videos:** attach one in the panel (button, drag or paste), on the phone, or with `/video PATH` in the terminal. Cece takes frames of the whole video, tells the AI the

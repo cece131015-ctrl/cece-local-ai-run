@@ -22,6 +22,7 @@
 #include "internet.hpp"
 #include "controladores.hpp"
 #include "discos.hpp"
+#include "enlaces.hpp"
 #include "plan.hpp"
 #include "util.hpp"
 #include "agente_equipo.hpp"
@@ -126,7 +127,7 @@ inline int cpu_take(const CpuBusRates& r, double blob, int n, const std::vector<
 }  // namespace cece::prefill
 // ==================================================================================================================================================
 
-static const char * kVersion = "5.10.0";
+static const char * kVersion = "5.11.0";
 static bool g_verbose = false;
 
 // ------------------------------------------------------------------ argumentos
@@ -265,7 +266,7 @@ static void ayuda() {
         "        ☁️  Models by API key, with the same --think levels.  Keys: keys [set|remove|test|models|model] PROVIDER\n"
         "  %smodels%s                       the catalog (✓ = installed)\n"
         "  %sinstall%s <model>              from the catalog, hf:user/repo[:QUANT] or your own .gguf\n"
-        "  install gguf: <link>         🔗 the model of any Hugging Face link (the repo, a folder or a file), or a .gguf on the web\n"
+        "  install gguf: <link>         🔗 the page of any model on Hugging Face: it finds its GGUF and the version for this computer\n"
         "        If the model isn't in the catalog, it's searched on Hugging Face and added.\n"
         "        Options: --quant Q4_K_M · --choose (you pick the repo) · --yes (don't ask)\n"
         "  %sanalyze%s <model|file.gguf>    reads the GGUF, says what it needs and how it would split it\n"
@@ -1005,8 +1006,22 @@ static Instalado instalar(const std::string & spec_in, const Args & a, const Equ
         if (cuant.empty()) cuant = spec.substr(dp + 1);
         spec = spec.substr(0, dp);
     }
-    json * ent = buscar_entrada(cat, spec);
     std::string err;
+    // 🧭 La página de un modelo que no está en GGUF (el original, un AWQ…): a la de sus GGUF.
+    std::string original;
+    if (enlace.es ? enlace.archivo.empty() : contiene(spec, "/") && buscar_entrada(cat, spec) == nullptr) {
+        bool sabido = false;
+        for (const auto & x : cat["modelos"])
+            if (x.contains("instalado") && (minus(x.value("origen", "")) == minus(spec) || x.value("repo", "") == spec)) { spec = x.value("repo", spec); sabido = true; break; }
+        if (!sabido && !a_sus_gguf(spec, e, disco_libre(carpeta_modelos()), original, err, [](const std::string & t) { std::printf("%s\n", t.c_str()); std::fflush(stdout); }) && enlace.es) {
+            std::printf("%s✗ %s%s\n", ROJO, err.c_str(), RESET);
+            return res;
+        }
+        err.clear();
+        if (enlace.es) enlace.repo = spec;
+        if (!original.empty()) enlace.carpeta.clear();
+    }
+    json * ent = buscar_entrada(cat, spec);
     if (ent == nullptr && contiene(spec, "/")) {
         // (dos usuarios pueden llamar igual a su repo: el segundo lleva el usuario en el nombre)
         std::string id = slug(spec.substr(spec.find('/') + 1), 48), nombre = spec.substr(spec.find('/') + 1);
@@ -1121,7 +1136,6 @@ static Instalado instalar(const std::string & spec_in, const Args & a, const Equ
         if (!cuants.empty()) { repo = r; break; }
         if (enlace.es) {
             std::printf("%s✗ %s%s\n", ROJO, err.empty() ? (r + " has no GGUF model").c_str() : (r + ": " + err).c_str(), RESET);
-            if (err.empty()) std::printf("   Look for a GGUF version of it: %scece search %s%s\n", CIAN, partir_rama(r).first.substr(r.find('/') + 1).c_str(), RESET);
             return res;
         }
         std::printf("%s   %s doesn't answer or has no GGUF; trying another source…%s\n", TENUE, r.c_str(), RESET);
@@ -1142,6 +1156,7 @@ static Instalado instalar(const std::string & spec_in, const Args & a, const Equ
     (*ent)["cuantizaciones"] = json::array();
     for (const auto & c : cuants) (*ent)["cuantizaciones"].push_back({{"nombre", c.nombre}, {"gb", std::round(c.bytes / 1e8) / 10}});
     (*ent)["comprobado"] = ahora();
+    if (!original.empty()) (*ent)["origen"] = original;
     guardar_catalogo(cat);
 
     const std::string id = (*ent)["id"];
@@ -1180,7 +1195,8 @@ static Instalado instalar(const std::string & spec_in, const Args & a, const Equ
         std::printf("%s⚠ The disk you chose for the models isn't connected (%s): this one goes to %s%s\n", AMARILLO, ruta_txt(f).c_str(), ruta_txt(carpeta_modelos()).c_str(), RESET);
     bool desde_ssd = false;
     std::string motivo;
-    const Cuant * c = elegir_cuant(cuants, e, disco_libre(dir), cuant, desde_ssd, motivo);
+    uint64_t tabla = 0;
+    const Cuant * c = elegir_mirando(repo, cuants, e, disco_libre(dir), cuant, desde_ssd, motivo, tabla);
     if (c == nullptr) {
         std::printf("%s✗ %s%s\n   Available:", ROJO, motivo.c_str(), RESET);
         for (const auto & x : cuants) std::printf(" %s (%s)", x.nombre.c_str(), gb(x.bytes).c_str());
@@ -3969,6 +3985,7 @@ static void limitar_equipo(Equipo & e, const PerfilEquipo & p) {
         primera = false;
     }
     e.gpus = nuevas;
+    for (auto & x : e.paradas) x.vram = 0;
     e.ram_libre = std::min(e.ram_libre, ram);
     e.ram_total = std::min(e.ram_total, (uint64_t) (p.ram * 1073741824.0));
 }

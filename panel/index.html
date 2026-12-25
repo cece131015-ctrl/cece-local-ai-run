@@ -282,7 +282,7 @@ a.btn{text-decoration:none;color:inherit}a.btn.prim{color:#000}
 
 <section class="vista" id="v-modelos">
   <h1>Models</h1>
-  <p class="sub">Install from the catalog, from Hugging Face (paste the link of the model, or <code>hf:user/repo:Q4_K_M</code>) or by searching.</p>
+  <p class="sub">Install from the catalog, from Hugging Face (paste the link of its page: Cece finds the version for this computer) or by searching.</p>
   <div class="fila"><input type="text" id="inst-nombre" placeholder="catalog name, a link to a model or a search" style="flex:1;min-width:280px">
     <button class="btn" onclick="verCuants(document.getElementById('inst-nombre').value)">See quantizations</button>
     <button class="btn prim" onclick="descargar(document.getElementById('inst-nombre').value,'')">Install</button></div>
@@ -903,12 +903,12 @@ async function cargarModelos() {
 }
 async function verCuants(id) {
   id = id.trim(); if (!id) return;
-  $("#cuants").innerHTML = '<p class="tenue">Asking Hugging Face…</p>';
+  $("#cuants").innerHTML = '<p class="tenue">Asking Hugging Face, and working out which one is for this computer…</p>';
   try {
     const j = await api("/api/cuants?modelo=" + encodeURIComponent(id));
-    $("#cuants").innerHTML = (j.error ? `<p class="tenue">${esc(j.error)}</p>` : "") + (j.cuants.length ? `<h2>${esc(j.repo)}</h2><table><tr><th>Quantization</th><th>Size</th><th>Fits in VRAM+RAM?</th><th></th></tr>` +
-      j.cuants.map(c => `<tr><td>${esc(c.nombre)}</td><td>${gb(c.bytes)}</td><td>${c.cabe ? '<span class="chip ok">yes</span>' : '<span class="chip">read from the SSD</span>'}</td>
-      <td><button class="btn peq prim" data-a="${esc(id)}" data-b="${esc(c.nombre)}" onclick="descargar(this.dataset.a,this.dataset.b)">Download</button></td></tr>`).join("") + "</table>" : "");
+    $("#cuants").innerHTML = (j.error ? `<p class="tenue">${esc(j.error)}</p>` : "") + (j.cuants.length ? `<h2>${esc(j.repo)}</h2>${j.original ? `<p class="tenue">The GGUF version of ${esc(j.original)}.</p>` : ""}${j.motivo ? `<p class="tenue"><b>${esc(j.cuants.find(c => c.mejor)?.nombre || "")}</b>: ${esc(j.motivo)}.</p>` : ""}<table><tr><th>Quantization</th><th>Size</th><th>Fits in VRAM+RAM?</th><th></th></tr>` +
+      j.cuants.map(c => `<tr><td>${esc(c.nombre)}${c.mejor ? ' <span class="chip ok">for this computer</span>' : ""}</td><td>${gb(c.bytes)}</td><td>${c.cabe ? '<span class="chip ok">yes</span>' : '<span class="chip">read from the SSD</span>'}</td>
+      <td><button class="btn peq prim" data-a="${esc(j.original ? "hf:" + j.repo : id)}" data-b="${esc(c.nombre)}" onclick="descargar(this.dataset.a,this.dataset.b)">Download</button></td></tr>`).join("") + "</table>" : "");
   } catch (e) { $("#cuants").innerHTML = `<p class="tenue">${esc(e.message)}</p>`; }
 }
 async function descargar(id, cuant) { id = id.trim(); if (!id) return; try { await api("/api/descargas", {modelo: id, cuant}); toast("Downloading: " + id); descargas(); } catch (e) { toast(e.message, true); } }
@@ -918,7 +918,7 @@ async function descargas() {
   $("#descargas").innerHTML = d.length ? d.map(x => `<div class="tarjeta" style="margin-bottom:8px"><div class="fila"><b>${esc(x.modelo)}</b> ${esc(x.cuant)}
     <span class="chip ${x.estado === "hecha" ? "ok" : x.estado === "error" ? "mal" : "ac"}">${esc(x.mudanza && x.estado !== "error" ? (x.estado === "hecha" ? "moved" : "moving") : ESTADOS[x.estado] || x.estado)}</span>
     ${x.mudanza && x.estado === "en marcha" ? `<button class="btn peq" onclick="pararMudanza(${x.id})">Stop</button>` : ""}<span class="tenue" style="margin-left:auto">${x.progreso.toFixed(0)} %</span></div>
-    <div class="barra"><i style="width:${x.progreso}%"></i></div>${x.estado === "error" && x.mudanza ? `<div class="tenue" style="margin-top:6px">${esc(x.registro.trim().split("\n").pop())}</div>` : ""}<details><summary class="tenue" style="cursor:pointer;font-size:12px">log</summary><pre>${esc(x.registro.slice(-3000))}</pre></details></div>`).join("") : "None.";
+    <div class="barra"><i style="width:${x.progreso}%"></i></div>${x.estado === "error" ? `<div style="margin-top:6px">${esc(x.registro.split("\n").filter(l => l.startsWith("✗")).pop() || x.registro.trim().split("\n").pop())}</div>` : ""}<details><summary class="tenue" style="cursor:pointer;font-size:12px">log</summary><pre>${esc(x.registro.slice(-3000))}</pre></details></div>`).join("") : "None.";
   clearTimeout(descargas.t);
   const marcha = d.filter(x => x.estado === "en marcha").length;
   if (marcha && $("#v-modelos").classList.contains("activa")) descargas.t = setTimeout(descargas, 1500);

@@ -1565,6 +1565,18 @@ class Servidor {
                 {"codigo", movil_ ? movil_->vinculos().codigo() : ""}, {"windows", windows}};
     }
 
+    // 🔗 Lo que se escribe para instalar: un nombre o un enlace tal como se copia («[Título · Hugging Face](https://…)», con ?…).
+    static bool modelo_pegado(const std::string & escrito, std::string & m, std::string & err) {
+        m = limpiar_pegado(escrito);
+        if (const EnlaceHF enlace = leer_enlace_hf(m); enlace.es) {
+            if (!enlace.error.empty()) { err = enlace.error; return false; }
+            m = enlace.limpio();
+        }
+        if (nombre_seguro(m, 400)) return true;
+        err = empieza(m, "http") ? "the panel can't take that link: use «cece install gguf:» in the terminal" : "invalid model name";
+        return false;
+    }
+
     jsonv cuants_json(const std::string & id) {
         json cat = cargar_catalogo();
         const EnlaceHF enlace = leer_enlace_hf(limpiar_pegado(id));  // 🔗 un enlace pegado
@@ -1574,13 +1586,21 @@ class Servidor {
         jsonv r = {{"modelo", id}, {"repo", repo}, {"cuants", jsonv::array()}};
         if (!enlace.error.empty()) { r["error"] = enlace.error; return r; }
         if (repo.empty()) { r["error"] = "no known repo: paste its link or write hf:user/repo"; return r; }
-        std::string err;
+        std::string err, original, motivo;
+        const Equipo e = equipo_de_ahora();
+        const uint64_t disco = disco_libre(carpeta_modelos());
+        if (!ent && !a_sus_gguf(repo, e, disco, original, err, [](const std::string &) {})) { r["error"] = err; return r; }
+        r["repo"] = repo;
+        if (!original.empty()) r["original"] = original;
         const auto cs = archivos_de_repo(repo, err);
         if (!err.empty()) r["error"] = err;
-        const Equipo e = equipo_de_ahora();
-        const uint64_t cabe = e.vram_libre() + e.ram_libre;
+        bool ssd = false;
+        uint64_t tabla = 0;
+        const Cuant * mejor = elegir_mirando(repo, cs, e, disco, "", ssd, motivo, tabla);
+        const double sitio = sitio_para_modelos(e).pesos() + (double) tabla;
+        if (mejor) r["motivo"] = motivo;
         for (const auto & c : cs)
-            r["cuants"].push_back({{"nombre", c.nombre}, {"bytes", c.bytes}, {"cabe", c.bytes > 0 && c.bytes < cabe}});
+            r["cuants"].push_back({{"nombre", c.nombre}, {"bytes", c.bytes}, {"cabe", c.bytes > 0 && (double) c.bytes <= sitio}, {"mejor", &c == mejor}});
         return r;
     }
 
@@ -2376,8 +2396,8 @@ class Servidor {
         srv_.Get("/api/estado", [this](const httplib::Request &, httplib::Response & r) { responder_json(r, estado_json()); });
         srv_.Get("/api/modelos", [this](const httplib::Request &, httplib::Response & r) { responder_json(r, modelos_json()); });
         srv_.Get("/api/cuants", [this](const httplib::Request & q, httplib::Response & r) {
-            const std::string m = q.get_param_value("modelo");
-            if (!nombre_seguro(m)) return error_openai(r, 400, "invalid model name");
+            std::string m, err;
+            if (!modelo_pegado(q.get_param_value("modelo"), m, err)) return error_openai(r, 400, err);
             responder_json(r, cuants_json(m));
         });
         srv_.Post("/api/modelos/cargar", [this](const httplib::Request & q, httplib::Response & r) {
@@ -2422,14 +2442,10 @@ class Servidor {
         srv_.Post("/api/descargas", [this](const httplib::Request & q, httplib::Response & r) {
             jsonv j;
             if (!leer_cuerpo(q, j)) return error_openai(r, 400, "JSON");
-            std::string m = limpiar_pegado(j.value("modelo", ""));
+            std::string m, err;
             const std::string c = j.value("cuant", "");
-            if (const EnlaceHF enlace = leer_enlace_hf(m); enlace.es) {  // 🔗 (sin ?… ni adornos)
-                if (!enlace.error.empty()) return error_openai(r, 400, enlace.error);
-                m = enlace.limpio();
-            }
-            if (!nombre_seguro(m, 400) || (!c.empty() && !nombre_seguro(c, 120)))
-                return error_openai(r, 400, empieza(m, "http") ? "the panel can't take that link: use «cece install gguf:» in the terminal" : "invalid name");
+            if (!modelo_pegado(j.value("modelo", ""), m, err)) return error_openai(r, 400, err);
+            if (!c.empty() && !nombre_seguro(c, 120)) return error_openai(r, 400, "invalid name");
             jsonv x;
             descargar(m, c, x);
             responder_json(r, x);
