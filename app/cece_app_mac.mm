@@ -264,6 +264,14 @@ static NSString * NS(const std::string & s) { return [NSString stringWithUTF8Str
                  fin(r == NSModalResponseOK ? op.URLs : nil);
                }];
 }
+// 🎤 El micrófono, solo para el panel de Cece (macOS pregunta la primera vez de todas formas)
+- (void)webView:(WKWebView *)w
+    requestMediaCapturePermissionForOrigin:(WKSecurityOrigin *)o
+                          initiatedByFrame:(WKFrameInfo *)fr
+                                      type:(WKMediaCaptureType)que
+                           decisionHandler:(void (^)(WKPermissionDecision))decide API_AVAILABLE(macos(12.0)) {
+    decide(que == WKMediaCaptureTypeMicrophone && [o.host isEqualToString:@"127.0.0.1"] ? WKPermissionDecisionGrant : WKPermissionDecisionPrompt);
+}
 // alert() y confirm() del panel
 - (void)webView:(WKWebView *)w
     runJavaScriptAlertPanelWithMessage:(NSString *)msg

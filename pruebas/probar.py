@@ -1486,6 +1486,105 @@ def probar_dflash(modelo):
     shutil.rmtree(casa, ignore_errors=True)
 
 
+def probar_voz():
+    """🎤 La voz: bajarla (de un Hugging Face de mentira), escuchar, hablar y el panel, con dos modelos de juguete con la forma de los de verdad."""
+    import http.client
+    sys.path.insert(0, str(pathlib.Path(__file__).parent))
+    import voz_prueba
+    casa = pathlib.Path(tempfile.mkdtemp(prefix="cece-voz-"))
+    voz_prueba.hacer(casa / "hf")
+    voz_prueba.hacer_habla(casa / "hf")
+    for n, seg, v in (("habla", 1.5, 6000), ("nada", 1.5, 0), ("larga", 70, 6000)): voz_prueba.sonido(casa / (n + ".wav"), seg, v)
+    (casa / "roto.wav").write_bytes(b"esto no es un sonido" * 20)
+
+    class H(http.server.BaseHTTPRequestHandler):
+        def log_message(self, *a): pass
+        def do_GET(self):
+            p = urllib.parse.unquote(self.path).split("?")[0].strip("/").split("/")
+            suyos = [x for x in (casa / "hf").iterdir() if x.name.replace("mmproj-", "").startswith(p[-1][:6] if p[0] == "api" else "") and (p[0] != "api" or p[3][:6] in x.name)]
+            if p[0] == "api": d = json.dumps({"siblings": [{"rfilename": x.name, "size": x.stat().st_size} for x in suyos]}).encode()
+            else: d = (casa / "hf" / p[-1]).read_bytes() if (casa / "hf" / p[-1]).exists() else None
+            if d is None: return self.send_error(404)
+            self.send_response(200); self.send_header("Content-Length", str(len(d))); self.end_headers(); self.wfile.write(d)
+
+    web = http.server.ThreadingHTTPServer(("127.0.0.1", 0), H)
+    threading.Thread(target=web.serve_forever, daemon=True).start()
+    ia = ModeloGuion()
+    with socket.socket() as x:
+        x.bind(("127.0.0.1", 0)); p_api = x.getsockname()[1]
+    env = dict(ENV, CECE_HOME=str(casa / "d"), HF_ENDPOINT=f"http://127.0.0.1:{web.server_address[1]}", NO_PROXY="127.0.0.1", no_proxy="127.0.0.1", CECE_PRUEBA_SIN_ESPERA="1",
+               OPENAI_API_KEY="clave-de-prueba", OPENAI_BASE_URL=ia.url)
+    orden = lambda *a: correr([PROGRAMA, "voice", *a, "--sin-color"], timeout=120, env=env)
+    srv = None
+    try:
+        # 🗣 Del español escrito a los sonidos (la referencia es espeak-ng, con el que aprendió la voz).
+        sonidos = lambda t: orden("say", t, "--sounds")[1]
+        juntas = "\n".join(sonidos(t) for t in (
+            "El gobierno anunció nuevas medidas para la vivienda en Zaragoza.", "¿Qué hora es? Son las 10:30, y quedan 3 minutos.", "El 25/12/2026 cuesta 1.234,50 € con un 21% de IVA.",
+            "La guitarra del pingüino, la cigüeña y un gato en Berlín.", "**Hecho:** mira `src/voz.hpp` y [la página](https://ejemplo.com/x?y=1).", "Sure, I can do that for you.", "Je suis content de vous voir."))
+        comprobar("voz: el español escrito, en sus sonidos (números, horas, fechas, siglas, sin el Markdown)", 0, juntas, 0,
+                  ["el ɣoβjˈeɾno ˌanunθjˈo nwˈeβas meðˈiðas pˌaɾa la βiβjˈɛnda en θˌaɾaɣˈoθa", "diez y media", "veinticinco de diciembre de dos mil veintiséis", "mil doscientos treinta y cuatro coma cincuenta euros",
+                   "la ɣitˈara ðel piŋɡwˈino", "θiɣwˈeɲa", "ˈuŋ ɡˈato", "em beɾlˈin", "la pˈaxina", "\nen\n"], ["**", "`", "ejemplo.com/x", "1.234"])
+        c, s = orden()
+        c2, s2 = orden("listen", str(casa / "habla.wav"))
+        comprobar("voz: sin instalar lo dice", c, s + s2 + f"\n{c2}", 0, ["not installed", "1.3 GB", "cece voice install", "\n1"], ["¡Hola"])
+        c, s = orden("install")
+        c2, s2 = orden("install")
+        comprobar("voz: se baja de sus repos oficiales, una vez", c or c2, s + s2, 0, ["Voice installed", "Qwen3-ASR-0.6B-Q8_0.gguf", "mmproj-Kokoro-82M-F16.gguf", "already installed"], ["✗"])
+        r = [orden("listen", str(casa / (n + ".wav"))) for n in ("habla", "nada", "larga", "roto")]
+        comprobar("voz: escucha (también un audio largo, a trozos), el silencio no se lo inventa y lo que no es sonido lo dice", r[0][0] or r[1][0] or r[2][0], "\n".join(x[1] for x in r) + f"\ncódigo {r[3][0]}", 0,
+                  ["¡Hola Cece!\n🎤 1.5 s", "· Spanish", "(nobody speaks)", "¡Hola Cece! ¡Hola Cece! ¡Hola Cece!", "isn't a sound I can read", "código 1"])
+        wav = casa / "di.wav"
+        c, s = orden("say", "Hola, soy Cece.", "--file", str(wav))
+        c2, s2 = orden("say", "Hola, soy Cece.", "--voice", "man", "--file", str(casa / "di2.wav"))
+        c3, s3 = orden("say", "Je suis content de vous voir dans la maison.", "--file", str(casa / "no.wav"))
+        import wave
+        with wave.open(str(wav)) as w: dura = w.getnframes() / w.getframerate(); hz = w.getframerate()
+        comprobar("voz: habla, con voz de mujer o de hombre, y no lee otros idiomas como si fueran español", c or c2, f"{s}{s2}{s3}\n{hz} Hz, {dura:.1f} s, {c3} {(casa / 'no.wav').exists()}", 0,
+                  ["ef_dora", "em_alex", "24000 Hz", "only speaks Spanish and English", "1 False"], ["0.0 s\n"])
+        # 🌐 Lo que usa el panel.
+        srv = subprocess.Popen([PROGRAMA, "serve", "openai:m", "--port", str(p_api), "--sin-movil", "--sin-color"], env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        token = [""]
+
+        def pedir(metodo, ruta, cuerpo=None, tipo="application/json", clave=True):
+            h = http.client.HTTPConnection("127.0.0.1", p_api, timeout=120)
+            try:
+                h.request(metodo, ruta, cuerpo if isinstance(cuerpo, bytes) else json.dumps(cuerpo) if cuerpo is not None else None, {"Content-Type": tipo, **({"X-Cece-Token": token[0]} if clave else {})})
+                r = h.getresponse()
+                return r.status, r.read(), r.getheader("Content-Type")
+            except OSError as e: return 0, str(e).encode(), ""
+            finally: h.close()
+
+        for _ in range(120):
+            if pedir("GET", "/health")[0] == 200: break
+            time.sleep(0.5)
+        token[0] = re.search(rb'const TOKEN = "([^"]+)"', pedir("GET", "/")[1])[1].decode()
+        audio = (casa / "habla.wav").read_bytes()
+        hay = pedir("GET", "/api/voz")
+        pre = pedir("POST", "/api/voz/calentar", {"decir": True})
+        o = pedir("POST", "/api/voz/escuchar", audio, "application/octet-stream")
+        d = pedir("POST", "/api/voz/decir", {"texto": "Hola.", "voz": "hombre"})
+        otras = [pedir("POST", "/api/voz/escuchar", audio, "application/octet-stream", clave=False)[0], pedir("POST", "/api/voz/escuchar", audio, "text/plain")[0], pedir("POST", "/api/voz/decir", {"texto": ""})[0],
+                 pedir("POST", "/api/voz/decir", {"texto": "Je suis content de vous voir dans la maison"})[0], pedir("POST", "/api/voz/decir", {"texto": "```\ncódigo\n```"})[0], pedir("POST", "/api/voz/decir", {"texto": "hola", "voz": "../x"})[0]]
+        comprobar("voz: el panel escucha y habla, solo con su clave", 0, f"{hay[1].decode()} {pre[0]} {o[0]} {o[1].decode()} {d[0]} {d[2]} {d[1][:4]} {otras}", 0,
+                  ['"oir":true', '"decir":true', "200 200", '"texto":"¡Hola Cece!"', "200 audio/wav b'RIFF'", "[403, 415, 400, 409, 204, 400]"])
+        ia.guion = ["Son las tres."]
+        cuerpo = {"mensaje": "¿Qué hora es en Zaragoza?", "modelo": "openai:m", "modo": "chat", "web": False, "memoria": False, "voz": True}
+        t = pedir("POST", "/api/chat", cuerpo)[1].decode()
+        cid = re.search(r'"tipo": ?"inicio"', t) and json.loads(next(l[6:] for l in t.splitlines() if '"inicio"' in l))["chat"]
+        guardado = pedir("GET", "/api/chats/" + str(cid))[1].decode()
+        comprobar("voz: al modelo se le dice que le hablan, y en la conversación queda solo lo que dijiste", 0, json.dumps(ia.vistas[-1]["messages"], ensure_ascii=False) + "\n---\n" + guardado, 0,
+                  ["said this out loud", '"texto":"¿Qué hora es en Zaragoza?"', "Son las tres."])
+        comprobar("voz: (y no queda el aviso)", 0, guardado, 0, ["Zaragoza"], ["out loud"])
+    finally:
+        if srv:
+            srv.terminate()
+            try: srv.wait(30)
+            except subprocess.TimeoutExpired: srv.kill()
+        ia.web.shutdown(); web.shutdown()
+        shutil.rmtree(casa, ignore_errors=True)
+
+
 def probar_enlaces(modelo):
     """🔗 «cece instalar gguf: ENLACE»: la página de un repo, una carpeta, una rama o un archivo, tal como se pega, con un
     Hugging Face de mentira.  El repo imita a uno de verdad: LoRA suelto, un modelo repetido en una carpeta y nombres casi iguales."""
@@ -1815,14 +1914,18 @@ class ModeloGuion:
     """Una API de OpenAI de mentira que sigue un guion: cada respuesta, un texto o una lista de (herramienta, argumentos)."""
     def __init__(self):
         yo = self
-        self.guion, self.vistas = [], []
+        self.guion, self.vistas, self.titulos, self.titulo = [], [], [], "**Título: «Arreglo de la suma en Python».**\nCreo que queda bien."
 
         class H(http.server.BaseHTTPRequestHandler):
             def log_message(self, *a): pass
             def do_POST(self):
                 b = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
-                yo.vistas.append(b)
-                x = yo.guion.pop(0) if yo.guion else "fin del guion"
+                if "Name this conversation" in json.dumps(b["messages"][-1]["content"]):  # 🏷 el título, fuera del guion
+                    yo.titulos.append(b)
+                    x = yo.titulo
+                else:
+                    yo.vistas.append(b)
+                    x = yo.guion.pop(0) if yo.guion else "fin del guion"
                 d = {"role": "assistant", "content": x if isinstance(x, str) else "voy" + "".join("\n<tool_call>\n" + json.dumps({"name": n, "arguments": a}) + "\n</tool_call>" for n, a in x)}
                 self.send_response(200); self.send_header("Content-Type", "text/event-stream"); self.end_headers()
                 for t, fin in ((d, None), ({}, "stop")):
@@ -1868,6 +1971,8 @@ def probar_sesiones():
         finally:
             h.close()
 
+    titulados = []
+
     def hablar(guion, permiso=None, **mas):
         """Un mensaje; contesta a los permisos.  Devuelve lo que fue saliendo."""
         ia.guion, ia.vistas, evs = list(guion), [], []
@@ -1878,7 +1983,7 @@ def probar_sesiones():
         for l in r:
             if l.startswith(b"data: {"):
                 e = json.loads(l[6:])
-                evs.append(e)
+                (titulados if e["tipo"] == "titulo" else evs).append(e)  # (el título llega detrás de «fin»)
                 if e["tipo"] == "permiso": pedir("POST", "/api/permiso", {"id": e["id"], "si": bool(permiso), "siempre": False})
         h.close()
         return evs
@@ -1930,6 +2035,26 @@ def probar_sesiones():
         e = pedir("GET", "/api/espacio?q=a.p&carpeta=" + urllib.parse.quote(str(obra)))[1]
         d = pedir("GET", "/api/carpetas?ruta=" + urllib.parse.quote(str(casa)))[1]
         comprobar("sesión: valores raros se rechazan; buscar sesiones, archivos y carpetas", 0, f"{r}\n{b}\n{e}\n{d}", 0, ["[400, 400, 400, 400]", cid, '["a.py"]', "mi obra"])
+        # 🏷 El nombre de la conversación lo pone la IA, ya contestada; con un saludo a secas, otra vez en el siguiente.
+        guardado = lambda x: {k: v for k, v in json.loads(pedir("GET", "/api/chats/" + x)[1]).items() if k in ("titulo", "titulo_ia")}
+        titulados.clear(); ia.titulos.clear()
+        cid2 = hablar(["Era un signo."], modo="chat", mensaje="arréglame la función suma, que resta en vez de sumar")[-1]["chat"]
+        uno1, pedido = list(titulados), json.dumps(ia.titulos, ensure_ascii=False)
+        hablar(["De nada."], modo="chat", mensaje="gracias", chat=cid2)
+        otra_vez = len(titulados)
+        ia.titulo = "Saludo inicial"
+        cid3 = hablar(["¡Hola!"], modo="chat", mensaje="hola")[-1]["chat"]
+        g1, ia.titulo = guardado(cid3), "Viaje a Zaragoza en tren"
+        hablar(["Hay uno a las 9."], modo="chat", mensaje="trenes a Zaragoza", chat=cid3)
+        g2 = guardado(cid3)
+        lista = [x["titulo"] for x in json.loads(pedir("GET", "/api/chats")[1])]
+        comprobar("títulos: la IA nombra la conversación al contestar (una vez; con un «hola», cuando se sabe de qué va)", 0,
+                  f"{uno1}\n{guardado(cid2)}\nveces {otra_vez}\n{g1}\n{g2}\n{lista}\n{pedido}", 0,
+                  ["'titulo': 'Arreglo de la suma en Python'", "veces 1", "{'titulo': 'Saludo inicial'}", "{'titulo': 'Viaje a Zaragoza en tren', 'titulo_ia': True}", "que resta en vez de sumar", "Era un signo"],
+                  ["'arréglame la función"])
+        ia.titulo = '<tool_call>\n{"name": "buscar_web", "arguments": {}}\n</tool_call>'
+        cid4 = hablar(["Sí."], modo="chat", mensaje="¿Funciona esto con un modelo raro?")[-1]["chat"]
+        comprobar("títulos: si el modelo contesta otra cosa, vale lo que escribiste", 0, str(guardado(cid4)), 0, ["{'titulo': '¿Funciona esto con un modelo raro?'}"])
         malo = json.loads(pedir("POST", "/api/plugins", {"accion": "anadir", "nombre": "x", "json": '{"mcpServers": {"roto": {"command": "no-existe-este-programa"}, "otro": {"command": "%s", "args": ["%s"], "env": {"SECRETO": "!"}}}}' % (sys.executable.replace("\\", "/"), (casa / "plugin.py").as_posix())})[1])
         k = json.loads(pedir("GET", "/api/plugins?probar=1")[1])
         q = pedir("POST", "/api/plugins", {"accion": "quitar", "nombre": "roto", "mcp": True})[0]
@@ -2110,12 +2235,12 @@ def probar_videos(modelo_ojos=None):
         titulo = json.loads(pedir("GET", "/api/chats")[1])[0]["titulo"]
         comprobar("vídeo: subido en trozos, el modelo ve sus fotogramas en orden y sabe el minuto", 0, f"{s1} {j1.get('resumen')} {len(j1.get('imagenes', []))} · malos {malos}\n{l}\n{t}\nquedan {resto} · título «{titulo}» · {fin[-200:]}", 0,
                   ["200 🎬 tres colores.mp4 (0:12, 8 frames) 2", "malos [409, 422, (422,", "only sound", ", 400, 415]", "['RRRV', 'VAAA']", "0:12 · 640x360 · it has sound, which you can't hear", "Picture 1: 0:00.7 · 0:02.2 · 0:03.7 · 0:05.2",
-                   "Picture 2: 0:06.7", "que pasa", "quedan []", "título «que pasa»"])
+                   "Picture 2: 0:06.7", "que pasa", "quedan []", "título «Arreglo de la suma en Python»"])
         # 🧭 En una sesión: mira un vídeo y una foto de su carpeta (y no lo de fuera); de cerca, solo un trozo.
         ia.vistas, ia.guion = [], [[("ver_archivo", {"ruta": "tres colores.mp4", "desde": 8.5, "hasta": 11})], [("ver_archivo", {"ruta": "foto.png"})], [("ver_archivo", {"ruta": "../fuera.png"})], [("ver_archivo", {"ruta": "notas.txt"})], "Visto."]
         fin = chat(modo="estandar", carpeta=str(obra), acceso="leer")
         v = [visto(i) for i in range(1, len(ia.vistas))]
-        comprobar("sesión: ver_archivo enseña vídeos y fotos de la carpeta", 0, "\n".join(f"{b} {a[:420]}" for a, b in v) + "\n" + fin[-300:], 0,
+        comprobar("sesión: ver_archivo enseña vídeos y fotos de la carpeta", 0, "\n".join(f"{b} {a[:420]}" for a, b in v) + "\n" + fin[-600:], 0,
                   ["['AAAA'] ", "only from 0:08.5 to 0:11.0", "['AAAA'] <tool_response>\nHere's the image", "[] <tool_response>\nERROR: that path is outside", "It isn't an image or a video: read it with leer_archivo", "Visto."])
         # 🔌 Por la API, como otros programas; y un modelo que no ve (con uno instalado que sí, se lo describe).
         ia.vistas, ia.guion = [], ["ok"]
@@ -2357,7 +2482,7 @@ def main():
     web = Servidor()
 
     # ------------------------------------------------------------------ órdenes básicas
-    p("versión", ["--version"], ["cece-local-ai-run 5."])
+    p("versión", ["--version"], ["cece-local-ai-run 6."])
     p("ayuda", ["ayuda"], ["plugins new", "Modelos/", "UserAndChats/", "update program", "settings", "--reader", "--mode chat|agent"])
     p("help (English)", ["help"], ["serve", "integrate", "api-keys", "--engine"])
     p("orden desconocida", ["orden-rara"], ["I don't know the command"], rc=1)
@@ -2413,7 +2538,7 @@ def main():
     if not a.programa:  # instalado por el instalador: el alias corto
         alias = pathlib.Path(PROGRAMA).parent / "cece.exe" if WIN else pathlib.Path.home() / ".local/bin/cece"
         rc, s = correr([str(alias), "--version"]) if alias.exists() else (1, f"no existe {alias}")
-        comprobar("alias cece", rc, s, 0, ["cece-local-ai-run 5."])
+        comprobar("alias cece", rc, s, 0, ["cece-local-ai-run 6."])
 
     # ------------------------------------------------------------------ ☁️ modelos por API key (servidor falso local)
     sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
@@ -2668,6 +2793,7 @@ def main():
             probar_dflash(m / "prueba-moe-F16.gguf")
             probar_enlaces(m / "prueba-moe-F16.gguf")
             probar_tuneles(m / "prueba-moe-F16.gguf")
+        probar_voz()
         probar_charla_panel(moe)
         p("analizar", ["analizar", "llama-moe"], ["Kitchen plan"])
         p("chat, motor propio", ["chat", "llama-moe", "--motor", "cece", "--max", "6", "--sin-revisar"], ["tok/s", "Chat saved"], entrada="hola\n")

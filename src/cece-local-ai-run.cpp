@@ -6,6 +6,7 @@
 // lee su GGUF y deduce qué necesita.  Windows, macOS y Linux, en la terminal.
 #include "catalogo.hpp"
 #include "chats.hpp"
+#include "titulos.hpp"
 #include "gguf_info.hpp"
 #include "hardware.hpp"
 #include "memoria.hpp"
@@ -127,7 +128,7 @@ inline int cpu_take(const CpuBusRates& r, double blob, int n, const std::vector<
 }  // namespace cece::prefill
 // ==================================================================================================================================================
 
-static const char * kVersion = "5.11.0";
+static const char * kVersion = "6.1.0";
 static bool g_verbose = false;
 
 // ------------------------------------------------------------------ argumentos
@@ -166,7 +167,7 @@ static bool precision_estricta(const Args & a) { return minus(a.str("--precision
 static const std::map<std::string, std::string> & alias_ordenes() {
     static const std::map<std::string, std::string> m = {
         {"serve", "servir"}, {"integrate", "integrar"}, {"integrations", "integrar"}, {"api-keys", "claves-api"}, {"access-keys", "claves-api"},
-        {"tunnel", "tunel"}, {"túnel", "tunel"}, {"tunnels", "tunel"}, {"keys", "claves"}, {"install", "instalar"}, {"search", "buscar"}, {"models", "modelos"}, {"computer", "equipo"},
+        {"tunnel", "tunel"}, {"túnel", "tunel"}, {"tunnels", "tunel"}, {"keys", "claves"}, {"voice", "voz"}, {"install", "instalar"}, {"search", "buscar"}, {"models", "modelos"}, {"computer", "equipo"},
         {"hardware", "equipo"}, {"gpus", "graficas"}, {"drivers", "controladores"}, {"use", "usar"}, {"uninstall", "desinstalar"},
         {"remove", "desinstalar"}, {"profile", "perfil"}, {"profiles", "perfiles"}, {"settings", "config"}, {"complete", "completar"}, {"completion", "completar"},
         {"compress", "comprimir"}, {"quantize", "comprimir"}, {"update", "actualizar"}, {"analyze", "analizar"}, {"dictionary", "diccionario"},
@@ -177,7 +178,7 @@ static const std::map<std::string, std::string> & alias_ordenes() {
 static const std::map<std::string, std::string> & alias_opciones() {
     static const std::map<std::string, std::string> m = {
         {"--engine", "--motor"}, {"--reader", "--leer"}, {"--port", "--puerto"}, {"--key", "--clave"}, {"--parallel", "--paralelo"},
-        {"--open", "--abrir"}, {"--write", "--escribir"}, {"--yes", "--si"}, {"-y", "--si"}, {"--continue", "--continuar"},
+        {"--open", "--abrir"}, {"--sounds", "--sonidos"}, {"--write", "--escribir"}, {"--yes", "--si"}, {"-y", "--si"}, {"--continue", "--continuar"},
         {"--context", "--contexto"}, {"--system", "--sistema"}, {"--think", "--pensar"}, {"--no-think", "--sin-pensar"},
         {"--no-thinking", "--sin-pensar"}, {"--quant", "--cuant"}, {"--choose", "--elegir"}, {"--no-color", "--sin-color"},
         {"--threads", "--hilos"}, {"--mode", "--modo"}, {"--no-check", "--sin-revisar"}, {"--no-memory", "--sin-memoria"},
@@ -215,7 +216,7 @@ static Args leer_args(const std::vector<std::string> & a) {
                                       "--ayuda", "-h", "--help", "--version", "--medir", "--sin-especulativa",
                                       "--repetitivo", "--sin-mtp", "--sin-dflash", "--sin-adivino", "--sin-revisar", "--sin-perfil", "--sin-memoria", "--sin-plugins", "--todos",
                                       "--reordenar", "--abrir", "--escribir", "--accion", "--sin-vision", "--sin-engram", "--sin-movil",
-                                      "--auto", "--control", "--rehacer", "--conservar", "--sin-optimizar", "--progreso"};
+                                      "--auto", "--control", "--rehacer", "--conservar", "--sin-optimizar", "--progreso", "--sonidos"};
     Args r;
     for (size_t i = 1; i < a.size(); ++i) {
         std::string x = a[i];
@@ -257,6 +258,7 @@ static void ayuda() {
         "        Anthropic-compatible API (VS Code, OpenCode, Codex, Claude Code…), agents, documents, monitor and the phone.  Panel: http://127.0.0.1:8080\n"
         "  app                         🪟 Cece in its own window: the panel without a browser, the engine started for you\n"
         "  %sintegrate%s [claude-code|codex|opencode|vscode|aider] [--write] [--auto]   adds cece to those tools as an extra option\n"
+        "  voice [install|say TEXT|listen FILE]        🎤 talk to the AI: its ears and its voice, in this computer\n"
         "  tunnel home|internet [--server USER@HOST]   🌍 Cece from the devices at home, or from anywhere by SSH, with a key\n"
         "  mcp                         🔌 cece's plugins for any program that takes MCP servers (stdio)\n"
         "  api-keys [list|create NAME|revoke ID]   🔑 keys for other programs (your network, your phone) to use cece's API\n"
@@ -594,7 +596,7 @@ static int cmd_config(const Args & a) {
 //   bash:        source <(cece-local-ai-run completar bash)
 static int cmd_completar(const Args & a) {
     const std::string sh = a.sueltos.empty() ? "powershell" : minus(a.sueltos[0]);
-    static const char * kOrdenesTab[] = {"chat", "chats", "bench", "analyze", "install", "search", "models", "computer", "gpu", "disk", "gpus", "keys", "api-keys", "integrate", "tunnel", "mcp",
+    static const char * kOrdenesTab[] = {"chat", "chats", "bench", "analyze", "install", "search", "models", "computer", "gpu", "disk", "gpus", "keys", "api-keys", "integrate", "tunnel", "voice", "mcp",
                                          "update", "use", "uninstall", "compress", "profile", "plugins", "settings", "completion", "help", "agent", "serve", "app", "engram", "optimize", "dflash"};
     static const char * kOtras[] = {"--continuar", "--verbose", "--si", "--prompt", "--gen", "--rep", "--cuant", "--elegir", "--medir",
                                     "--todos", "--proveedor", "--url", "--externo-dir", "--externo-config", "--margen-vram", "--repetitivo", "--sin-mtp", "--sin-dflash",
@@ -2509,6 +2511,36 @@ static int conversar(M & motor, const Args & a, const InfoModelo & m, const Equi
         const std::string b = plugins_bloque(plugins, max_plugins);
         return b.empty() ? s0 : (s0.empty() ? b : s0 + "\n\n" + b);
     };
+    // 🏷 El nombre del chat lo pone la IA cuando ya ha contestado (Ctrl+C lo deja para otro día).
+    std::string titulo_intentado;
+    auto titular = [&]() {
+        if (chat.id.empty() || !falta_titulo(chat)) return;
+        const std::string vez = chat.id + "/" + std::to_string(chat.mensajes.size());
+        if (vez == titulo_intentado) return;
+        titulo_intentado = vez;
+        constexpr bool por_api = std::is_same_v<M, MotorRemoto>;
+        std::vector<Mensaje> h;
+        if (por_api) h.push_back(titulo_en_corto(chat));
+        else {
+            h = vista_con_imagenes(chat, motor.ve_imagenes());
+            Mensaje m;
+            m.rol = "user";
+            m.texto = kPedirTitulo;
+            h.push_back(m);
+        }
+        NivelPensar sin_pensar;
+        sin_pensar.nombre = "no";
+        int olvidados = chat.olvidados;
+        g_callado = true;
+        const Respuesta r = motor.responder(h, por_api ? std::string() : sistema_con_resumen(sistema_actual(), chat), sin_pensar, 200, olvidados);
+        g_callado = false;
+        const std::string t = r.parada ? "" : limpiar_titulo(r.texto);
+        if (t.empty()) return;
+        chat.titulo = t;
+        chat.titulo_ia = titulo_definitivo(chat);
+        guardar_chat(chat);
+        std::printf("%s   🏷 %s%s\n", TENUE, t.c_str(), RESET);
+    };
     if (!plugins.empty() && modo_plugins == 2)
         std::printf("%s⚠ The plugins don't fit in this model's context (%u tokens): the chat goes without them (use a larger --context).%s\n",
                     AMARILLO, motor.contexto(), RESET);
@@ -2522,6 +2554,7 @@ static int conversar(M & motor, const Args & a, const InfoModelo & m, const Equi
     }
 
     for (;;) {
+        titular();
         std::printf("\n%syou ›%s ", VERDE, RESET);
         std::fflush(stdout);
         std::string linea, texto;
@@ -4472,6 +4505,92 @@ static bool servidor_abierto(int puerto) {
     return r && r->status == 200;
 }
 
+// 🎤 cece voice [install|say TEXT|listen FILE]: the voice that listens and speaks in this computer.
+static int cmd_voz(const Args & a) {
+    std::vector<std::string> s = a.sueltos;
+    const std::string q = s.empty() ? "" : minus(s[0]);
+    if (!s.empty()) s.erase(s.begin());
+    std::string err;
+    if (q == "install" || q == "instalar") {
+        if (voz::mb_que_faltan() < 1) { std::printf("%s✓ The voice is already installed.%s\n", VERDE, RESET); return 0; }
+        if (!voz::instalar(err)) { std::printf("%s✗ %s%s\n", ROJO, err.c_str(), RESET); return 1; }
+        std::printf("%s✓ Voice installed.%s Press 🎤 in the panel to give orders, or «Live» to talk.\n", VERDE, RESET);
+        return 0;
+    }
+    if (q == "remove" || q == "quitar") {
+        std::error_code ec;
+        for (const auto * p : {voz::kOir, voz::kDecir}) for (int i = 0; i < 2; ++i) fs::remove(voz::carpeta() / p[i].archivo, ec);
+        std::printf("%s✓ Voice removed.%s\n", VERDE, RESET);
+        return 0;
+    }
+    if (q == "say" || q == "decir" || q == "listen" || q == "escuchar") {
+        ggml_backend_load_all();
+        llama_backend_init();
+    }
+    if (q == "say" || q == "decir") {
+        std::string t;
+        for (const auto & x : s) t += (t.empty() ? "" : " ") + x;
+        if (a.tiene("--sonidos")) {  // (lo que va a leer y con qué sonidos: sin abrir la voz)
+            const std::string p = voz::para_decir(t);
+            std::printf("%s\n%s\n%s\n", voz::idioma_de(p).c_str(), voz::con_palabras(p).c_str(), voz::fonemas_es(p).c_str());
+            return 0;
+        }
+        if (recortar(t).empty()) { std::printf("Usage: cece voice say \"Hola, soy Cece\" [--voice woman|man] [--file voice.wav]\n"); return 1; }
+        voz::Habla h;
+        const std::string v = minus(a.str("--voice"));
+        const voz::Dicho d = h.decir(t, "es", v == "man" || v == "hombre" ? "hombre" : v == "woman" || v == "mujer" ? "" : v);
+        if (!d.error.empty() || d.wav.empty()) { std::printf("%s✗ %s%s\n", ROJO, d.error.empty() ? "there's nothing to say" : d.error.c_str(), RESET); return 1; }
+        const std::string pedido = a.str("--file", a.str("--archivo"));
+        const fs::path f = pedido.empty() ? fs::temp_directory_path() / "cece-voz.wav" : ruta(pedido);
+        if (!escribir_archivo(f, d.wav)) { std::printf("%s✗ Couldn't write %s%s\n", ROJO, ruta_txt(f).c_str(), RESET); return 1; }
+        std::printf("%s🔊 %.1f s of voice in %.1f s · %s%s%s\n", TENUE, d.dura, d.tardo, d.voz.c_str(), pedido.empty() ? "" : (" · " + ruta_txt(f)).c_str(), RESET);
+        if (!pedido.empty()) return 0;
+        std::string salida;
+#if defined(_WIN32)
+        poner_entorno("CECE_WAV", ruta_txt(f));
+        const std::vector<std::string> toca = {"powershell", "-NoProfile", "-Command", "(New-Object Media.SoundPlayer $env:CECE_WAV).PlaySync()"};
+#elif defined(__APPLE__)
+        const std::vector<std::string> toca = {"afplay", ruta_txt(f)};
+#else
+        const std::vector<std::string> toca = {"aplay", "-q", ruta_txt(f)};
+#endif
+        const int rc = correr_con_tiempo(toca, fs::temp_directory_path(), 120, salida, 4000);
+        std::error_code ec;
+        if (rc != 0) std::printf("%s⚠ I couldn't play it: use --file to save it.%s\n", AMARILLO, RESET);
+        fs::remove(f, ec);
+        return rc == 0 ? 0 : 1;
+    }
+    if (q == "listen" || q == "escuchar") {
+        if (s.empty()) { std::printf("Usage: cece voice listen FILE   (WAV, MP3, FLAC; with ffmpeg, any audio or video)\n"); return 1; }
+        std::string datos, salida;
+        fs::path f = ruta(s[0]), wav;
+        std::error_code ec;
+        if (!fs::exists(f, ec)) { std::printf("%s✗ It doesn't exist: %s%s\n", ROJO, s[0].c_str(), RESET); return 1; }
+        const std::string e = minus(ruta_txt(f.extension()));
+        if (e != ".wav" && e != ".mp3" && e != ".flac") {
+            wav = fs::temp_directory_path() / "cece-oir.wav";
+            if (correr_con_tiempo({"ffmpeg", "-hide_banner", "-loglevel", "error", "-y", "-i", ruta_txt(f), "-vn", "-ac", "1", "-ar", "16000", ruta_txt(wav)}, fs::temp_directory_path(), 900, salida, 4000) != 0) {
+                std::printf("%s✗ To listen to %s files, ffmpeg is needed.%s\n", ROJO, e.c_str(), RESET);
+                return 1;
+            }
+            f = wav;
+        }
+        leer_archivo(f, datos);
+        if (!wav.empty()) fs::remove(wav, ec);
+        voz::Escucha x;
+        const voz::Oido o = x.oir(datos, "Cece", [] { return !g_parar.load(); });
+        if (!o.error.empty()) { std::printf("%s✗ %s%s\n", ROJO, o.error.c_str(), RESET); return 1; }
+        std::printf("%s\n%s🎤 %.1f s of sound in %.1f s%s%s\n", o.texto.empty() ? "(nobody speaks)" : o.texto.c_str(), TENUE, o.dura, o.tardo, o.idioma.empty() ? "" : (" · " + o.idioma).c_str(), RESET);
+        return 0;
+    }
+    std::printf("\n%s🎤 Voice%s  it listens and speaks in this computer, without Internet\n", NEGRITA, RESET);
+    std::printf("  Listens: Qwen3-ASR 0.6B  %s\n  Speaks:  Kokoro 82M      %s\n\n", voz::instalada(voz::kOir) ? "✓" : "not installed", voz::instalada(voz::kDecir) ? "✓" : "not installed");
+    if (voz::mb_que_faltan() > 1) std::printf("  %scece voice install%s            download it (%.1f GB, once)\n", CIAN, RESET, voz::mb_que_faltan() / 1000);
+    std::printf("  %scece voice say \"Hola\"%s         say something   ·   %scece voice listen FILE%s   write what a recording says\n", CIAN, RESET, CIAN, RESET);
+    std::printf("  In the panel: 🎤 to give orders without the keyboard, and «Live» to talk with the AI.\n");
+    return 0;
+}
+
 // 🌍 cece tunnel [internet|home]: Cece from outside, or from the other devices at home.  Open until Ctrl+C.
 static int cmd_tunel(const Args & a) {
     const std::string q = a.sueltos.empty() ? "" : minus(a.sueltos[0]);
@@ -4746,7 +4865,7 @@ int main(int argc, char ** argv) {
         static const char * kOrdenes[] = {"chat", "chats", "bench", "analizar", "instalar", "install", "buscar", "modelos", "equipo",
                                           "graficas", "gráficas", "controladores", "actualizar", "update", "usar", "desinstalar",
                                           "perfil", "perfiles", "plugins", "plugin", "config", "configurar", "ajustes",
-                                          "completar", "comprimir", "cuantizar", "claves", "api", "apikeys", "__probar-ik", "__cpu-ik", "__ik", "servir", "serve",
+                                          "completar", "comprimir", "cuantizar", "claves", "api", "apikeys", "voz", "__probar-ik", "__cpu-ik", "__ik", "servir", "serve",
                                           "servidor", "integrar", "integraciones", "claves-api", "tunel", "mcp", "agente", "agent", "__probar-vision", "__probar-internet", "__probar-vivo", "__probar-equipo", "__probar-cuant", "__probar-navegador", "__probar-ocr", "__probar-bucles", "__probar-generar", "__probar-permisos", "app", "engram", "diccionario", "optimizar", "dflash", "gpu", "disco"};
         bool conocida = false;
         for (const char * o : kOrdenes) conocida |= a.orden == o;
@@ -4785,6 +4904,7 @@ int main(int argc, char ** argv) {
     }
     if (a.orden == "perfil" || a.orden == "perfiles") return cmd_perfil(a);
     if (a.orden == "claves" || a.orden == "api" || a.orden == "apikeys") return cmd_claves(a);
+    if (a.orden == "voz") return cmd_voz(a);
     if (a.orden == "__cpu-ik") {  // (el instalador rápido: qué copia de ik_llama.cpp con CUDA va mejor en esta CPU)
         const char * const de512[] = {"AVX512F", "AVX512BW", "AVX512DQ", "AVX512VL", "AVX512VNNI", "AVX512VBMI"};
         const bool si512 = std::all_of(std::begin(de512), std::end(de512), [](const char * m) { return cpu_tiene(m); });

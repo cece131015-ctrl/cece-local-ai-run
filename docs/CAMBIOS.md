@@ -2,6 +2,18 @@
 
 Newest first. Back to the [README](../README.md). (Entries before 4.10 are kept in Spanish, as they were written.)
 
+## 🎤 6.1.0: talk to it
+
+- **🎤 Give orders with your voice:** the microphone next to the send button. Say it, and when you stop talking it goes by itself; the microphone stays on for the next one.
+  «Stop» stops the AI. The actions that need your permission still ask for a click.
+- **Live, in the side bar:** a conversation out loud. It listens, thinks and answers with its voice while it's still writing, and you can cut in by talking over it. With
+  any model, and with the same folder, mode and permissions as the session. Escape or «End» closes it, and so does going to another page: the microphone never stays on.
+- **In your computer and without Internet:** it listens with Qwen3-ASR 0.6B and speaks with Kokoro, with the processor, so the graphics card is for your model. 1.3 GB,
+  downloaded once, after asking. It speaks Spanish and English (woman or man); in other languages it uses the voice of the system. Without downloading anything you can
+  use the browser's own service, but then your voice goes to Google or Microsoft.
+- `cece voice`: `install`, `say "Hola"`, `listen recording.mp3` (writes what it says), `remove`.
+- **🏷 The AI names the conversations** when it answers: a short title that says what they're about, instead of the first thing you typed. Also in the terminal.
+
 ## 🔗 5.11.0: paste the page of a model, and that's it
 
 - **Any page of a model on Hugging Face:** `cece install https://huggingface.co/Qwen/Qwen3-4B` (or the box in the panel). If it's the original, which has no GGUF, or a version

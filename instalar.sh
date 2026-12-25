@@ -513,6 +513,7 @@ if [[ -x "$destino/cece-app" ]]; then
   <key>CFBundleVersion</key><string>${version:-1.0}</string>
   <key>LSMinimumSystemVersion</key><string>11.0</string>
   <key>NSHighResolutionCapable</key><true/>
+  <key>NSMicrophoneUsageDescription</key><string>To talk to the AI: your voice is turned into text in this computer.</string>
   <key>NSAppTransportSecurity</key><dict><key>NSAllowsLocalNetworking</key><true/></dict>
 </dict></plist>
 PLIST

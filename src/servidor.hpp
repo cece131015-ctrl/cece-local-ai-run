@@ -25,7 +25,9 @@
 #include "movil.hpp"
 #include "optimizar.hpp"
 #include "panel_web.hpp"
+#include "titulos.hpp"
 #include "tunel.hpp"
+#include "voz.hpp"
 
 #include <cpp-httplib/httplib.h>
 
@@ -366,6 +368,7 @@ class Servidor {
         // Vigía de la parada ordenada (el manejador de la señal solo marca; aquí se para de verdad).
         std::atomic<bool> fin{false};
         std::thread vigia([&] {
+            unsigned vueltas = 0;
             while (!fin.load()) {
                 if (g_salir_servidor.load()) {
                     std::printf("\n%s⏹  Stopping: no more requests, cutting the running ones (Ctrl+C again: quit right away)…%s\n", AMARILLO, RESET);
@@ -375,6 +378,7 @@ class Servidor {
                     srv_.stop();
                     break;
                 }
+                if (++vueltas % 200 == 0) { oido_.soltar(std::chrono::minutes(10)); habla_.soltar(std::chrono::minutes(10)); }  // 🎤 la memoria de la voz, si no se usa
                 std::this_thread::sleep_for(std::chrono::milliseconds(150));
             }
         });
@@ -440,6 +444,8 @@ class Servidor {
 
     std::mutex mu_desc_;
     std::vector<std::shared_ptr<Descarga>> descargas_;
+    voz::Escucha oido_;  // 🎤
+    voz::Habla habla_;   // 🔊
     std::mutex mu_mudanza_;
     std::vector<std::thread> mudanzas_;  // 💽 (al parar Cece se cortan: lo copiado a medias se quita)
 
@@ -1604,6 +1610,69 @@ class Servidor {
         return r;
     }
 
+    static constexpr const char * kVoz = "voice";  // 🎤 (las dos partes de la voz: src/voz.hpp)
+
+    jsonv voz_json() {
+        const std::string prueba = voz::prueba();
+        jsonv r = {{"oir", !prueba.empty() || voz::instalada(voz::kOir)}, {"decir", !prueba.empty() || voz::instalada(voz::kDecir)}, {"mb", voz::mb_que_faltan()}, {"bajando", -1}};
+        std::lock_guard<std::mutex> l(mu_desc_);
+        for (const auto & d : descargas_) if (d->modelo == kVoz) { r["bajando"] = d->estado == "en marcha" ? voz::avance() : -1; r["registro"] = d->estado == "error" ? d->registro : ""; }
+        return r;
+    }
+
+    void rutas_voz() {
+        srv_.Get("/api/voz", [this](const httplib::Request &, httplib::Response & r) { responder_json(r, voz_json()); });
+        srv_.Post("/api/voz/instalar", [this](const httplib::Request &, httplib::Response & r) {
+            jsonv x = voz_json();
+            if (x["bajando"].get<double>() < 0 && !(x["oir"].get<bool>() && x["decir"].get<bool>())) descargar(kVoz, "", x);
+            responder_json(r, voz_json());
+        });
+        // (al encender el micrófono: abrirlos ya, para que la primera frase no espere)
+        srv_.Post("/api/voz/calentar", [this](const httplib::Request & q, httplib::Response & r) {
+            jsonv j;
+            if (!leer_cuerpo(q, j)) return error_openai(r, 400, "JSON");
+            std::string e;
+            const bool falsa = !voz::prueba().empty();
+            const bool bien = falsa || (oido_.calentar(e) && (!j.value("decir", false) || habla_.calentar(e)));
+            if (!bien) return error_openai(r, 409, e, "no_voice");
+            responder_json(r, {{"ok", true}});
+        });
+        srv_.Post("/api/voz/escuchar", [this](const httplib::Request & q, httplib::Response & r) {
+            if (q.body.size() < 100) return error_openai(r, 400, "there's no sound");
+            voz::Oido o;
+            if (const std::string prueba = voz::prueba(); !prueba.empty()) {  // (pruebas: lo que se «oye», por orden)
+                static std::atomic<size_t> van{0};
+                std::vector<std::string> dichos;
+                std::istringstream in(prueba);
+                for (std::string x; std::getline(in, x, '|');) dichos.push_back(x);
+                o.texto = dichos[van++ % dichos.size()];
+                o.idioma = "Spanish";
+                o.dura = (double) q.body.size() / 32000;
+            } else o = oido_.oir(q.body, "Cece", [this] { return !parando_.load(); });
+            if (!o.error.empty()) return error_openai(r, voz::instalada(voz::kOir) ? 422 : 409, o.error, voz::instalada(voz::kOir) ? "voice_error" : "no_voice");
+            responder_json(r, {{"texto", o.texto}, {"idioma", o.idioma}, {"dura", o.dura}, {"tardo", o.tardo}});
+        });
+        srv_.Post("/api/voz/decir", [this](const httplib::Request & q, httplib::Response & r) {
+            jsonv j;
+            if (!leer_cuerpo(q, j)) return error_openai(r, 400, "JSON");
+            const std::string t = j.value("texto", "");
+            if (recortar(t).empty() || t.size() > 4000) return error_openai(r, 400, "the text is missing, or it's too long");
+            const std::string v = j.value("voz", "");
+            if (!v.empty() && !nombre_seguro(v, 40)) return error_openai(r, 400, "invalid voice");
+            voz::Dicho d;
+            if (!voz::prueba().empty()) {  // (pruebas: un pitido tan largo como el texto)
+                d.dura = 0.02 * (double) t.size();
+                d.wav = voz::pitido(d.dura);
+            } else d = habla_.decir(t, j.value("idioma", ""), v, j.value("ritmo", 1.0f));
+            if (!d.error.empty()) {
+                const bool hay = voz::instalada(voz::kDecir);
+                return error_openai(r, d.no_se ? 409 : hay ? 500 : 409, d.error, d.no_se ? "other_language" : hay ? "voice_error" : "no_voice");
+            }
+            if (d.wav.empty()) { r.status = 204; return; }
+            r.set_content(d.wav, "audio/wav");
+        });
+    }
+
     void descargar(const std::string & modelo, const std::string & cuant, jsonv & r) {
         auto d = std::make_shared<Descarga>();
         {
@@ -1616,7 +1685,7 @@ class Servidor {
         }
         r = {{"id", d->id}};
         std::thread([this, d] {
-            std::string orden = comillas_shell(ruta_txt(ruta_del_programa())) + " instalar " + comillas_shell(d->modelo) + " --si --sin-color --progreso";
+            std::string orden = comillas_shell(ruta_txt(ruta_del_programa())) + (d->modelo == kVoz ? std::string(" voz instalar") : " instalar " + comillas_shell(d->modelo)) + " --si --sin-color --progreso";
             if (!d->cuant.empty()) orden += " --cuant " + comillas_shell(d->cuant);
 #if defined(_WIN32)
             orden = "\"" + orden + " 2>&1\"";
@@ -1867,7 +1936,7 @@ class Servidor {
         const std::string nivel = j.value("nivel", "");
         const bool con_memoria = j.value("memoria", true);
         const bool con_docs = j.value("documentos", false);
-        const bool web = j.value("web", true), vivo = j.value("vivo", false);
+        const bool web = j.value("web", true), vivo = j.value("vivo", false), por_voz = j.value("voz", false);
         // 🧭 El modo, la carpeta y el permiso de esta sesión (sin decirlos, los que tenía).
         if (j.contains("modo")) {
             const std::string m = j.value("modo", "");
@@ -1886,7 +1955,7 @@ class Servidor {
             chat->carpeta = c;
         }
         const bool sin_herramientas = j.value("sin_herramientas", false);
-        sse(res, [this, chat, sin_herramientas, texto, agente, pedido, nivel, con_memoria, con_docs, web, vivo, imagenes, adjunto, aviso_adj, con_pantalla](httplib::DataSink & sink) {
+        sse(res, [this, chat, sin_herramientas, texto, agente, pedido, nivel, con_memoria, con_docs, web, vivo, por_voz, imagenes, adjunto, aviso_adj, con_pantalla](httplib::DataSink & sink) {
             EmisorPanel em;
             em.sink = &sink;
             em.corrida = std::make_shared<CorridaChat>();
@@ -1931,6 +2000,7 @@ class Servidor {
             ConversacionAgente conv;
             conv.web = web;
             conv.vivo = vivo;
+            conv.por_voz = por_voz;
             conv.permisos = std::make_shared<std::set<std::string>>();
             conv.agente = vivo && agente.empty() ? "operador" : agente;  // (en directo, además de ver, actúa)
             const bool con_manos = !conv.agente.empty() || (chat->modo == "estandar" && !sin_herramientas);
@@ -1967,6 +2037,7 @@ class Servidor {
             // (le hablaste justo cuando acababa: que no se pierda; el panel lo manda como un mensaje más)
             if (const std::string resto = em.corrida ? recortar(em.corrida->tomar()) : std::string(); !resto.empty()) fin["sin_leer"] = resto;
             em.dato(fin);
+            titular(*chat, conv, modelo_usado, em);
         });
     }
 
@@ -1996,6 +2067,10 @@ class Servidor {
         p.con_razon = true;
         p.mensajes = mensajes;
         p.sistema = conv.sistema;
+        // 🎤 (con el mensaje y no en las instrucciones: así no hay que volver a leer la conversación al cambiar de voz a teclado)
+        if (conv.por_voz && !p.mensajes.empty())
+            p.mensajes.back().texto += "\n\n[Notice from the app: the user said this out loud (a transcription: it may have mistakes) and hears your answer. Answer the way people "
+                                       "talk: a few short sentences, in the language they spoke, no lists, tables, headings, emojis or links; code and long texts go in files.]";
         if (!conv.agente.empty()) agentes_.aplicar(conv.agente, p, true);
         std::shared_ptr<ModeloCargado> mc;
         std::string modelo, err;
@@ -2248,7 +2323,48 @@ class Servidor {
                 break;
             }
         }
+        conv.ultima = std::make_shared<PeticionIA>(std::move(p));
         return modelo;
+    }
+
+    // 🏷 El nombre de la conversación, ya contestada.  No hace esperar: si escribes otra cosa, se deja para la próxima.
+    void titular(const Chat & chat, const ConversacionAgente & conv, const std::string & modelo, EmisorPanel & em) {
+        if (chat.id.empty() || modelo.empty() || !conv.ultima || !falta_titulo(chat) || !em.corrida || em.corrida->parar) return;
+        const uint64_t numero = em.corrida->numero;
+        PeticionIA p;
+        std::shared_ptr<ModeloCargado> mc;
+        std::string real, err;
+        p.modelo = modelo;
+        if (ultima_corrida_ != numero || !preparar(p, mc, real, err)) return;
+        // (con un modelo de este equipo, un mensaje más al final: lo de antes ya lo tiene leído)
+        if (mc->motor->local() && !conv.vivo && !conv.ultima->mensajes.empty() && conv.ultima->mensajes.back().rol == "assistant" &&
+            conv.contexto > 0 && conv.usados + 600 < (int) conv.contexto) {
+            const auto sitio = p.sitio;
+            p = *conv.ultima;
+            p.sitio = sitio;
+            Mensaje m;
+            m.rol = "user";
+            m.texto = kPedirTitulo;
+            p.mensajes.push_back(m);
+        } else p.mensajes.assign(1, titulo_en_corto(chat));
+        p.nivel = "no";
+        p.max_tokens = 200;
+        p.temp = 0.2;
+        struct Oye : Emisor {
+            const std::atomic<uint64_t> * ultima = nullptr;
+            uint64_t numero = 0;
+            std::string t;
+            void texto(const std::string & s) override { t += s; }
+            bool vivo() override { return ultima->load() == numero && t.size() < 300 && recortar(t).find('\n') == std::string::npos; }
+        } oye;
+        oye.ultima = &ultima_corrida_;
+        oye.numero = numero;
+        const ResultadoIA x = ejecutar(*mc, p, oye);
+        mc.reset();
+        if (ultima_corrida_ != numero) return;
+        const std::string t = limpiar_titulo(oye.t.empty() ? x.texto : oye.t);
+        if (t.empty() || !poner_titulo(chat.id, t, titulo_definitivo(chat))) return;
+        em.dato({{"tipo", "titulo"}, {"chat", chat.id}, {"titulo", t}});
     }
 
     // Herramientas de los agentes: las del programa (código, archivos, documentos, memoria, delegar) y los plugins.
@@ -2335,7 +2451,7 @@ class Servidor {
             if (v1 && !clave_valida(q)) { error_openai(r, 401, "missing the API key (Authorization: Bearer …)", "authentication_error"); return httplib::Server::HandlerResponse::Handled; }
             if (api && !panel_valido(q)) { error_openai(r, 403, "only from the panel"); return httplib::Server::HandlerResponse::Handled; }
             // Un POST desde otra web con «text/plain» no necesita permiso del navegador: se exige JSON.
-            const bool trozo = q.path == "/api/adjuntos/subir" && q.get_header_value("Content-Type") == "application/octet-stream";  // (tampoco lo manda otra web sin permiso)
+            const bool trozo = (q.path == "/api/adjuntos/subir" || q.path == "/api/voz/escuchar") && q.get_header_value("Content-Type") == "application/octet-stream";  // (tampoco lo manda otra web sin permiso)
             if ((v1 || api) && q.method == "POST" && !trozo && !contiene(minus(q.get_header_value("Content-Type")), "json")) {
                 error_openai(r, 415, "Content-Type has to be application/json");
                 return httplib::Server::HandlerResponse::Handled;
@@ -2720,6 +2836,7 @@ class Servidor {
             for (const auto & x : a.imagenes) fotos.push_back(ruta_txt(ruta(x).filename()));
             responder_json(r, {{"id", id}, {"listo", true}, {"resumen", a.resumen}, {"imagenes", fotos}});
         });
+        rutas_voz();
         // ☁️ Las claves de otras IA (OpenAI, Anthropic, Google, Kimi, DeepSeek): se ponen, se prueban y se quitan.  La clave no
         // vuelve nunca al panel: solo sus primeras y últimas letras.
         srv_.Get("/api/claves", [this](const httplib::Request &, httplib::Response & r) { responder_json(r, claves_ia_json()); });

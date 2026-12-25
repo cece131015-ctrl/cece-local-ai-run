@@ -7,6 +7,8 @@
 #include <nlohmann/json.hpp>
 
 #include <algorithm>
+#include <map>
+#include <mutex>
 
 namespace cece {
 
@@ -67,6 +69,7 @@ struct Chat {
     // 🧭 La sesión del agente: cómo trabaja (estandar, plan o nada), en qué carpeta, con qué permiso y por dónde va su lista.
     std::string modo, carpeta, acceso;
     nlohmann::ordered_json tareas = nlohmann::ordered_json::array();
+    bool titulo_ia = false;  // 🏷 el título ya lo puso la IA (titulos.hpp)
 };
 
 inline fs::path carpeta_chats() { return carpeta_usuario() / "chats"; }
@@ -89,6 +92,7 @@ inline nlohmann::ordered_json chat_a_json(const Chat & c) {
     nlohmann::ordered_json j;
     j["id"] = c.id;
     j["titulo"] = c.titulo;
+    if (c.titulo_ia) j["titulo_ia"] = true;
     j["modelo"] = c.modelo;
     j["creado"] = c.creado;
     j["actualizado"] = c.actualizado;
@@ -120,8 +124,19 @@ inline nlohmann::ordered_json chat_a_json(const Chat & c) {
     return j;
 }
 
+inline bool escribir_chat(const Chat & c) {
+    // dump con reemplazo: un texto con UTF-8 roto no rompe el guardado
+    return escribir_archivo(carpeta_chats() / (c.id + ".json"),
+                            chat_a_json(c).dump(2, ' ', false, nlohmann::ordered_json::error_handler_t::replace));
+}
+
+// 🏷 Los títulos puestos mientras se seguía hablando: quien tenga el chat abierto no los pisa al guardar.
+inline std::recursive_mutex & mu_chats() { static std::recursive_mutex m; return m; }
+inline std::map<std::string, std::pair<std::string, bool>> & titulos_puestos() { static std::map<std::string, std::pair<std::string, bool>> t; return t; }
+
 inline bool guardar_chat(Chat & c) {
     if (c.mensajes.empty()) return true;
+    std::lock_guard<std::recursive_mutex> l(mu_chats());
     c.actualizado = ahora();
     if (c.creado.empty()) c.creado = c.actualizado;
     if (c.id.empty()) {
@@ -134,9 +149,8 @@ inline bool guardar_chat(Chat & c) {
             c.id = ahora("%Y%m%d-%H%M%S") + "-" + slug(primero, 32) + "-" + std::to_string(n);
         c.titulo = titulo_de(primero);
     }
-    // dump con reemplazo: un texto con UTF-8 roto no rompe el guardado
-    return escribir_archivo(carpeta_chats() / (c.id + ".json"),
-                            chat_a_json(c).dump(2, ' ', false, nlohmann::ordered_json::error_handler_t::replace));
+    if (const auto it = titulos_puestos().find(c.id); it != titulos_puestos().end()) { c.titulo = it->second.first; c.titulo_ia = it->second.second; }
+    return escribir_chat(c);
 }
 
 inline bool cargar_chat(const std::string & id, Chat & c) {
@@ -147,6 +161,7 @@ inline bool cargar_chat(const std::string & id, Chat & c) {
         c = Chat{};
         c.id = j.value("id", id);
         c.titulo = j.value("titulo", "");
+        c.titulo_ia = j.value("titulo_ia", false);
         c.modelo = j.value("modelo", "");
         c.creado = j.value("creado", "");
         c.actualizado = j.value("actualizado", "");

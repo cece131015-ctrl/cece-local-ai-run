@@ -138,6 +138,14 @@ struct App {
         WebKitSettings * s = webkit_web_view_get_settings(web);
         webkit_settings_set_enable_developer_extras(s, getenv("CECE_APP_DEPURAR") != nullptr);
         webkit_settings_set_javascript_can_access_clipboard(s, TRUE);
+        webkit_settings_set_enable_media_stream(s, TRUE);  // 🎤 el micrófono, cuando lo enciendes en el panel
+        g_signal_connect(web, "permission-request", G_CALLBACK(+[](WebKitWebView * w, WebKitPermissionRequest * q, gpointer) -> gboolean {
+                             const char * u = webkit_web_view_get_uri(w);
+                             if (!u || std::string(u).rfind("http://127.0.0.1:", 0) != 0 || !WEBKIT_IS_USER_MEDIA_PERMISSION_REQUEST(q)) return FALSE;
+                             if (webkit_user_media_permission_is_for_video_device(WEBKIT_USER_MEDIA_PERMISSION_REQUEST(q))) return FALSE;
+                             webkit_permission_request_allow(q);
+                             return TRUE;
+                         }), nullptr);
         // 🎮 El panel, con la CPU: la memoria de la gráfica queda para el modelo.
         webkit_settings_set_hardware_acceleration_policy(s, WEBKIT_HARDWARE_ACCELERATION_POLICY_NEVER);
         GdkRGBA fondo{15 / 255.0, 17 / 255.0, 23 / 255.0, 1.0};

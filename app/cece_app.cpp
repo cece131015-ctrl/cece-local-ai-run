@@ -460,6 +460,19 @@ struct App {
                 return S_OK;
             },
             [&](ICoreWebView2NavigationStartingEventHandler * h) { return web->add_NavigationStarting(h, &t); });
+        // 🎤 El micrófono, solo para el panel de Cece (que lo enciende con su botón); lo demás, como lo decida WebView2.
+        con_manejador<ICoreWebView2PermissionRequestedEventHandler, ICoreWebView2 *, ICoreWebView2PermissionRequestedEventArgs *>(
+            [this](ICoreWebView2 *, ICoreWebView2PermissionRequestedEventArgs * a) -> HRESULT {
+                LPWSTR u = nullptr;
+                a->get_Uri(&u);
+                const std::wstring uri = tomar(u);
+                COREWEBVIEW2_PERMISSION_KIND que = COREWEBVIEW2_PERMISSION_KIND_UNKNOWN_PERMISSION;
+                a->get_PermissionKind(&que);
+                if (que == COREWEBVIEW2_PERMISSION_KIND_MICROPHONE && uri.rfind(L"http://127.0.0.1:" + std::to_wstring(motor.puerto) + L"/", 0) == 0)
+                    a->put_State(COREWEBVIEW2_PERMISSION_STATE_ALLOW);
+                return S_OK;
+            },
+            [&](ICoreWebView2PermissionRequestedEventHandler * h) { return web->add_PermissionRequested(h, &t); });
         // Botones de las páginas propias.
         con_manejador<ICoreWebView2WebMessageReceivedEventHandler, ICoreWebView2 *, ICoreWebView2WebMessageReceivedEventArgs *>(
             [this](ICoreWebView2 *, ICoreWebView2WebMessageReceivedEventArgs * a) -> HRESULT {

@@ -42,12 +42,14 @@ struct ConversacionAgente {
     int tokens = 0, usados = 0, pasos = 0;
     uint32_t contexto = 0;
     bool aprobar_auto = false;
+    bool por_voz = false;  // 🎤 le hablan y su respuesta se lee en voz alta
     bool vivo = false;  // 🎥 sesión en directo: ve la pantalla desde el primer momento
     bool web = false;  // 🌐 puede usar internet por su cuenta (el chat del panel y del móvil)
     std::string acceso;  // 🔐 «leer» (no cambia nada), «preguntar» o «libre» (no pregunta)
     std::shared_ptr<nlohmann::ordered_json> tareas;  // ✅ su lista de tareas (la enseña el panel)
     EmisorSSE * emisor = nullptr;
     std::shared_ptr<std::set<std::string>> permisos;  // herramientas con «sí a todas» en esta conversación
+    std::shared_ptr<PeticionIA> ultima;               // 🏷 la última petición, con lo que respondió (para el título)
 };
 
 // ------------------------------------------------------------------ herramientas del programa

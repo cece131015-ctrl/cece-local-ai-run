@@ -148,6 +148,17 @@ details.herr pre{max-height:320px;margin:4px 0;color:var(--tenue)}
 .redondo{all:unset;box-sizing:border-box;cursor:pointer;width:34px;height:34px;border-radius:50%;display:grid;place-items:center;flex:none;background:var(--panel2);color:var(--texto)}
 .redondo:hover{background:var(--panel3)}
 #c-enviar{background:var(--texto);color:#000}#c-enviar:hover{background:#fff}
+#c-mic.ac{background:var(--mal);color:#000;animation:late 1.6s ease-in-out infinite}
+@keyframes late{50%{box-shadow:0 0 0 6px color-mix(in srgb,var(--mal) 28%,transparent)}}
+#c-vivo{display:flex;align-items:center;gap:18px;background:var(--panel);border:1px solid var(--borde);border-radius:20px;padding:18px 20px;box-shadow:var(--sombra)}
+.orbe{--n:0;width:64px;height:64px;border-radius:50%;flex:none;background:var(--tenue);transform:scale(calc(.72 + var(--n)*.28));transition:transform .1s linear,background-color .25s}
+#c-vivo.oye .orbe{background:var(--ok)}#c-vivo.oyendo .orbe{background:var(--mal)}#c-vivo.piensa .orbe{background:var(--aviso);animation:respira 1.4s ease-in-out infinite}#c-vivo.habla .orbe{background:var(--acento)}
+@keyframes respira{50%{transform:scale(.86)}}
+.vv-t{flex:1;min-width:0;display:flex;flex-direction:column;gap:3px}.vv-t b{font-size:16px;font-weight:600}
+.vv-t span{color:var(--tenue);overflow:hidden;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical}
+.vv-b{display:flex;gap:8px;align-items:center;flex-wrap:wrap;justify-content:flex-end}.vv-b select{width:auto}
+.en-vivo .compositor{display:none}
+@media (max-width:620px){#c-vivo{flex-wrap:wrap;justify-content:center;gap:12px;padding:14px}.vv-t{flex:1 1 60%}.vv-b{width:100%;justify-content:center}}
 .mas{position:relative}.mas>summary{list-style:none}.mas>summary::-webkit-details-marker{display:none}
 .menu{position:absolute;bottom:calc(100% + 8px);left:0;z-index:8;background:var(--panel2);border:1px solid var(--borde);border-radius:14px;padding:6px;min-width:270px;box-shadow:var(--sombra)}
 .menu button,.menu label{all:unset;box-sizing:border-box;width:100%;display:flex;gap:10px;align-items:center;padding:7px 10px;border-radius:9px;cursor:pointer;font-size:13.5px}
@@ -180,12 +191,13 @@ a.btn{text-decoration:none;color:inherit}a.btn.prim{color:#000}
 </style>
 </head>
 <body>
-<svg width="0" height="0" style="position:absolute" aria-hidden="true"><symbol id="i-mas" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol><symbol id="i-plug" viewBox="0 0 24 24"><path d="M9 3v5M15 3v5M6 8h12v3a6 6 0 0 1-12 0zM12 17v4"/></symbol><symbol id="i-caja" viewBox="0 0 24 24"><path d="M12 3l8 4.5v9L12 21l-8-4.5v-9zM4 7.5l8 4.5 8-4.5M12 12v9"/></symbol><symbol id="i-puntos" viewBox="0 0 24 24"><circle cx="5" cy="12" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/></symbol><symbol id="i-pulso" viewBox="0 0 24 24"><path d="M3 12h4l3-8 4 16 3-8h4"/></symbol><symbol id="i-bot" viewBox="0 0 24 24"><rect x="4" y="8" width="16" height="11" rx="3"/><path d="M12 8V4M9 13v1M15 13v1"/></symbol><symbol id="i-libro" viewBox="0 0 24 24"><path d="M5 4h11a3 3 0 0 1 3 3v13H8a3 3 0 0 1-3-3zM5 17a3 3 0 0 1 3-3h11"/></symbol><symbol id="i-marca" viewBox="0 0 24 24"><path d="M6 4h12v16l-6-4-6 4z"/></symbol><symbol id="i-ajuste" viewBox="0 0 24 24"><path d="M4 7h10M18 7h2M4 17h2M10 17h10"/><circle cx="16" cy="7" r="2"/><circle cx="8" cy="17" r="2"/></symbol><symbol id="i-lazo" viewBox="0 0 24 24"><path d="M10 14a4 4 0 0 0 6 0l3-3a4 4 0 0 0-6-6l-1 1M14 10a4 4 0 0 0-6 0l-3 3a4 4 0 0 0 6 6l1-1"/></symbol><symbol id="i-movil" viewBox="0 0 24 24"><rect x="7" y="3" width="10" height="18" rx="2"/><path d="M11 18h2"/></symbol><symbol id="i-globo" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c3 3 3 15 0 18M12 3c-3 3-3 15 0 18"/></symbol><symbol id="i-carpeta" viewBox="0 0 24 24"><path d="M3 6h6l2 2h10v11H3z"/></symbol><symbol id="i-lupa" viewBox="0 0 24 24"><circle cx="11" cy="11" r="6"/><path d="M20 20l-4.5-4.5"/></symbol><symbol id="i-subir" viewBox="0 0 24 24"><path d="M12 19V5M6 11l6-6 6 6"/></symbol><symbol id="i-parar" viewBox="0 0 24 24"><rect x="7" y="7" width="10" height="10" rx="1.5" fill="currentColor"/></symbol><symbol id="i-menu" viewBox="0 0 24 24"><path d="M4 7h16M4 12h16M4 17h16"/></symbol><symbol id="i-candado" viewBox="0 0 24 24"><rect x="5" y="11" width="14" height="9" rx="2"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/></symbol><symbol id="i-llave" viewBox="0 0 24 24"><circle cx="8" cy="15" r="4"/><path d="M11 12l8-8M16 7l3 3M14 9l2 2"/></symbol></svg>
+<svg width="0" height="0" style="position:absolute" aria-hidden="true"><symbol id="i-mas" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol><symbol id="i-plug" viewBox="0 0 24 24"><path d="M9 3v5M15 3v5M6 8h12v3a6 6 0 0 1-12 0zM12 17v4"/></symbol><symbol id="i-caja" viewBox="0 0 24 24"><path d="M12 3l8 4.5v9L12 21l-8-4.5v-9zM4 7.5l8 4.5 8-4.5M12 12v9"/></symbol><symbol id="i-puntos" viewBox="0 0 24 24"><circle cx="5" cy="12" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/></symbol><symbol id="i-pulso" viewBox="0 0 24 24"><path d="M3 12h4l3-8 4 16 3-8h4"/></symbol><symbol id="i-bot" viewBox="0 0 24 24"><rect x="4" y="8" width="16" height="11" rx="3"/><path d="M12 8V4M9 13v1M15 13v1"/></symbol><symbol id="i-libro" viewBox="0 0 24 24"><path d="M5 4h11a3 3 0 0 1 3 3v13H8a3 3 0 0 1-3-3zM5 17a3 3 0 0 1 3-3h11"/></symbol><symbol id="i-marca" viewBox="0 0 24 24"><path d="M6 4h12v16l-6-4-6 4z"/></symbol><symbol id="i-ajuste" viewBox="0 0 24 24"><path d="M4 7h10M18 7h2M4 17h2M10 17h10"/><circle cx="16" cy="7" r="2"/><circle cx="8" cy="17" r="2"/></symbol><symbol id="i-lazo" viewBox="0 0 24 24"><path d="M10 14a4 4 0 0 0 6 0l3-3a4 4 0 0 0-6-6l-1 1M14 10a4 4 0 0 0-6 0l-3 3a4 4 0 0 0 6 6l1-1"/></symbol><symbol id="i-movil" viewBox="0 0 24 24"><rect x="7" y="3" width="10" height="18" rx="2"/><path d="M11 18h2"/></symbol><symbol id="i-globo" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c3 3 3 15 0 18M12 3c-3 3-3 15 0 18"/></symbol><symbol id="i-carpeta" viewBox="0 0 24 24"><path d="M3 6h6l2 2h10v11H3z"/></symbol><symbol id="i-lupa" viewBox="0 0 24 24"><circle cx="11" cy="11" r="6"/><path d="M20 20l-4.5-4.5"/></symbol><symbol id="i-subir" viewBox="0 0 24 24"><path d="M12 19V5M6 11l6-6 6 6"/></symbol><symbol id="i-parar" viewBox="0 0 24 24"><rect x="7" y="7" width="10" height="10" rx="1.5" fill="currentColor"/></symbol><symbol id="i-menu" viewBox="0 0 24 24"><path d="M4 7h16M4 12h16M4 17h16"/></symbol><symbol id="i-candado" viewBox="0 0 24 24"><rect x="5" y="11" width="14" height="9" rx="2"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/></symbol><symbol id="i-mic" viewBox="0 0 24 24"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5.5 11.5a6.5 6.5 0 0 0 13 0M12 18v3"/></symbol><symbol id="i-onda" viewBox="0 0 24 24"><path d="M4 10v4M8 7v10M12 4v16M16 7v10M20 10v4"/></symbol><symbol id="i-llave" viewBox="0 0 24 24"><circle cx="8" cy="15" r="4"/><path d="M11 12l8-8M16 7l3 3M14 9l2 2"/></symbol></svg>
 <button class="redondo" id="abre-nav" aria-label="Menu"><svg class="ico" aria-hidden="true"><use href="#i-menu"/></svg></button>
 <div class="app">
 <nav id="nav">
   <div class="logo"><div class="marca">👨‍🍳</div><div><b>cece</b><small id="ver">local AI runtime</small></div></div>
   <button id="b-nueva"><svg class="ico" aria-hidden="true"><use href="#i-mas"/></svg> New session</button>
+  <button id="b-vivo" title="Talk with the AI out loud: it listens and answers with its voice"><svg class="ico" aria-hidden="true"><use href="#i-onda"/></svg> Live</button>
   <button data-v="chat" hidden>Chat</button>
   <button data-v="plugins"><svg class="ico" aria-hidden="true"><use href="#i-plug"/></svg> Plugins</button>
   <button data-v="modelos"><svg class="ico" aria-hidden="true"><use href="#i-caja"/></svg> Models</button>
@@ -238,7 +250,6 @@ a.btn{text-decoration:none;color:inherit}a.btn.prim{color:#000}
           <details class="mas" id="c-mas"><summary class="redondo" aria-label="Add and options" title="Add and options"><svg class="ico" aria-hidden="true"><use href="#i-mas"/></svg></summary><div class="menu">
             <button onclick="$('#c-archivo').click()">📎 Images, videos and files <small>or drag, or paste</small></button>
             <button id="c-pantalla" onclick="pedirPantalla()">🖥 A screenshot of this PC</button>
-            <button id="c-voz" style="display:none" title="Your browser turns your voice into text with its own service (Google in Chrome, Microsoft in Edge)">🎤 Talk to it</button>
             <label title="The AI searches the internet, opens pages and looks at images by itself when it needs to"><input type="checkbox" id="c-web" checked> 🌐 Internet</label>
             <label><input type="checkbox" id="c-mem" checked> 🧠 Memory</label>
             <label><input type="checkbox" id="c-docs"> 📚 My documents</label>
@@ -250,13 +261,27 @@ a.btn{text-decoration:none;color:inherit}a.btn.prim{color:#000}
           <div class="der">
             <select id="c-modelo" title="Model" aria-label="Model"></select>
             <select id="c-nivel" title="Reasoning" aria-label="Reasoning"><option value="">Default effort</option><option value="no">No thinking</option><option value="bajo">Low</option><option value="medio">Medium</option><option value="alto">High</option><option value="extra">Extra</option><option value="max">Max</option></select>
+            <button class="redondo" id="c-mic" aria-label="Give orders with your voice" aria-pressed="false" title="Give orders with your voice"><svg class="ico" aria-hidden="true"><use href="#i-mic"/></svg></button>
             <button class="redondo" id="c-enviar" onclick="enviar()" aria-label="Send" title="Send"><svg class="ico" aria-hidden="true"><use href="#i-subir"/></svg></button>
           </div>
+        </div>
+      </div>
+      <div id="c-vivo" hidden>
+        <div class="orbe" aria-hidden="true"></div>
+        <div class="vv-t" role="status"><b id="vv-estado"></b><span id="vv-dicho"></span></div>
+        <div class="vv-b">
+          <select id="vv-voz" aria-label="Voice" title="Voice"><option value="mujer">Woman</option><option value="hombre">Man</option></select>
+          <button class="btn" id="vv-mudo" aria-pressed="false">Mute</button><button class="btn" id="vv-fin">End</button>
         </div>
       </div>
       <div class="info" id="c-info"></div>
     </div>
   </div>
+  <dialog id="d-voz"><h2>Talk to Cece</h2>
+    <p>To listen and speak in this computer it needs two small models: <b>Qwen3-ASR</b> (its ears) and <b>Kokoro</b> (its voice). It's <span id="dv-mb">1.3 GB</span>, once. After that it works without Internet, and your voice never leaves this computer.</p>
+    <div id="dv-marcha" hidden><div class="barra"><i></i></div><p class="tenue" id="dv-texto"></p></div>
+    <p class="tenue" id="dv-nav-t">Or use the browser's own voice service, without downloading anything: then what you say goes to Google (Chrome) or Microsoft (Edge).</p>
+    <div class="fila" style="justify-content:flex-end"><button class="btn" id="dv-no" style="margin-right:auto">Not now</button><button class="btn" id="dv-nav">Use the browser's</button><button class="btn prim" id="dv-si">Download</button></div></dialog>
   <dialog id="d-carpeta"><h2>Work folder</h2><div class="fila"><button class="btn peq" id="car-sube">↑ Up</button><input type="text" id="car-ruta" aria-label="Folder" style="flex:1"></div>
     <div id="car-lista"></div><div class="fila" style="justify-content:flex-end"><button class="btn" id="car-serie" style="margin-right:auto">A new one in projects</button><button class="btn" id="car-no">Cancel</button><button class="btn prim" id="car-si">Open this one</button></div></dialog>
 </section>
@@ -394,6 +419,7 @@ $("#abre-nav").onclick = () => $("#nav").classList.toggle("abierta");
 $("main").addEventListener("click", () => $("#nav").classList.remove("abierta"));
 function ver(v) {
   if (!document.getElementById("v-" + v)) v = "chat";
+  if (v !== "chat" && VOZ.modo) cerrarVoz();  // (the microphone never stays on where you can't see it)
   document.querySelectorAll("nav button[data-v]").forEach(b => b.classList.toggle("activo", b.dataset.v === v));
   if (document.querySelector(`#nav-mas [data-v="${v}"]`)) $("#nav-mas").open = true;
   $("#nav").classList.remove("abierta");
@@ -507,9 +533,10 @@ async function mirarModelos(provs, luego) {
   if (r.some(x => x.status === "fulfilled")) luego();
 }
 // The sessions, by folder.
+let sesiones = [];
 async function cargarSesiones() {
   const q = $("#ses-busca").hidden ? "" : $("#ses-busca").value.trim();
-  const l = await api("/api/chats" + (q ? "?q=" + encodeURIComponent(q) : "")), g = new Map();
+  const l = await api("/api/chats" + (q ? "?q=" + encodeURIComponent(q) : "")), g = new Map(); if (!q) sesiones = l;
   for (const c of l) { const k = c.carpeta || ""; if (!g.has(k)) g.set(k, []); g.get(k).push(c); }
   $("#chats").innerHTML = [...g].map(([k, v]) => `<div class="grupo" title="${esc(k)}">${icono("carpeta")} ${esc(k ? nombreDe(k) : "projects")}</div>` + v.map(c =>
     `<div class="c ${c.id === chatId ? "activo" : ""}" role="button" tabindex="0" data-a="${esc(c.id)}" title="${esc(c.modelo + " · " + c.actualizado)}"><span>${esc(c.titulo || "(untitled)")}${c.trozo ? `<small>${esc(c.trozo)}</small>` : ""}</span><button data-b="${esc(c.id)}" aria-label="Delete this session">✕</button></div>`).join("")).join("")
@@ -620,7 +647,7 @@ async function enviar() {
   ta.value = "";
   const d0 = burbuja("user", "you");
   pintar(d0, texto);
-  if (!chatId) $("#c-titulo").textContent = texto.split("\n")[0].slice(0, 60) || "New session";
+  if (!chatId) $("#c-titulo").textContent = "New session";  // (the AI names it when it answers)
   const modelo = $("#c-modelo").value; let d = burbuja("assistant", modelo || $("#c-modelo").selectedOptions[0]?.text || "AI"), fila = null;
   let acumulado = "";
   const btn = $("#c-enviar"); btn.innerHTML = icono("parar"); btn.title = btn.ariaLabel = "Stop"; $("#c-sugiere").hidden = true; $("#c-mas").open = false; controlador = new AbortController();
@@ -635,7 +662,13 @@ async function enviar() {
   adjuntos = []; pantallaPedida = false; pintarAdjuntos();
   if (modelo.startsWith("agente:")) cuerpo.agente = modelo.slice(7); else { cuerpo.modelo = modelo; cuerpo.modo = cuerpo.vivo ? "chat" : $("#c-modo").value; }
   cuerpo.carpeta = carpeta; cuerpo.acceso = $("#c-acceso").value;
-  const t0 = performance.now(); let sinLeer = "";
+  if (VOZ.modo === "vivo") { cuerpo.voz = true; cuerpo.nivel ||= "no"; VOZ.dicho = 0; VOZ.aviso = ""; }  // (out loud: short, and without long thoughts)
+  const t0 = performance.now(); let sinLeer = "", acabado = false;
+  const acabar = async () => {
+    if (acabado) return; acabado = true;
+    enMarcha = ""; controlador = null; btn.innerHTML = icono("subir"); btn.title = btn.ariaLabel = "Send"; await cargarSesiones().catch(() => {});
+    if (sinLeer) { $("#c-texto").value = sinLeer; enviar(); }  // (you spoke right as it finished)
+  };
   try {
     const r = await fetch("/api/chat", {method: "POST", headers: {"X-Cece-Token": TOKEN, "Content-Type": "application/json"}, body: JSON.stringify(cuerpo), signal: controlador.signal});
     if (!r.ok) throw new Error((await r.json()).error?.message || r.status);
@@ -650,29 +683,31 @@ async function enviar() {
           if (!l.startsWith("data: ")) continue;
           const ev = JSON.parse(l.slice(6));
           if (ev.tipo === "inicio") enMarcha = ev.chat;
-          else if (ev.tipo === "dicho") { pintar(burbuja("user", "you"), ev.texto); acabarPasos(d); d = burbuja("assistant", modelo || "AI"); acumulado = ""; }
-          else if (ev.tipo === "texto") { acumulado += ev.texto; pintar(d, acumulado); }
+          else if (ev.tipo === "dicho") { VOZ.dicho = 0; pintar(burbuja("user", "you"), ev.texto); acabarPasos(d); d = burbuja("assistant", modelo || "AI"); acumulado = ""; }
+          else if (ev.tipo === "texto") { acumulado += ev.texto; pintar(d, acumulado); decirTexto(acumulado); }
           else if (ev.tipo === "razon") razon(d).textContent += ev.texto;
-          else if (ev.tipo === "estado") { let s = d.querySelector(".estado-carga"); if (ev.texto) { if (!s) { s = evento(d, ""); s.classList.add("estado-carga"); } s.textContent = ev.texto; } else if (s) s.remove(); }
-          else if (ev.tipo === "herramienta") { if (acumulado.trim()) paso(d, acumulado.trim()); acumulado = ""; pintar(d, ""); fila = herramienta(d, ev.nombre, ev.args); }
+          else if (ev.tipo === "estado") { VOZ.aviso = ev.texto; let s = d.querySelector(".estado-carga"); if (ev.texto) { if (!s) { s = evento(d, ""); s.classList.add("estado-carga"); } s.textContent = ev.texto; } else if (s) s.remove(); }
+          else if (ev.tipo === "herramienta") { decirTexto(acumulado, true); VOZ.dicho = 0; if (acumulado.trim()) paso(d, acumulado.trim()); acumulado = ""; pintar(d, ""); fila = herramienta(d, ev.nombre, ev.args); }
           else if (ev.tipo === "tareas") pintarTareas(ev.lista);
           else if (ev.tipo === "resultado") { if (!fila) fila = herramienta(d, ev.nombre, {}); resultado(fila, ev.texto); if (ev.imagen) { captura(evento(d, ""), ev.imagen); } }
-          else if (ev.tipo === "pregunta") pregunta(d, ev);
+          else if (ev.tipo === "pregunta") { decirMira(); pregunta(d, ev); }
           else if (ev.tipo === "sub") { let s = d.querySelector(".sub-" + CSS.escape(ev.agente)); if (!s) { s = evento(d, "🤝 <b>" + esc(ev.agente) + "</b>: <span></span>"); s.classList.add("sub-" + ev.agente); } s.querySelector("span").textContent += ev.texto; }
-          else if (ev.tipo === "permiso") permiso(d, ev);
+          else if (ev.tipo === "permiso") { decirMira(); permiso(d, ev); }
           else if (ev.tipo === "aviso") { const e = evento(d, esc(ev.texto)); if (ev.imagen) captura(e, ev.imagen); }
-          else if (ev.tipo === "error") fuera(d, "✗ " + esc(ev.texto)).style.color = "var(--mal)";
+          else if (ev.tipo === "error") VOZ.aviso = "✗ " + ev.texto, fuera(d, "✗ " + esc(ev.texto)).style.color = "var(--mal)";
           else if (ev.tipo === "fin") { chatId = ev.chat; sinLeer = ev.sin_leer || ""; const seg = (performance.now() - t0) / 1000; acabarPasos(d, seg); if (ev.carpeta) ponerCarpeta(ev.carpeta);
             d.querySelector(".quien").textContent = ev.modelo + (ev.tok_s ? " · " + ev.tok_s.toFixed(1) + " tok/s" : "");
             $("#c-info").textContent = `${ev.pasos || 1} step${ev.pasos > 1 ? "s" : ""} · ${ev.tokens} tokens in ${seg.toFixed(1)} s` + (ev.contexto && ev.usados ? ` · context ${Math.min(100, Math.round(100 * ev.usados / ev.contexto))}% of ${Math.round(ev.contexto / 1024)}K` : "");
             if (cuerpo.modo === "plan" && ev.tokens) { const b = document.createElement("button"); b.className = "btn prim"; b.textContent = "Carry out this plan"; b.onclick = () => { b.remove(); $("#c-modo").value = "estandar"; pintarModo(); $("#c-texto").value = "Carry out the plan."; enviar(); }; fuera(d, "").appendChild(b); } }
+          if (ev.tipo === "fin") { decirTexto(acumulado, true); acabar(); }  // (from here on only the title may come: you can go on writing)
+          else if (ev.tipo === "titulo") { if (chatId === ev.chat) $("#c-titulo").textContent = ev.titulo; cargarSesiones().catch(() => {}); }
           { const z = $("#mensajes"); if (z.scrollHeight - z.scrollTop - z.clientHeight < 260) z.scrollTop = z.scrollHeight; }
         }
       }
     }
-  } catch (e) { if (e.name !== "AbortError" && !(enMarcha && await esperarChat(enMarcha, d))) fuera(d, "✗ " + esc(e.message)).style.color = "var(--mal)"; acabarPasos(d); }
-  enMarcha = ""; controlador = null; btn.innerHTML = icono("subir"); btn.title = btn.ariaLabel = "Send"; await cargarSesiones().catch(() => {});
-  if (sinLeer) { $("#c-texto").value = sinLeer; enviar(); }  // (you spoke right as it finished)
+  } catch (e) { if (acabado) return; if (e.name !== "AbortError" && !(enMarcha && await esperarChat(enMarcha, d))) fuera(d, "✗ " + esc(e.message)).style.color = "var(--mal)"; acabarPasos(d); }
+  await acabar();
+  const suya = sesiones.find(c => c.id === chatId); if (suya?.titulo && !controlador) $("#c-titulo").textContent = suya.titulo;
 }
 // 🎥 Live: the screen as the AI sees it, moving.  Only new frames travel; they're never saved.
 let vivoNumero = 0;
@@ -697,17 +732,176 @@ async function verVivo() {
   verVivo();
 }
 $("#c-directo").onchange = () => { pintarModo(); if ($("#c-directo").checked) verVivo(); };
-// 🎤 Voice: what you say goes as a message as soon as you finish the sentence.
-{ const V = window.SpeechRecognition || window.webkitSpeechRecognition, b = $("#c-voz"); let voz = null;
-  if (V) { b.style.display = "";
-    b.onclick = () => {
-      if (voz) { const v = voz; voz = null; v.stop(); b.classList.remove("ac"); return; }
-      voz = new V(); voz.lang = navigator.language || "es-ES"; voz.continuous = true; voz.interimResults = true; b.classList.add("ac");
-      voz.onresult = e => { let t = "", fin = false; for (let i = e.resultIndex; i < e.results.length; i++) { t += e.results[i][0].transcript; fin = e.results[i].isFinal; } $("#c-texto").value = t.trim(); if (fin && t.trim()) enviar(); };
-      voz.onerror = e => { if (e.error === "not-allowed" || e.error === "service-not-allowed" || e.error === "network") { toast("🎤 " + (e.error === "network" ? "the browser's voice service doesn't answer" : "the browser doesn't allow the microphone"), true); voz = null; b.classList.remove("ac"); } };
-      voz.onend = function () { if (voz === this) try { this.start(); } catch {} };
-      voz.start();
-    }; } }
+// ---------- 🎤 Voice.  The microphone button gives orders: what you say goes as a message when you stop talking.  «Live» is a conversation:
+// it also answers out loud, and you can cut in.  Both listen and speak in this computer (Qwen3-ASR and Kokoro, src/voz.hpp).
+const VOZ = {modo: "", mudo: false, nivel: 0, ruido: .002, antes: [], seguidos: 0, callado: 0, grabando: null, entiende: 0, turno: Promise.resolve(), cola: [], vuelta: 0, dicho: 0, reciente: "", aviso: "", idioma: ""};
+const RECONOCE = window.SpeechRecognition || window.webkitSpeechRecognition, dormir = ms => new Promise(r => setTimeout(r, ms));
+// Is the voice here?  If it isn't, it asks before downloading it.  "local", "navegador" (the browser's own) or "" (not now).
+async function vozLista() {
+  const e = await api("/api/voz"); if (e.oir && e.decir) return "local";
+  const d = $("#d-voz"); let fin; const p = new Promise(r => fin = r);
+  $("#dv-mb").textContent = e.mb > 950 ? (e.mb / 1000).toFixed(1) + " GB" : Math.round(e.mb) + " MB";
+  $("#dv-nav").hidden = $("#dv-nav-t").hidden = !RECONOCE;
+  const mira = async () => {
+    $("#dv-marcha").hidden = false; $("#dv-si").disabled = true;
+    for (;;) {
+      const x = await api("/api/voz").catch(() => null);
+      if (x?.oir && x?.decir) { if (d.open) { d.close(); fin("local"); } else toast("🎤 The voice is ready"); return; }
+      if (x && x.bajando < 0) { $("#dv-texto").textContent = "✗ " + ((x.registro || "").trim().split("\n").pop() || "the download failed"); $("#dv-si").disabled = false; return; }
+      if (x) { d.querySelector(".barra i").style.width = x.bajando + "%"; $("#dv-texto").textContent = `Downloading… ${Math.round(x.bajando)}%. You can close this: it goes on by itself.`; }
+      await dormir(1500);
+    }
+  };
+  $("#dv-si").onclick = async () => { try { await api("/api/voz/instalar", {}); mira(); } catch (x) { toast(x.message, true); } };
+  $("#dv-nav").onclick = () => { d.close(); fin("navegador"); };
+  $("#dv-no").onclick = () => d.close();
+  d.onclose = () => fin("");
+  $("#dv-marcha").hidden = true; $("#dv-si").disabled = false; d.showModal(); if (e.bajando >= 0) mira();
+  return p;
+}
+async function abrirMicro() {
+  if (!navigator.mediaDevices?.getUserMedia) throw new Error("the browser only gives the microphone to pages of this same computer, or with https");
+  const f = await navigator.mediaDevices.getUserMedia({audio: {echoCancellation: true, noiseSuppression: true, autoGainControl: true, channelCount: 1}});
+  const c = new AudioContext(); await c.resume();
+  const u = URL.createObjectURL(new Blob([`registerProcessor("cece-micro", class extends AudioWorkletProcessor {
+    constructor() { super(); this.b = new Float32Array(Math.round(sampleRate / 50)); this.n = 0; }
+    process(e) { const x = e[0][0]; if (x) for (let i = 0; i < x.length; i++) { this.b[this.n++] = x[i]; if (this.n === this.b.length) { this.port.postMessage(this.b.slice()); this.n = 0; } } return true; } })`], {type: "text/javascript"}));
+  await c.audioWorklet.addModule(u); URL.revokeObjectURL(u);
+  const n = new AudioWorkletNode(c, "cece-micro"); c.createMediaStreamSource(f).connect(n); n.connect(c.destination);
+  n.port.onmessage = e => oirBloque(e.data);
+  Object.assign(VOZ, {flujo: f, ctx: c, ruido: .002, antes: [], seguidos: 0, grabando: null});
+  f.getAudioTracks()[0].onended = () => { if (VOZ.modo) { toast("🎤 The microphone was unplugged", true); cerrarVoz(); } };
+}
+// 20 ms of sound: is somebody talking?  Louder than the noise of the room; while it speaks, quite a lot louder (its own voice also gets in).
+function oirBloque(x) {
+  const v = VOZ; let s = 0; for (const y of x) s += y * y;
+  const r = Math.sqrt(s / x.length), pide = Math.max(.007, v.ruido * 3) * (v.suena ? 2.5 : 1);
+  v.nivel = Math.max(Math.min(1, r * 9), v.nivel * .85);
+  if (v.mudo || !v.modo) { v.antes = []; v.seguidos = 0; v.grabando = null; return; }
+  if (!v.grabando) {
+    v.ruido = r < v.ruido ? v.ruido * .9 + r * .1 : v.ruido * .998 + r * .002;
+    v.antes.push(x); if (v.antes.length > 20) v.antes.shift();
+    v.seguidos = r > pide ? v.seguidos + 1 : Math.max(0, v.seguidos - 1);
+    if (v.seguidos >= (v.suena ? 12 : 4)) { v.grabando = v.antes; v.antes = []; v.callado = v.seguidos = 0; v.sobre = !!v.suena; if (v.volumen) v.volumen.gain.value = .15; }
+    return;
+  }
+  v.grabando.push(x); v.callado = r > pide * .6 ? 0 : v.callado + 1;
+  if (v.callado > 38 || v.grabando.length > 1400) { const g = v.grabando, sobre = v.sobre; v.grabando = null; v.entiende++; v.turno = v.turno.then(() => entender(g, sobre)).catch(() => {}).finally(() => v.entiende--); }
+}
+function enWav(trozos, hz) {
+  const n = trozos.reduce((a, t) => a + t.length, 0), d = new DataView(new ArrayBuffer(44 + 2 * n)), pon = (o, t) => [...t].forEach((c, i) => d.setUint8(o + i, c.charCodeAt(0)));
+  pon(0, "RIFF"); d.setUint32(4, 36 + 2 * n, true); pon(8, "WAVEfmt "); d.setUint32(16, 16, true); d.setUint16(20, 1, true); d.setUint16(22, 1, true); d.setUint32(24, hz, true); d.setUint32(28, 2 * hz, true); d.setUint16(32, 2, true); d.setUint16(34, 16, true); pon(36, "data"); d.setUint32(40, 2 * n, true);
+  let o = 44; for (const t of trozos) for (const y of t) { d.setInt16(o, Math.max(-1, Math.min(1, y)) * 32767, true); o += 2; }
+  return d.buffer;
+}
+const palabrasDe = t => t.toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "").match(/[\p{L}\p{N}]+/gu) || [];
+async function entender(g, sobre) {
+  let j;
+  try {
+    const r = await fetch("/api/voz/escuchar", {method: "POST", headers: {"X-Cece-Token": TOKEN, "Content-Type": "application/octet-stream"}, body: enWav(g, VOZ.ctx.sampleRate)});
+    j = await r.json(); if (!r.ok) throw new Error(j.error?.message || r.status);
+  } catch (e) { if (VOZ.modo) toast("🎤 " + e.message, true); return; }
+  if (!VOZ.modo) return;
+  const p = palabrasDe(j.texto), eco = sobre && p.length && p.filter(x => VOZ.reciente.includes(" " + x + " ")).length >= p.length * .7;
+  if (!p.length || eco) {  // nobody was talking (or it heard itself): the noise of the room, and it goes on with what it was saying
+    if (!p.length) VOZ.ruido = Math.max(VOZ.ruido, Math.min(.03, g.map(t => Math.sqrt(t.reduce((a, y) => a + y * y, 0) / t.length)).sort((a, b) => a - b)[g.length >> 1]));
+    if (VOZ.volumen && !VOZ.grabando) VOZ.volumen.gain.value = 1;
+    return;
+  }
+  if (j.idioma) VOZ.idioma = j.idioma;
+  await dichoPorVoz(j.texto);
+}
+async function dichoPorVoz(t) {
+  const corto = palabrasDe(t).join(" "), ta = $("#c-texto");
+  callar(); $("#vv-dicho").textContent = "“" + t + "”";
+  if (/^(para|parate|detente|callate|silencio|basta|stop|shut up|be quiet)$/.test(corto)) { if (enMarcha) api("/api/chats/" + encodeURIComponent(enMarcha) + "/parar", {}).catch(() => {}); return; }
+  if (VOZ.modo === "vivo" && /^(cuelga|termina el live|adios cece|hang up|goodbye cece)$/.test(corto)) return cerrarVoz();
+  for (let i = 0; i < 150 && controlador && !enMarcha; i++) await dormir(200);  // (the message before is still on its way)
+  ta.value = (ta.value.trim() + " " + t).trim(); enviar();
+}
+// 🔊 What the AI writes, out loud, sentence by sentence while it's still writing.  Not the code.
+function decirTexto(todo, fin) {
+  if (VOZ.modo !== "vivo") return;
+  const t = todo.replace(/```[\s\S]*?(```|$)/g, " ");
+  for (let m; (m = t.slice(VOZ.dicho).match(VOZ.dicho ? /^[\s\S]{8,}?(?:[.!?…:]["»”)]*\s|\n)/ : /^[\s\S]{3,}?(?:[.!?…]["»”)]*\s|\n)|^[\s\S]{30,}?[,;:]\s/));) { VOZ.dicho += m[0].length; decirFrase(m[0]); }
+  if (fin) { decirFrase(t.slice(VOZ.dicho)); VOZ.dicho = t.length; }
+}
+function decirFrase(t) {
+  if (!/[\p{L}\p{N}]/u.test(t)) return;
+  const f = {t}; VOZ.cola.push(f); if (VOZ.bombeo && VOZ.cola.length === 1) f.audio = pedirVoz(t);
+  bombear();
+}
+function decirMira() { if (VOZ.modo === "vivo") decirFrase(VOZ.idioma === "Spanish" ? "Necesito que mires la pantalla." : "I need you to look at the screen."); }
+async function pedirVoz(t) {
+  if (VOZ.motor === "navegador") return "navegador";
+  try {
+    const r = await fetch("/api/voz/decir", {method: "POST", headers: {"X-Cece-Token": TOKEN, "Content-Type": "application/json"}, body: JSON.stringify({texto: t.slice(0, 1500), voz: $("#vv-voz").value, idioma: VOZ.idioma === "English" ? "en" : VOZ.idioma === "Spanish" ? "es" : navigator.language})});
+    return r.status === 204 ? null : r.ok ? await VOZ.ctx.decodeAudioData(await r.arrayBuffer()) : "navegador";
+  } catch { return "navegador"; }
+}
+async function bombear() {
+  if (VOZ.bombeo) return; VOZ.bombeo = true;
+  while (VOZ.cola.length && VOZ.modo === "vivo") {
+    const f = VOZ.cola.shift(), vuelta = VOZ.vuelta, a = await (f.audio ||= pedirVoz(f.t));
+    if (vuelta !== VOZ.vuelta) continue;
+    if (VOZ.cola[0]) VOZ.cola[0].audio ||= pedirVoz(VOZ.cola[0].t);  // (the next one gets ready meanwhile)
+    if (!a) continue;
+    VOZ.reciente = (VOZ.reciente + " " + palabrasDe(f.t).join(" ") + " ").slice(-600);
+    await new Promise(bien => {
+      if (a === "navegador") {  // (in other languages, or if its voice fails: the one of the system)
+        if (!window.speechSynthesis) return bien();
+        const u = new SpeechSynthesisUtterance(f.t), l = {Spanish: "es", English: "en", French: "fr", German: "de", Italian: "it", Portuguese: "pt", Catalan: "ca", Chinese: "zh", Japanese: "ja"}[VOZ.idioma]; u.lang = l || navigator.language;
+        VOZ.suena = {stop() { speechSynthesis.cancel(); bien(); }}; u.onend = u.onerror = bien; speechSynthesis.speak(u); return;
+      }
+      const s = VOZ.ctx.createBufferSource(), g = VOZ.volumen = VOZ.ctx.createGain(); s.buffer = a; g.gain.value = VOZ.grabando ? .15 : 1; s.connect(g).connect(VOZ.ctx.destination);
+      s.onended = bien; VOZ.suena = s; s.start();
+    });
+    VOZ.suena = VOZ.volumen = null;
+  }
+  VOZ.bombeo = false;
+}
+function callar() { VOZ.vuelta++; VOZ.cola = []; try { VOZ.suena?.stop(); } catch {} VOZ.suena = null; }
+// The browser's own service: it also cuts the sentences by itself.
+function oirNavegador() {
+  const r = VOZ.reconoce = new RECONOCE(); r.lang = navigator.language || "es-ES"; r.continuous = true; r.interimResults = false;
+  VOZ.idioma = r.lang.startsWith("es") ? "Spanish" : r.lang.startsWith("en") ? "English" : "";
+  r.onresult = e => { for (let i = e.resultIndex; i < e.results.length; i++) if (e.results[i].isFinal && !VOZ.mudo && !VOZ.suena && e.results[i][0].transcript.trim()) dichoPorVoz(e.results[i][0].transcript.trim()); };
+  r.onerror = e => { if (["not-allowed", "service-not-allowed", "network", "audio-capture"].includes(e.error)) { toast("🎤 " + (e.error === "network" ? "the browser's voice service doesn't answer" : "the browser doesn't allow the microphone"), true); cerrarVoz(); } };
+  r.onend = () => { if (VOZ.modo && VOZ.reconoce === r) try { r.start(); } catch {} };
+  r.start();
+}
+async function abrirVoz(modo) {
+  if (VOZ.modo) cerrarVoz();
+  if (VOZ.abriendo) return; VOZ.abriendo = true;
+  try {
+    const motor = await vozLista(); if (!motor) return;
+    if (motor === "local") { await abrirMicro(); api("/api/voz/calentar", {decir: modo === "vivo"}).catch(e => { if (VOZ.modo) { toast("🎤 " + e.message, true, 9000); cerrarVoz(); } }); }
+    else VOZ.ctx = new AudioContext();
+    Object.assign(VOZ, {modo, motor, mudo: false, dicho: 0, reciente: "", aviso: "", idioma: "", nivel: 0});
+    if (motor === "navegador") oirNavegador();
+    const vivo = modo === "vivo"; $("#chat").classList.toggle("en-vivo", vivo); $("#c-vivo").hidden = !vivo; $("#b-vivo").classList.toggle("activo", vivo);
+    $("#c-mic").classList.toggle("ac", !vivo); $("#c-mic").setAttribute("aria-pressed", !vivo); $("#vv-dicho").textContent = "Say “stop” to interrupt it, or just talk over it."; $("#vv-mudo").textContent = "Mute"; $("#vv-mudo").setAttribute("aria-pressed", false);
+    if (!vivo) $("#c-texto").placeholder = "Listening: say your order. It goes when you stop talking";
+    clearInterval(VOZ.reloj); VOZ.reloj = setInterval(pintarVoz, 100); pintarVoz();
+  } catch (e) { VOZ.flujo?.getTracks().forEach(t => t.stop()); toast("🎤 " + (e.name === "NotAllowedError" ? "the microphone isn't allowed: allow it for this page" : e.name === "NotFoundError" ? "there's no microphone" : e.message), true, 7000); }
+  finally { VOZ.abriendo = false; }
+}
+function cerrarVoz() {
+  VOZ.modo = ""; callar(); clearInterval(VOZ.reloj); const r = VOZ.reconoce; VOZ.reconoce = null; r?.abort(); VOZ.flujo?.getTracks().forEach(t => { t.onended = null; t.stop(); }); VOZ.ctx?.close().catch(() => {}); VOZ.flujo = VOZ.ctx = null;
+  $("#chat").classList.remove("en-vivo"); $("#c-vivo").hidden = true; $("#b-vivo").classList.remove("activo"); $("#c-mic").classList.remove("ac"); $("#c-mic").setAttribute("aria-pressed", false);
+  $("#c-texto").placeholder = "Message or run a task, / commands, @ files"; $("#c-texto").focus();
+}
+function pintarVoz() {
+  const v = VOZ, [c, t] = v.mudo ? ["", "Muted"] : v.grabando ? ["oyendo", "I hear you…"] : v.suena ? ["habla", "Speaking"] : v.entiende ? ["piensa", "Understanding…"] : controlador ? ["piensa", v.aviso || "Thinking…"] : ["oye", v.aviso || "I'm listening"];
+  const e = $("#c-vivo"); if (e.className !== c) e.className = c; if ($("#vv-estado").textContent !== t) $("#vv-estado").textContent = t;
+  e.querySelector(".orbe").style.setProperty("--n", v.mudo ? 0 : v.suena ? .5 + .4 * Math.sin(performance.now() / 160) : v.nivel.toFixed(2));
+}
+$("#c-mic").onclick = () => VOZ.modo ? cerrarVoz() : abrirVoz("orden");
+$("#b-vivo").onclick = () => { if (VOZ.modo === "vivo") return cerrarVoz(); ver("chat"); abrirVoz("vivo"); };
+$("#vv-fin").onclick = cerrarVoz;
+$("#vv-mudo").onclick = () => { VOZ.mudo = !VOZ.mudo; $("#vv-mudo").textContent = VOZ.mudo ? "Unmute" : "Mute"; $("#vv-mudo").setAttribute("aria-pressed", VOZ.mudo); };
+$("#vv-voz").value = guardado("voz") === "hombre" ? "hombre" : "mujer"; $("#vv-voz").onchange = () => guardado("voz", $("#vv-voz").value);
+addEventListener("keydown", e => { if (e.key === "Escape" && VOZ.modo === "vivo" && !document.querySelector("dialog[open]")) cerrarVoz(); });
 // 📡 The connection was cut halfway: the answer goes on in Cece.  Wait for it and show the chat whole.
 async function esperarChat(id, d) {
   const s = evento(d, "📡 Connection lost. The answer goes on in Cece: it will show up here when it finishes.");
