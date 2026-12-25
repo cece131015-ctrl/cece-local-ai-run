@@ -158,6 +158,31 @@ InfoGpu describir(VkPhysicalDevice pd, int i) {
         g.driver = dp.driverName;
         g.info_driver = dp.driverInfo;
     }
+    if (v.vkGetPhysicalDeviceProperties2 && pr.apiVersion >= VK_API_VERSION_1_1) {
+        uint32_t n = 0;
+        bool con_pci = false;
+        if (v.vkEnumerateDeviceExtensionProperties && v.vkEnumerateDeviceExtensionProperties(pd, nullptr, &n, nullptr) == VK_SUCCESS && n > 0) {
+            std::vector<VkExtensionProperties> ext(n);
+            if (v.vkEnumerateDeviceExtensionProperties(pd, nullptr, &n, ext.data()) >= 0)
+                for (const auto & x : ext) con_pci |= std::strcmp(x.extensionName, VK_EXT_PCI_BUS_INFO_EXTENSION_NAME) == 0;
+        }
+        VkPhysicalDeviceIDProperties id {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ID_PROPERTIES};
+        VkPhysicalDevicePCIBusInfoPropertiesEXT bus {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PCI_BUS_INFO_PROPERTIES_EXT};
+        VkPhysicalDeviceProperties2 p2 {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2};
+        p2.pNext = &id;
+        if (con_pci) id.pNext = &bus;
+        v.vkGetPhysicalDeviceProperties2(pd, &p2);
+        char t[8];
+        for (int k = 0; k < (int) VK_UUID_SIZE; ++k) {
+            std::snprintf(t, sizeof t, k == 4 || k == 6 || k == 8 || k == 10 ? "-%02x" : "%02x", id.deviceUUID[k]);
+            g.uuid += t;
+        }
+        if (con_pci) {
+            char b[32];
+            std::snprintf(b, sizeof b, "%04x:%02x:%02x.%x", bus.pciDomain, bus.pciBus, bus.pciDevice, bus.pciFunction);
+            g.pci = b;
+        }
+    }
     VkPhysicalDeviceMemoryProperties mp {};
     v.vkGetPhysicalDeviceMemoryProperties(pd, &mp);
     for (uint32_t h = 0; h < mp.memoryHeapCount; ++h)

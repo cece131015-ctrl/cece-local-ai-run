@@ -19,6 +19,7 @@
 #include <atomic>
 #include <cctype>
 #include <cstring>
+#include <memory>
 #include <random>
 
 namespace cece {
@@ -52,6 +53,7 @@ struct PeticionIA {
     std::vector<std::string> paradas;
     bool stream = false, con_uso = false, con_razon = false;
     std::string usuario;           // para separar conversaciones (opcional)
+    std::shared_ptr<void> sitio;   // 🚥 (el servidor) su sitio en la cola del modelo, hasta que empieza
 };
 
 inline std::string id_aleatorio(const char * prefijo, int n = 24) {

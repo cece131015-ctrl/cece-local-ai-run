@@ -114,7 +114,7 @@ inline json cargar_catalogo() {
     // Las versiones anteriores guardaban los modelos en <datos>/modelos: las rutas pasan a la carpeta de ahora (solo
     // cambia algo donde mayúsculas y minúsculas se distinguen, como en Linux).
     {
-        const std::string viejo = ruta_txt(carpeta_datos() / "modelos"), nuevo = ruta_txt(carpeta_modelos());
+        const std::string viejo = ruta_txt(carpeta_datos() / "modelos"), nuevo = ruta_txt(carpeta_modelos_normal());
         bool cambiado = false;
         std::error_code ec;
         if (viejo != nuevo)
@@ -167,18 +167,21 @@ inline std::vector<fs::path> modelos_sueltos(const json & cat) {
             for (const char * k : {"archivo", "mtp", "original"})
                 if (m["instalado"].contains(k) && m["instalado"][k].is_string())
                     conocidos.push_back(normalizar(m["instalado"][k].get<std::string>()));
-    std::error_code ec;
-    fs::recursive_directory_iterator it(carpeta_modelos(), fs::directory_options::skip_permission_denied, ec), fin;
-    for (; !ec && it != fin; it.increment(ec)) {
-        std::error_code e2;
-        if (!it->is_regular_file(e2)) continue;
-        const std::string n = minus(ruta_txt(it->path().filename()));
-        if (!termina(n, ".gguf") || es_acompanante(n)) continue;
-        if (contiene(n, "-of-") && !contiene(n, "-00001-of-")) continue;
-        if (std::find(conocidos.begin(), conocidos.end(), normalizar(ruta_txt(it->path()))) != conocidos.end()) continue;
-        r.push_back(it->path());
+    for (const fs::path & dir : carpetas_modelos()) {  // 💽 (en cada disco que se haya usado)
+        std::error_code ec;
+        fs::recursive_directory_iterator it(dir, fs::directory_options::skip_permission_denied, ec), fin;
+        const size_t antes = r.size();
+        for (; !ec && it != fin; it.increment(ec)) {
+            std::error_code e2;
+            if (!it->is_regular_file(e2)) continue;
+            const std::string n = minus(ruta_txt(it->path().filename()));
+            if (!termina(n, ".gguf") || es_acompanante(n)) continue;
+            if (contiene(n, "-of-") && !contiene(n, "-00001-of-")) continue;
+            if (std::find(conocidos.begin(), conocidos.end(), normalizar(ruta_txt(it->path()))) != conocidos.end()) continue;
+            r.push_back(it->path());
+        }
+        std::sort(r.begin() + (std::ptrdiff_t) antes, r.end());
     }
-    std::sort(r.begin(), r.end());
     return r;
 }
 
@@ -426,6 +429,7 @@ inline const Cuant * elegir_cuant(const std::vector<Cuant> & cs, const Equipo & 
 // 🔁 Una descarga grande dura horas: si se corta la red (el Wi-Fi, el PC que se durmió, el servidor…) espera y sigue sola
 // por donde iba.  Se hace aquí y no con --retry de curl: curl no reintenta una conexión cortada (56) y, cuando reintenta,
 // tira lo que bajó en ese intento.  Se rinde si no avanza nada en unos 40 minutos, o si el fallo no se arregla esperando.
+inline bool g_barra = false;  // (--progreso: el panel lee el avance aunque no haya terminal)
 inline bool bajar_a_parte(std::vector<std::string> a, const std::string & url, const fs::path & parte, uint64_t esperado, std::string & err) {
     const auto tam = [&]() -> uint64_t {
         std::error_code e;
@@ -433,7 +437,7 @@ inline bool bajar_a_parte(std::vector<std::string> a, const std::string & url, c
         return e ? 0 : (uint64_t) n;
     };
     // (--speed-*: una conexión muerta que no se cierra cuenta como cortada al minuto)
-    a.push_back(g_color ? "-#" : "-sS");  // (la barra, solo en una terminal: en un registro son miles de líneas)
+    a.push_back(g_color || g_barra ? "-#" : "-sS");  // (la barra, solo en una terminal o para el panel: en un registro son miles de líneas)
     for (const char * x : {"-C", "-", "--connect-timeout", "30", "--speed-limit", "1000", "--speed-time", "60", "-o"}) a.push_back(x);
     a.push_back(ruta_txt(parte));
     fs::path cabeceras = parte;  // lo que contesta el servidor: para distinguir un 404 de un fallo pasajero

@@ -69,6 +69,7 @@ pre{background:var(--panel2);border:1px solid var(--borde);border-radius:10px;pa
 .opcion span{display:block;color:var(--tenue);font-size:12.5px;margin-top:2px}
 .opcion.sel{border-color:var(--acento);background:color-mix(in srgb,var(--acento) 7%,var(--panel))}
 .opcion .etq{position:absolute;right:10px;top:10px}
+.opcion:has(.etq) b{padding-right:88px}
 .clave-nueva{border:1px solid var(--ok);background:color-mix(in srgb,var(--ok) 8%,var(--panel));border-radius:var(--radio);padding:12px 14px;margin:10px 0}
 /* chat */
 .chat{display:grid;grid-template-columns:260px 1fr;gap:14px;height:calc(100vh - 52px)}
@@ -212,7 +213,7 @@ details.razon div{white-space:pre-wrap;font-size:12.5px;border-left:2px solid va
 
 <section class="vista" id="v-ajustes">
   <h1>⚙️ Settings</h1>
-  <p class="sub">The same as <code>cece-local-ai-run config</code>. They apply to models loaded from now on (unload a model in Models to reload it).</p>
+  <p class="sub">The same as <code>cece-local-ai-run config</code>. They apply from your next message: if a model is open and the change is about the engine, it opens again by itself.</p>
   <div class="tarjeta fila" style="justify-content:space-between"><div><b>🔄 Update cece</b><div class="tenue">Brings the latest engine, app and panel (and your coding tools stay connected). Your models, chats and settings aren't touched.</div></div>
     <button class="btn prim" id="b-actualizar" onclick="actualizar()">Update now</button></div>
   <h2>🧠 Engine</h2>
@@ -220,6 +221,14 @@ details.razon div{white-space:pre-wrap;font-size:12.5px;border-left:2px solid va
   <h2>🔀 Who reads the prompt (mixed engine)</h2>
   <div class="opciones" id="aj-leer"></div>
   <h2>🎮 Graphics card</h2>
+  <p class="tenue" style="margin-top:0">Which one the AI runs on: one, the other or both. For every engine, Magnitude too.</p>
+  <div class="opciones" id="aj-gpu"></div>
+  <div class="tenue" id="aj-gpu-nota" style="margin-top:8px"></div>
+  <h2>💽 Disk</h2>
+  <p class="tenue" style="margin-top:0">The AI reads each model from the disk where it is (Magnitude keeps reading from it while it writes). New models go to the one you choose here.</p>
+  <div class="opciones" id="aj-disco"></div>
+  <div id="aj-disco-nota" style="margin-top:8px"></div>
+  <h2>🔌 How the graphics card is used</h2>
   <div class="opciones" id="aj-backend"></div>
   <p class="tenue" id="aj-backend-nota"></p>
   <h2>🔑 API keys</h2>
@@ -287,6 +296,8 @@ function grafica(id, datos, max, color) {
   x.lineTo(w, h); x.lineTo(0, h); x.closePath(); x.fillStyle = color + "22"; x.fill();
 }
 async function estado() {
+  if (estado.pidiendo) return;  // (de una en una: si una tarda, las demás no se amontonan)
+  estado.pidiendo = true;
   try {
     const j = await api("/api/estado"), m = j.monitor, a = m.ahora || {};
     $("#ver").textContent = j.programa;
@@ -301,13 +312,14 @@ async function estado() {
     $("#m-tok").textContent = (a.tok_s ?? 0).toFixed(1); $("#m-tok-s").textContent = "tok/s · " + (a.peticiones || 0) + " running";
     grafica("g-cpu", m.cpu, 100, "#58a6ff"); grafica("g-ram", m.ram, 100, "#bc8cff");
     grafica("g-vram", m.vram.map(v => v.length ? v.reduce((s, x) => s + x, 0) / v.length : 0), 100, "#3fb950"); grafica("g-tok", m.tok_s, 0, "#ff8a3d");
-    $("#cargados").innerHTML = j.cargados.length ? "<table><tr><th>Model</th><th>Engine</th><th>Context</th><th>Use</th><th>Speed</th><th>🧠 Context cache</th></tr>" +
+    $("#cargados").innerHTML = (j.cargando ? `<div class="tarjeta" style="margin-bottom:8px">⏳ Opening <b>${esc(j.cargando.id)}</b>…
+      <span class="tenue">${esc(j.cargando.avance || (j.cargando.segundos > 3 ? j.cargando.segundos + " s" : ""))}</span></div>` : "") + (j.cargados.length ? "<table><tr><th>Model</th><th>Engine</th><th>Context</th><th>Use</th><th>Speed</th><th>🧠 Context cache</th></tr>" +
       j.cargados.map(c => `<tr><td><b>${esc(c.id)}</b><div class="tenue" style="font-size:12px">${esc(c.descripcion)}</div>${metricas(c)}</td>
         <td><span class="chip ac">${esc(c.tipo)}</span></td><td>${c.contexto}</td>
         <td>${c.peticiones} requests<br><span class="tenue">${c.tok_salida} tok written · ${c.tok_entrada} read · ${c.tok_reutilizados} reused</span></td>
         <td>${c.ultimo_tok_s ? c.ultimo_tok_s.toFixed(1) + " tok/s writing" : "–"}<br><span class="tenue">${c.ultima_lectura ? c.ultima_lectura.toFixed(0) + " tok/s reading" : ""}</span></td>
         <td>${c.kv_ranuras} chats in RAM (${gb(c.kv_bytes)})<br><span class="tenue">${c.kv_recuperados} resumed without rereading</span></td></tr>`).join("") + "</table>"
-      : "None yet: models load when you use them.";
+      : j.cargando ? "" : "None yet: models load when you use them.");
     const e = j.equipo;
     $("#equipo").innerHTML = `<div class="rejilla"><div class="tarjeta"><div class="t">CPU</div><div>${esc(e.cpu)}</div><div class="s">${e.nucleos} cores · ${e.hilos} threads</div></div>
       <div class="tarjeta"><div class="t">RAM</div><div>${gb(e.ram_total)}</div><div class="s">${e.ram_gbs ? e.ram_gbs.toFixed(1) + " GB/s measured" : "not measured"}</div></div>
@@ -315,6 +327,7 @@ async function estado() {
       ${(e.gpus || []).map(g => `<div class="tarjeta"><div class="t">${esc(g.backend)}${g.integrada ? " · integrated" : ""}</div><div>${esc(g.nombre)}</div>
         <div class="s">${gb(g.total)}${g.ancho_banda ? " · " + g.ancho_banda.toFixed(0) + " GB/s" : ""}${g.enlace ? " · RAM→GPU " + g.enlace.toFixed(1) + " GB/s" : ""}</div></div>`).join("")}</div>`;
   } catch (e) { $("#pie").textContent = "offline: " + e.message; }
+  finally { estado.pidiendo = false; }
 }
 function metricas(c) {
   const m = c.metricas || {}, k = m.cocina;
@@ -540,11 +553,15 @@ async function cargarModelos() {
   try {
     const j = await api("/api/modelos"), rend = j.rendimiento || {};
     const vel = id => rend[id] ? `${rend[id].escribe_tok_s ?? "–"} / ${rend[id].lee_tok_s ?? "–"}` : "–";
-    const inst = j.catalogo.filter(m => m.instalado).map(m => ({id: m.id, txt: m.nombre, cuant: m.instalado.cuant, bytes: m.instalado.bytes}))
-      .concat(j.sueltos.map(s => ({id: s.id, txt: "in the Models folder", cuant: s.cuant, bytes: s.bytes})));
-    $("#instalados").innerHTML = inst.length ? "<table><tr><th>Model</th><th>Quantization</th><th>Size</th><th>Measured here (write / read tok/s)</th><th></th></tr>" +
+    const inst = j.catalogo.filter(m => m.instalado).map(m => ({id: m.id, txt: m.nombre, cuant: m.instalado.cuant, bytes: m.instalado.bytes, disco: m.instalado.disco, falta: m.instalado.falta}))
+      .concat(j.sueltos.map(s => ({id: s.id, txt: "in the Models folder", cuant: s.cuant, bytes: s.bytes, disco: s.disco})));
+    const discos = j.discos || [], nombreDisco = d => d.id + (d.nombre ? " " + d.nombre : "");
+    const celdaDisco = m => discos.length < 2 && !m.falta ? "" : "<td>" + (m.falta ? '<span class="chip mal">⏏ its disk isn\'t connected</span>'
+      : `<select data-a="${esc(m.id)}" data-t="${gb(m.bytes)}" data-d="${esc(m.disco)}" title="Move it to another disk" onchange="mover(this)">${discos.map(d => `<option value="${esc(d.id)}" ${d.id === m.disco ? "selected" : ""}>${esc(nombreDisco(d))}</option>`).join("")}</select>`) + "</td>";
+    const conDisco = discos.length > 1 || inst.some(m => m.falta);
+    $("#instalados").innerHTML = inst.length ? `<table><tr><th>Model</th><th>Quantization</th><th>Size</th>${conDisco ? "<th>💽 Disk</th>" : ""}<th>Measured here (write / read tok/s)</th><th></th></tr>` +
       inst.map(m => `<tr><td><b>${esc(m.id)}</b> ${m.id === j.defecto ? '<span class="chip ok">default</span>' : ""}<div class="tenue">${esc(m.txt)}</div></td>
-        <td>${esc(m.cuant)}</td><td>${gb(m.bytes)}</td><td>${vel(m.id)}</td><td class="fila">
+        <td>${esc(m.cuant)}</td><td>${gb(m.bytes)}</td>${conDisco ? celdaDisco(m) || "<td></td>" : ""}<td>${vel(m.id)}</td><td class="fila">
         <button class="btn peq" data-a="${esc(m.id)}" onclick="cargarModelo(this.dataset.a)">Load</button><button class="btn peq" data-a="${esc(m.id)}" onclick="soltar(this.dataset.a)">Unload</button>
         <button class="btn peq" data-a="${esc(m.id)}" onclick="defecto(this.dataset.a)">Make default</button><button class="btn peq peligro" data-a="${esc(m.id)}" onclick="desinstalar(this.dataset.a)">Uninstall</button></td></tr>`).join("") + "</table>"
       : '<div class="tenue">None. Install one from the catalog.</div>';
@@ -571,11 +588,22 @@ const ESTADOS = {"en marcha": "running", "hecha": "done", "error": "error"};
 async function descargas() {
   const d = await api("/api/descargas").catch(() => []);
   $("#descargas").innerHTML = d.length ? d.map(x => `<div class="tarjeta" style="margin-bottom:8px"><div class="fila"><b>${esc(x.modelo)}</b> ${esc(x.cuant)}
-    <span class="chip ${x.estado === "hecha" ? "ok" : x.estado === "error" ? "mal" : "ac"}">${esc(ESTADOS[x.estado] || x.estado)}</span><span class="tenue" style="margin-left:auto">${x.progreso.toFixed(0)} %</span></div>
-    <div class="barra"><i style="width:${x.progreso}%"></i></div><details><summary class="tenue" style="cursor:pointer;font-size:12px">log</summary><pre>${esc(x.registro.slice(-3000))}</pre></details></div>`).join("") : "None.";
-  if (d.some(x => x.estado === "en marcha") && $("#v-modelos").classList.contains("activa")) setTimeout(descargas, 1500);
-  else if (d.length && d[0].estado === "hecha" && !descargas.avisado) { descargas.avisado = true; cargarModelos(); }
+    <span class="chip ${x.estado === "hecha" ? "ok" : x.estado === "error" ? "mal" : "ac"}">${esc(x.mudanza && x.estado !== "error" ? (x.estado === "hecha" ? "moved" : "moving") : ESTADOS[x.estado] || x.estado)}</span>
+    ${x.mudanza && x.estado === "en marcha" ? `<button class="btn peq" onclick="pararMudanza(${x.id})">Stop</button>` : ""}<span class="tenue" style="margin-left:auto">${x.progreso.toFixed(0)} %</span></div>
+    <div class="barra"><i style="width:${x.progreso}%"></i></div>${x.estado === "error" && x.mudanza ? `<div class="tenue" style="margin-top:6px">${esc(x.registro.trim().split("\n").pop())}</div>` : ""}<details><summary class="tenue" style="cursor:pointer;font-size:12px">log</summary><pre>${esc(x.registro.slice(-3000))}</pre></details></div>`).join("") : "None.";
+  clearTimeout(descargas.t);
+  const marcha = d.filter(x => x.estado === "en marcha").length;
+  if (marcha && $("#v-modelos").classList.contains("activa")) descargas.t = setTimeout(descargas, 1500);
+  if (marcha < (descargas.marcha || 0)) { descargas.marcha = marcha; cargarModelos(); }  // (ha acabado alguna: la lista cambia)
+  descargas.marcha = marcha;
 }
+// 💽 a otro disco
+async function mover(s) {
+  const id = s.dataset.a, a = s.value;
+  if (!confirm("Move " + id + " (" + s.dataset.t + ") to " + a + "? From then on the AI runs it from there.")) { s.value = s.dataset.d; return; }
+  try { await api("/api/modelos/mover", {id, disco: a}); toast("Moving " + id + " to " + a); descargas(); } catch (e) { s.value = s.dataset.d; toast(e.message, true); }
+}
+async function pararMudanza(id) { await api("/api/descargas/parar", {id}).catch(e => toast(e.message, true)); }
 async function cargarModelo(id) { toast("Loading " + id + "…"); try { const r = await api("/api/modelos/cargar", {id}); toast("✓ " + r.descripcion); } catch (e) { toast(e.message, true); } }
 async function soltar(id) { await api("/api/modelos/soltar", {id}); toast("Unloaded " + id); }
 async function defecto(id) { await api("/api/modelos/defecto", {id}); cargarModelos(); }
@@ -645,14 +673,57 @@ const BACKENDS = [
   ["rocm", "ROCm", "AMD on Linux."],
   ["sycl", "SYCL", "Intel Arc."],
   ["cpu", "CPU only", "No graphics card."]];
-const EN_CARTAS = ["motor", "leer", "backend"];
+const EN_CARTAS = ["motor", "leer", "backend", "gpu", "cpu", "disco"];
+// 🎮💽 Cartas que no son un ajuste a secas: al elegir, lo que haga `alElegir`.
+function cartas(id, nombre, lista, valor, alElegir) {
+  const z = $(id);
+  z.innerHTML = lista.map(([v, t, d, etq]) => `<label class="opcion ${v === valor ? "sel" : ""}"><input type="radio" name="${nombre}" value="${esc(v)}" ${v === valor ? "checked" : ""}>
+    <b>${esc(t)}</b><span>${esc(d)}</span>${etq ? `<span class="chip ac etq">${esc(etq)}</span>` : ""}</label>`).join("");
+  z.querySelectorAll("input").forEach(i => i.onchange = () => alElegir(i.value));
+}
+function pintarGraficas(j) {
+  const g = j.gpus, corto = x => x.nombre.replace(/^(NVIDIA GeForce|NVIDIA|AMD|Intel(\(R\))?) /, "").replace(/ (Laptop GPU|Graphics|GPU)$/, "");
+  const que = x => (x.integrada ? "Uses the computer's RAM" : gb(x.total) + " of its own") + (x.backends.length ? " · " + x.backends.join(", ") : "");
+  const varias = [];  // las combinaciones (con más de tres tarjetas, solo todas a la vez)
+  if (g.length === 2 || g.length > 3) varias.push(g);
+  else if (g.length === 3) varias.push([g[0], g[1]], [g[0], g[2]], [g[1], g[2]], g);
+  const clave = v => v.map(x => x.n).join(","), dedicadas = g.filter(x => !x.integrada), solas = dedicadas.length ? dedicadas : g;
+  const lista = [["auto", "Auto", g.length ? "The best one: " + solas.map(corto).join(" + ") : "No graphics card visible: the AI runs on the CPU", "recommended"],
+    ...g.map(x => [String(x.n), corto(x), que(x)]),
+    ...varias.map(v => [clave(v), v.length === g.length ? (g.length === 2 ? "Both" : "All of them") : v.map(corto).join(" + "), v.length === g.length ? v.map(corto).join(" + ") + ": the model is shared between them" : "The model is shared between them"]),
+    ["none", "None", "Only the CPU and the RAM"]];
+  const usadas = clave(g.filter(x => x.usada));
+  cartas("#aj-gpu", "gpu", lista, j.solo_cpu ? "none" : !j.a_mano ? "auto" : usadas || "none", async v => {
+    try { const n = await api("/api/graficas", {elegir: v}); pintarGraficas(n); toast("✓ The AI runs on: " + n.usa + ". From your next message."); }
+    catch (e) { toast(e.message, true); pintarGraficas(j); } });
+  $("#aj-gpu-nota").innerHTML = (j.faltan.length ? `<div>⚠ The one you chose isn't there now: ${esc(j.faltan.join(", "))}. Many laptops turn it off on battery. Using ${esc(j.usa)}.</div>` : "") +
+    j.notas.map(n => `<div>${esc(n)}</div>`).join("");
+}
+function pintarDiscos(j) {
+  const d = j.discos, el = d.find(x => x.elegido);
+  cartas("#aj-disco", "disco", d.map(x => [x.id, x.id + (x.nombre ? " " + x.nombre : ""), (x.tipo ? x.tipo + " · " : "") + gb(x.libre) + " free of " + gb(x.total) +
+    (x.modelos.length ? " · models here: " + x.modelos.map(m => m.id).join(", ") : ""), x.elegido ? "in use" : x.lento ? "slow" : ""]), el ? el.id : "", async v => {
+    try { pintarDiscos(await api("/api/discos", {elegir: v})); toast("✓ New models go to " + v); } catch (e) { toast(e.message, true); pintarDiscos(j); } });
+  const fuera = el ? d.filter(x => x !== el).flatMap(x => x.modelos.filter(m => m.de_cece)) : [], bytes = fuera.reduce((s, m) => s + m.bytes, 0);
+  $("#aj-disco-nota").innerHTML = (j.falta ? `<div class="tenue">⚠ The disk you chose isn't connected now (${esc(j.falta)}).</div>` : "") +
+    (d.length < 2 ? '<div class="tenue">This computer has only one disk. When you connect another one (an SSD in USB also works), it shows up here.</div>' : "") +
+    (el && el.fat32 ? '<div class="tenue">⚠ That disk is formatted as FAT32: files bigger than 4 GB (most models) don\'t fit in it. Format it as exFAT or NTFS.</div>' : "") +
+    (el && el.lento ? '<div class="tenue">⚠ It\'s a slow disk: a model that doesn\'t fit in the graphics card and the RAM is read from it while it writes. An SSD is much faster.</div>' : "") +
+    (fuera.length ? `<div class="tarjeta fila" style="justify-content:space-between"><div><b>${fuera.map(m => esc(m.id)).join(", ")}</b><div class="tenue">Still on another disk: they run from there until you move them.</div></div>
+      <button class="btn prim" id="b-mudar">Move to ${esc(el.id)} (${gb(bytes)})</button></div>` : "");
+  const b = $("#b-mudar");
+  if (b) b.onclick = async () => { b.disabled = true;
+    try { for (const m of fuera) await api("/api/modelos/mover", {id: m.id, disco: el.id}); toast("Moving: see it in Models → Downloads"); ver("modelos"); }
+    catch (e) { toast(e.message, true); b.disabled = false; } };
+}
 function opciones(id, clave, lista, valor) {
   const z = $(id);
   z.innerHTML = lista.map(([v, t, d, etq]) => `<label class="opcion ${v === (valor || "") ? "sel" : ""}"><input type="radio" name="${clave}" value="${esc(v)}" ${v === (valor || "") ? "checked" : ""}>
     <b>${esc(t)}</b><span>${esc(d)}</span>${etq ? `<span class="chip ac etq">${esc(etq)}</span>` : ""}</label>`).join("");
   z.querySelectorAll("input").forEach(i => i.onchange = async () => {
     try { await api("/api/config", {clave, valor: i.value}); z.querySelectorAll(".opcion").forEach(o => o.classList.toggle("sel", o.contains(i)));
-      toast("✓ " + clave + " = " + (i.value || "auto") + (clave === "backend" ? " (takes effect when cece restarts)" : ""));
+      toast("✓ " + clave + " = " + (i.value || "auto") + " · from your next message");
+      if (clave === "backend") pintarGraficas(await api("/api/graficas"));
     } catch (e) { toast(e.message, true); } });
 }
 async function cargarAjustes() {
@@ -660,6 +731,8 @@ async function cargarAjustes() {
   opciones("#aj-motor", "motor", MOTORES, val("motor") === "auto" ? "" : val("motor"));
   opciones("#aj-leer", "leer", LECTORES, val("leer") === "ik" ? "" : val("leer"));
   opciones("#aj-backend", "backend", BACKENDS, val("backend") === "auto" ? "" : val("backend"));
+  api("/api/graficas").then(pintarGraficas).catch(e => toast(e.message, true));
+  api("/api/discos").then(pintarDiscos).catch(e => toast(e.message, true));
   $("#aj-backend-nota").textContent = "nvdriver: install it from the installer (Linux) or with ./instalar.sh nvdriver.";
   $("#ajustes").innerHTML = "<table><tr><th>Setting</th><th>Value</th><th>What it does</th></tr>" + a.filter(x => !EN_CARTAS.includes(x.clave)).map(x => {
     const ops = x.valores.includes("|") || x.valores === "si/no" ? x.valores.split(/[|/]/) : null;

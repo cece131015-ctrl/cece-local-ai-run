@@ -7,7 +7,7 @@ Solo usa la biblioteca estándar de Python.  Usa una carpeta de datos nueva con 
 probar también las rutas.  --modelos: carpeta con los GGUF de prueba (rama datos-pruebas); --nucleo: carpeta donde se
 compilaron las herramientas del núcleo (cmake -S nucleo -DCECE_NUCLEO_HERRAMIENTAS=ON).
 """
-import argparse, functools, http.server, json, os, pathlib, platform, re, shlex, shutil, socket, struct, subprocess, sys, tempfile, threading, time, urllib.parse
+import argparse, functools, http.server, json, os, pathlib, platform, re, shlex, shutil, signal, socket, struct, subprocess, sys, tempfile, threading, time, urllib.parse
 
 for _f in (sys.stdout, sys.stderr):  # en Windows la consola de Python va en cp1252 y no sabe escribir ✓, ñ...
     try:
@@ -909,6 +909,21 @@ import http.server, json, os, sys, time
 a = sys.argv[1:]
 v = lambda n, d="": a[a.index(n) + 1] if n in a else d
 raro = os.environ.get("MENTIRA_RARO")
+if "--list-devices" in a:  # (una NVIDIA sale por CUDA y por Vulkan, con el mismo uuid)
+    if raro == "antiguo": print("error: unexpected argument '--list-devices' found", file=sys.stderr); sys.exit(2)
+    d = lambda s, n, b, k, no=None: {"selector": s, "name": n, "backend": b, "kind": k, "driver": "x", "memory_bytes": 8 << 30, "shares_host_memory": k == "integrated", "unusable": no}
+    print(json.dumps({"devices": [d("host-cpu", "CPU", "host-cpu", "cpu"), d("cuda:aa", "NVIDIA GeForce RTX 5060 Laptop GPU", "cuda", "discrete", "no CUDA compiler" if raro != "cuda" else None),
+                                  d("vulkan:aa", "NVIDIA GeForce RTX 5060 Laptop GPU", "vulkan", "discrete"),
+                                  d("vulkan:bb", "AMD Radeon 780M Graphics (RADV PHOENIX)", "vulkan", "integrated", "it has no subgroup of 32" if raro == "radeon" else None)], "diagnostics": []}))
+    sys.exit(0)
+if raro == "varias" and "," in v("--device"):
+    open(os.environ["REGISTRO_MENTIRA"], "a").write(f"falla {v('--device')}\n")
+    print("magnitude-engine: mesh boundary between vulkan and vulkan is unsupported", file=sys.stderr); sys.exit(1)
+ds = v("--device").split(",")
+if ds[0] not in ("auto", "cpu"):
+    if raro == "una" and len(ds) > 1: print(f"magnitude-engine: devices {ds[0]} split 100\nmagnitude-engine: one device: sharing the model would be slower", file=sys.stderr)
+    else: print(f"magnitude-engine: devices {','.join(ds)} split {'65,35' if len(ds) > 1 else '100'}", file=sys.stderr)
+    sys.stderr.flush()
 open(os.environ["REGISTRO_MENTIRA"], "a").write(f"{'vision' if '--projector' in a else 'sin'} {v('--method')} {v('--context-tokens')} {v('--device')}\n")
 if raro == "pesos" or (raro == "vision" and "--projector" in a):
     print("magnitude-engine: " + ('weight "token_embd.weight" must be a matrix, received [1, 1, 202048, 6656]' if raro == "pesos" else
@@ -918,6 +933,7 @@ if ("--projector" in a and not os.environ.get("MENTIRA_VE")) or v("--method") !=
     print("magnitude-engine: load Preparing\nmagnitude-engine: coopmat_attention largest error 0.0001 relative error 0.002", file=sys.stderr)
     print("magnitude-engine: execution planning in device-memory: 8000000000 bytes are required but 6900000000 are available\nmagnitude-engine: load Preparing", file=sys.stderr)
     sys.exit(1)
+time.sleep(float(os.environ.get("MENTIRA_TARDA") or 0))
 class S(http.server.BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.0"
     def log_message(self, *x): pass
@@ -960,6 +976,293 @@ def probar_versiones(repo):
     mag = [re.search(r"set\(CECE_MAGNITUDE_COMMIT ([0-9a-f]{40})\)", leer("CMakeLists.txt")).group(1),
            re.search(r'kMagnitudeVersion = "([0-9a-f]+)"', leer("src", "motor_magnitude.hpp")).group(1)]
     comprobar("los commits fijados de los motores coinciden", 0 if ik[0] == ik[1] and ik[0].startswith(ik[2]) and mag[0].startswith(mag[1]) else 1, f"{ik} {mag}", 0)
+
+
+# Un portátil como muchos: una NVIDIA (que ven CUDA y Vulkan) y la integrada de AMD.
+RTX = "NVIDIA GeForce RTX 5060 Laptop GPU|CUDA|8.5|0|0000:01:00.0|aa;NVIDIA GeForce RTX 5060 Laptop GPU|Vulkan|8.5|0|0000:01:00.0|aa"
+RADEON = "AMD Radeon(TM) 780M Graphics|Vulkan|8|1|0000:65:00.0|bb"
+
+
+def probar_graficas(modelo):
+    """🎮 Elegir la gráfica: una, la otra o las dos, por su número o su nombre, y que Magnitude reciba esas."""
+    if os.name == "nt":
+        return
+    casa = pathlib.Path(tempfile.mkdtemp(prefix="cece-graficas-"))
+    (casa / "m").mkdir()
+    shutil.copy(modelo, casa / "m" / "grande.gguf")
+    falso = casa / "magnitude"
+    falso.write_text(MAGNITUDE_DE_MENTIRA, encoding="utf-8")
+    falso.chmod(0o755)
+    reg = casa / "arranques.txt"
+    env = dict(ENV, CECE_HOME=str(casa / "datos"), CECE_MAGNITUDE=str(falso), CECE_PRUEBA_SIN_SITIO="1", CECE_PRUEBA_GPUS=RTX + ";" + RADEON, CECE_SIN_DFLASH="1",
+               REGISTRO_MENTIRA=str(reg), NO_PROXY="127.0.0.1", no_proxy="127.0.0.1")
+    ajuste = lambda: json.loads((casa / "datos" / "UserAndChats" / "config.json").read_text(encoding="utf-8")).get("opciones", {}).get("gpu", "")
+
+    def con(*a, **e):  # abre el chat y devuelve lo que dijo y con qué gráficas arrancó Magnitude
+        reg.write_text("")
+        for f in (casa / "datos" / "perfiles").glob("*magnitude*.json"):
+            f.unlink()
+        c, s = prog(["chat", str(casa / "m" / "grande.gguf"), "--motor", "magnitude-solo", "--pensar", "no", "--sin-revisar", "--max", "24", *a], env=dict(env, **e), entrada="hola\n", timeout=300)
+        return c, s + "\n· gráficas: " + " | ".join(x.split()[-1] for x in reg.read_text().splitlines())
+    try:
+        c, s = prog(["gpu"], env=env)
+        comprobar("cece gpu: enseña las dos, la que se usa y si Magnitude puede con ellas", c, s, 0,
+                  ["▶ 0", "NVIDIA GeForce RTX 5060 Laptop GPU", "1  AMD Radeon 780M Graphics", "uses the RAM", "Magnitude ✓", "Now: NVIDIA GeForce RTX 5060 Laptop GPU (automatic)", "cece gpu both"])
+        c, s = con()
+        comprobar("sin elegir: la dedicada, y se le dice a Magnitude", c, s, 0, ["y responde", "gráficas: vulkan:aa"])
+        c, s = con(CECE_PRUEBA_GPUS=RTX)
+        comprobar("con una sola gráfica no hay nada que decir", c, s, 0, ["y responde", "gráficas: auto"])
+        c, s = con(MENTIRA_RARO="antiguo")
+        comprobar("sin elegir, y un Magnitude de antes: como siempre", c, s, 0, ["y responde", "gráficas: auto"], no_espera=["can't be told"])
+        c, s = prog(["gpu", "both"], env=env)
+        comprobar("cece gpu both", c, s + ajuste(), 0, ["runs on: NVIDIA GeForce RTX 5060 Laptop GPU + AMD Radeon 780M Graphics", "NVIDIA GeForce RTX 5060 Laptop GPU,AMD Radeon 780M Graphics", "20 minutes"])
+        c, s = con()
+        comprobar("las dos: Magnitude las recibe y se cuenta el reparto", c, s, 0, ["y responde", "gráficas: vulkan:aa,vulkan:bb", "🎮 NVIDIA GeForce RTX 5060 Laptop GPU 65% + AMD Radeon 780M Graphics 35%"])
+        c, s = con(MENTIRA_RARO="una")
+        comprobar("las dos, pero Magnitude usa una: se dice por qué", c, s, 0, ["Only NVIDIA GeForce RTX 5060 Laptop GPU", "would be slower"])
+        c, s = con(MENTIRA_RARO="varias")
+        comprobar("si no puede repartirlo, con la primera sola", c, s, 0, ["with NVIDIA GeForce RTX 5060 Laptop GPU alone", "y responde", "gráficas: vulkan:aa,vulkan:bb | vulkan:aa"])
+        c, s = con(MENTIRA_RARO="radeon")
+        comprobar("si no puede con una de las dos, lo dice y va con la otra", c, s, 0, ["Magnitude can't use AMD Radeon 780M Graphics: it has no subgroup of 32", "y responde", "gráficas: vulkan:aa"])
+        c, s = con(MENTIRA_RARO="cuda")
+        comprobar("con CUDA disponible, la NVIDIA va por CUDA", c, s, 0, ["y responde", "gráficas: cuda:aa,vulkan:bb"])
+        c, s = prog(["gpu", "radeon"], env=env)
+        comprobar("cece gpu radeon", c, s + ajuste(), 0, ["runs on: AMD Radeon 780M Graphics", "AMD Radeon 780M Graphics"], no_espera=["NVIDIA"])
+        c, s = con()
+        comprobar("solo la integrada", c, s, 0, ["y responde", "gráficas: vulkan:bb"])
+        c, s = con("--gpu", "0")
+        comprobar("--gpu 0 en la orden manda sobre lo guardado", c, s, 0, ["y responde", "gráficas: vulkan:aa"])
+        c, s = con("--gpu", "rtx, 780m")
+        comprobar("--gpu con nombres", c, s, 0, ["gráficas: vulkan:aa,vulkan:bb"])
+        c, s = con(MENTIRA_RARO="antiguo")
+        comprobar("un Magnitude de antes: no sabe elegir, y se dice", c, s, 0, ["can't be told which graphics card", "y responde", "gráficas: auto"])
+        c, s = con(MENTIRA_RARO="radeon")
+        comprobar("la elegida no le vale a Magnitude: por qué, y otro motor", c, s, 0, ["Magnitude can't use the graphics card you chose (AMD Radeon 780M Graphics: it has no subgroup of 32)"])
+        # Un portátil con batería apaga la dedicada: se avisa y se sigue con lo que hay, sin perder lo elegido.
+        prog(["gpu", "0"], env=env)
+        solo_radeon = dict(CECE_PRUEBA_GPUS=RADEON)
+        c, s = con(**solo_radeon)
+        comprobar("la elegida no está ahora: se avisa y va con la otra", c, s + ajuste(), 0,
+                  ["isn't there now: NVIDIA GeForce RTX 5060 Laptop GPU", "on battery", "Using AMD Radeon 780M Graphics", "y responde", "NVIDIA GeForce RTX 5060 Laptop GPU"])
+        c, s = prog(["gpu", "none"], env=env)
+        comprobar("cece gpu none: solo la CPU", c, s + ajuste(), 0, ["runs on: the CPU", "none"])
+        c, s = con()
+        comprobar("ninguna: Magnitude va con la CPU", c, s, 0, ["y responde", "gráficas: cpu"])
+        c, s = prog(["settings", "gpu", "0,1"], env=env)
+        comprobar("settings gpu 0,1 se guarda por nombre", c, s + ajuste(), 0, ["NVIDIA GeForce RTX 5060 Laptop GPU,AMD Radeon 780M Graphics"])
+        c, s = prog(["gpu", "auto"], env=env)
+        comprobar("cece gpu auto", c, s + "·" + ajuste() + "·", 0, ["(automatic)", "··"])
+        c, s = prog(["gpu", "rtx 9090"], env=env)
+        comprobar("una que no hay: lo dice y no cambia nada", c, s + "·" + ajuste() + "·", 1, ["I can't see «rtx 9090»", "··"])
+        # Dos iguales y nombres parecidos.
+        dos = "NVIDIA GeForce RTX 3090|CUDA|24|0|0000:01:00.0|a1;NVIDIA GeForce RTX 3090|CUDA|24|0|0000:02:00.0|a2;NVIDIA GeForce RTX 3090 Ti|CUDA|24|0|0000:03:00.0|a3"
+        c, s = prog(["gpu", "1"], env=dict(env, CECE_PRUEBA_GPUS=dos))
+        c2, s2 = prog(["gpu"], env=dict(env, CECE_PRUEBA_GPUS=dos))
+        comprobar("dos tarjetas iguales: se distinguen por su número", c or c2, s2 + ajuste(), 0, ["NVIDIA GeForce RTX 3090 #2", "▶ 1  NVIDIA GeForce RTX 3090 #2", "  0  NVIDIA GeForce RTX 3090 #1"], no_espera=["▶ 0", "▶ 2"])
+    finally:
+        shutil.rmtree(casa, ignore_errors=True)
+
+
+def otro_disco():
+    """Una carpeta de otro disco de verdad (en Linux, el de la memoria); si no hay, una carpeta cualquiera."""
+    for d in ("/dev/shm", "/run/shm"):
+        if os.path.isdir(d) and os.access(d, os.W_OK) and os.stat(d).st_dev != os.stat(tempfile.gettempdir()).st_dev and shutil.disk_usage(d).free > 5 << 30:
+            return pathlib.Path(tempfile.mkdtemp(prefix="cece-disco-", dir=d))
+    return pathlib.Path(tempfile.mkdtemp(prefix="cece-disco-"))
+
+
+def probar_discos(modelo):
+    """💽 Elegir el disco y llevar los modelos de uno a otro: sin perder nada, también si el disco se desconecta o se corta a medias."""
+    casa, otro = pathlib.Path(tempfile.mkdtemp(prefix="cece-casa-")), otro_disco()
+    env = dict(ENV, CECE_HOME=str(casa), CECE_PRUEBA_DISCOS=f"{casa}|Windows|NVMe SSD;{otro}|Datos|hard disk")
+    env.pop("CECE_MODELOS", None)
+    cat = lambda: json.loads((casa / "catalogo.json").read_text(encoding="utf-8"))["modelos"]
+    ins = lambda i: next((m["instalado"] for m in cat() if m["id"] == i and "instalado" in m), {})
+    ajuste = lambda: json.loads((casa / "UserAndChats" / "config.json").read_text(encoding="utf-8")).get("opciones", {}).get("disco", "")
+    en = lambda *p: str(otro.joinpath("cece-local-ai", "Modelos", *p))
+    hay = lambda p: "hay" if pathlib.Path(p).exists() else "no hay"
+    try:
+        m = casa / "Modelos" / "grande"
+        m.mkdir(parents=True)
+        shutil.copy(modelo, m / "grande.gguf")
+        prog(["models"], env=env)
+        prog(["install", str(m / "grande.gguf")], env=env)
+        for n in (".storage-probe", ".lock"):  # (los archivos de trabajo que deja Magnitude junto al modelo)
+            (m / n).write_bytes(b"x" * 1000)
+        shutil.copy(modelo, casa / "Modelos" / "suelto.gguf")
+        c, s = prog(["disk"], env=env)
+        comprobar("cece disk: los discos y qué modelos hay en cada uno", c, s, 0, ["▶ 1", "Windows", "NVMe SSD", "2  " + str(otro), "Datos", "hard disk", "grande", "suelto", "cece disk move"])
+        c, s = prog(["disk", "datos"], env=env)
+        comprobar("elegir disco por su etiqueta", c, s + ajuste(), 0, ["From now on the models go to " + en(), "slow disk", "Still on another disk", "cece disk move all", en()])
+        c, s = prog(["models"], env=env)
+        comprobar("los del otro disco siguen ahí", c, s, 0, ["✓ grande", "suelto"])
+        c, s = prog(["disk", "move", "grande"], env=env)
+        n = ins("grande").get("archivo", "")
+        igual = pathlib.Path(n).exists() and pathlib.Path(n).read_bytes() == pathlib.Path(modelo).read_bytes()
+        comprobar("mover un modelo: igual, apuntado en el catálogo y sin dejar nada atrás", c, s + f"\n{n}\nigual={igual}\noriginal: {hay(m)}\ntrabajo: {len(list(otro.rglob('.*')))}", 0,
+                  ["Moved", en("grande", "grande.gguf"), "igual=True", "original: no hay", "trabajo: 0"])
+        c, s = prog(["disk", "move", "suelto", "2"], env=env)
+        c2, s2 = prog(["bench", "suelto", "--prompt", "16", "--gen", "4", "--rep", "1", "--motor", "llama", "--sin-revisar"], env=env)
+        comprobar("mover uno suelto, y se usa desde el otro disco", c or c2, s + s2 + hay(casa / "Modelos" / "suelto.gguf") + " " + hay(en("suelto.gguf")), 0, ["Moved", "no hay hay", "tok/s"])
+        c, s = prog(["disk", "auto"], env=env)
+        comprobar("disk auto: el de siempre", c, s + "·" + ajuste() + "·", 0, [str(casa / "Modelos"), "··"])
+        c, s = prog(["disk", "move", "grande", "1", "--keep"], env=env)
+        comprobar("copiar con --keep", c, s + hay(n) + ins("grande").get("archivo", ""), 0, ["Copied", "hay" + str(m)])
+        c, s = prog(["uninstall", "grande", "--yes"], env=env)
+        comprobar("desinstalar quita las dos copias", c, s + hay(n) + hay(m), 0, ["no hayno hay"])
+        # 🔌 El disco se desconecta: se dice, no se baja otra vez ni se desinstala a medias; al volver, todo sigue.
+        prog(["disk", "2"], env=env)
+        pathlib.Path(en("grande")).mkdir(parents=True)
+        shutil.copy(modelo, en("grande", "grande.gguf"))
+        prog(["install", en("grande", "grande.gguf")], env=env)
+        lejos = otro.with_name(otro.name + "-fuera")
+        os.rename(otro, lejos)
+        try:
+            sin = dict(env, CECE_PRUEBA_DISCOS=f"{casa}|Windows|NVMe SSD")
+            c, s = prog(["disk"], env=sin)
+            comprobar("disco desconectado: avisa y sigue con el de siempre", c, s, 0, ["isn't connected now", "New models go to " + str(casa / "Modelos")])
+            c, s = prog(["models"], env=sin)
+            comprobar("disco desconectado: el catálogo lo marca", c, s, 0, ["its disk isn't connected"])
+            c, s = prog(["chat", "grande"], env=sin, entrada="hola\n")
+            comprobar("disco desconectado: el chat lo dice y no lo baja otra vez", c, s, 1, ["is on a disk that isn't connected now", "Connect it"], ["isn't installed yet", "Hugging Face"])
+            c, s = prog(["uninstall", "grande", "--yes"], env=sin)
+            comprobar("disco desconectado: no se desinstala a medias", c, s + hay(otro), 1, ["isn't connected", "no hay"])
+        finally:
+            os.rename(lejos, otro)
+        c, s = prog(["models"], env=env)
+        comprobar("al volver a conectarlo, todo sigue", c, s, 0, ["✓ grande", "suelto"], ["isn't connected"])
+        # Un archivo tuyo, de fuera de las carpetas de Cece: se copia.
+        mio = casa / "mio"
+        mio.mkdir()
+        shutil.copy(modelo, mio / "mio.gguf")
+        prog(["install", str(mio / "mio.gguf")], env=env)
+        c, s = prog(["disk", "move", "mio", "2"], env=env)
+        comprobar("un archivo tuyo se copia y el tuyo se queda", c, s + hay(mio / "mio.gguf") + ins("mio").get("archivo", ""), 0, ["Copied", "hay" + en("mio", "mio.gguf")])
+        for que, args, espera in (("un disco que no hay", ["disk", "Z:"], "can't find"), ("un modelo que no hay", ["disk", "move", "nada", "2"], "isn't installed"), ("--disk que no hay", ["models", "--disk", "Q:"], "can't find")):
+            c, s = prog(args, env=env)
+            comprobar(que, c, s, 1, [espera])
+        c, s = prog(["settings", "disk", str(otro / "IA")], env=env)
+        comprobar("una carpeta cualquiera", c, s + ajuste(), 0, [str(otro / "IA")])
+        c, s = prog(["disk", "--measure"], env=env)
+        comprobar("medir los discos (y sin dejar el archivo de prueba)", c, s + f"\nrestos: {len(list(casa.rglob('.cece*'))) + len(list(otro.rglob('.cece*')))} · medidos: {s.count('GB/s')}", 0, ["restos: 0 · medidos: 2"])
+        # Ctrl+C a medias: todo como estaba.
+        if os.name != "nt" and os.stat(casa).st_dev != os.stat(otro).st_dev and shutil.disk_usage(casa).free > 3 << 30 and shutil.disk_usage(otro).free > 3 << 30:
+            g = casa / "Modelos" / "gordo"
+            g.mkdir()
+            shutil.copy(modelo, g / "gordo.gguf")
+            with open(g / "extra.bin", "wb") as f:
+                for _ in range(1000):
+                    f.write(b"\1" * (1 << 20))
+            prog(["models"], env=env)
+            pr = subprocess.Popen([PROGRAMA, "disk", "move", "gordo", "2", "--sin-color", "--progreso"], env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+            t0 = time.time()
+            while time.time() - t0 < 20 and pr.poll() is None and not any(x.stat().st_size > 50 << 20 for x in otro.rglob("*.mudanza")):
+                time.sleep(0.01)
+            pr.send_signal(signal.SIGINT)
+            s = pr.communicate(timeout=60)[0].decode("utf-8", "replace")
+            comprobar("Ctrl+C a medias: todo sigue donde estaba", pr.returncode, s + f"\nen el otro: {hay(en('gordo'))} · aquí: {len(list(g.iterdir()))}", 1, ["everything is still where it was", "en el otro: no hay · aquí: 2"])
+    finally:
+        shutil.rmtree(casa, ignore_errors=True)
+        shutil.rmtree(otro, ignore_errors=True)
+
+
+def probar_panel_elegir(modelo):
+    """🎮💽 Lo mismo desde el panel, con Cece abierto: vale desde el siguiente mensaje, y el panel responde mientras se abre un modelo."""
+    if os.name == "nt":
+        return
+    import http.client
+    casa, otro = pathlib.Path(tempfile.mkdtemp(prefix="cece-elegir-")), otro_disco()
+    falso = casa / "magnitude"
+    falso.write_text(MAGNITUDE_DE_MENTIRA, encoding="utf-8")
+    falso.chmod(0o755)
+    with socket.socket() as x:
+        x.bind(("127.0.0.1", 0))
+        puerto = x.getsockname()[1]
+    reg = casa / "arranques.txt"
+    env = dict(ENV, CECE_HOME=str(casa / "datos"), CECE_MAGNITUDE=str(falso), CECE_PRUEBA_SIN_SITIO="1", CECE_PRUEBA_GPUS=RTX + ";" + RADEON, CECE_SIN_DFLASH="1", MENTIRA_TARDA="3",
+               CECE_PRUEBA_DISCOS=f"{casa}|Windows|NVMe SSD;{otro}|Datos|SSD", REGISTRO_MENTIRA=str(reg), NO_PROXY="127.0.0.1", no_proxy="127.0.0.1")
+    m = casa / "datos" / "Modelos" / "grande"
+    m.mkdir(parents=True)
+    shutil.copy(modelo, m / "grande.gguf")
+    prog(["install", str(m / "grande.gguf")], env=env)
+    prog(["settings", "motor", "magnitude-solo"], env=env)
+    log = open(casa / "servir.log", "w+", encoding="utf-8")
+    serv = subprocess.Popen([PROGRAMA, "servir", "--port", str(puerto), "--sin-movil", "--sin-color"], env=env, stdout=log, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL)
+    token = ""
+
+    def pedir(ruta, cuerpo=None, timeout=60):
+        c = http.client.HTTPConnection("127.0.0.1", puerto, timeout=timeout)
+        c.request("POST" if cuerpo is not None else "GET", ruta, json.dumps(cuerpo) if cuerpo is not None else None, {"X-Cece-Token": token, "Content-Type": "application/json"})
+        r = c.getresponse()
+        t = r.read().decode("utf-8", "replace")
+        c.close()
+        return r.status, t
+
+    graficas = lambda: " | ".join(x.split()[-1] for x in reg.read_text().splitlines()) if reg.exists() else ""
+    decir = lambda: pedir("/api/chat", {"mensaje": "hola", "nivel": "no"})[1]
+    try:
+        for _ in range(80):
+            try:
+                token = re.search(r'TOKEN\s*=\s*"([^"]+)"', pedir("/")[1]).group(1)
+                break
+            except OSError:
+                time.sleep(0.25)
+        # ⏳ Mientras se abre un modelo (con Magnitude, minutos), el panel tiene que seguir vivo aunque pregunte cada segundo.
+        h = threading.Thread(target=decir)
+        h.start()
+        time.sleep(0.8)
+        t0 = time.time()
+        vs = [pedir("/api/estado", timeout=10)[1] for _ in range(3)]
+        tardo = time.time() - t0
+        h.join()
+        comprobar("panel: responde mientras se abre un modelo, y dice cuál", 0, f"rápido={tardo < 1.5} ({tardo:.2f} s) " + json.dumps(json.loads(vs[-1]).get("cargando"), ensure_ascii=False), 0, ["rápido=True", '"id": "grande"'])
+        comprobar("panel: el estado de después ya no lo dice", 0, json.dumps(json.loads(pedir("/api/estado")[1]).get("cargando")) + " " + graficas(), 0, ["null vulkan:aa"])
+        c, s = pedir("/api/graficas")
+        comprobar("panel: las gráficas", 0 if c == 200 else c, s, 0, ['"usa":"NVIDIA GeForce RTX 5060 Laptop GPU"', '"nombre":"AMD Radeon 780M Graphics"', '"a_mano":false'])
+        c, s = pedir("/api/graficas", {"elegir": "0,1"})
+        reg.write_text("")
+        ev = decir()
+        comprobar("panel: elegir las dos vale desde el siguiente mensaje, sin reiniciar", 0 if c == 200 else c, s + ev[-600:] + "\n· " + graficas(), 0, ['"a_mano":true', "y responde", "· vulkan:aa,vulkan:bb"])
+        c, s = pedir("/api/config", {"clave": "gpu", "valor": "1"})
+        reg.write_text("")
+        ev = decir()
+        comprobar("panel: y cambiar a la otra", 0 if c == 200 else c, s + ev[-600:] + "\n· " + graficas(), 0, ["y responde", "· vulkan:bb"])
+        reg.write_text("")
+        ev = decir()
+        comprobar("panel: sin cambios no se vuelve a abrir", 0, ev[-600:] + "\n· " + graficas() + "·", 0, ["y responde", "· ·"])
+        c, s = pedir("/api/graficas", {"elegir": "rtx 9090"})
+        comprobar("panel: una que no hay", c, s, 400, ["I can't see"])
+        # 💽
+        c, s = pedir("/api/discos")
+        comprobar("panel: los discos", 0 if c == 200 else c, s, 0, ['"nombre":"Datos"', '"tipo":"NVMe SSD"', '"id":"grande"', '"elegido":true'])
+        c, s = pedir("/api/discos", {"elegir": str(otro)})
+        comprobar("panel: elegir otro disco", 0 if c == 200 else c, s, 0, [str(otro / "cece-local-ai" / "Modelos").replace("\\", "\\\\")])
+        c, s = pedir("/api/modelos/mover", {"id": "grande", "disco": str(otro)})
+        t0 = time.time()
+        while time.time() - t0 < 30 and '"en marcha"' in pedir("/api/descargas")[1]:
+            time.sleep(0.2)
+        d = pedir("/api/descargas")[1]
+        nuevo = otro / "cece-local-ai" / "Modelos" / "grande" / "grande.gguf"
+        reg.write_text("")
+        ev = decir()
+        comprobar("panel: mover un modelo abierto (se cierra, se mueve y se vuelve a abrir desde el otro disco)", 0 if c == 200 else c, s + d + f" nuevo={nuevo.exists()} viejo={m.exists()}" + ev[-600:] + "· " + graficas(), 0,
+                  ['"estado":"hecha"', "Moved", "nuevo=True viejo=False", "y responde", "· vulkan:bb"])
+        c, s = pedir("/api/modelos")
+        comprobar("panel: el catálogo dice en qué disco está", 0 if c == 200 else c, s[-20000:], 0, ['"disco":"' + str(otro), '"falta":false'])
+        c, s = pedir("/api/modelos/mover", {"id": "nada", "disco": str(otro)})
+        comprobar("panel: mover uno que no hay", c, s, 400, ["isn't installed"])
+    except Exception as e:
+        log.flush()
+        comprobar("panel: elegir gráfica y disco", 1, f"{e!r}\n" + (casa / "servir.log").read_text(encoding="utf-8")[-3000:], 0)
+    finally:
+        serv.terminate()
+        try:
+            serv.wait(timeout=30)
+        except subprocess.TimeoutExpired:
+            serv.kill()
+        log.close()
+        shutil.rmtree(casa, ignore_errors=True)
+        shutil.rmtree(otro, ignore_errors=True)
 
 
 def probar_no_cabe(modelo):
@@ -1583,6 +1886,9 @@ def main():
         p("instalar un .gguf propio", ["instalar", str(moe), "--si"], ["Got it"], timeout=900)
         probar_descarga(densa)
         probar_no_cabe(moe)
+        probar_graficas(moe)
+        probar_discos(moe)
+        probar_panel_elegir(moe)
         if (m / "prueba-moe-F16.gguf").is_file():
             probar_dflash(m / "prueba-moe-F16.gguf")
         probar_charla_panel(moe)
@@ -1952,7 +2258,7 @@ def main():
             p("híbrido: ik comprobado antes de usarlo", ["bench", "hibrido-prueba-F16", "--motor", "cece", "--prompt", "32", "--gen", "4",
               "--rep", "1", "--sin-revisar"], ["mean"], no_espera=["⚠", "no pudo leer"], timeout=900)
         p("usar", ["usar", "llama-moe"], ["Default model"])
-        p("desinstalar", ["desinstalar", "phi3-dense", "--si"], ["Desinstalado"])
+        p("desinstalar", ["desinstalar", "phi3-dense", "--si"], ["Uninstalled"])
         if a.nucleo:
             nucleo = None
             for c in pathlib.Path(a.nucleo).rglob("nucleo-prueba*"):

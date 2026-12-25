@@ -9,7 +9,7 @@
 Own C++ engine · OpenAI- and Anthropic-compatible API · web panel · agent that drives the computer · Windows, macOS, Linux, ARM64 and Android
 
 [![Tests](https://github.com/cece131015-ctrl/cece-local-ai-run/actions/workflows/pruebas.yml/badge.svg)](https://github.com/cece131015-ctrl/cece-local-ai-run/actions/workflows/pruebas.yml)
-![Version](https://img.shields.io/badge/version-5.4.2-blue)
+![Version](https://img.shields.io/badge/version-5.5.0-blue)
 ![Systems](https://img.shields.io/badge/Windows%20%7C%20macOS%20%7C%20Linux%20%7C%20ARM64%20%7C%20Android-informational)
 [![License](https://img.shields.io/badge/license-MIT-green)](LICENSE)
 
@@ -120,11 +120,31 @@ Panel → **Settings** (or `cece settings`):
 |---|---|
 | 🧠 Engine | `auto` · `mixto` (ik reads + own writes) · `magnitude` · `magnitude-solo` · `ik` · `cece` · `llama` (backup) |
 | 📖 Reader | `ik` · `cece` · `auto` |
-| 🎮 GPU backend | `auto` · `cuda` · `nvdriver` (Linux) · `vulkan` · `metal` · `rocm` · `sycl` · `cpu` |
+| 🎮 Graphics card | one, the other or both: `cece gpu` (`cece gpu both`) |
+| 💽 Disk | where the models live and run from: `cece disk D:` · `cece disk move MODEL D:` |
+| 🔌 GPU backend | `auto` · `cuda` · `nvdriver` (Linux) · `vulkan` · `metal` · `rocm` · `sycl` · `cpu` |
 | 🔑 API keys | create, list and revoke keys for the local API |
 | 🔐 Agent permissions | `cece settings permissions ask` · `free` · `admin` (see [Two modes](#-two-modes)) |
 | 🧹 PC optimizer | on by default (Windows) · `cece settings optimizar no` · `cece settings close discord,chrome` |
 | 🔄 Update | engine, app and panel in one click |
+
+### 🎮💽 Which graphics card, which disk
+
+They work with every engine, **Magnitude too**, and apply from your next message.
+
+| You want | Type (or pick it in **Settings**) |
+|---|---|
+| See your cards and choose | `cece gpu` |
+| One of them | `cece gpu 0` · `cece gpu radeon` |
+| Both, sharing the model | `cece gpu both` |
+| Back to automatic · CPU only | `cece gpu auto` · `cece gpu none` |
+| See your disks (and how fast they read) | `cece disk` · `cece disk --measure` |
+| Run the AI from another disk | `cece disk D:` (it offers to move your models) |
+| Move just one model | `cece disk move qwen3.6-35b-a3b D:` |
+
+- **Two cards help when the model doesn't fit in one.** If it fits, one is usually faster, and Magnitude checks it by itself: when it
+  opens the model, Cece says how it was shared («RTX 5060 65% + Radeon 780M 35%») or why only one is used.
+- **An SSD, better NVMe.** What doesn't fit in the graphics card and the RAM is read from the disk while it writes.
 
 ## 🏎️ Speed (token generation)
 
@@ -321,6 +341,7 @@ Keys live in `UserAndChats/claves.json`, readable only by your user. They never 
 | `bench [model]` | measure tok/s |
 | `settings [key value]` | defaults (engine, reader, backend…) |
 | `integrate --auto` · `api-keys` · `keys` | connect coding tools · local API keys · cloud keys |
+| `gpu [0\|both\|auto]` · `disk [D:]` | 🎮 choose the graphics card · 💽 choose the disk and move models |
 | `computer` · `gpus` | what it sees and uses · drivers |
 | `dflash MODEL` | ⚡ download the DFlash-2 of a model you already have |
 | `optimize` | 🧹 free RAM now and see which programs use the graphics card |
