@@ -1,9 +1,9 @@
-# 🌋 Compila Magnitude (github.com/magnitudedev/magnitude, Apache 2.0) en el momento de construir «cece-magnitude».
+# 🌋 Compila Magnitude (github.com/magnitudedev/magnitude, Apache 2.0) en el momento de construir «cece-gigant» (Cece Gigant Model Motor)
 #   cmake -DCOMMIT=… -DTRABAJO=<carpeta> -DSALIDA=<carpeta del programa> -P magnitude.cmake
 # 1) Baja su código en el commit fijado (solo ese commit, con git) y le añade magnitude.patch: elegir varias gráficas a la vez
-# (su motor ya sabe repartir un modelo entre ellas, pero su programa suelto no lo dejaba pedir), decir cuáles ve y repartirlo según lo
-# que cabe en cada una (él, solo según su velocidad).  2) Lo compila
-# con cargo (su motor, magnitude-engine).  3) Lo deja junto al programa como cece-magnitude(.exe), con su licencia
+# (su motor ya sabe repartir un modelo entre ellas, pero su programa suelto no lo dejaba pedir), decir cuáles ve y contar lo que pesa de
+# verdad la parte de cada una.  2) Lo compila
+# con cargo (su motor, magnitude-engine).  3) Lo deja junto al programa como cece-gigant(.exe), con su licencia
 # (LICENSE-magnitude.txt).
 cmake_minimum_required(VERSION 3.18)
 
@@ -103,7 +103,7 @@ else()
   set(_exe "")
 endif()
 file(MAKE_DIRECTORY ${SALIDA})
-execute_process(COMMAND ${CMAKE_COMMAND} -E copy_if_different ${TRABAJO}/target/release/magnitude-engine${_exe} ${SALIDA}/cece-magnitude${_exe}
+execute_process(COMMAND ${CMAKE_COMMAND} -E copy_if_different ${TRABAJO}/target/release/magnitude-engine${_exe} ${SALIDA}/cece-gigant${_exe}
                 RESULT_VARIABLE r)
 if(NOT r EQUAL 0)
   message(FATAL_ERROR "Magnitude: no pude copiarlo junto al programa (¿está abierto?)")
@@ -114,4 +114,4 @@ foreach(l LICENSE LICENSE.md LICENSE.txt)
     break()
   endif()
 endforeach()
-message(STATUS "🌋 Magnitude listo: ${SALIDA}/cece-magnitude${_exe}")
+message(STATUS "🌋 Magnitude listo: ${SALIDA}/cece-gigant${_exe}")

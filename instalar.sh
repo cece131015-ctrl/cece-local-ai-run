@@ -427,17 +427,17 @@ fi
 # 🌋 Magnitude (github.com/magnitudedev/magnitude, Apache 2.0): su motor en Rust.  Reparte el modelo entre la gráfica,
 # la RAM y el SSD, deja la tabla Engram de Qwen4 y DeepSeek V4.1 en el SSD y usa la gráfica (CUDA, Vulkan o Metal).
 if [[ -n "${CECE_SIN_MAGNITUDE:-}" ]]; then
-  echo "  (CECE_SIN_MAGNITUDE: no Magnitude)"
+  echo "  (CECE_SIN_MAGNITUDE: no Cece Gigant Model Motor)"
 elif command -v cargo >/dev/null 2>&1; then
-  echo "🌋 Building Magnitude (it splits the model across GPU, RAM and SSD; the first time takes a while)…"
-  if cmake --build build --config Release --target cece-magnitude > build/magnitude.log 2>&1; then
-    echo "✓ Magnitude ready (cece-magnitude)"
+  echo "🌋 Building Cece Gigant Model Motor (it splits the model across GPU, RAM and SSD; the first time takes a while)…"
+  if cmake --build build --config Release --target cece-gigant > build/magnitude.log 2>&1; then
+    echo "✓ Cece Gigant Model Motor ready (cece-gigant)"
   else
-    echo "⚠ Magnitude couldn't be built: ik_llama.cpp runs those models (details in build/magnitude.log)"
+    echo "⚠ Cece Gigant Model Motor couldn't be built: ik_llama.cpp runs those models (details in build/magnitude.log)"
     grep -E "error[: ]|Magnitude:" build/magnitude.log | head -n 25 || true
   fi
 else
-  echo "  (without Rust there's no Magnitude: ik_llama.cpp runs the models it would run; install rustup from https://rustup.rs)"
+  echo "  (without Rust there's no Cece Gigant Model Motor: ik_llama.cpp runs the models it would run; install rustup from https://rustup.rs)"
 fi
 
 # 🪟 Cece, la app con ventana: GTK + WebKitGTK en Linux, Cocoa + WKWebView en macOS.
@@ -565,6 +565,7 @@ if [[ $nvdriver_pedido == 1 ]]; then
   instalar_nvdriver
 fi
 # 📲 Cece para Android: la app del móvil (versión «android-latest» de GitHub), para dársela al móvil desde Cece → 📱 Móvil.
+rm -f "$destino/cece-magnitude"  # (ahora es cece-gigant)
 if [[ $termux == 0 ]] && curl -fsSL -o "$destino/cece.apk.nuevo" https://github.com/cece131015-ctrl/cece-local-ai-run/releases/download/android-latest/cece.apk 2>/dev/null; then
   mv -f "$destino/cece.apk.nuevo" "$destino/cece.apk" && echo "✓ Android app ready for the phone (Cece → 📱 Phone)"
 else

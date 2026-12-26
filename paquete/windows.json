@@ -11,5 +11,9 @@
   "cudart": {
     "url": "https://github.com/ggml-org/llama.cpp/releases/download/b12931/cudart-llama-bin-win-cuda-13.5-x64.zip",
     "sha256": "c2bf4cc202bfbaaa7a0b75f5082457c3811326947bb216059b72839d844e9cba"
+  },
+  "nvrtc": {
+    "url": "https://files.pythonhosted.org/packages/52/de/823919be3b9d0ccbf1f784035423c5f18f4267fb0123558d58b813c6ec86/nvidia_cuda_nvrtc_cu12-12.9.86-py3-none-win_amd64.whl",
+    "sha256": "72972ebdcf504d69462d3bcd67e7b81edd25d0fb85a2c46d3ea3517666636349"
   }
 }

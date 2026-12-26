@@ -55,6 +55,7 @@ class MotorServidor {
     virtual bool concurrente() const { return false; }     // 🚦 atiende varias peticiones a la vez (lote continuo)
     virtual bool ve_imagenes() const { return false; }     // 🖼 entiende capturas de pantalla (modo agente)
     virtual jsonv lote() const { return jsonv(); }
+    virtual long limite_peticion() const { return 0; }     // ☁️ los tokens por petición que deja el plan de la empresa (0: no se sabe)
     bool local() const { return std::string(tipo()) != "api"; }
 };
 
@@ -91,6 +92,10 @@ template <class M> class Adaptador : public MotorServidor {
     }
     const char * tipo() const override { return tipo_; }
     bool ve_imagenes() const override { return m.ve_imagenes(); }
+    long limite_peticion() const override {
+        if constexpr (std::is_same_v<M, MotorRemoto>) return m.limite_peticion();
+        return 0;
+    }
     bool concurrente() const override {
         if constexpr (std::is_same_v<M, MotorCece>) return m.en_lote();
         return false;
@@ -650,7 +655,11 @@ class Servidor {
         if (destino_de_texto(nombre, d)) {  // ☁️ por API key
             std::string origen;
             const std::string clave = clave_de(*d.prov, &origen);
-            if (clave.empty()) { err = std::string("missing the API key of ") + d.prov->nombre + " (cece-local-ai-run keys set " + d.prov->id + ")"; return nullptr; }
+            if (!empresa_lista(*d.prov)) {
+                err = es_nube_auto(d.prov) ? "Cloud Auto needs an API key: add one in «API keys» (Groq, Google, Cerebras, Mistral and OpenRouter have free ones)"
+                                           : std::string("missing the API key of ") + d.prov->nombre + " (add it in «API keys», or: cece-local-ai-run keys set " + d.prov->id + ")";
+                return nullptr;
+            }
             auto x = std::make_unique<Adaptador<MotorRemoto>>("api");
             x->m.configurar(d, clave, a.str("--url"), 0);
             x->desc = x->m.descripcion();
@@ -924,10 +933,26 @@ class Servidor {
         optimizar::despierto();
         preparar_imagenes(p.mensajes, mc.motor->ve_imagenes());  // 👁 si no ve imágenes, una nota en su lugar
         const bool con_herr = !p.herramientas.empty() && !p.sin_herramientas;
-        struct Espera { ~Espera() { g_espera_api = nullptr; } } espera;
+        struct Espera { ~Espera() { g_espera_api = nullptr; g_aviso_api = nullptr; } } espera;
         if (auto * ep = dynamic_cast<EmisorPanel *>(&em)) { ep->pensando = segundos_unix(); g_espera_api = &ep->espera_api; }
-        std::string sistema = p.sistema;
-        if (con_herr) sistema += (sistema.empty() ? "" : "\n\n") + bloque_herramientas(p.herramientas);
+        std::function<void(const std::string &)> aviso_api = [&em](const std::string & t) {
+            if (auto * ep = dynamic_cast<EmisorPanel *>(&em)) ep->dato({{"tipo", "aviso"}, {"texto", t}});
+        };
+        g_aviso_api = &aviso_api;
+        // 🧰 Las herramientas ocupan lo justo: enteras si hay sitio de sobra; más cortas si lo lee este equipo (cada mil tokens de
+        // instrucciones son segundos de espera), si el contexto es pequeño o si el plan de la empresa deja poco por minuto.
+        const auto con_instrucciones = [&](long plan) {
+            std::string s = p.sistema;
+            if (!con_herr) return s;
+            const long ctx = (long) mc.motor->contexto();
+            long sitio = mc.motor->local() ? std::clamp(ctx / 12, 1000L, 1500L) : std::max(6000L, ctx / 6);  // (en tokens)
+            if (plan > 0) sitio = std::max(400L, std::min(sitio, plan * 22 / 100));  // (cada paso las vuelve a mandar)
+            if (p.api != "" && p.api != "panel" && plan == 0) sitio = 1000000;  // (las de otro programa van como él las manda)
+            const std::string b = bloque_a_medida(p.herramientas, (size_t) sitio * 7 / 2);
+            return s + (s.empty() ? "" : "\n\n") + b;
+        };
+        long plan = mc.motor->limite_peticion();
+        std::string sistema = con_instrucciones(plan);
         NivelPensar nivel;
         nivel.nombre = !p.nivel.empty() ? p.nivel : cargar_config().value("opciones", jsonv::object()).value("pensar", std::string("medio"));
         if (!NivelPensar::es_numero(nivel.nombre) && std::string(" no bajo medio alto extra max xmax ").find(" " + nivel.nombre + " ") == std::string::npos)
@@ -977,7 +1002,15 @@ class Servidor {
             g_parar_hilo = false;
             g_programando = con_herr && !p.solo_web;  // 🧑‍💻 con herramientas (agente, VS Code, Claude Code…): muestreo de código
             int olvidados = 0;
+            g_puede_encoger = con_herr && plan == 0;
             x.r = responder_entero(*mc.motor, p.mensajes, sistema, nivel, p.max_tokens, olvidados);
+            if (g_puede_encoger && x.r.no_cupo > 0 && x.r.texto.empty() && !x.r.parada) {  // ✂️ no le cabía a su plan: con las herramientas en corto
+                plan = x.r.no_cupo;
+                sistema = con_instrucciones(plan);
+                g_puede_encoger = false;
+                x.r = responder_entero(*mc.motor, p.mensajes, sistema, nivel, p.max_tokens, olvidados);
+            }
+            g_puede_encoger = false;
             g_programando = false;
             // 📖 Lo último que escribiste y lo que respondió, al diccionario Engram (para todos los modelos).
             for (size_t i = p.mensajes.size(); i-- > 0;)
@@ -1113,6 +1146,37 @@ class Servidor {
                 probado(true);
                 if (!mc && !(mc = obtener(modelo, err))) return;
             }
+            const char * const pide = "Describe this image in detail for someone who can't see it: what there is, where, colors, people's actions, and every text "
+                                      "in it copied exactly. If it's a grid of frames of a video, tell what happens from the first to the last. Just the description.";
+            const auto describir = [&](const std::string & quien, auto && preguntar) {
+                for (const auto & f : faltan) {
+                    std::error_code ec;
+                    if (fs::exists(nota(f), ec)) continue;
+                    Mensaje q;
+                    q.rol = "user";
+                    q.texto = pide;
+                    q.imagenes = {f};
+                    NivelPensar no;
+                    no.nombre = "no";
+                    int olv = 0;
+                    DestinoTrozo callado = [](const std::string &, bool) { return true; };
+                    g_destino = &callado;
+                    const Respuesta r = preguntar(std::vector<Mensaje>{q}, no, olv);
+                    g_destino = nullptr;
+                    if (!r.texto.empty()) escribir_archivo(nota(f), "[👁 The image, described by " + (r.quien.empty() ? quien : r.quien) + ": " + r.texto + "]");
+                }
+            };
+            // ☁️ Si contesta una IA por internet, la mira otra de las tuyas que sí ve: segundos, en vez de abrir aquí un modelo de varios GB.
+            // (Con un modelo de este equipo no: tus imágenes no salen de él.)
+            if (!mc->motor->local())
+                if (const auto v = candidatos_ia(2500, true); !v.empty()) {
+                    std::printf("%s👁 %s can't see: %s looks at the image for it%s\n", TENUE, modelo.c_str(), v[0].d.id().c_str(), RESET);
+                    MotorRemoto o;
+                    o.configurar({&proveedor_nube(), "auto"}, "", "", 0);
+                    describir(v[0].d.id(), [&](const std::vector<Mensaje> & m, const NivelPensar & n, int & olv) { return o.responder(m, "", n, 900, olv); });
+                    std::error_code ec;
+                    faltan.erase(std::remove_if(faltan.begin(), faltan.end(), [&](const std::string & f) { return fs::exists(nota(f), ec); }), faltan.end());
+                }
             std::string otro;  // (de los instalados, el más pequeño: el que antes se abre)
             uint64_t pesa = 0;
             const auto mirar_otro = [&](const std::string & id, uint64_t b) {
@@ -1122,27 +1186,13 @@ class Servidor {
             for (const auto & m : cat["modelos"])
                 if (m.contains("instalado")) mirar_otro(m.value("id", ""), m["instalado"].is_object() ? m["instalado"].value("bytes", (uint64_t) 0) : 0);
             for (const auto & f : modelos_sueltos(cat)) { std::error_code ec; mirar_otro(nombre_suelto(f), fs::file_size(f, ec)); }
-            if (!otro.empty()) {
+            if (!otro.empty() && !faltan.empty()) {
                 std::printf("%s👁 %s can't see: %s looks at the image for it%s\n", TENUE, modelo.c_str(), otro.c_str(), RESET);
                 mc.reset();
                 std::string e2;
                 if (auto o = abrir_con_vision(otro, e2); o && o->motor->ve_imagenes()) {
-                    for (const auto & f : faltan) {
-                        Mensaje q;
-                        q.rol = "user";
-                        q.texto = "Describe this image in detail for someone who can't see it: what there is, where, colors, people's actions, and every text "
-                                  "in it copied exactly. If it's a grid of frames of a video, tell what happens from the first to the last. Just the description.";
-                        q.imagenes = {f};
-                        NivelPensar no;
-                        no.nombre = "no";
-                        int olv = 0;
-                        DestinoTrozo callado = [](const std::string &, bool) { return true; };
-                        std::lock_guard<std::mutex> l(o->mu);
-                        g_destino = &callado;
-                        const Respuesta r = o->motor->responder({q}, "", no, 900, olv);
-                        g_destino = nullptr;
-                        if (!r.texto.empty()) escribir_archivo(nota(f), "[👁 The image, described by " + otro + ": " + r.texto + "]");
-                    }
+                    std::lock_guard<std::mutex> l(o->mu);
+                    describir(otro, [&](const std::vector<Mensaje> & m, const NivelPensar & n, int & olv) { return o->motor->responder(m, "", n, 900, olv); });
                 }
                 if (!(mc = obtener(modelo, err))) return;
             }
@@ -1434,12 +1484,11 @@ class Servidor {
         if (adoptar_de_carpetas(cat)) guardar_catalogo(cat);
         for (const auto & m : cat["modelos"]) if (m.contains("instalado")) anadir(m.value("id", ""), "cece-local");
         for (const auto & f : modelos_sueltos(cat)) anadir(nombre_suelto(f), "cece-local");
-        size_t n = 0;
-        const Proveedor * pv = proveedores(n);
-        for (size_t i = 0; i < n; ++i) if (!clave_de(pv[i]).empty()) {
-            const ModelosDe md = modelos_de(pv[i]);
-            anadir(std::string(pv[i].id) + ":" + md.modelo, pv[i].id);
-            for (const auto & x : md.lista) if (x != md.modelo) anadir(std::string(pv[i].id) + ":" + x, pv[i].id);
+        if (empresa_lista(proveedor_nube())) anadir("cloud:auto", "cece-cloud");
+        for (const Proveedor * pv : todos_los_proveedores()) if (empresa_lista(*pv)) {
+            const ModelosDe md = modelos_de(*pv);
+            if (!md.modelo.empty()) anadir(std::string(pv->id) + ":" + md.modelo, pv->id);
+            for (const auto & x : md.lista) if (x != md.modelo) anadir(std::string(pv->id) + ":" + x, pv->id);
         }
         for (const auto & ag : agentes_.lista()) anadir("agente:" + ag.nombre, "cece-agente");
         const std::string def = modelo_defecto();
@@ -1518,15 +1567,13 @@ class Servidor {
             r["sueltos"].push_back({{"id", nombre_suelto(f)}, {"bytes", info.ok ? info.bytes_total : 0}, {"cuant", info.ok ? info.tipo_principal : ""}, {"disco", disco_id(f)}});
         }
         r["api"] = jsonv::array();
-        size_t n = 0;
-        const Proveedor * pv = proveedores(n);
-        for (size_t i = 0; i < n; ++i)
-        {
-            const ModelosDe md = modelos_de(pv[i]);
-            const bool hay = !clave_de(pv[i]).empty();
-            r["api"].push_back({{"id", std::string(pv[i].id) + ":" + md.modelo}, {"prov", pv[i].id}, {"proveedor", pv[i].nombre}, {"clave", hay},
+        for (const Proveedor * pv : todos_los_proveedores()) {
+            const ModelosDe md = modelos_de(*pv);
+            const bool hay = empresa_lista(*pv);
+            r["api"].push_back({{"id", std::string(pv->id) + ":" + md.modelo}, {"prov", pv->id}, {"proveedor", pv->nombre}, {"clave", hay},
                                 {"modelos", hay ? jsonv(md.lista) : jsonv::array()}, {"vieja", hay && md.vieja()}});
         }
+        r["nube"] = empresa_lista(proveedor_nube());
         std::string t;
         jsonv rend = leer_archivo(carpeta_usuario() / "rendimiento.json", t) ? jsonv::parse(t, nullptr, false) : jsonv::object();
         r["rendimiento"] = rend.is_object() ? rend.value("modelos", jsonv::object()) : jsonv::object();
@@ -1535,16 +1582,96 @@ class Servidor {
 
     static jsonv claves_ia_json() {
         jsonv a = jsonv::array();
-        size_t n = 0;
-        const Proveedor * p = proveedores(n);
-        for (size_t i = 0; i < n; ++i) {
+        const AjustesNube nube = ajustes_nube();
+        for (const Proveedor * p : todos_los_proveedores()) {
             std::string origen;
-            const std::string k = clave_de(p[i], &origen);
-            const ModelosDe md = modelos_de(p[i]);
-            a.push_back({{"id", p[i].id}, {"nombre", p[i].nombre}, {"modelo", md.modelo}, {"modelos", md.lista}, {"vieja", !k.empty() && md.vieja()}, {"hay", !k.empty()}, {"clave", k.empty() ? "" : enmascarar(k)},
-                         {"variable", empieza(origen, "variable ") ? origen.substr(9) : ""}, {"guardada", !recortar(clave_guardada(p[i])).empty()}});
+            const std::string k = clave_de(*p, &origen);
+            const ModelosDe md = modelos_de(*p);
+            const bool lista = empresa_lista(*p);
+            jsonv x = {{"id", p->id}, {"nombre", p->nombre}, {"modelo", md.modelo}, {"modelos", md.lista}, {"vieja", lista && md.vieja()}, {"hay", lista}, {"clave", k.empty() ? "" : enmascarar(k)},
+                       {"variable", empieza(origen, "variable ") ? origen.substr(9) : ""}, {"guardada", !recortar(clave_guardada(*p)).empty()},
+                       {"pago", p->pago}, {"consigue", p->consigue}, {"propio", p->propio}, {"usar", nube.usa(*p)}};
+            if (p->propio) { x["url"] = p->url; x["forma"] = nombre_forma(p->forma); }
+            if (lista && !md.modelo.empty()) x["uso"] = uso_json(std::string(p->id) + ":" + md.modelo);
+            a.push_back(x);
         }
         return a;
+    }
+    // Lo gastado y lo que deja su plan, si se sabe.
+    static jsonv uso_json(const std::string & id) {
+        const CuentaIA c = UsoIA::una().cuenta(id);
+        long tok_min = 0;
+        for (const auto & x : c.minuto) tok_min += x.second;
+        jsonv r = {{"tok_min", tok_min}, {"pet_min", c.minuto.size()}, {"pet_dia", c.pet_dia}, {"tok_dia", c.tok_dia}, {"tok_s", std::round(c.tok_s * 10) / 10}, {"bien", c.bien}, {"mal", c.mal},
+                   {"limites", {{"tpm", c.lim.tpm}, {"tpd", c.lim.tpd}, {"rpm", c.lim.rpm}, {"rpd", c.lim.rpd}}}};
+        if (const int64_t f = c.descansa - UsoIA::ya(); f > 0) { r["descansa"] = f; r["por"] = c.por; }
+        return r;
+    }
+    // ☁️ Cloud Auto: cómo está puesto y a quién se le preguntaría ahora, por orden.
+    static jsonv nube_json() {
+        const AjustesNube a = ajustes_nube();
+        jsonv r = {{"relevo", a.relevo}, {"orden", a.orden}, {"hay", empresa_lista(proveedor_nube())}, {"cola", jsonv::array()}};
+        for (const auto & c : candidatos_ia(1500, false))
+            r["cola"].push_back({{"id", c.d.id()}, {"proveedor", c.d.prov->nombre}, {"modelo", c.d.modelo}, {"espera", (int) std::ceil(c.espera)}, {"por", c.por}, {"uso", uso_json(c.d.id())}});
+        return r;
+    }
+
+    // Pide la lista de modelos (de paso, comprueba la clave) y la guarda.  Devuelve qué pasó, o vacío si fue bien.
+    static std::string mirar_modelos(const Proveedor & p, size_t & n) {
+        const std::string k = clave_de(p);
+        MotorRemoto m;
+        m.configurar({&p, p.modelo}, k, "", 0);
+        std::vector<std::string> ids;
+        DatosModelos datos;
+        std::string err;
+        if (!m.listar_modelos(ids, err, &datos)) {
+            for (size_t i; k.size() > 4 && (i = err.find(k)) != std::string::npos;) err.replace(i, k.size(), enmascarar(k));  // (por si la repite el error)
+            return err;
+        }
+        guardar_modelos(p, ids, datos);
+        n = ids.size();
+        return "";
+    }
+
+    // ➕ Una IA que no está en la lista: su nombre, su dirección y, si la pide, su clave.  Se comprueba antes de quedarse.
+    void anadir_ia(const jsonv & j, httplib::Response & r) {
+        const auto t = [&](const char * k) { return j.contains(k) && j[k].is_string() ? recortar(j[k].get<std::string>()) : std::string(); };
+        const std::string k = t("clave"), modelo = t("modelo"), forma = t("forma");
+        bool vale = k.size() <= 500;
+        for (unsigned char c : k) vale = vale && c > ' ' && c < 127 && c != '"' && c != '\\';
+        if (!vale) return error_openai(r, 400, "that key isn't valid: copy it whole, without spaces");
+        if (!modelo.empty() && !nombre_de_modelo_vale(modelo)) return error_openai(r, 400, "that isn't the name of a model");
+        std::string url = limpiar_url_api(t("url")), err;
+        if (url.empty()) return error_openai(r, 400, "that address isn't valid: paste the base URL, like https://api.example.com/v1");
+        static std::mutex mu;
+        std::lock_guard<std::mutex> l(mu);
+        const Proveedor * p = nullptr;
+        size_t n = 0;
+        std::string primero;
+        // (muchas páginas dan la dirección sin el «/v1»: si así no contesta, se prueba con él)
+        for (const std::string & u : {url, url + "/v1"}) {
+            if (p) quitar_propio(*p);
+            p = anadir_propio(t("nombre"), u, forma, 0, err);
+            if (!p) return error_openai(r, 400, err);
+            auto c = leer_claves();
+            if (k.empty()) c.erase(p->id); else c[p->id] = k;
+            if (!escribir_claves(c)) { quitar_propio(*p); return error_openai(r, 500, "couldn't save it"); }
+            cambiar_modelos_ia(*p, [&](nlohmann::ordered_json & x) { x.erase("lista"); x.erase("cuando"); x.erase("datos"); x.erase("modelo"); });
+            UsoIA::una().olvidar(p->id);
+            err = mirar_modelos(*p, n);
+            if (err.empty() || forma == "google" || contiene(u.substr(u.size() > 4 ? u.size() - 4 : 0), "/v")) break;
+            if (primero.empty()) primero = err;
+        }
+        if (!err.empty() && !primero.empty()) err = primero;
+        if (!err.empty() && modelo.empty()) {  // (sin lista y sin saber el modelo, no serviría)
+            auto c = leer_claves();
+            c.erase(p->id);
+            escribir_claves(c);
+            quitar_propio(*p);
+            return error_openai(r, 400, err + " · if it doesn't list its models, write the model's name too");
+        }
+        if (!modelo.empty()) elegir_modelo(*p, modelo);
+        responder_json(r, {{"ok", true}, {"id", p->id}, {"modelos", n}, {"nota", err}, {"claves", claves_ia_json()}});
     }
 
     jsonv plugins_json(bool probar) {
@@ -2004,6 +2131,7 @@ class Servidor {
             em.dato({{"tipo", "inicio"}, {"chat", cid}});
             ConversacionAgente conv;
             conv.web = web;
+            conv.sin_manos = sin_herramientas || movil::sin_control();
             conv.vivo = vivo;
             conv.por_voz = por_voz;
             conv.permisos = std::make_shared<std::set<std::string>>();
@@ -2038,7 +2166,7 @@ class Servidor {
                 std::lock_guard<std::mutex> l(mu_corridas_);
                 if (const auto it = corridas_.find(cid); it != corridas_.end() && it->second == em.corrida) corridas_.erase(it);
             }
-            jsonv fin = {{"tipo", "fin"}, {"chat", chat->id}, {"modelo", modelo_usado}, {"tok_s", conv.tok_s}, {"tokens", conv.tokens}, {"contexto", conv.contexto}, {"usados", conv.usados}, {"pasos", conv.pasos}, {"carpeta", chat->carpeta}};
+            jsonv fin = {{"tipo", "fin"}, {"chat", chat->id}, {"modelo", conv.quien.empty() ? modelo_usado : empieza(modelo_usado, "cloud:") ? "☁️ " + conv.quien : conv.quien + " (for " + modelo_usado + ")"}, {"tok_s", conv.tok_s}, {"tokens", conv.tokens}, {"contexto", conv.contexto}, {"usados", conv.usados}, {"pasos", conv.pasos}, {"carpeta", chat->carpeta}};
             // (le hablaste justo cuando acababa: que no se pierda; el panel lo manda como un mensaje más)
             if (const std::string resto = em.corrida ? recortar(em.corrida->tomar()) : std::string(); !resto.empty()) fin["sin_leer"] = resto;
             em.dato(fin);
@@ -2132,6 +2260,31 @@ class Servidor {
             p.sistema = eq->instrucciones() + "\n\n" + p.sistema;
             conv.aprobar_auto = !eq->pregunta_antes();
         }
+        // 🖐 Una sesión normal también tiene manos: el navegador y las aplicaciones de este equipo (y una charla, si se lo pides).
+        std::unique_ptr<AgenteEquipo> mano;
+        if (!eq && !conv.sin_manos && !p.sin_herramientas && conv.profundidad == 0) {
+            const bool estandar = conv.agente == "estandar" && conv.acceso != "leer";
+            bool charla = false;
+            if (conv.agente.empty() && conv.web)
+                for (const auto & m : mensajes)  // (si ya las usó en esta charla, las sigue teniendo)
+                    charla = charla || (m.rol == "assistant" ? contiene(m.texto, "{\"arguments\":{\"accion\"") && contiene(m.texto, "\"navegador\"") : &m == &mensajes.back() && pide_manos(m.texto));
+            if ((estandar || charla) && cargar_config().value("opciones", jsonv::object()).value("manos", std::string("si")) != "no" && !ajustes().tiene("--sin-manos")) {
+                mano = std::make_unique<AgenteEquipo>();
+                mano->carpeta = carpeta_espacio();
+                mano->ve_imagenes = mc && mc->motor->ve_imagenes();
+                mano->permisos = conv.acceso == "libre" && estandar ? Permisos::Libre : Permisos::Preguntar;
+                mano->permiso = [this, &conv](const std::string & n, const jsonv & a, bool admin) { return pedir_permiso(n, a, conv, admin); };
+                if (mc && mc->motor->local()) mano->lado = 1024;
+                std::string pq;
+                const bool pantalla = equipo::disponible(pq);
+                if (pantalla) equipo::escala_por_defecto(mano->lado);
+                for (const auto & h : herramientas_equipo())
+                    if (es_de_manos(h.nombre) && (pantalla || h.nombre == "navegador" || h.nombre == "terminal" || h.nombre == "esperar") &&
+                        std::none_of(p.herramientas.begin(), p.herramientas.end(), [&](const HerramientaAPI & x) { return x.nombre == h.nombre; })) p.herramientas.push_back(h);
+                p.sistema += (p.sistema.empty() ? "" : "\n\n") + AgenteEquipo::instrucciones_manos(pantalla, mano->ve_imagenes);
+            }
+        }
+        AgenteEquipo * const manos = eq ? eq.get() : mano.get();
         // 🌐 Internet, sin preguntar cada vez (el botón «web» del chat; ajuste «internet»).
         const char * ctx_prueba = std::getenv("CECE_PRUEBA_CONTEXTO");
         const uint32_t ctx = ctx_prueba ? (uint32_t) std::atoi(ctx_prueba) : mc->motor->contexto();
@@ -2141,11 +2294,16 @@ class Servidor {
             for (const auto & h : internet::herramientas())
                 if (std::none_of(p.herramientas.begin(), p.herramientas.end(), [&](const HerramientaAPI & x) { return x.nombre == h.nombre; })) p.herramientas.push_back(h);
             p.sistema = internet::instrucciones() + (p.sistema.empty() ? "" : "\n\n" + p.sistema);
-            p.solo_web = conv.agente.empty();
+            p.solo_web = conv.agente.empty() && !mano;
         }
+        // 🧹 Lo mismo dos veces solo confunde: con sus manos y con internet, sobran los plugins de serie que hacen eso.
+        p.herramientas.erase(std::remove_if(p.herramientas.begin(), p.herramientas.end(), [&](const HerramientaAPI & h) {
+            if (manos && (empieza(h.nombre, "plugin_chrome_") || h.nombre == "plugin_leer_archivo" || h.nombre == "plugin_listar_carpeta")) return true;
+            return con_web && (h.nombre == "plugin_web_leer" || h.nombre == "plugin_web_resumen");
+        }), p.herramientas.end());
         const std::string buscador = cargar_config().value("opciones", jsonv::object()).value("buscador", ajustes().str("--buscador", "auto"));
         const bool ve = mc->motor->ve_imagenes();
-        const long max_rondas = conv.agente.empty() ? 10 : conv.agente == "estandar" ? 80 : 24;
+        const long max_rondas = conv.agente.empty() ? (mano ? 40 : 10) : conv.agente == "estandar" ? 80 : 24;
         conv.contexto = ctx;
         // 🎥 El agente mira la pantalla sin parar: nada de fotos (ni en el disco ni en el chat).
         std::unique_ptr<Ojo::Sesion> mirando;
@@ -2208,6 +2366,7 @@ class Servidor {
             }
             if (!x.r.error.empty() && x.r.texto.empty() && x.llamadas.empty()) { em.dato({{"tipo", "error"}, {"texto", x.r.error}}); break; }
             conv.tok_s = x.r.tok_s;
+            conv.quien = x.r.quien;
             conv.tokens += x.r.tokens;
             conv.usados = x.tok_entrada + x.r.tokens;
             ++conv.pasos;
@@ -2229,8 +2388,11 @@ class Servidor {
             for (const auto & ll : x.llamadas) {
                 em.dato({{"tipo", "herramienta"}, {"nombre", ll.nombre}, {"args", ll.args}});
                 std::string r;
-                if (eq && es_herramienta_equipo(ll.nombre)) {
-                    const ResultadoEquipo re = eq->ejecutar(ll.nombre, ll.args);
+                if (ll.nombre == kMasHerramientas) {  // 🧰 cómo se usa una de las que van resumidas
+                    r = explicar_herramientas(p.herramientas, ll.args.is_object() && ll.args.contains("nombres") && ll.args["nombres"].is_string() ? ll.args["nombres"].get<std::string>() : "");
+                    em.dato({{"tipo", "resultado"}, {"nombre", ll.nombre}, {"texto", cortar(r, 700)}});
+                } else if (manos && es_herramienta_equipo(ll.nombre) && (eq || es_de_manos(ll.nombre))) {
+                    const ResultadoEquipo re = manos->ejecutar(ll.nombre, ll.args);
                     r = re.texto;
                     if (!re.imagen.empty()) imagen = re.imagen;
                     parar = parar || re.parar;
@@ -2289,7 +2451,7 @@ class Servidor {
             }
             Engram::global().aprender(resultados, 64);  // 📖 lo que el agente lee (archivos, salidas)
             bool vigia_para = false;
-            if (eq) {
+            if (manos) {
                 // 🔁 ¿Repite lo mismo sin avanzar?  Se le avisa; si sigue, se para.  📌 Y que no olvide la tarea.
                 std::vector<std::pair<std::string, jsonv>> hechas;
                 for (const auto & ll : x.llamadas) hechas.push_back({ll.nombre, ll.args});
@@ -2297,7 +2459,7 @@ class Servidor {
                 resultados += aviso;
                 if (!aviso.empty()) em.dato({{"tipo", "aviso"}, {"texto", "🔁 " + recortar(aviso)}});
                 if (bucle_antes) resultados += "\n[Notice] Your last message was cut because you kept repeating the same thing. Go on with the next step.";
-                if (ronda >= 3) resultados += recordar_tarea(tarea);
+                if (eq && ronda >= 3) resultados += recordar_tarea(tarea);
             }
             bucle_antes = x.r.bucle;
             // Solo la última captura va al modelo (las imágenes que adjuntaste se quedan).
@@ -2314,7 +2476,7 @@ class Servidor {
             rm.imagenes.insert(rm.imagenes.end(), web_imagenes.begin(), web_imagenes.end());
             mensajes.push_back(rm);
             p.mensajes.push_back(rm);
-            if (eq) {  // 🧹 solo la última vista de la pantalla y de la página
+            if (manos) {  // 🧹 solo la última vista de la pantalla y de la página
                 podar_vistas(mensajes);
                 podar_vistas(p.mensajes);
             }
@@ -2792,6 +2954,7 @@ class Servidor {
         });
         // 🌍 Los túneles.
         srv_.Get("/api/tuneles", [this](const httplib::Request &, httplib::Response & r) { responder_json(r, tuneles_json()); });
+        srv_.Get("/api/tuneles/vista", [this](const httplib::Request & q, httplib::Response & r) { responder_json(r, tuneles_[q.get_param_value("cual") == "internet" ? 1 : 0].mirar()); });
         srv_.Post("/api/tuneles", [this](const httplib::Request & q, httplib::Response & r) {
             jsonv j;
             if (!leer_cuerpo(q, j)) return error_openai(r, 400, "JSON");
@@ -2860,7 +3023,8 @@ class Servidor {
             if (!leer_cuerpo(q, j)) return error_openai(r, 400, "JSON");
             const Proveedor * p = proveedor_buscar(j.value("proveedor", ""));
             const std::string que = j.value("accion", "");
-            if (!p) return error_openai(r, 400, "unknown provider");
+            if (que == "nueva") return anadir_ia(j, r);
+            if (!p || es_nube_auto(p)) return error_openai(r, 400, "unknown provider");
             static std::mutex mu;  // (el archivo, de uno en uno)
             if (que == "poner" || que == "quitar") {
                 const std::string k = recortar(j.value("clave", ""));
@@ -2876,6 +3040,7 @@ class Servidor {
                     else c.erase(p->id);
                     if (!escribir_claves(c)) return error_openai(r, 500, "couldn't save it");
                 }
+                UsoIA::una().olvidar(p->id);
                 cambiar_modelos_ia(*p, [&](nlohmann::ordered_json & x) { x.erase("lista"); x.erase("cuando"); });  // (otra clave puede ver otros)
                 if (que == "quitar") olvidar_empresa(*p);
                 // (lo que estuviera abierto de ese proveedor seguiría con la clave de antes)
@@ -2886,6 +3051,7 @@ class Servidor {
                         if (Destino d; destino_de_texto(n, d) && d.prov == p) abiertos.push_back(n);
                 }
                 for (const auto & n : abiertos) soltar(n);
+                if (que == "quitar" && p->propio && !quitar_propio(*p)) return error_openai(r, 500, "couldn't save it");
                 return responder_json(r, claves_ia_json());
             }
             if (que == "modelo") {  // el que se usa de esa empresa si no se dice cuál
@@ -2896,20 +3062,29 @@ class Servidor {
                 return responder_json(r, claves_ia_json());
             }
             if (que == "probar") {
-                const std::string k = clave_de(*p);
-                if (k.empty()) return error_openai(r, 400, "there's no key to test");
-                MotorRemoto m;
-                m.configurar({p, p->modelo}, k, "", 0);
-                std::vector<std::string> ids;
-                std::string err;
-                if (!m.listar_modelos(ids, err)) {
-                    for (size_t i; (i = err.find(k)) != std::string::npos;) err.replace(i, k.size(), enmascarar(k));  // (por si la repite el error)
-                    return error_openai(r, 400, err);
-                }
-                guardar_modelos(*p, ids);
-                return responder_json(r, {{"ok", true}, {"modelos", ids.size()}});
+                if (!empresa_lista(*p)) return error_openai(r, 400, "there's no key to test");
+                size_t n = 0;
+                if (const std::string err = mirar_modelos(*p, n); !err.empty()) return error_openai(r, 400, err);
+                UsoIA::una().olvidar(p->id);
+                return responder_json(r, {{"ok", true}, {"modelos", n}});
             }
             error_openai(r, 400, "unknown action");
+        });
+        // ☁️ Cloud Auto: varias IA como si fueran una (uso_ia.hpp).
+        srv_.Get("/api/nube", [](const httplib::Request &, httplib::Response & r) { responder_json(r, nube_json()); });
+        srv_.Post("/api/nube", [](const httplib::Request & q, httplib::Response & r) {
+            jsonv j;
+            if (!leer_cuerpo(q, j)) return error_openai(r, 400, "JSON");
+            static std::mutex mu;
+            std::lock_guard<std::mutex> l(mu);
+            AjustesNube a = ajustes_nube();
+            if (j.contains("relevo") && j["relevo"].is_boolean()) a.relevo = j["relevo"].get<bool>();
+            if (const std::string o = j.value("orden", ""); o == "smart" || o == "fast" || o == "balanced") a.orden = o;
+            if (j.contains("usar") && j["usar"].is_object())
+                for (const auto & [k, v] : j["usar"].items())
+                    if (const Proveedor * p = proveedor_buscar(k); p && !es_nube_auto(p) && v.is_boolean()) a.usar[p->id] = v.get<bool>();
+            if (!guardar_nube(a)) return error_openai(r, 500, "couldn't save it");
+            responder_json(r, nube_json());
         });
         // 🔑 API keys for cece's API (the key itself only comes back once, when it is created).
         srv_.Get("/api/claves-api", [](const httplib::Request &, httplib::Response & r) { responder_json(r, ClavesApi::una().listar()); });

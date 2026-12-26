@@ -7,7 +7,7 @@ tope mandó el programa.  Modelos especiales:
 Uso desde probar.py:  ia = IaFalsa(); ia.url → http://127.0.0.1:PUERTO
 """
 import tempfile
-import base64, http.server, json, os, re, struct, threading, time, zlib
+import base64, http.server, json, os, re, socket, struct, threading, time, zlib
 
 CLAVE = "clave-prueba"
 GROQ = ("llama-3.3-70b-versatile", "meta-models/muse-spark-open", "openai/gpt-oss-120b", "openai/gpt-oss-20b", "qwen/qwen3-vieja", "qwen/qwen3.8-27b")
@@ -66,7 +66,69 @@ class _Manejador(http.server.BaseHTTPRequestHandler):
         self.wfile.write(t.encode())
         self.wfile.flush()
 
+    # ------------------------------------------------------------------ ☁️ varias empresas a la vez (/nube/NOMBRE/…)
+    # Cada una con lo suyo: «lenta» deja 8000 tokens por minuto; «llena» siempre está en su límite; «rota» corta la conexión; «cae» la corta
+    # solo las dos primeras veces; «mitad» la corta a mitad de la respuesta; «ojos» ve imágenes; «buena» contesta.
+    nube = {}
+
+    def _de_nube(self):
+        m = re.match(r"/nube/([a-z]+)(/v1)?(/.*)$", self.path)
+        return m and (m.group(1), bool(m.group(2)), m.group(3))
+
+    def _cortar(self):
+        self.connection.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))  # (de golpe, como un router que se cae)
+        self.close_connection = True
+        self.connection.close()
+
+    def _nube_modelos(self, quien, v1):
+        if quien == "sinv" and not v1:
+            return self._json(404, {"error": {"message": "Not found"}})
+        if quien == "muda":
+            return self._json(404, {"error": {"message": "no models here"}})
+        return self._json(200, {"data": [{"id": f"{quien}-grande-120b", "context_length": 131072, "architecture": {"input_modalities": ["text", "image"] if quien == "ojos" else ["text"]}},
+                                         {"id": f"{quien}-peque-8b", "context_length": 8192}, {"id": f"{quien}-embed"}]})
+
+    def _nube_chat(self, quien, c):
+        N = _Manejador.nube
+        N.setdefault(quien, []).append(c)
+        veces = len(N[quien])
+        letras = sum(len(x["content"]) if isinstance(x["content"], str) else sum(len(p.get("text") or "") for p in x["content"]) for x in c["messages"])
+        tokens = letras // 4 + (c.get("max_tokens") or 0)
+        if quien == "rota" or (quien == "cae" and veces <= 2):
+            return self._cortar()
+        if quien == "llena":
+            b = json.dumps({"error": {"message": f"Rate limit reached for model `{c['model']}` on tokens per minute (TPM): Limit 6000, Used 5990, Requested 900. Please try again in 41.2s."}}).encode()
+            self.send_response(429); self.send_header("Retry-After", "41"); self.send_header("Content-Length", str(len(b))); self.end_headers(); self.wfile.write(b)
+            return
+        if quien == "lenta" and tokens > 8000:
+            return self._json(413, {"error": {"message": f"Request too large for model `{c['model']}` in organization `org_1` service tier `on_demand` on tokens per minute (TPM): Limit 8000, Requested {tokens}, please reduce your message size and try again.", "type": "tokens", "code": "rate_limit_exceeded"}})
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream")
+        for k, v in (("x-ratelimit-limit-tokens", "8000"), ("x-ratelimit-remaining-tokens", "7000"), ("x-ratelimit-reset-tokens", "7.5s"), ("x-ratelimit-limit-requests", "30")) if quien == "lenta" else ():
+            self.send_header(k, v)
+        self.end_headers()
+        imgs = sum(p.get("type") == "image_url" for x in c["messages"] if isinstance(x["content"], list) for p in x["content"])
+        ultimo = _texto(c["messages"][-1]["content"])
+        if quien == "mitad" and "Continue" not in ultimo and "continue" not in ultimo:
+            self._dato({"choices": [{"index": 0, "delta": {"content": "Primera mitad de la respuesta, que se queda a medias "}}]})
+            time.sleep(0.3)
+            return self._cortar()
+        eco = "una foto de un gato" if imgs and "Describe this image" in ultimo else f"eco: {quien} modelo={c['model']} mensajes={len(c['messages'])} tokens={tokens} imagenes={imgs} gato={'gato' in ultimo}"
+        if quien == "mitad": eco = "se queda a medias y aquí acaba."
+        guion = _Manejador.guiones.get(quien)
+        if guion:  # (lo que contesta cada vez, por orden)
+            eco = guion.pop(0)
+            if callable(eco): eco = eco(ultimo)
+        self._dato({"choices": [{"index": 0, "delta": {"content": eco}}]})
+        self._dato({"choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}], "usage": {"prompt_tokens": letras // 4, "completion_tokens": 30}})
+        self.wfile.write(b"data: [DONE]\n\n")
+
+    guiones = {}
+
     def do_GET(self):
+        if n := self._de_nube():
+            if n[0] == "abierta" or self._clave_ok():
+                return self._nube_modelos(n[0], n[1])
         if not self._clave_ok():
             return self._json(401, {"error": {"message": "Incorrect API key provided"}})
         if self.path.startswith("/groq/models"):  # (como la de verdad: también voz, filtros y retirados)
@@ -81,6 +143,11 @@ class _Manejador(http.server.BaseHTTPRequestHandler):
     def do_POST(self):
         n = int(self.headers.get("Content-Length") or 0)
         cuerpo = json.loads(self.rfile.read(n) or b"{}")
+        if (d := self._de_nube()) and (d[0] == "abierta" or self._clave_ok()):
+            try:
+                return self._nube_chat(d[0], cuerpo)
+            except (BrokenPipeError, ConnectionResetError, ValueError):
+                return
         if not self._clave_ok():
             return self._json(401, {"error": {"message": "invalid x-api-key", "type": "authentication_error"}})
         try:

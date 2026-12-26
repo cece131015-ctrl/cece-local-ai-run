@@ -125,8 +125,11 @@ src/motor.hpp               llama.cpp backend, sampling per model family, Ctrl+C
 src/motor_cece.hpp          the own engine (mixed: ik_llama.cpp reads, own engine writes)
 src/lector.hpp · lector_ik.hpp   the prompt reader (ik_llama.cpp)
 src/motor_ik.hpp            the full ik_llama.cpp (cece-ik-servidor), with -mqkv / -muge
-src/motor_magnitude.hpp     Magnitude (cmake/magnitude.cmake builds it)
-src/motor_remoto.hpp        cloud models: OpenAI, Anthropic, Google, Kimi, DeepSeek
+src/motor_magnitude.hpp     Cece Gigant Model Motor (cmake/magnitude.cmake builds it)
+src/motor_remoto.hpp        cloud models: how each one is asked, retries, and passing on to another
+src/proveedores.hpp         the companies (and your own), their keys and their models
+src/uso_ia.hpp              Cloud Auto: what's used of each plan, their limits, and who to ask
+src/nvrtc.hpp               NVIDIA's library for Cece Gigant Model Motor (downloaded once)
 src/servidor.hpp            cece serve: API, panel, agents, RAG, API keys
 src/claves_api.hpp          local API keys (SHA-256, constant-time compare)
 src/integrar.hpp            Claude Code, Codex, OpenCode, Aider, Continue

@@ -74,6 +74,16 @@ textarea{width:100%;resize:vertical}
 .chip.ok{color:var(--ok);border-color:color-mix(in srgb,var(--ok) 40%,transparent)}
 .chip.ac{color:var(--acento);border-color:color-mix(in srgb,var(--acento) 40%,transparent)}
 .chip.mal{color:var(--mal);border-color:color-mix(in srgb,var(--mal) 40%,transparent)}
+.chip.aviso{color:var(--aviso);border-color:color-mix(in srgb,var(--aviso) 40%,transparent)}
+.tunel{display:flex;gap:26px;flex-wrap:wrap;align-items:flex-start}.tunel-datos{flex:1;min-width:min(280px,100%)}.tunel-datos ol{padding-left:20px;margin:8px 0;color:var(--tenue)}.tunel-datos li{margin:4px 0}.tunel-datos li b{color:var(--texto)}
+.movil-vista{margin:0;width:210px;text-align:center}.movil-vista .marco{width:210px;height:400px;border:7px solid var(--panel3);border-radius:30px;overflow:hidden;background:#000;position:relative}
+.movil-vista iframe{border:0;width:390px;height:772px;transform:scale(.5026);transform-origin:0 0;pointer-events:none}.movil-vista.apagada .marco{opacity:.45}.movil-vista figcaption{display:grid;gap:6px;justify-items:center;margin-top:10px}.movil-vista .chip{white-space:normal;border-radius:12px}
+.dato{display:flex;align-items:center;gap:8px;margin-bottom:8px;padding:8px 12px;border:1px solid var(--borde);border-radius:12px}.dato .tenue{width:58px;flex:none}.dato code{flex:1;min-width:0;overflow-wrap:anywhere}
+.tunel-qr{display:flex;gap:16px;align-items:center;flex-wrap:wrap;margin:12px 0}.tunel-qr .qr{width:150px;height:150px;background:#fff;border-radius:12px;padding:5px;flex:none}.tunel-qr ol{flex:1;min-width:200px}
+.cola{list-style:none;margin:12px 0 0;padding:0;display:grid;gap:8px}
+.cola li{padding:8px 12px;border:1px solid var(--borde);border-radius:10px;overflow-wrap:anywhere}
+.cola .tenue,.uso{font-size:12.5px}
+.uso{display:inline-flex;align-items:center;gap:6px}.uso .barra{width:70px;margin:0}
 .tenue{color:var(--tenue)}
 pre,code{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:12.5px}
 pre{background:var(--panel2);border:1px solid var(--borde);border-radius:10px;padding:10px 12px;overflow:auto;white-space:pre-wrap;word-break:break-word}
@@ -292,7 +302,8 @@ a.btn{text-decoration:none;color:inherit}a.btn.prim{color:#000}
 
 <section class="vista" id="v-claves">
   <h1>API keys</h1>
-  <p class="sub">Use other companies' AIs from cece, with your own key: save it and choose the model, here or in each session. When you choose one of theirs, what you write goes to that company, and it charges you for it. With your local models nothing leaves this computer.</p>
+  <p class="sub">Use other companies' AIs from cece, with your own keys: any company, any model. When you choose one of theirs, what you write goes to that company, on the terms and prices of your account with it. With your local models nothing leaves this computer.</p>
+  <div id="nube"></div>
   <h2>Your keys for other AIs</h2>
   <div id="claves-ia"></div>
   <p class="tenue">They're kept on this computer, in <code>UserAndChats/claves.json</code>, as plain text: anyone who can open your user's files can read them. Here you only see their first and last letters.</p>
@@ -379,11 +390,11 @@ a.btn{text-decoration:none;color:inherit}a.btn.prim{color:#000}
   <h2>🔀 Who reads the prompt (mixed engine)</h2>
   <div class="opciones" id="aj-leer"></div>
   <h2>🎮 Graphics card</h2>
-  <p class="tenue" style="margin-top:0">Which one the AI runs on: one, the other or both. For every engine, Magnitude too.</p>
+  <p class="tenue" style="margin-top:0">Which one the AI runs on: one, the other or both. For every engine, Cece Gigant Model Motor too.</p>
   <div class="opciones" id="aj-gpu"></div>
   <div class="tenue" id="aj-gpu-nota" style="margin-top:8px"></div>
   <h2>💽 Disk</h2>
-  <p class="tenue" style="margin-top:0">The AI reads each model from the disk where it is (Magnitude keeps reading from it while it writes). New models go to the one you choose here.</p>
+  <p class="tenue" style="margin-top:0">The AI reads each model from the disk where it is (Cece Gigant Model Motor keeps reading from it while it writes). New models go to the one you choose here.</p>
   <div class="opciones" id="aj-disco"></div>
   <div id="aj-disco-nota" style="margin-top:8px"></div>
   <h2>🔌 How the graphics card is used</h2>
@@ -535,7 +546,8 @@ async function cargarChat() {
   try {
     const [mods, ags] = await Promise.all([api("/api/modelos"), api("/api/agentes"), cargarSesiones()]);
     const sel = $("#c-modelo"), antes = sel.value;
-    const ops = [["", mods.defecto || "No model yet"], ["auto", "Auto (cece picks)"]];
+    const ops = [["", mods.defecto === "cloud:auto" ? "☁️ Cloud Auto" : mods.defecto || "No model yet"], ["auto", "Auto (cece picks)"]];
+    if (mods.nube && mods.defecto !== "cloud:auto") ops.push(["cloud:auto", "☁️ Cloud Auto (all your keys as one)"]);
     mods.catalogo.filter(m => m.instalado && m.id !== mods.defecto).forEach(m => ops.push([m.id, m.id + " · " + m.instalado.cuant]));
     mods.sueltos.forEach(m => ops.push([m.id, m.id]));
     const opcion = ([v, t]) => `<option value="${esc(v)}">${esc(t)}</option>`, grupo = (n, l) => l.length ? `<optgroup label="${esc(n)}">${l.map(opcion).join("")}</optgroup>` : "";
@@ -1013,8 +1025,8 @@ const MOTORES = [
   ["mixto", "Mixed: ik_llama.cpp + cece", "ik_llama.cpp reads the prompt, the cece engine writes the reply."],
   ["cece", "cece engine", "The cece engine writes; who reads the prompt is chosen below."],
   ["ik", "ik_llama.cpp", "ik_llama.cpp reads and writes everything (its own server)."],
-  ["magnitude", "Magnitude mode", "Three engines: ik_llama.cpp reads and cece writes; Magnitude runs models with Engram tables or vision. (What doesn't fit in VRAM + RAM goes to Magnitude with any engine.)"],
-  ["magnitude-solo", "Magnitude only", "Magnitude reads and writes everything (GPU + RAM + SSD)."],
+  ["magnitude", "Cece Gigant Model Motor mode", "Three engines: ik_llama.cpp reads and cece writes; Cece Gigant Model Motor runs models with Engram tables or vision. (What doesn't fit in VRAM + RAM goes to Cece Gigant Model Motor with any engine.)"],
+  ["magnitude-solo", "Cece Gigant Model Motor only", "Cece Gigant Model Motor reads and writes everything (GPU + RAM + SSD)."],
   ["llama", "llama.cpp (backup)", "Only for models ik_llama.cpp can't open."],
   ["externo", "External engine", "Your own engine server, if you set one up."]];
 const LECTORES = [
@@ -1106,30 +1118,79 @@ async function actualizar() {
   try { const r = await api("/api/actualizar", {}); toast(r.mensaje); } catch (e) { toast(e.message, true); $("#b-actualizar").disabled = false; }
 }
 // ☁️ Keys for other AIs.  The whole key only travels once, to be saved.
-const DONDE = {openai: "https://platform.openai.com/api-keys", anthropic: "https://console.anthropic.com/settings/keys", google: "https://aistudio.google.com/apikey", kimi: "https://platform.moonshot.ai/console/api-keys", deepseek: "https://platform.deepseek.com/api_keys", groq: "https://console.groq.com/keys"};
 const fichaIA = prov => $(`#claves-ia [data-prov="${prov}"]`);
 function diceIA(prov, texto, mal) { const e = fichaIA(prov)?.querySelector("[role=status]"); if (e) { e.textContent = texto; e.style.color = mal === undefined ? "" : mal ? "var(--mal)" : "var(--ok)"; } }
+const milesDe = n => n >= 1e6 ? (n / 1e6).toFixed(n >= 1e7 ? 0 : 1) + "M" : n >= 1000 ? (n / 1000).toFixed(n >= 1e4 ? 0 : 1) + "k" : String(n), faltaDe = s => s >= 5400 ? Math.round(s / 3600) + " h" : s >= 90 ? Math.round(s / 60) + " min" : s + " s";
+// What has been used of its plan: what the company says of its limits, learnt from its answers.
+function usoIA(u) {
+  if (!u) return "";
+  const l = u.limites, t = [];
+  if (l.tpm) t.push(`<span class="uso" title="Tokens in the last minute"><span class="barra"><i style="width:${Math.min(100, 100 * u.tok_min / l.tpm)}%"></i></span>${milesDe(u.tok_min)} of ${milesDe(l.tpm)} tokens/min</span>`);
+  if (l.rpm) t.push(`${u.pet_min} of ${milesDe(l.rpm)} requests/min`);
+  if (l.rpd) t.push(`${u.pet_dia} of ${milesDe(l.rpd)} requests today`); else if (u.pet_dia) t.push(`${u.pet_dia} request${u.pet_dia > 1 ? "s" : ""} today`);
+  if (l.tpd) t.push(`${milesDe(u.tok_dia)} of ${milesDe(l.tpd)} tokens today`); else if (u.tok_dia) t.push(`${milesDe(u.tok_dia)} tokens today`);
+  if (u.tok_s) t.push(`${Math.round(u.tok_s)} tok/s`);
+  return t.join(" · ");
+}
+// ☁ Cloud Auto: all your AIs as if they were one.
+async function cargarNube(datos) {
+  clearTimeout(cargarNube.t);
+  const c = $("#nube");
+  let n;
+  try { n = datos?.cola ? datos : await api("/api/nube"); } catch (e) { c.textContent = ""; return; }
+  const cola = n.cola.map((x, i) => `<li><b>${i + 1}. ${esc(x.proveedor)}</b> · ${esc(x.modelo)} ${x.espera > 0 ? `<span class="chip aviso">${esc(x.por)}: ${faltaDe(x.espera)}</span>` : '<span class="chip ok">ready</span>'}<div class="tenue">${usoIA(x.uso)}</div></li>`).join("");
+  c.innerHTML = `<div class="tarjeta" id="nube-tarjeta"><div class="fila" style="justify-content:space-between"><h2 style="margin:0">☁️ Cloud Auto</h2>${n.hay ? '<button class="btn prim" id="nube-usar">Use in new sessions</button>' : ""}</div>
+    <p class="tenue" style="margin:6px 0 10px">All your AIs as if they were one: each message goes to the best one that has room. If one is full, fails or doesn't fit, the next one answers. In the sessions and in cece's API it's the model <code>cloud:auto</code>.</p>
+    ${n.hay ? `<div class="fila"><label class="tenue" for="nube-orden">Try first</label><select id="nube-orden"><option value="smart">the smartest</option><option value="balanced">smart and fast</option><option value="fast">the fastest</option></select>
+      <label><input type="checkbox" id="nube-relevo"${n.relevo ? " checked" : ""}> Also when I choose a model and it can't answer</label></div>
+      ${cola ? `<ol class="cola">${cola}</ol>` : '<p>None can answer right now: tick «In Cloud Auto» in one of your keys below, or test it.</p>'}` : "<p>Add a key below to start. Groq, Google, Cerebras, Mistral, OpenRouter and others have a free plan.</p>"}</div>`;
+  if (n.hay) {
+    $("#nube-orden").value = n.orden;
+    const pon = async x => { try { cargarNube(await api("/api/nube", x)); } catch (e) { toast(e.message, true); } };
+    $("#nube-orden").onchange = () => pon({orden: $("#nube-orden").value});
+    $("#nube-relevo").onchange = () => pon({relevo: $("#nube-relevo").checked});
+    $("#nube-usar").onclick = async () => { try { await api("/api/modelos/defecto", {id: "cloud:auto"}); toast("✓ New sessions start with Cloud Auto"); estado(); } catch (e) { toast(e.message, true); } };
+  }
+  cargarNube.t = setTimeout(() => { if ($("#v-claves").classList.contains("activa") && !document.hidden && !$("#nube").contains(document.activeElement)) cargarNube(); }, 6000);
+}
+let otraIA = "";  // (the company whose form is open, of those without a key)
 async function cargarClavesIA(datos) {
   const c = $("#claves-ia");
   let l;
   try { l = Array.isArray(datos) ? datos : await api("/api/claves"); } catch (e) { c.innerHTML = `<div class="tenue">${esc(e.message)}</div>`; return; }
-  const aMedias = [...c.querySelectorAll("form")].map(f => [f.dataset.prov, f.clave.value, f.contains(document.activeElement) && document.activeElement === f.clave]);  // (another key half pasted)
-  const modelos = p => [...new Set([p.modelo, ...p.modelos])].map(m => `<option value="${esc(m)}">${esc(m)}${p.modelos.length && !p.modelos.includes(m) ? " (not in your key's list)" : ""}</option>`).join("") + '<option value="*">Another one…</option>';
-  c.innerHTML = l.map(p => `<form class="tarjeta" data-prov="${esc(p.id)}" style="margin-bottom:8px"><div class="fila" style="justify-content:space-between"><div><b>${esc(p.nombre)}</b> ${p.hay ? `<span class="chip">key set</span> <code class="tenue">${esc(p.clave)}</code>` : '<span class="chip">no key</span>'}</div>
-      <a href="${esc(DONDE[p.id] || "#")}" target="_blank" rel="noreferrer">Get a key</a></div>
+  cargarNube();
+  const aMedias = [...c.querySelectorAll("form[data-prov]")].map(f => [f.dataset.prov, f.clave.value, f.contains(document.activeElement) && document.activeElement === f.clave]);  // (another key half pasted)
+  const modelos = p => [...new Set([p.modelo, ...p.modelos])].filter(Boolean).map(m => `<option value="${esc(m)}">${esc(m)}${p.modelos.length && !p.modelos.includes(m) ? " (not in your key's list)" : ""}</option>`).join("") + '<option value="*">Another one…</option>';
+  const ficha = p => `<form class="tarjeta" data-prov="${esc(p.id)}" style="margin-bottom:8px"><div class="fila" style="justify-content:space-between"><div><b>${esc(p.nombre)}</b> ${p.hay ? `<span class="chip">${p.clave ? "key set" : "no key needed"}</span> <code class="tenue">${esc(p.clave)}</code>` : '<span class="chip">no key</span>'}${p.pago ? ' <span class="chip" title="It has no free plan">pay per use</span>' : ""}</div>
+      ${p.consigue ? `<a href="${esc(p.consigue)}" target="_blank" rel="noreferrer">Get a key</a>` : p.url ? `<code class="tenue" style="overflow-wrap:anywhere">${esc(p.url)}</code>` : ""}</div>
     ${p.variable ? `<p class="tenue" style="margin:6px 0 0">It comes from the variable <code>${esc(p.variable)}</code> of your system, which wins over the one you save here.</p>` : ""}
     <div class="fila" style="margin-top:8px"><input type="password" name="clave" autocomplete="off" spellcheck="false" placeholder="${p.guardada ? "paste a new one to change it" : "paste your key"}" aria-label="${esc(p.nombre)} key" style="flex:1;min-width:200px"><button class="btn prim">Save</button>
-      ${p.hay ? '<button class="btn" type="button" data-que="probar">Test</button>' : ""}${p.guardada ? '<button class="btn peligro" type="button" data-que="quitar">Remove</button>' : ""}</div>
-    ${p.hay ? `<div class="fila" style="margin-top:8px"><label class="tenue" for="mod-${esc(p.id)}">Model</label><select id="mod-${esc(p.id)}" name="modelo" style="flex:1;min-width:200px">${modelos(p)}</select><button class="btn" type="button" data-que="defecto">Use in new sessions</button></div>` : ""}
-    <div class="tenue" role="status" style="margin-top:6px"></div></form>`).join("");
+      ${p.hay ? '<button class="btn" type="button" data-que="probar">Test</button>' : ""}${p.guardada || p.propio ? '<button class="btn peligro" type="button" data-que="quitar">Remove</button>' : ""}</div>
+    ${p.hay ? `<div class="fila" style="margin-top:8px"><label class="tenue" for="mod-${esc(p.id)}">Model</label><select id="mod-${esc(p.id)}" name="modelo" style="flex:1;min-width:200px">${modelos(p)}</select><button class="btn" type="button" data-que="defecto">Use in new sessions</button></div>
+      <div class="fila" style="margin-top:8px"><label><input type="checkbox" name="usar"${p.usar ? " checked" : ""}> In Cloud Auto</label><span class="tenue">${usoIA(p.uso)}</span>${p.uso?.descansa ? `<span class="chip aviso">${esc(p.uso.por)}: ${faltaDe(p.uso.descansa)}</span>` : ""}</div>` : ""}
+    <div class="tenue" role="status" style="margin-top:6px"></div></form>`;
+  const con = l.filter(p => p.hay || p.id === otraIA), sin = l.filter(p => !p.hay && p.id !== otraIA);
+  c.innerHTML = con.map(ficha).join("") + `<div class="tarjeta"><b>${con.length ? "Add another" : "Add your first one"}</b><div class="fila" id="ia-sin" style="margin-top:8px">${sin.map(p => `<button class="btn" data-otra="${esc(p.id)}">+ ${esc(p.nombre)}${p.pago ? "" : ' <span class="chip ok">free plan</span>'}</button>`).join("")}<button class="btn" id="ia-propia" aria-expanded="false">+ Any other…</button></div>
+    <form id="ia-nueva" hidden style="margin-top:12px"><p class="tenue" style="margin-top:0">Any service or computer that talks like OpenAI, Anthropic or Google: another company, a gateway, LM Studio, Ollama or vLLM on another computer…</p>
+      <div class="fila"><input type="text" name="nombre" placeholder="Name" aria-label="Name" maxlength="60" style="flex:1;min-width:140px"><input type="text" name="url" placeholder="https://api.example.com/v1" aria-label="Address" spellcheck="false" style="flex:2;min-width:220px"></div>
+      <div class="fila" style="margin-top:8px"><input type="password" name="clave" placeholder="Key (if it needs one)" aria-label="Key" autocomplete="off" spellcheck="false" style="flex:1;min-width:180px"><input type="text" name="modelo" placeholder="Model (empty: the best in its list)" aria-label="Model" spellcheck="false" style="flex:1;min-width:180px">
+        <select name="forma" aria-label="It talks like"><option value="openai">like OpenAI</option><option value="anthropic">like Anthropic</option><option value="google">like Google</option></select><button class="btn prim">Add</button></div>
+      <div class="tenue" role="status" style="margin-top:6px"></div></form></div>`;
   for (const [prov, v, foco] of aMedias) { const f = fichaIA(prov); if (f) { f.clave.value = v; if (foco) f.clave.focus(); } }
-  l.forEach(p => {
+  c.querySelectorAll("[data-otra]").forEach(b => b.onclick = async () => { otraIA = b.dataset.otra; await cargarClavesIA(l); fichaIA(otraIA)?.clave.focus(); });
+  const nueva = $("#ia-nueva"), propia = $("#ia-propia");
+  propia.onclick = () => { nueva.hidden = !nueva.hidden; propia.setAttribute("aria-expanded", !nueva.hidden); if (!nueva.hidden) nueva.nombre.focus(); };
+  nueva.onsubmit = async ev => { ev.preventDefault(); const e = nueva.querySelector("[role=status]"), b = nueva.querySelector("button"); e.style.color = ""; e.textContent = "Checking it…"; b.disabled = true;
+    try { const r = await api("/api/claves", {accion: "nueva", nombre: nueva.nombre.value, url: nueva.url.value, clave: nueva.clave.value.trim(), modelo: nueva.modelo.value.trim(), forma: nueva.forma.value}); miradas.add(r.id); await cargarClavesIA(r.claves);
+      diceIA(r.id, r.nota ? "✓ Added, but it doesn't list its models: " + r.nota : `✓ Added: it sees ${r.modelos} models`, !!r.nota); } catch (x) { e.style.color = "var(--mal)"; e.textContent = "✗ " + x.message; b.disabled = false; } };
+  con.forEach(p => {
     const f = fichaIA(p.id), prov = p.id, mal = e => diceIA(prov, "✗ " + e.message, true);
     f.onsubmit = async ev => { ev.preventDefault(); const clave = f.clave.value.trim(); if (!clave) return f.clave.focus();
       miradas.add(prov); diceIA(prov, "Saving…");
-      try { const l2 = await api("/api/claves", {accion: "poner", proveedor: prov, clave}); f.clave.value = ""; await cargarClavesIA(l2); probarClave(prov); } catch (e) { mal(e); } };
+      try { const l2 = await api("/api/claves", {accion: "poner", proveedor: prov, clave}); f.clave.value = ""; otraIA = ""; await cargarClavesIA(l2); probarClave(prov); } catch (e) { mal(e); } };
     f.querySelector("[data-que=probar]")?.addEventListener("click", () => probarClave(prov));
-    f.querySelector("[data-que=quitar]")?.addEventListener("click", async () => { if (!confirm("Remove this key from cece? (It stays valid at the company until you delete it there.)")) return; try { await cargarClavesIA(await api("/api/claves", {accion: "quitar", proveedor: prov})); } catch (e) { mal(e); } });
+    f.querySelector("[data-que=quitar]")?.addEventListener("click", async () => { if (!confirm(p.propio ? `Remove ${p.nombre} from cece?` : "Remove this key from cece? (It stays valid at the company until you delete it there.)")) return; try { await cargarClavesIA(await api("/api/claves", {accion: "quitar", proveedor: prov})); } catch (e) { mal(e); } });
+    if (f.usar) f.usar.onchange = async () => { try { cargarNube(await api("/api/nube", {usar: {[prov]: f.usar.checked}})); } catch (e) { mal(e); } };
     f.modelo?.addEventListener("change", async () => {
       let modelo = f.modelo.value;
       if (modelo === "*") { modelo = (prompt(`Exact name of the ${p.nombre} model`) || "").trim(); if (!modelo) { f.modelo.value = p.modelo; return; } }
@@ -1197,6 +1258,23 @@ async function cargarMovil(nuevo) {
 }
 
 // ---------- tunnels
+const vistasTunel = {};  // (what the other device sees, by tunnel: asked for through the tunnel itself)
+async function verTunel(cual, otra) {
+  const m = document.querySelector(`[data-vista="${cual}"]`); if (!m) return;
+  const chip = m.querySelector(".chip"), marco = m.querySelector("iframe"), pinta = v => {
+    // (without scripts and without asking for anything outside: it's only a picture of the page)
+    if (v.html) marco.srcdoc = '<meta http-equiv="Content-Security-Policy" content="default-src \'none\'; style-src \'unsafe-inline\'; img-src data:">' + v.html.replace(/<script[\s\S]*?<\/script>/gi, "").replace(/ autofocus/g, "");
+    chip.className = "chip " + (v.ok ? "ok" : v.error ? "aviso" : "");
+    chip.textContent = v.ok ? `✓ ${v.propio ? "Ready on this side" : cual === "internet" ? "It works from the Internet" : "It works in your network"} · ${Math.max(1, v.ms)} ms` : v.error ? "⚠ " + v.error : "Closed: this is what they'd see";
+    m.classList.toggle("apagada", !v.ok);
+  };
+  if (vistasTunel[cual] && !otra) return pinta(vistasTunel[cual]);
+  chip.className = "chip"; chip.textContent = "Checking…";
+  try { const v = await api("/api/tuneles/vista?cual=" + cual); if (v.abierto) vistasTunel[cual] = v; pinta(v);
+    // (a new address takes a few seconds to exist everywhere)
+    if (v.abierto && !v.ok) { verTunel.veces = (verTunel.veces || 0) + 1; if (verTunel.veces < 8) setTimeout(() => { if ($("#v-tuneles").classList.contains("activa")) verTunel(cual, true); }, 4000); } else if (v.ok) verTunel.veces = 0;
+  } catch (e) { chip.className = "chip mal"; chip.textContent = "✗ " + e.message; }
+}
 async function cargarTuneles(datos) {
   clearTimeout(cargarTuneles.t);
   let d;
@@ -1204,33 +1282,36 @@ async function cargarTuneles(datos) {
   const c = $("#tuneles"), firma = JSON.stringify([d.casa.abierto, d.casa.url, d.internet.abierto, d.internet.url, d.casa.error, d.internet.error, d.claves_api]);
   if (firma !== cargarTuneles.firma || !c.innerHTML) {
     cargarTuneles.firma = firma;
-    const abierto = (t, cual) => `<div style="display:flex;gap:22px;flex-wrap:wrap;align-items:center">${t.qr && t.pagina && t.servicio !== "propio" ? `<div style="width:200px;height:200px;background:#fff;border-radius:14px;padding:6px">${t.qr}</div>` : ""}
-      <div style="flex:1;min-width:240px">${!t.listo ? `<b role="status">Connecting…</b>` : `<div class="tenue">Address</div><div style="font-size:17px;overflow-wrap:anywhere"><b>${esc(t.url)}</b></div>`}
-        <div class="tenue" style="margin-top:8px">Key</div><code style="overflow-wrap:anywhere">${esc(t.clave)}</code>
-        ${t.como ? `<p class="tenue">On the other device, first: <code>${esc(t.como)}</code></p>` : ""}
-        ${t.pagina ? `<p class="tenue">The first time, that device also asks for the pairing code: <b data-codigo>${esc(d.codigo)}</b></p>` : '<p class="tenue">The phone page is off: there is only the API.</p>'}
+    for (const x of ["casa", "internet"]) if (vistasTunel[x]?.de !== d[x].url) delete vistasTunel[x];
+    const vista = cual => `<figure class="movil-vista" data-vista="${cual}"><div class="marco"><iframe sandbox="" title="What the other device sees" tabindex="-1"></iframe></div><figcaption><span class="chip" role="status"></span> <button class="btn peq" data-mirar="${cual}">Check again</button></figcaption></figure>`;
+    const dato = (que, valor, oculto) => `<div class="dato"><span class="tenue">${que}</span><code ${oculto ? "data-oculto" : ""}>${oculto ? "•••• •••• •••• ••••" : esc(valor)}</code>${oculto ? `<button class="btn peq" data-ver-clave="${esc(valor)}">Show</button>` : ""}<button class="btn peq" data-copiar="${esc(valor)}">Copy</button></div>`;
+    const abierto = (t, cual) => `<div class="tunel">${vista(cual)}<div class="tunel-datos">${!t.listo ? `<p><b role="status">Connecting…</b></p>` : dato("Address", t.url)}${dato("Key", t.clave, true)}
+        ${t.qr && t.pagina && t.servicio !== "propio" ? `<div class="tunel-qr"><div class="qr">${t.qr}</div><ol><li>Point the other device's camera at this code: it opens already with the key.</li><li>The first time it asks for the pairing code: <b data-codigo>${esc(d.codigo)}</b></li></ol></div>` : t.pagina ? `<ol>${t.como ? `<li>On the other device, first: <code>${esc(t.como)}</code></li>` : ""}<li>Open the address and type the key.</li><li>The first time it asks for the pairing code: <b data-codigo>${esc(d.codigo)}</b></li></ol>` : '<p class="tenue">The phone page is off: there is only the API.</p>'}
         <p class="tenue">API: <code>${esc((t.url || "…") + "/v1")}</code> ${d.claves_api ? "with one of your API keys" : "(first create one in API keys)"}</p>
         ${cual === "internet" ? `<p class="tenue">${t.control ? "⚠ From outside it can control this PC." : "From outside: chat and library. Not the console, the apps or the agents."}</p>` : ""}
         <p class="tenue" data-vivo="${cual}"></p>
-        <div class="fila">${t.enlace && t.servicio !== "propio" ? `<button class="btn" data-copiar="${esc(t.enlace)}">Copy link with key</button>` : ""}<button class="btn peligro" data-cerrar="${cual}">Close</button></div></div></div>`;
-    const error = t => t.error ? `<p style="color:var(--mal)">⚠ ${esc(t.error)}</p>` : "";
-    c.innerHTML = `<div class="tarjeta" style="margin-bottom:14px"><h2 style="margin-top:0">🏠 At home</h2>${error(d.casa)}${d.casa.abierto ? abierto(d.casa, "casa") + (d.windows ? `<p class="tenue">Does the other device not get in? <button class="btn peq" id="t-firewall">Allow it in the firewall</button> (asks for administrator permission)</p>` : "")
-        : `<p class="tenue">For the devices on your Wi-Fi or cable: phones, tablets, other computers. It doesn't go out to the Internet.</p><button class="btn prim" data-abrir="casa">Open</button>`}</div>
-      <div class="tarjeta"><h2 style="margin-top:0">🌍 Internet, by SSH</h2>${error(d.internet)}${d.internet.abierto ? abierto(d.internet, "internet") : `<p class="tenue">From anywhere. It doesn't touch your router.</p>
+        <div class="fila">${t.enlace && t.servicio !== "propio" ? `<button class="btn" data-copiar="${esc(t.enlace)}">Copy link with key</button><a class="btn" href="${esc(t.enlace)}" target="_blank" rel="noreferrer">Open it here</a>` : ""}<button class="btn peligro" data-cerrar="${cual}">Close the tunnel</button></div></div></div>`;
+    const error = t => t.error ? `<p style="color:var(--mal)">⚠ ${esc(t.error)}</p>` : "", punto = t => `<span class="chip ${t.abierto ? t.listo ? "ok" : "aviso" : ""}">${t.abierto ? t.listo ? "open" : "connecting" : "closed"}</span>`;
+    c.innerHTML = `<div class="tarjeta" style="margin-bottom:14px"><h2 style="margin-top:0">🏠 At home ${punto(d.casa)}</h2>${error(d.casa)}${d.casa.abierto ? abierto(d.casa, "casa") + (d.windows ? `<p class="tenue">Does the other device not get in? <button class="btn peq" id="t-firewall">Allow it in the firewall</button> (asks for administrator permission)</p>` : "")
+        : `<div class="tunel">${vista("casa")}<div class="tunel-datos"><p class="tenue">For the devices on your Wi-Fi or cable: phones, tablets, other computers. It doesn't go out to the Internet.</p><button class="btn prim" data-abrir="casa">Open</button></div></div>`}</div>
+      <div class="tarjeta"><h2 style="margin-top:0">🌍 Internet, by SSH ${punto(d.internet)}</h2>${error(d.internet)}${d.internet.abierto ? abierto(d.internet, "internet") : `<div class="tunel">${vista("internet")}<div class="tunel-datos"><p class="tenue">From anywhere. It doesn't touch your router.</p>
         <div class="fila" style="margin-bottom:10px"><label>Through <select id="t-servicio">${d.servicios.map(s => `<option value="${esc(s.id)}">${esc(s.nombre)} — ${esc(s.nota)}</option>`).join("")}<option value="propio">A server of mine</option></select></label>
           <input type="text" id="t-destino" placeholder="user@my-server.com" aria-label="Your server" style="display:none;flex:1;min-width:200px">
           <label>Closes after <select id="t-minutos"><option value="60">1 hour</option><option value="480" selected>8 hours</option><option value="1440">1 day</option><option value="0">when I close it</option></select></label></div>
         <p><label><input type="checkbox" id="t-control"> Also let it control this PC (console, apps and agents). Whoever got the key and a paired phone could do anything on it.</label></p>
         <p class="tenue" id="t-aviso">That service's servers pass the traffic on and could read it: don't use it for private things.</p>
-        <button class="btn prim" data-abrir="internet">Open to the Internet</button>`}</div>`;
+        <button class="btn prim" data-abrir="internet">Open to the Internet</button></div></div>`}</div>`;
     const sv = $("#t-servicio");
     if (sv) sv.onchange = () => { const p = sv.value === "propio"; $("#t-destino").style.display = p ? "" : "none"; $("#t-aviso").textContent = p ? "With your SSH key (no password). It's only reachable from inside that server: nobody in between can read it." : "That service's servers pass the traffic on and could read it: don't use it for private things."; };
-    const pedir = async (b, x) => { b.disabled = true; try { cargarTuneles(await api("/api/tuneles", x)); } catch (e) { toast(e.message, true, 9000); b.disabled = false; } };
+    const pedir = async (b, x) => { b.disabled = true; verTunel.veces = 0; try { cargarTuneles(await api("/api/tuneles", x)); } catch (e) { toast(e.message, true, 9000); b.disabled = false; } };
     c.querySelectorAll("[data-abrir]").forEach(b => b.onclick = () => pedir(b, b.dataset.abrir === "casa" ? {cual: "casa", abrir: true, minutos: 0}
       : {cual: "internet", abrir: true, servicio: sv.value, destino: $("#t-destino").value, minutos: +$("#t-minutos").value, control: $("#t-control").checked}));
     c.querySelectorAll("[data-cerrar]").forEach(b => b.onclick = () => pedir(b, {cual: b.dataset.cerrar, abrir: false}));
     c.querySelectorAll("[data-copiar]").forEach(b => b.onclick = () => navigator.clipboard.writeText(b.dataset.copiar).then(() => toast("✓ Copied")));
+    c.querySelectorAll("[data-ver-clave]").forEach(b => b.onclick = () => { const e = b.previousElementSibling, ver = b.textContent === "Show"; e.textContent = ver ? b.dataset.verClave : "•••• •••• •••• ••••"; b.textContent = ver ? "Hide" : "Show"; });
+    c.querySelectorAll("[data-mirar]").forEach(b => b.onclick = () => { verTunel.veces = 0; verTunel(b.dataset.mirar, true); });
     if ($("#t-firewall")) $("#t-firewall").onclick = async () => { try { await api("/api/movil/firewall", {}); toast("✓ Done"); } catch (e) { toast(e.message, true); } };
+    for (const x of ["casa", "internet"]) verTunel(x).then(() => { if (vistasTunel[x]) vistasTunel[x].de = d[x].url; });
   }
   for (const cual of ["casa", "internet"]) { const e = c.querySelector(`[data-vivo="${cual}"]`), t = d[cual]; if (e) e.textContent = `${t.entradas} requests in · ${t.rechazos} rejected` + (t.quedan >= 0 ? ` · closes in ${Math.floor(t.quedan / 60)} h ${t.quedan % 60} min` : ""); }
   c.querySelectorAll("[data-codigo]").forEach(e => e.textContent = d.codigo);

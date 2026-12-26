@@ -983,7 +983,9 @@ def probar_descarga(modelo):
         entero = bajado is not None and bajado.read_bytes() == datos and not list(pathlib.Path(casa).rglob("*.part"))
         sigue = len(pedidos) == 5 and all(a < b for a, b in zip(pedidos, pedidos[1:]))
         comprobar("descarga: 4 cortes de la red y sigue sola por donde iba", c, s + f"\n· pedidos: {pedidos} · entero: {'sí' if entero else 'no'} · sigue: {'sí' if sigue else 'no'}",
-                  0, ["resuming by itself", "entero: sí", "sigue: sí"])
+                  0, ["entero: sí", "sigue: sí"], ["There's no Internet", "was cut"])
+        c, s = prog(["instalar", "http://127.0.0.1:9/nada.gguf", "--si"], env=env, timeout=300)
+        comprobar("descarga: sin red lo dice una vez de cada rato, espera y, si no vuelve, lo deja guardado", c, s + f"\n· avisos: {s.count('There' + chr(39) + 's no Internet right now')}", 1, ["There's no Internet right now", "no Internet for a long time", "· avisos: 8"])
         c, s = prog(["instalar", f"{base}/noexiste.gguf", "--si"], env=env, timeout=120)
         comprobar("descarga: un 404 se dice y no espera para siempre", c, s, None, ["isn't on the server (HTTP 404)"])
     finally:
@@ -1071,7 +1073,7 @@ RADEON = "AMD Radeon(TM) 780M Graphics|Vulkan|8|1|0000:65:00.0|bb"
 
 
 def probar_graficas(modelo):
-    """🎮 Elegir la gráfica: una, la otra o las dos, por su número o su nombre, y que Magnitude reciba esas."""
+    """🎮 Elegir la gráfica: una, la otra o las dos, por su número o su nombre, y que Cece Gigant Model Motor reciba esas."""
     if os.name == "nt":
         return
     casa = pathlib.Path(tempfile.mkdtemp(prefix="cece-graficas-"))
@@ -1085,7 +1087,7 @@ def probar_graficas(modelo):
                REGISTRO_MENTIRA=str(reg), NO_PROXY="127.0.0.1", no_proxy="127.0.0.1")
     ajuste = lambda: json.loads((casa / "datos" / "UserAndChats" / "config.json").read_text(encoding="utf-8")).get("opciones", {}).get("gpu", "")
 
-    def con(*a, **e):  # abre el chat y devuelve lo que dijo y con qué gráficas arrancó Magnitude
+    def con(*a, **e):  # abre el chat y devuelve lo que dijo y con qué gráficas arrancó Cece Gigant Model Motor
         reg.write_text("")
         for f in (casa / "datos" / "perfiles").glob("*magnitude*.json"):
             f.unlink()
@@ -1093,24 +1095,24 @@ def probar_graficas(modelo):
         return c, s + "\n· gráficas: " + " | ".join(x.split()[-1] for x in reg.read_text().splitlines())
     try:
         c, s = prog(["gpu"], env=env)
-        comprobar("cece gpu: enseña las dos, la que se usa y si Magnitude puede con ellas", c, s, 0,
-                  ["▶ 0", "NVIDIA GeForce RTX 5060 Laptop GPU", "1  AMD Radeon 780M Graphics", "uses the RAM", "Magnitude ✓", "Now: NVIDIA GeForce RTX 5060 Laptop GPU (automatic)", "cece gpu both"])
+        comprobar("cece gpu: enseña las dos, la que se usa y si Cece Gigant Model Motor puede con ellas", c, s, 0,
+                  ["▶ 0", "NVIDIA GeForce RTX 5060 Laptop GPU", "1  AMD Radeon 780M Graphics", "uses the RAM", "Cece Gigant Model Motor ✓", "Now: NVIDIA GeForce RTX 5060 Laptop GPU (automatic)", "cece gpu both"])
         c, s = con()
-        comprobar("sin elegir: la dedicada, y se le dice a Magnitude", c, s, 0, ["y responde", "gráficas: vulkan:aa"])
+        comprobar("sin elegir: la dedicada, y se le dice a Cece Gigant Model Motor", c, s, 0, ["y responde", "gráficas: vulkan:aa"])
         c, s = con(CECE_PRUEBA_GPUS=RTX)
         comprobar("con una sola gráfica no hay nada que decir", c, s, 0, ["y responde", "gráficas: auto"])
         c, s = con(MENTIRA_RARO="antiguo")
-        comprobar("sin elegir, y un Magnitude de antes: como siempre", c, s, 0, ["y responde", "gráficas: auto"], no_espera=["can't be told"])
+        comprobar("sin elegir, y un Cece Gigant Model Motor de antes: como siempre", c, s, 0, ["y responde", "gráficas: auto"], no_espera=["can't be told"])
         c, s = prog(["gpu", "both"], env=env)
         comprobar("cece gpu both", c, s + ajuste(), 0, ["runs on: NVIDIA GeForce RTX 5060 Laptop GPU + AMD Radeon 780M Graphics", "NVIDIA GeForce RTX 5060 Laptop GPU,AMD Radeon 780M Graphics", "20 minutes"])
         c, s = con()
-        comprobar("las dos: Magnitude las recibe y se cuenta el reparto", c, s, 0, ["y responde", "gráficas: vulkan:aa,vulkan:bb", "🎮 NVIDIA GeForce RTX 5060 Laptop GPU 65% + AMD Radeon 780M Graphics 35%"])
+        comprobar("las dos: Cece Gigant Model Motor las recibe y se cuenta el reparto", c, s, 0, ["y responde", "gráficas: vulkan:aa,vulkan:bb", "🎮 NVIDIA GeForce RTX 5060 Laptop GPU 65% + AMD Radeon 780M Graphics 35%"])
         c, s = con(MENTIRA_RARO="una")
-        comprobar("las dos, pero Magnitude usa una: se dice por qué", c, s, 0, ["Only NVIDIA GeForce RTX 5060 Laptop GPU", "would be slower"])
+        comprobar("las dos, pero Cece Gigant Model Motor usa una: se dice por qué", c, s, 0, ["Only NVIDIA GeForce RTX 5060 Laptop GPU", "would be slower"])
         c, s = con(MENTIRA_RARO="varias")
         comprobar("si no puede repartirlo, con la primera sola", c, s, 0, ["with NVIDIA GeForce RTX 5060 Laptop GPU alone", "y responde", "gráficas: vulkan:aa,vulkan:bb | vulkan:aa"])
         c, s = con(MENTIRA_RARO="radeon")
-        comprobar("si no puede con una de las dos, lo dice y va con la otra", c, s, 0, ["Magnitude can't use AMD Radeon 780M Graphics: it has no subgroup of 32", "y responde", "gráficas: vulkan:aa"])
+        comprobar("si no puede con una de las dos, lo dice y va con la otra", c, s, 0, ["Cece Gigant Model Motor can't use AMD Radeon 780M Graphics: it has no subgroup of 32", "y responde", "gráficas: vulkan:aa"])
         c, s = con(MENTIRA_RARO="cuda")
         comprobar("con CUDA disponible, la NVIDIA va por CUDA", c, s, 0, ["y responde", "gráficas: cuda:aa,vulkan:bb"])
         c, s = prog(["gpu", "radeon"], env=env)
@@ -1122,9 +1124,9 @@ def probar_graficas(modelo):
         c, s = con("--gpu", "rtx, 780m")
         comprobar("--gpu con nombres", c, s, 0, ["gráficas: vulkan:aa,vulkan:bb"])
         c, s = con(MENTIRA_RARO="antiguo")
-        comprobar("un Magnitude de antes: no sabe elegir, y se dice", c, s, 0, ["can't be told which graphics card", "y responde", "gráficas: auto"])
+        comprobar("un Cece Gigant Model Motor de antes: no sabe elegir, y se dice", c, s, 0, ["can't be told which graphics card", "y responde", "gráficas: auto"])
         c, s = con(MENTIRA_RARO="radeon")
-        comprobar("la elegida no le vale a Magnitude: por qué, y otro motor", c, s, 0, ["Magnitude can't use the graphics card you chose (AMD Radeon 780M Graphics: it has no subgroup of 32)"])
+        comprobar("la elegida no le vale a Cece Gigant Model Motor: por qué, y otro motor", c, s, 0, ["Cece Gigant Model Motor can't use the graphics card you chose (AMD Radeon 780M Graphics: it has no subgroup of 32)"])
         # Un portátil con batería apaga la dedicada: se avisa y se sigue con lo que hay, sin perder lo elegido.
         prog(["gpu", "0"], env=env)
         solo_radeon = dict(CECE_PRUEBA_GPUS=RADEON)
@@ -1150,7 +1152,7 @@ def probar_graficas(modelo):
         c, s = prog(["gpu", "none"], env=env)
         comprobar("cece gpu none: solo la CPU", c, s + ajuste(), 0, ["runs on: the CPU", "none"])
         c, s = con()
-        comprobar("ninguna: Magnitude va con la CPU", c, s, 0, ["y responde", "gráficas: cpu"])
+        comprobar("ninguna: Cece Gigant Model Motor va con la CPU", c, s, 0, ["y responde", "gráficas: cpu"])
         c, s = prog(["settings", "gpu", "0,1"], env=env)
         comprobar("settings gpu 0,1 se guarda por nombre", c, s + ajuste(), 0, ["NVIDIA GeForce RTX 5060 Laptop GPU,AMD Radeon 780M Graphics"])
         c, s = prog(["gpu", "auto"], env=env)
@@ -1246,7 +1248,7 @@ def probar_discos(modelo):
         shutil.copy(modelo, m / "grande.gguf")
         prog(["models"], env=env)
         prog(["install", str(m / "grande.gguf")], env=env)
-        for n in (".storage-probe", ".lock"):  # (los archivos de trabajo que deja Magnitude junto al modelo)
+        for n in (".storage-probe", ".lock"):  # (los archivos de trabajo que deja Cece Gigant Model Motor junto al modelo)
             (m / n).write_bytes(b"x" * 1000)
         shutil.copy(modelo, casa / "Modelos" / "suelto.gguf")
         c, s = prog(["disk"], env=env)
@@ -1366,7 +1368,7 @@ def probar_panel_elegir(modelo):
                 break
             except OSError:
                 time.sleep(0.25)
-        # ⏳ Mientras se abre un modelo (con Magnitude, minutos), el panel tiene que seguir vivo aunque pregunte cada segundo.
+        # ⏳ Mientras se abre un modelo (con Cece Gigant Model Motor, minutos), el panel tiene que seguir vivo aunque pregunte cada segundo.
         h = threading.Thread(target=decir)
         h.start()
         time.sleep(0.8)
@@ -1427,8 +1429,8 @@ def probar_panel_elegir(modelo):
 
 
 def probar_no_cabe(modelo):
-    """🌋 Un modelo que no cabe en la gráfica y la RAM: Magnitude va quitando cosas hasta que cabe, y responde.  Con un
-    Magnitude de mentira que dice cuánta memoria le falta (como el de verdad) y no admite el razonamiento «medium» (como Qwen4)."""
+    """🌋 Un modelo que no cabe en la gráfica y la RAM: Cece Gigant Model Motor va quitando cosas hasta que cabe, y responde.  Con un
+    Cece Gigant Model Motor de mentira que dice cuánta memoria le falta (como el de verdad) y no admite el razonamiento «medium» (como Qwen4)."""
     if os.name == "nt":
         return
     casa = pathlib.Path(tempfile.mkdtemp(prefix="cece-nocabe-"))
@@ -1445,18 +1447,18 @@ def probar_no_cabe(modelo):
     orden = ["chat", str(casa / "m" / "grande.gguf"), "--pensar", "medio", "--sin-revisar", "--max", "24"]
     try:
         c, s = prog(orden, env=env, entrada="hola\n", timeout=300)
-        comprobar("no cabe: Magnitude quita cosas hasta que cabe y responde", c, s + "\n· arranques: " + " | ".join(reg.read_text().split("\n")), 0,
-                  ["Magnitude mode", "without speculative decoding or vision", "esfuerzo high y responde",
+        comprobar("no cabe: Cece Gigant Model Motor quita cosas hasta que cabe y responde", c, s + "\n· arranques: " + " | ".join(reg.read_text().split("\n")), 0,
+                  ["Cece Gigant Model Motor mode", "without speculative decoding or vision", "esfuerzo high y responde",
                    "arranques: vision auto 2048 auto | sin plain 2048 auto"])
         reg.write_text("")
         c, s = prog(orden, env=env, entrada="hola\n", timeout=300)
         comprobar("no cabe: la segunda vez va directo a lo que funcionó", c, s + "\n· arranques: " + " | ".join(reg.read_text().split("\n")), 0,
                   ["y responde", "arranques: sin plain 2048 auto"], no_espera=["didn't start like that"])
-        # Lo que tiene que ir en la gráfica no cabe en ella: Magnitude ni lo intenta (tardaba minutos en cinco intentos).
+        # Lo que tiene que ir en la gráfica no cabe en ella: Cece Gigant Model Motor ni lo intenta (tardaba minutos en cinco intentos).
         reg.write_text("")
         c, s = prog(orden, env=dict(env, CECE_PRUEBA_GPU="2"), entrada="hola\n", timeout=300)
         comprobar("lo fijo no cabe en la gráfica: directo a otro motor, sin intentos", c, s + f"\n· arranques: {len(reg.read_text())}", 0,
-                  ["in the graphics card for this model", "another engine splits it", "tok/s", "arranques: 0"], no_espera=["didn't start", "Magnitude couldn't"])
+                  ["in the graphics card for this model", "another engine splits it", "tok/s", "arranques: 0"], no_espera=["didn't start", "Cece Gigant Model Motor couldn't"])
         reg.write_text("")
         c, s = prog(orden + ["--gpu", "both"], env=dict(env, CECE_PRUEBA_GPU="2", CECE_PRUEBA_GPUS=RTX + ";" + RADEON), entrada="hola\n", timeout=300)
         comprobar("ni entre las dos: cuánta RAM hay que liberar", c, s + f"\n· arranques: {len(reg.read_text())}", 0,
@@ -1471,10 +1473,10 @@ def probar_no_cabe(modelo):
         uno = [x for x in reg.read_text().split("\n") if x]
         c2, s2 = prog(orden, env=dict(env, MENTIRA_RARO="pesos"), entrada="hola\n", timeout=300)
         dos = [x for x in reg.read_text().split("\n") if x]
-        comprobar("un modelo que Magnitude no sabe leer: un intento, otro motor, y no se repite", c or c2, s + s2 + f"\n· arranques: {len(uno)} y {len(dos)}", 0,
-                  ["Magnitude couldn't load the model: weight", "going on with another engine", "(Magnitude can't run this model yet: weight", "tok/s", "arranques: 1 y 1"],
+        comprobar("un modelo que Cece Gigant Model Motor no sabe leer: un intento, otro motor, y no se repite", c or c2, s + s2 + f"\n· arranques: {len(uno)} y {len(dos)}", 0,
+                  ["Cece Gigant Model Motor couldn't load the model: weight", "going on with another engine", "(Cece Gigant Model Motor can't run this model yet: weight", "tok/s", "arranques: 1 y 1"],
                   no_espera=["with the CPU only"])
-        comprobar("un modelo que Magnitude no sabe leer: la segunda vez, sin error", 0, s2, 0, ["tok/s"], no_espera=["couldn't load the model", "didn't start"])
+        comprobar("un modelo que Cece Gigant Model Motor no sabe leer: la segunda vez, sin error", 0, s2, 0, ["tok/s"], no_espera=["couldn't load the model", "didn't start"])
         olvidar()
         reg.write_text("")
         c, s = prog(orden, env=dict(env, MENTIRA_RARO="vision", MENTIRA_VE="1"), entrada="hola\n", timeout=300)
@@ -1938,6 +1940,9 @@ def probar_tuneles(modelo):
             ip = re.match(r"http://([\d.]+):", t["casa"]["url"]).group(1)
             r = [pedir(p_tunel, "GET", "/api/estado", None, None, ip)[0], pedir(p_tunel, "POST", "/puerta", {"clave": t["casa"]["clave"]}, None, ip)[0], pedir(p_tunel, "GET", "/")[0] if ip != "127.0.0.1" else 0]
             comprobar("túnel de casa: con llave, y solo en la red de casa", 0, f"{r}", 0, ["[401, 200, 0]"])
+            v, v2 = (json.loads(pedir(p_api, "GET", "/api/tuneles/vista?cual=" + x, None, panel)[1]) for x in ("casa", "internet"))
+            comprobar("túneles: la vista previa pide la página por el propio túnel (y cerrado enseña cómo sería)", 0,
+                      f"{v['ok']} {v.get('http')} {v.get('error')} {'Private access' in v['html']} {t['casa']['clave'] in v['html']} · {v2['ok']} {v2['abierto']} {'Private access' in v2['html']}", 0, ["True 200 None True False · False False True"])
 
         # 🔐 Un ssh de verdad: un sshd en este equipo hace de servidor propio.
         sshd = shutil.which("sshd") or ("/usr/sbin/sshd" if os.path.exists("/usr/sbin/sshd") else None)
@@ -2236,6 +2241,369 @@ def probar_claves_panel():
         shutil.rmtree(casa, ignore_errors=True)
 
 
+def probar_nube():
+    """☁️ Varias IA como si fueran una: cualquier dirección, la que está llena, la que se corta, la que no admite tanto, la que no ve…"""
+    import http.client
+    sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+    import ia_falsa
+    from ia_falsa import IaFalsa, CLAVE
+    ia = IaFalsa()
+    ia_falsa._Manejador.nube.clear()
+    visto = ia_falsa._Manejador.nube
+    casa = pathlib.Path(tempfile.mkdtemp(prefix="cece-nube-"))
+    obra = casa / "obra"
+    obra.mkdir()
+    (obra / "largo.txt").write_text("línea de relleno para que ocupe\n" * 2500)
+    with socket.socket() as x:
+        x.bind(("127.0.0.1", 0)); puerto = x.getsockname()[1]
+    env = {k: v for k, v in ENV.items() if not k.endswith("_API_KEY") and k != "HF_TOKEN"}
+    env.update(CECE_HOME=str(casa / "d"), NO_PROXY="127.0.0.1", no_proxy="127.0.0.1", CECE_PRUEBA_SIN_ESPERA="1")
+    registro = open(casa / "salida.txt", "wb")
+    srv = subprocess.Popen([PROGRAMA, "serve", "--port", str(puerto), "--sin-movil", "--sin-color"], env=env, stdout=registro, stderr=subprocess.STDOUT)
+    token = [""]
+
+    def pedir(metodo, ruta, cuerpo=None):
+        h = http.client.HTTPConnection("127.0.0.1", puerto, timeout=120)
+        try:
+            h.request(metodo, ruta, json.dumps(cuerpo) if cuerpo is not None else None, {"Content-Type": "application/json", "X-Cece-Token": token[0]})
+            r = h.getresponse()
+            return r.status, r.read().decode("utf-8", "replace")
+        except OSError as e:
+            return 0, str(e)
+        finally:
+            h.close()
+
+    def nueva(nombre, url=None, clave=CLAVE, **mas):
+        return pedir("POST", "/api/claves", {"accion": "nueva", "nombre": nombre, "url": f"{ia.url}/nube/{nombre}/v1" if url is None else url, "clave": clave, **mas})
+
+    def hablar(modelo, texto="hola", **mas):
+        c, t = pedir("POST", "/v1/chat/completions", {"model": modelo, "messages": [{"role": "user", "content": texto}], **mas})
+        try: return json.loads(t)["choices"][0]["message"]["content"]
+        except Exception: return f"✗ {c} {t[:400]}"
+
+    def charlar(**mas):  # (como el panel: los trozos, uno tras otro)
+        t = pedir("POST", "/api/chat", {"mensaje": "hola", "nivel": "no", "memoria": False, "web": False, **mas})[1]
+        ev = [json.loads(l[6:]) for l in t.splitlines() if l.startswith("data: {")]
+        return "".join(e.get("texto", "") for e in ev if e.get("tipo") == "texto"), " | ".join(e.get("texto", "") for e in ev if e.get("tipo") in ("aviso", "error")), next((e.get("modelo") for e in ev if e.get("tipo") == "fin"), "")
+
+    usar = lambda **x: pedir("POST", "/api/nube", {"usar": x})
+    try:
+        for _ in range(120):
+            if pedir("GET", "/health")[0] == 200: break
+            time.sleep(0.5)
+        token[0] = re.search(r'const TOKEN = "([^"]+)"', pedir("GET", "/")[1]).group(1)
+        sin_nada = [json.loads(pedir("GET", "/api/nube")[1])["hay"], hablar("cloud:auto")]
+        malas = [nueva("mala", u)[0] for u in ("", "no es una dirección", "ftp://x/v1", "https://yo:clave@x.com/v1")]
+        r_sinv, r_ab = json.loads(nueva("sinv", f"{ia.url}/nube/sinv/chat/completions")[1]), json.loads(nueva("abierta", clave="")[1])
+        m1, m2 = nueva("muda"), nueva("muda", modelo="mi-modelo")
+        fichas = {x["id"]: x for x in json.loads(pedir("GET", "/api/claves")[1])}
+        comprobar("☁ otra IA cualquiera: su dirección (con lo que sobre o falte), sin clave, o sin lista de modelos", 0,
+                  f"{sin_nada}\nmalas {malas}\n{fichas['sinv']['url']} {r_sinv['modelos']} {fichas['sinv']['modelo']} {fichas['sinv']['modelos']}\nabierta {r_ab.get('ok')} hay {fichas['abierta']['hay']} «{hablar('abierta:')}»\n"
+                  f"muda {m1[0]} {m1[1][:200]} · {m2[0]} {fichas['muda']['modelo']} «{hablar('muda:')}»", 0,
+                  ["[False, '✗ ", "needs an API key", "malas [400, 400, 400, 400]", "/nube/sinv/v1 3 sinv-grande-120b ['sinv-grande-120b', 'sinv-peque-8b']", "abierta True hay True «eco: abierta modelo=abierta-grande-120b",
+                   "muda 400", "write the model's name", "· 200 mi-modelo «eco: muda modelo=mi-modelo"])
+        for x in ("sinv", "abierta", "muda"): pedir("POST", "/api/claves", {"accion": "quitar", "proveedor": x})
+        quedan = [x["id"] for x in json.loads(pedir("GET", "/api/claves")[1]) if x["propio"]]
+        for n in ("cae", "mitad", "lenta", "llena", "rota"): nueva(n)
+        usar(cae=False, mitad=False, lenta=False, llena=False, rota=False)
+        cae, solo_llena, solo_rota = hablar("cae:"), hablar("llena:"), hablar("rota:")
+        comprobar("☁ la conexión se corta: lo vuelve a intentar solo; y si no hay manera, lo dice claro", 0,
+                  f"quitadas {quedan}\n{cae} · {len(visto['cae'])} intentos\n{solo_llena}\n{solo_rota} · {len(visto['rota'])} intentos", 0,
+                  ["quitadas []", "eco: cae", "· 3 intentos", "llena answered 429", "keeps being cut (curl: (", "check your internet connection", "· 6 intentos"])
+        mitad = hablar("mitad:")
+        comprobar("☁ se corta a mitad de la respuesta: sigue por donde iba", 0, mitad + f" · {len(visto['mitad'])} peticiones", 0, ["Primera mitad de la respuesta, que se queda a medias y aquí acaba.", "· 2 peticiones"], ["medias se queda"])
+        # 📏 8000 tokens por minuto: una conversación larga y una sesión con todas sus herramientas
+        largo = hablar("lenta:", "palabra " * 9000)
+        limites = {x["id"]: x for x in json.loads(pedir("GET", "/api/claves")[1])}["lenta"]["uso"]
+        antes = len(visto["lenta"])
+        t1, a1, _ = charlar(modelo="lenta:", modo="estandar", carpeta=str(obra), mensaje="mira la carpeta y dime qué hay")
+        sis = visto["lenta"][antes]["messages"][0]["content"]  # (la última es la del título)
+        pedir("POST", "/api/claves", {"accion": "poner", "proveedor": "lenta", "clave": CLAVE})  # (olvida lo aprendido)
+        antes2 = len(visto["lenta"])
+        t2, a2, _ = charlar(modelo="lenta:", modo="estandar", carpeta=str(obra), mensaje="lee largo.txt " + "y cuéntame " * 6000)
+        comprobar("☁ el plan deja pocos tokens por minuto: se manda menos (y las herramientas, resumidas) en vez de dar error", 0,
+                  f"{largo}\n{limites['limites']}\nsesión: {t1} «{a1}» en {len(visto['lenta']) - antes}… · instrucciones {len(sis)} letras · navegador {'- navegador(accion' in sis} · leer {'- leer_archivo(ruta' in sis} · cómo {'<tool_call>' in sis}\n"
+                  f"sin saberlo: {t2} «{a2}» · {[sum(len(m['content']) for m in c['messages']) // 4 + (c.get('max_tokens') or 0) <= 8000 for c in visto['lenta'][antes2:]]}", 0,
+                  ["eco: lenta", "'tpm': 8000", "sesión: eco: lenta", "navegador True · leer True · cómo True", "sin saberlo: eco: lenta", ", True]"], ["✗", "answered 413"])
+        # 🔁 El relevo
+        nueva("buena"); nueva("ojos")
+        usar(ojos=False)
+        pedir("POST", "/api/claves", {"accion": "poner", "proveedor": "llena", "clave": CLAVE})
+        t3, a3, m3 = charlar(modelo="llena:")
+        t4, a4, _ = charlar(modelo="rota:")
+        pedir("POST", "/api/nube", {"relevo": False})
+        t5, a5, _ = charlar(modelo="rota:")
+        pedir("POST", "/api/nube", {"relevo": True})
+        comprobar("☁ la que elegiste no puede: contesta otra y se dice cuál (si no lo quitas)", 0, f"{t3} «{a3}» [{m3}]\n{t4} «{a4}»\nsin relevo: {t5} «{a5}»", 0,
+                  ["eco: buena", "llena can't answer now (its per-minute limit): buena · buena-grande-120b answers", "[buena:buena-grande-120b (for llena:", "rota can't answer now (no connection with it)", "sin relevo:  «", "keeps being cut"])
+        # ☁ Auto: la que más sabe de las que pueden, por orden; con una foto, una que vea
+        usar(ojos=True, lenta=True, llena=True, rota=True)
+        auto, cola = hablar("cloud:auto"), json.loads(pedir("GET", "/api/nube")[1])["cola"]
+        gato = base64_png()
+        foto = [{"type": "text", "text": "¿qué ves?"}, {"type": "image_url", "image_url": {"url": "data:image/png;base64," + gato}}]
+        con_foto, ciega = hablar("cloud:auto", foto), hablar("buena:", foto)
+        todas_mal = [usar(ojos=False, lenta=False, buena=False), hablar("cloud:auto")][1]
+        ids = [x["id"] for x in json.loads(pedir("GET", "/v1/models")[1])["data"]]
+        comprobar("☁ Cloud Auto: elige sola entre las que pueden, la foto va a una que ve, y a la que no ve se la cuentan", 0,
+                  f"{auto}\ncola {[(x['id'], x['espera'] > 0) for x in cola]}\nfoto: {con_foto}\nciega: {ciega}\nninguna: {todas_mal}\n{'cloud:auto' in ids}", 0,
+                  ["-grande-120b mensajes=1", "('buena:buena-grande-120b', False)", "foto: eco: ojos", "imagenes=1", "ciega: eco: buena", "gato=True", "ninguna: ✗", "\nTrue"], ["('rota:"])
+    finally:
+        srv.terminate()
+        try: srv.wait(20)
+        except subprocess.TimeoutExpired: srv.kill()
+        registro.close()
+        shutil.rmtree(casa, ignore_errors=True)
+
+
+PROBAR_BAJAR = r"""param($instalador, $url, $sha, $tmp)
+$ErrorActionPreference = "Stop"
+$fallos = $null; $trozos = $null
+$ast = [System.Management.Automation.Language.Parser]::ParseFile($instalador, [ref]$trozos, [ref]$fallos)
+"sintaxis: $($fallos.Count)"
+$f = $ast.FindAll({ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq "Bajar" }, $true)[0]
+Invoke-Expression $f.Extent.Text
+if (-not (Get-Command curl.exe -ErrorAction SilentlyContinue)) { function curl.exe { $argumentos = $args; & curl @argumentos; $global:LASTEXITCODE = $LASTEXITCODE } }
+$r = Bajar $url (Join-Path $tmp "cosa.zip") $sha
+"bajado: $r $((Get-Item (Join-Path $tmp "cosa.zip")).Length)"
+Remove-Item (Join-Path $tmp "cosa.zip")
+$r = Bajar $url (Join-Path $tmp "cosa.zip") $sha
+"otra vez: $r"
+$r = Bajar "$url-no-esta" (Join-Path $tmp "otra") "" -Callado
+"no esta: $r"
+$r = Bajar "$url-mala" (Join-Path $tmp "mala") ("0" * 64) -Callado
+"mala: $r"
+"""
+
+
+def probar_descarga_instalador():
+    """⬇ El instalador de Windows con una red que se corta: sigue por donde iba, sin asustar, y lo bajado vale para la próxima vez."""
+    import hashlib
+    ps = shutil.which("powershell") or shutil.which("pwsh")
+    if not ps or not shutil.which("curl"):
+        return
+    datos, pedidos = os.urandom(2_500_000), []
+
+    class S(http.server.BaseHTTPRequestHandler):
+        def log_message(self, *a): pass
+        def do_GET(self):
+            if "no-esta" in self.path: return self.send_error(404)
+            r = self.headers.get("Range")
+            i = int(r.split("=")[1].split("-")[0]) if r else 0
+            pedidos.append(i)
+            self.send_response(206 if r else 200)
+            if r: self.send_header("Content-Range", f"bytes {i}-{len(datos) - 1}/{len(datos)}")
+            self.send_header("Content-Length", str(len(datos) - i))
+            self.end_headers()
+            try:
+                if len(pedidos) <= 2:  # (se corta a mitad)
+                    self.wfile.write(datos[i:i + 900_000]); self.wfile.flush(); time.sleep(0.2)
+                    self.connection.close()
+                else: self.wfile.write(datos[i:])
+            except OSError: pass
+    srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), S)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    casa = pathlib.Path(tempfile.mkdtemp(prefix="cece-baja-"))
+    (casa / "p.ps1").write_text(PROBAR_BAJAR, encoding="utf-8-sig")
+    try:
+        r = subprocess.run([ps, "-NoProfile", *(["-ExecutionPolicy", "Bypass"] if WIN else []), "-File", str(casa / "p.ps1"), str(pathlib.Path(__file__).resolve().parent.parent / "instalar-web.ps1"),
+                            f"http://127.0.0.1:{srv.server_address[1]}/cosa", hashlib.sha256(datos).hexdigest(), str(casa)],
+                           env=dict(os.environ, NO_PROXY="127.0.0.1", no_proxy="127.0.0.1", DOTNET_SYSTEM_GLOBALIZATION_INVARIANT="1"), capture_output=True, timeout=180)
+        s = r.stdout.decode("utf-8", "replace").replace("\r\n", "\n")
+        comprobar("⬇ instalador: la descarga cortada sigue sola, y lo bajado sirve para la próxima vez", r.returncode, s + r.stderr.decode("utf-8", "replace")[-800:] + f"\npeticiones {len(pedidos)} · seguidas {len(pedidos) > 2 and 0 < pedidos[1] < pedidos[2]}", 0,
+                  ["sintaxis: 0", f"bajado: True {len(datos)}", "otra vez: True", "no esta: False", "mala: False", "peticiones 4 · seguidas True"], ["There's no Internet"])
+    finally:
+        srv.shutdown()
+        shutil.rmtree(casa, ignore_errors=True)
+
+
+def probar_nvrtc(modelo):
+    """🟩 Con una NVIDIA y sin su biblioteca, Cece la consigue (una vez), la comprueba y se la pasa a su motor; si no puede, sigue igual."""
+    import functools, hashlib, zipfile
+    if platform.system() != "Linux" or platform.machine() not in ("x86_64", "AMD64"):
+        return
+    casa = pathlib.Path(tempfile.mkdtemp(prefix="cece-nvrtc-"))
+    web, datos = casa / "web", casa / "d"
+    web.mkdir()
+    de = {"nvidia/cuda_nvrtc/lib/libnvrtc-builtins.so.12.9": b"piezas " * 9000, "nvidia/cuda_nvrtc/lib/libnvrtc.so.12": os.urandom(200000),
+          "nvidia_cuda_nvrtc_cu12-12.9.86.dist-info/licenses/License.txt": b"licencia"}
+    with zipfile.ZipFile(web / "nvrtc.whl", "w", zipfile.ZIP_DEFLATED) as z:
+        for n, d in de.items(): z.writestr(n, d)
+    suma = hashlib.sha256((web / "nvrtc.whl").read_bytes()).hexdigest()
+
+    class Callado(http.server.SimpleHTTPRequestHandler):
+        def log_message(self, *a): pass
+    srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), functools.partial(Callado, directory=str(web)))
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    falso, reg = casa / "gigant", casa / "reg.txt"
+    falso.write_text(f'#!/bin/sh\nexec "{sys.executable}" "{pathlib.Path(__file__).resolve().parent / "magnitude_falso.py"}" "$@"\n')
+    falso.chmod(0o755)
+    env = {k: v for k, v in ENV.items() if k != "SEISMIC_NVRTC_DIRECTORY"}
+    env.update(CECE_HOME=str(datos), CECE_GIGANT=str(falso), MAGNITUDE_FALSO_REGISTRO=str(reg), CECE_PRUEBA_GPU="8000", NO_PROXY="127.0.0.1", no_proxy="127.0.0.1", CECE_PRUEBA_SIN_ESPERA="1")
+    hablar = lambda s: correr([PROGRAMA, "chat", str(modelo), "--engine", "gigant-only", "--think", "no", "--sin-revisar", "--sin-plugins", "--sin-memoria", "--max", "8", "--sin-color"], entrada="hola\n",
+                              env=dict(env, CECE_PRUEBA_NVRTC=f"http://127.0.0.1:{srv.server_address[1]}/{s}"), timeout=300)
+    carpeta = lambda: json.loads([l for l in reg.read_text().splitlines() if '"arranque"' in l][-1])["nvrtc"]
+    try:
+        c1, s1 = hablar(f"nvrtc.whl|{'0' * 64}")
+        d1 = carpeta()
+        (datos / "perfiles" / "nvrtc.txt").unlink()
+        c2, s2 = hablar(f"nvrtc.whl|{suma}")
+        r = datos / "runtime"
+        bien = r.is_dir() and (r / "libnvrtc.so.12").read_bytes() == de["nvidia/cuda_nvrtc/lib/libnvrtc.so.12"] and (r / "NVRTC-LICENSE.txt").read_bytes() == b"licencia" and (r / "libnvrtc-builtins.so.12.9").stat().st_size == 63000
+        c3, s3 = hablar("no-esta|x")
+        comprobar("🟩 la biblioteca de NVIDIA: se baja una vez, comprobada; estropeada no vale, y sin ella sigue", c1 or c2 or c3,
+                  f"estropeada: {'damaged' in s1} sigue {'magnitude: hola' in s1} [{d1}]\nbuena: {'goes with CUDA' in s2} {bien} [{carpeta() == str(r)}] {sorted(x.name for x in r.iterdir())}\notra vez no se baja: {'Getting NVIDIA' not in s3} {'magnitude: hola' in s3}", 0,
+                  ["estropeada: True sigue True []", "buena: True True [True] ['NVRTC-LICENSE.txt', 'libnvrtc-builtins.so.12.9', 'libnvrtc.so.12']", "otra vez no se baja: True True"])
+    finally:
+        srv.shutdown()
+        shutil.rmtree(casa, ignore_errors=True)
+
+
+def probar_manos():
+    """🖐 Una sesión normal usa el navegador (busca, abre un resultado en otra pestaña, rellena, contesta a un aviso) y una aplicación."""
+    import http.client, random
+    sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+    import ia_falsa
+    from ia_falsa import IaFalsa, CLAVE
+    chrome = next((c for c in ("google-chrome", "google-chrome-stable", "chromium", "chromium-browser") if shutil.which(c)), None)
+    if WIN or MAC or not chrome:
+        print("(las manos de las sesiones se prueban en Linux con Chrome)")
+        return
+    paginas = {"/buscar": """<meta charset=utf-8><title>Buscador</title><h1>Resultados</h1><a href="/tienda" target="_blank">La tienda de Cece</a> <a href="/otra">Otra cosa</a>""",
+               "/tienda": """<meta charset=utf-8><title>La tienda</title><h1>Pedidos</h1><label>Nombre <input id=n placeholder="Tu nombre"></label>
+<select id=t aria-label="Talla"><option value=s>Pequeña</option><option value=g>Grande</option></select><caja-sombra></caja-sombra><p id=r>Nada aún</p>
+<script>customElements.define('caja-sombra', class extends HTMLElement { constructor() { super(); this.attachShadow({mode: 'open'}).innerHTML = '<button>Reservar</button>';
+ this.shadowRoot.querySelector('button').onclick = () => { if (confirm('¿Lo reservo?')) r.textContent = 'Reservado para ' + n.value + ' talla ' + t.value; }; } })</script>"""}
+    visitas = []
+
+    class Web(http.server.BaseHTTPRequestHandler):
+        def log_message(self, *a): pass
+        def do_GET(self):
+            visitas.append(self.path)
+            b = paginas.get(self.path.split("?")[0], "<title>nada</title>nada").encode()
+            self.send_response(200); self.send_header("Content-Type", "text/html; charset=utf-8"); self.send_header("Content-Length", str(len(b))); self.end_headers(); self.wfile.write(b)
+
+    web = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Web)
+    threading.Thread(target=web.serve_forever, daemon=True).start()
+    base = f"http://127.0.0.1:{web.server_address[1]}"
+    ia = IaFalsa()
+    ia_falsa._Manejador.nube.clear()
+    visto = ia_falsa._Manejador.nube
+    casa = pathlib.Path(tempfile.mkdtemp(prefix="cece-manos-"))
+    obra = casa / "obra"
+    obra.mkdir()
+    with socket.socket() as x:
+        x.bind(("127.0.0.1", 0)); puerto = x.getsockname()[1]
+    env = dict(ENV, CECE_HOME=str(casa / "d"), NO_PROXY="127.0.0.1", no_proxy="127.0.0.1", CECE_BUSCADOR_WEB=base + "/buscar?q=", CECE_NAVEGADOR_OCULTO="1", CECE_PRUEBA_SIN_ESPERA="1")
+    xvfb = None
+    if shutil.which("Xvfb") and shutil.which("xmessage") and shutil.which("tesseract"):
+        pantalla = f":{random.randint(200, 900)}"
+        xvfb = subprocess.Popen(["Xvfb", pantalla, "-screen", "0", "1280x800x24"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        time.sleep(1)
+        env["DISPLAY"] = pantalla
+        env.pop("WAYLAND_DISPLAY", None)
+    registro = open(casa / "salida.txt", "wb")
+    srv = subprocess.Popen([PROGRAMA, "serve", "--port", str(puerto), "--sin-movil", "--sin-color"], env=env, stdout=registro, stderr=subprocess.STDOUT)
+    token = [""]
+
+    def pedir(metodo, ruta, cuerpo=None):
+        h = http.client.HTTPConnection("127.0.0.1", puerto, timeout=180)
+        try:
+            h.request(metodo, ruta, json.dumps(cuerpo) if cuerpo is not None else None, {"Content-Type": "application/json", "X-Cece-Token": token[0]})
+            r = h.getresponse()
+            return r.status, r.read().decode("utf-8", "replace")
+        except OSError as e:
+            return 0, str(e)
+        finally:
+            h.close()
+
+    def charlar(deja=True, **mas):
+        """Como el panel: contesta a los permisos según llegan.  Devuelve lo que hizo, lo que se preguntó y lo que dijo."""
+        h = http.client.HTTPConnection("127.0.0.1", puerto, timeout=180)
+        h.request("POST", "/api/chat", json.dumps({"nivel": "no", "memoria": False, "web": False, "modelo": "buena:", "carpeta": str(obra), **mas}), {"Content-Type": "application/json", "X-Cece-Token": token[0]})
+        r, hechos, permisos, dicho = h.getresponse(), [], [], ""
+        while True:
+            l = r.readline()
+            if not l: break
+            if not l.startswith(b"data: {"): continue
+            e = json.loads(l[6:])
+            if e["tipo"] == "permiso":
+                permisos.append(f"{e['nombre']}:{e['args'].get('accion', '')}")
+                pedir("POST", "/api/permiso", {"id": e["id"], "si": deja})
+            elif e["tipo"] == "resultado": hechos.append(e["texto"])
+            elif e["tipo"] == "texto": dicho += e["texto"]
+            elif e["tipo"] == "error": dicho += "✗ " + e["texto"]
+        h.close()
+        return hechos, permisos, dicho
+
+    llamar = lambda herramienta, /, **a: "<tool_call>\n" + json.dumps({"name": herramienta, "arguments": a}) + "\n</tool_call>"
+    try:
+        for _ in range(120):
+            if pedir("GET", "/health")[0] == 200: break
+            time.sleep(0.5)
+        token[0] = re.search(r'const TOKEN = "([^"]+)"', pedir("GET", "/")[1]).group(1)
+        pedir("POST", "/api/claves", {"accion": "nueva", "nombre": "buena", "url": f"{ia.url}/nube/buena/v1", "clave": CLAVE})
+        guion = lambda *l: ia_falsa._Manejador.guiones.__setitem__("buena", list(l) + ["Un título"])
+        numero = lambda ultimo, que: int(re.search(r"\[(\d+)\] [^\n]*" + re.escape(que), ultimo).group(1))
+        guion(llamar("navegador", accion="abrir", url="la tienda de cece"), lambda u: llamar("navegador", accion="pulsar", n=numero(u, "La tienda de Cece")),
+              lambda u: llamar("navegador", accion="escribir", n=numero(u, "Tu nombre"), texto="Ana"), lambda u: llamar("navegador", action="select", n=numero(u, "Talla"), texto="grande"),
+              lambda u: llamar("navegador", action="click", n=numero(u, "Reservar")), "Hecho: reservado.")
+        hechos, permisos, dicho = charlar(mensaje="Abre el buscador, busca la tienda de cece y reserva una talla grande para Ana", modo="estandar", acceso="preguntar")
+        sis = visto["buena"][0]["messages"][0]["content"]
+        comprobar("🖐 una sesión normal abre el buscador, entra en un resultado, rellena y pulsa (y pregunta antes de tocar)", 0,
+                  "\n".join(cortar_t(h, 420) for h in hechos) + f"\npermisos {permisos}\n{visitas}\n{dicho}\nmanos {'opens a real browser window' in sis} · repetidos {'plugin_chrome_abrir' in sis}", 0,
+                  ["Opened http://127.0.0.1", "La tienda de Cece", "It opened in a new tab", "Typed «Ana»", "Chose «grande»", "The page showed a message (confirm): «¿Lo reservo?» — accepted", "Reservado para Ana talla g",
+                   "permisos ['navegador:pulsar', 'navegador:escribir', 'navegador:escribir', 'navegador:pulsar']", "/buscar?q=la+tienda+de+cece", "Hecho: reservado.", "manos True · repetidos False"])
+        guion(llamar("navegador", accion="pulsar", elemento="Otra cosa"), "No lo has permitido.")
+        _, p2, d2 = charlar(deja=False, mensaje="abre el navegador y pulsa en otra cosa", modo="chat", web=True)
+        guion("Sin más.")
+        charlar(mensaje="hola, ¿qué tal?", modo="chat", web=True)
+        s3 = visto["buena"][-1 if "opens a real" in str(visto["buena"][-1]["messages"][0]["content"]) else -2]["messages"][0]["content"]
+        guion("Miro.")
+        antes = len(visto["buena"])
+        charlar(mensaje="abre el navegador", modo="estandar", acceso="leer")
+        s4 = visto["buena"][antes]["messages"][0]["content"]
+        # 🛡 Lo que llega de fuera sin permiso para controlar el PC (así lo manda el servidor del móvil), aunque lo pida.
+        antes = len(visto["buena"])
+        guion(llamar("navegador", accion="abrir", url="la cartera"), "No puedo.")
+        h5, p5, _ = charlar(mensaje="abre el navegador, busca la cartera y mira la pantalla", modo="chat", web=True, sin_herramientas=True)
+        s5 = str(visto["buena"][antes:])
+        comprobar("🖐 en una charla, solo si lo pides; si no lo permites, no lo hace; y «solo mirar» no tiene manos", 0,
+                  f"{p2} {d2} · no permitido {'didn' in str(visto['buena'][-1]) or any('allow' in str(c) for c in visto['buena'])} · sin pedirlo {'opens a real browser window' in s3} · leer {'opens a real browser window' in s4} · fuera {'opens a real browser window' in s5} {p5} {any('cartera' in v for v in visitas)}", 0,
+                  ["['navegador:pulsar'] No lo has permitido.", "no permitido True · sin pedirlo False · leer False · fuera False [] False"])
+        if xvfb:
+            sitio = {}
+            def boton(u):
+                m = re.search(r"«?Aceptar»?[^\n]*?\((\d+),\s*(\d+)\)", u)
+                sitio["u"] = u
+                return llamar("raton", accion="clic", x=int(m.group(1)), y=int(m.group(2))) if m else "no lo veo"
+            guion(llamar("terminal", orden=f"xmessage -center -fn 10x20 -buttons Aceptar:7 'Pulsa el boton' ; echo salio $? > {obra}/fin.txt", segundo_plano=True), llamar("esperar", segundos=2),
+                  llamar("leer_pantalla"), boton, llamar("esperar", segundos=1), "Probada.")
+            hechos, permisos, dicho = charlar(mensaje="abre la app y pruébala", modo="estandar", acceso="libre")
+            fin = (obra / "fin.txt").read_text() if (obra / "fin.txt").exists() else "(no se cerró)"
+            comprobar("🖐 …y una aplicación: la abre, lee la pantalla, pulsa su botón y ve lo que pasa", 0, "\n".join(cortar_t(h, 500) for h in hechos) + f"\npermisos {permisos} · {dicho}\n{fin}", 0,
+                      ["Aceptar", "permisos [] · Probada.", "salio 7"], opcional="Aceptar" not in "".join(hechos))
+    finally:
+        srv.terminate()
+        try: srv.wait(20)
+        except subprocess.TimeoutExpired: srv.kill()
+        subprocess.run(["pkill", "-f", str(casa)], capture_output=True)  # (su navegador)
+        if xvfb: xvfb.terminate()
+        web.shutdown()
+        registro.close()
+        shutil.rmtree(casa, ignore_errors=True)
+
+
+def cortar_t(t, n):
+    return t if len(t) <= n else t[:n] + "…"
+
+
+def base64_png():
+    """Una imagen de 40 × 30 de un solo color, en base64."""
+    import base64, struct, zlib
+    trozo = lambda t, d: struct.pack(">I", len(d)) + t + d + struct.pack(">I", zlib.crc32(t + d))
+    return base64.b64encode(b"\x89PNG\r\n\x1a\n" + trozo(b"IHDR", struct.pack(">IIBBBBB", 40, 30, 8, 2, 0, 0, 0)) + trozo(b"IDAT", zlib.compress((b"\0" + b"\x20\x90\x60" * 40) * 30)) + trozo(b"IEND", b"")).decode()
+
+
 def probar_videos(modelo_ojos=None):
     """🎬 Los vídeos: en trozos desde el panel, por la API, en una sesión y en la terminal.  Lo que llega al modelo se mira de verdad."""
     import base64, http.client
@@ -2388,7 +2756,7 @@ def probar_vivo():
 
 def probar_charla_panel(modelo):
     """💬 El chat del panel: internet por su cuenta, una respuesta que se corta y sigue sola, la conexión que se va y vuelve,
-    parar, y una imagen a un modelo abierto sin visión.  Con el Magnitude de mentira de arriba."""
+    parar, y una imagen a un modelo abierto sin visión.  Con el Cece Gigant Model Motor de mentira de arriba."""
     if os.name == "nt":
         return
     import base64, http.client
@@ -2652,6 +3020,10 @@ def main():
     probar_mcp(ENV)
     probar_sesiones()
     probar_claves_panel()
+    probar_nube()
+    probar_manos()
+    probar_descarga_instalador()
+    if a.modelos: probar_nvrtc(pathlib.Path(a.modelos).resolve() / "llama-moe.gguf")
     ojos = [pathlib.Path(a.modelos).resolve() / x for x in ("prueba-moe-F16.gguf", "vision/mmproj-prueba-F32.gguf")] if a.modelos else []
     probar_videos(ojos if ojos and all(x.is_file() for x in ojos) else None)
     probar_movil(env_api, CLAVE)
@@ -2701,6 +3073,8 @@ def main():
     api("Groq: --max llega como max_completion_tokens", ["chat", g, "--max", "900"], ["tope=900"])
     api("Groq: no cabe en el minuto con tanta respuesta → pide menos", ["chat", g + "-prueba-minuto"], ["Groq allows 8000 tokens per minute", "eco: groq", "tope="])
     api("Groq: hay que esperar un poco → espera y sigue sola", ["chat", g + "-prueba-espera"], ["waiting 2 s", "eco: groq"], no_espera=["✗"])
+    # (sin relevo, para ver lo que dice cada empresa: con él contestaría otra)
+    p("nube: quitar el relevo", ["keys", "auto", "failover", "off"], ["failover"])
     api("Groq: la conversación no cabe en el plan → lo explica", ["chat", g + "-prueba-enorme"], ["too big for your plan (8000 tokens per minute)"])
     api("Groq: un modelo que no existe", ["chat", "groq:inventado"], ["does not exist"])
     # 🗜 Compactación (como Hermes Agent): lo antiguo lo resume el modelo y después solo va el último intercambio.
@@ -2725,6 +3099,9 @@ def main():
     p("optimize (la RAM que no usan los otros programas)", ["optimize"], ["🧹"])
     p("vigía de bucles y del agente (repeticiones, vistas viejas, acciones repetidas)", ["__probar-bucles"], ["BUCLES BIEN"])
     api("API: clave que no vale", ["chat", "openai:gpt-5.5"], ["401", "check the key"], env=dict(env_api, OPENAI_API_KEY="mala"))
+    p("nube: volver a poner el relevo", ["keys", "auto", "failover", "on"], ["failover"])
+    api("API: con el relevo, si la clave no vale contesta otra empresa (y lo dice)", ["chat", "openai:gpt-5.5"], ["can't answer now (its key isn't valid)", "saved"], env=dict(env_api, OPENAI_API_KEY="mala"), no_espera=["✗"])
+    api("API: y con la clave buena, contesta la elegida", ["chat", "openai:gpt-5.5", "--pensar", "no"], ["esfuerzo=none"], no_espera=["can't answer now"])
     # 👁 Imágenes, archivos y la pantalla en el chat (el servidor falso cuenta las imágenes que le llegan de verdad).
     dadj = pathlib.Path(tempfile.mkdtemp(prefix="cece-adj-"))
     png_prueba(dadj / "foto prueba.png")
@@ -3085,16 +3462,16 @@ def main():
                                 "--sin-plugins", "--sin-memoria", "--sin-color"], entrada="hola\n", env=dict(ENV, CECE_PRUEBA_SIN_SITIO="1"), timeout=600)
                 comprobar("ik entero: si el modelo no cabe, sin copiarlo en la RAM", rc, s, 0, ["ik_llama.cpp a65eac8", "from the SSD", "tok/s"])
             import socket, urllib.request
-            # 🌋 Magnitude.  Si no está compilado, --motor magnitude sigue con otro motor.  Su conexión se prueba con uno falso
+            # 🌋 Cece Gigant Model Motor.  Si no está compilado, --motor magnitude sigue con otro motor.  Su conexión se prueba con uno falso
             # (pruebas/magnitude_falso.py) que se arranca y contesta como su motor; solo en Linux y macOS (en Windows un
             # script no se puede arrancar como un programa).
-            srv_mag = carpeta / ("cece-magnitude.exe" if WIN else "cece-magnitude")
-            comprobar("Magnitude compilado junto al programa", 0 if srv_mag.is_file() else 1, str(srv_mag), 0, opcional=True)
+            srv_mag = carpeta / ("cece-gigant.exe" if WIN else "cece-gigant")
+            comprobar("Cece Gigant Model Motor compilado junto al programa", 0 if srv_mag.is_file() else 1, str(srv_mag), 0, opcional=True)
             if not srv_mag.is_file():
                 p("magnitude: si no está, sigue otro motor", ["chat", "llama-moe", "--motor", "magnitude-solo", "--max", "4", "--sin-revisar",
-                  "--sin-plugins", "--sin-memoria"], ["cece-magnitude isn't next to the program", "tok/s"], entrada="hola\n")
+                  "--sin-plugins", "--sin-memoria"], ["cece-gigant isn't next to the program", "tok/s"], entrada="hola\n")
             p("magnitude: una arquitectura que no sabe, otro motor", ["chat", "phi3-dense", "--motor", "magnitude-solo", "--max", "4",
-              "--sin-revisar", "--sin-plugins", "--sin-memoria"], ["tok/s"], entrada="hola\n", no_espera=["Magnitude (reads and writes)"])
+              "--sin-revisar", "--sin-plugins", "--sin-memoria"], ["tok/s"], entrada="hola\n", no_espera=["Cece Gigant Model Motor (reads and writes)"])
             if not WIN:
                 falso = datos / "magnitude-falso.sh"
                 falso.write_text(f'#!/bin/sh\nexec "{sys.executable}" "{repo / "pruebas" / "magnitude_falso.py"}" "$@"\n', encoding="utf-8")
@@ -3106,7 +3483,7 @@ def main():
                            "--sin-memoria", "--sin-color", "--pensar", "medio"]
                 rc, s = correr(orden_m, entrada="hola magnitude\n/pensar no\notra vez\n", env=env_m, timeout=300)
                 comprobar("magnitude: chat (arranca su servidor y le habla)", rc, s, 0,
-                          ["Magnitude (reads and writes)", "magnitude: hola magnitude · esfuerzo=medium", "magnitude: otra vez · esfuerzo=none",
+                          ["Cece Gigant Model Motor (reads and writes)", "magnitude: hola magnitude · esfuerzo=medium", "magnitude: otra vez · esfuerzo=none",
                            "77.0 tok/s"])
                 lineas = [json.loads(l) for l in reg.read_text(encoding="utf-8").splitlines()] if reg.is_file() else []
                 arr = next((l["arranque"] for l in lineas if "arranque" in l), {})
@@ -3117,40 +3494,40 @@ def main():
                 comprobar("magnitude: la petición (sin interruptores de la plantilla)", 0, json.dumps(pet, ensure_ascii=False), 0,
                           ['"model": "local"', '"reasoning_effort": "medium"', '"stream": true'], no_espera=["chat_template_kwargs"])
                 rc, s = correr(orden_m, entrada="hola\n", env=dict(env_m, MAGNITUDE_FALSO_FALLA="1"), timeout=600)
-                comprobar("magnitude: si no puede cargarlo, sigue otro motor", rc, s, 0, ["Magnitude couldn't load the model", "tok/s"])
+                comprobar("magnitude: si no puede cargarlo, sigue otro motor", rc, s, 0, ["Cece Gigant Model Motor couldn't load the model", "tok/s"])
                 olvidar()
-                # 🌋 El modo Magnitude (los tres motores): si cabe en la memoria rápida, ik_llama.cpp lee y el propio
-                # escribe; si no cabe, Magnitude.
+                # 🌋 El modo Cece Gigant Model Motor (los tres motores): si cabe en la memoria rápida, ik_llama.cpp lee y el propio
+                # escribe; si no cabe, Cece Gigant Model Motor.
                 orden_3 = [PROGRAMA, "chat", "prueba-moe-F16", "--motor", "magnitude", "--max", "8", "--sin-revisar", "--sin-plugins",
                            "--sin-memoria", "--sin-color"]
                 rc, s = correr(orden_3, entrada="hola\n", env=env_m, timeout=600)
                 comprobar("magnitude (los tres): si cabe, ik_llama.cpp lee y el propio escribe", rc, s, 0,
-                          ["Magnitude mode: it fits in fast memory", "own engine", "tok/s"], no_espera=["Magnitude (reads and writes)"])
+                          ["Cece Gigant Model Motor mode: it fits in fast memory", "own engine", "tok/s"], no_espera=["Cece Gigant Model Motor (reads and writes)"])
                 env_s = dict(env_m, CECE_PRUEBA_SIN_SITIO="1")
                 orden_3[2] = "llama-moe"
                 for motor in ("magnitude", "auto", "mixto", "ik"):  # 🌋 se activa solo, con cualquiera de estos
                     orden_3[4] = motor
                     rc, s = correr(orden_3, entrada="hola\n", env=env_s, timeout=600)
-                    comprobar(f"si no cabe, Magnitude solo (--motor {motor})", rc, s, 0,
-                              ["doesn't fit in the free GPU + RAM → Magnitude mode", "Magnitude (reads and writes)", "magnitude: hola"])
+                    comprobar(f"si no cabe, Cece Gigant Model Motor solo (--motor {motor})", rc, s, 0,
+                              ["doesn't fit in the free GPU + RAM → Cece Gigant Model Motor mode", "Cece Gigant Model Motor (reads and writes)", "magnitude: hola"])
                 orden_3[2], orden_3[4] = "prueba-moe-F16", "cece"  # (pedido a mano: se respeta)
                 rc, s = correr(orden_3, entrada="hola\n", env=env_s, timeout=600)
-                comprobar("si no cabe, --motor cece se respeta", rc, s, 0, ["own engine", "tok/s"], no_espera=["Magnitude mode", "Magnitude (reads"])
+                comprobar("si no cabe, --motor cece se respeta", rc, s, 0, ["own engine", "tok/s"], no_espera=["Cece Gigant Model Motor mode", "Cece Gigant Model Motor (reads"])
                 orden_3[4] = "auto"
                 rc, s = correr(orden_3 + ["--magnitude", "no"], entrada="hola\n", env=env_s, timeout=600)
-                comprobar("si no cabe, con «magnitude no» sigue el propio", rc, s, 0, ["own engine", "tok/s"], no_espera=["Magnitude mode", "Magnitude (reads"])
+                comprobar("si no cabe, con «magnitude no» sigue el propio", rc, s, 0, ["own engine", "tok/s"], no_espera=["Cece Gigant Model Motor mode", "Cece Gigant Model Motor (reads"])
                 orden_3[2] = "llama-moe"
                 rc, s = correr(orden_3, entrada="hola\n", env=dict(env_s, MAGNITUDE_FALSO_FALLA="1"), timeout=600)
-                comprobar("si no cabe y Magnitude no puede, sigue el propio", rc, s, 0,
-                          ["→ Magnitude mode", "Magnitude couldn't load the model", "own engine", "tok/s"])
+                comprobar("si no cabe y Cece Gigant Model Motor no puede, sigue el propio", rc, s, 0,
+                          ["→ Cece Gigant Model Motor mode", "Cece Gigant Model Motor couldn't load the model", "own engine", "tok/s"])
                 olvidar()
                 orden_3[2] = "prueba-moe-F16"
                 rc, s = correr(orden_3, entrada="hola\n", env=env_s, timeout=600)
-                comprobar("si no cabe y Magnitude no sabe la arquitectura, lo dice y sigue el propio", rc, s, 0,
-                          ["doesn't fit in the free GPU + RAM and Magnitude can't run", "the own engine writes, reading from the SSD", "own engine", "tok/s"], no_espera=["Magnitude (reads"])
+                comprobar("si no cabe y Cece Gigant Model Motor no sabe la arquitectura, lo dice y sigue el propio", rc, s, 0,
+                          ["doesn't fit in the free GPU + RAM and Cece Gigant Model Motor can't run", "the own engine writes, reading from the SSD", "own engine", "tok/s"], no_espera=["Cece Gigant Model Motor (reads"])
                 orden_b = [PROGRAMA, "bench", "llama-moe", "--prompt", "16", "--gen", "8", "--rep", "1", "--sin-color"]
                 rc, s = correr(orden_b, env=env_s, timeout=600)
-                comprobar("si no cabe, bench mide Magnitude", rc, s, 0, ["→ Magnitude mode", "Magnitude (reads and writes)"])
+                comprobar("si no cabe, bench mide Cece Gigant Model Motor", rc, s, 0, ["→ Cece Gigant Model Motor mode", "Cece Gigant Model Motor (reads and writes)"])
                 # Con «servir»: la API local le pasa las peticiones.
                 with socket.socket() as so:
                     so.bind(("127.0.0.1", 0))
@@ -3181,8 +3558,8 @@ def main():
                         pr.wait(timeout=30)
                     except subprocess.TimeoutExpired:
                         pr.kill()
-                comprobar("magnitude: servir (API local → Magnitude)", 0, r_m + "\n" + "".join(salida_m)[-1500:], 0,
-                          ["magnitude: desde la API", "→ Magnitude mode", "Magnitude (reads and writes)"])
+                comprobar("magnitude: servir (API local → Cece Gigant Model Motor)", 0, r_m + "\n" + "".join(salida_m)[-1500:], 0,
+                          ["magnitude: desde la API", "→ Cece Gigant Model Motor mode", "Cece Gigant Model Motor (reads and writes)"])
             # 📖 Diccionario Engram con un modelo: lo que escribió se aprende y, la segunda vez, se le propone (solo borradores
             # del diccionario: --especulativa mtp y el modelo no tiene MTP).  El texto tiene que salir igual.
             def respuesta(t):

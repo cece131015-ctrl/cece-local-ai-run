@@ -62,34 +62,69 @@
     }
 
     function Bajar($url, $a, $sha, [switch]$Callado) {
-        # 🔁 Si se corta la red (el Wi-Fi, el PC que se durmió…), espera y sigue por donde iba.
-        Remove-Item $a -ErrorAction SilentlyContinue   # (lo que quedara de otro archivo: aquí se sigue por donde iba)
+        # 🔁 Si se corta la red (el Wi-Fi, el PC que se durmió…), espera y sigue por donde iba.  Y si se cierra todo, la próxima vez
+        # también: lo bajado se guarda con el nombre de lo que es (el principio de su suma).
+        $sha = "$sha".Trim()
+        $parte = if ($sha.Length -ge 12) { "$a.$($sha.Substring(0, 12)).parte" } else { "$a.parte" }
+        if (-not $sha) { Remove-Item $parte -ErrorAction SilentlyContinue }
+        Remove-Item $a -ErrorAction SilentlyContinue
         $antes = $ErrorActionPreference
         $ErrorActionPreference = "Continue"   # (curl escribe su progreso por stderr)
         $barra = if ($Callado) { "-s" } else { "-#" }
-        $bien = $false
+        $llevaba = if (Test-Path $parte) { (Get-Item $parte).Length } else { 0 }
+        if ($llevaba -gt 0 -and -not $Callado) { Write-Host "  ($([int]($llevaba / 1MB)) MB were already here: going on from there)" -ForegroundColor DarkGray }
         $parado = 0
-        $llevaba = 0
+        $avisado = $false
+        $sin_nombre = 0
+        $de_cero = $false
         try {
             while ($true) {
-                & curl.exe -fL $barra -C - --connect-timeout 20 --speed-limit 1000 --speed-time 60 -o $a $url
-                $rc = $LASTEXITCODE
-                if ($rc -eq 0) { $bien = $true; break }
-                $lleva = if (Test-Path $a) { (Get-Item $a).Length } else { 0 }
-                if ($lleva -gt $llevaba) { $parado = 0; $llevaba = $lleva } else { $parado++ }
+                if ($sha -and $llevaba -gt 0 -and (Get-FileHash -Algorithm SHA256 $parte).Hash -eq $sha) { break }   # (ya estaba entero)
+                # (6: no encuentra el servidor.  Si lo que falla es el DNS del router, y no Internet, se pregunta a otro)
+                $mas = @()
+                if ($sin_nombre -ge 2 -and $sin_nombre % 2 -eq 0) { $mas += "--doh-url", "https://1.1.1.1/dns-query" }
+                if ($parado -ge 2 -and $parado % 2 -eq 1) { $mas += "--http1.1" }
+                # 🤫 Sin red, primero se pregunta sin ruido si ya ha vuelto (curl escribiría un error cada vez).
+                $rc = 0
+                if ($parado -gt 0 -and $parado % 3 -ne 0) {   # (una de cada tres, sin preguntar: por si el servidor no contesta a eso)
+                    & curl.exe -s -I -L --connect-timeout 15 --max-time 30 @mas -o "$parte.nada" $url
+                    $rc = $LASTEXITCODE
+                    Remove-Item "$parte.nada" -ErrorAction SilentlyContinue
+                }
+                if ($rc -notin 5, 6, 7, 16, 18, 28, 35, 52, 55, 56, 92) {
+                    & curl.exe -fL $barra -C - --connect-timeout 15 --speed-limit 1000 --speed-time 20 --keepalive-time 15 @mas -o $parte $url
+                    $rc = $LASTEXITCODE
+                }
+                if ($rc -eq 0) { break }
+                $lleva = if (Test-Path $parte) { (Get-Item $parte).Length } else { 0 }
+                if ($rc -eq 33 -or ($rc -eq 22 -and $lleva -gt 0 -and $parado -ge 2 -and -not $de_cero)) {   # (no sabe seguir, o lo que había no era de aquí)
+                    if ($de_cero) { return $false }
+                    $de_cero = $true
+                    Remove-Item $parte -ErrorAction SilentlyContinue
+                    $llevaba = 0
+                    continue
+                }
+                if ($lleva -gt $llevaba) { $parado = 0; $avisado = $false } else { $parado++ }
+                $llevaba = $lleva
+                if ($rc -eq 6) { $sin_nombre++ } else { $sin_nombre = 0 }
                 # (22: el servidor dice que no está, o falla; 23: no se puede escribir)
-                if ($rc -eq 23 -or ($Callado -and $rc -eq 22) -or $parado -ge $(if ($Callado -or $rc -eq 22) { 3 } else { 20 })) { break }
-                $s = [Math]::Min(60, 3 * [Math]::Pow(2, [Math]::Min($parado, 5)))
-                if (-not $Callado) { Write-Host "  The connection was cut at $([int]($lleva / 1MB)) MB (curl $rc): resuming by itself in $s s…" -ForegroundColor Yellow }
-                Start-Sleep $s
+                if ($rc -eq 23 -or ($Callado -and $rc -eq 22) -or $parado -ge $(if ($Callado -or $rc -eq 22) { 4 } else { 60 })) { return $false }
+                # Un corte suelto no se cuenta: sigue y ya está.  Si dura, se dice una vez (y otra de vez en cuando).
+                if (-not $Callado -and (($parado -ge 2 -and -not $avisado) -or ($parado -gt 2 -and $parado % 12 -eq 0))) {
+                    $avisado = $true
+                    Write-Host "  There's no Internet right now: $([int]($lleva / 1MB)) MB are saved and the download goes on by itself when it's back" -ForegroundColor Yellow
+                }
+                $pausas = 1, 2, 3, 5, 10, 15, 20, 30
+                Start-Sleep -Seconds $pausas[[Math]::Min($parado, 7)]
             }
         } finally { $ErrorActionPreference = $antes }
-        if (-not $bien) { return $false }
-        if ($sha -and (Get-FileHash -Algorithm SHA256 $a).Hash -ne $sha.Trim()) {
+        if ($sha -and (Get-FileHash -Algorithm SHA256 $parte).Hash -ne $sha) {
             Write-Host "  (the download of $(Split-Path $a -Leaf) is damaged)" -ForegroundColor Yellow
-            Remove-Item $a -ErrorAction SilentlyContinue
+            Remove-Item $parte -ErrorAction SilentlyContinue
             return $false
         }
+        # (se queda también a medias hasta que acabe todo: si se cierra la ventana, la próxima vez no se vuelve a bajar)
+        try { New-Item -ItemType HardLink -Path $a -Target $parte -ErrorAction Stop | Out-Null } catch { Move-Item -Force $parte $a }
         return $true
     }
     function Sacar($zip, $a, $solo) {
@@ -109,10 +144,13 @@
             Add-Type -Namespace Cece -Name Energia -MemberDefinition '[DllImport("kernel32.dll")] public static extern uint SetThreadExecutionState(uint e);' -ErrorAction Stop
             [Cece.Energia]::SetThreadExecutionState([uint32]2147483649) | Out-Null
         } catch {}
-        Remove-Item -Recurse -Force $tmp -ErrorAction SilentlyContinue
+        # (lo que quedó a medias la otra vez se aprovecha: ver Bajar)
+        function Limpiar { Get-ChildItem $tmp -ErrorAction SilentlyContinue | Where-Object { $_.Name -notlike "*.parte" -or $_.LastWriteTime -lt (Get-Date).AddDays(-7) } | Remove-Item -Recurse -Force -ErrorAction SilentlyContinue }
+        Limpiar
         New-Item -ItemType Directory -Force -Path $tmp | Out-Null
+        $bien = $false
         try {
-            Write-Host "⬇  Downloading Cece, ready to use (engines and Magnitude included)…"
+            Write-Host "⬇  Downloading Cece, ready to use (engines and Cece Gigant Model Motor included)…"
             $hay = $false
             foreach ($i in 1..4) {   # (mientras se publica una versión nueva, el archivo falta un momento)
                 if (Bajar "$web/cece-windows-x64.zip.sha256" "$tmp\sha" "" -Callado) {
@@ -149,6 +187,17 @@
                             Write-Host "⚠ Without the CUDA libraries your NVIDIA goes with Vulkan." -ForegroundColor Yellow
                         }
                     }
+                    # 🟩 La biblioteca con la que Cece Gigant Model Motor prepara sus programas para la NVIDIA (sin ella va por Vulkan, más lento).
+                    $runtime = Join-Path $raiz "runtime"
+                    $rt = "nvrtc-builtins64_129.dll", "nvrtc64_120_0.dll"
+                    if ($de.nvrtc -and @($rt | Where-Object { Test-Path "$runtime\$_" }).Count -lt 2) {
+                        Write-Host "⬇  Downloading NVIDIA's library for Cece Gigant Model Motor (76 MB, only the first time)…"
+                        if ((Bajar $de.nvrtc.url "$tmp\nvrtc.zip" $de.nvrtc.sha256) -and (Sacar "$tmp\nvrtc.zip" "$tmp\nvrtc")) {
+                            New-Item -ItemType Directory -Force -Path $runtime | Out-Null
+                            foreach ($d in $rt) { Copy-Item "$tmp\nvrtc\nvidia\cuda_nvrtc\bin\$d" $runtime -Force -ErrorAction SilentlyContinue }
+                            Get-ChildItem "$tmp\nvrtc" -Recurse -Filter "License.txt" | Select-Object -First 1 | Copy-Item -Destination "$runtime\NVRTC-LICENSE.txt" -Force
+                        } else { Write-Host "  (it will try again by itself the first time that engine opens a model)" -ForegroundColor DarkGray }
+                    }
                     # ⚡ ik_llama.cpp con CUDA, si ya está publicado para esta CPU y esta generación de NVIDIA.
                     $cpu = "$(& "$bin\cece-local-ai-run.exe" __cpu-ik)".Trim()
                     if ($apagada) { $gpus += @(Get-PnpDevice -Class Display -ErrorAction SilentlyContinue | ForEach-Object { $_.FriendlyName }) }
@@ -169,7 +218,7 @@
                         if (Bajar "$web/$($ik -replace '\.zip$', '.txt')" "$tmp\ikv" "" -Callado) { $hay = "$(Get-Content "$tmp\ikv" -Raw)".Trim() }
                         if ($quiere -match '^[0-9a-f]{7}$' -and $hay -and -not $hay.StartsWith($quiere)) {
                             Write-Host "⚠ ik_llama.cpp for your NVIDIA isn't published yet for this version (it takes about 2 hours)." -ForegroundColor Yellow
-                            Write-Host "  Meanwhile it uses the CPU, and Magnitude uses your graphics card. Run this installer again later to add it."
+                            Write-Host "  Meanwhile it uses the CPU, and Cece Gigant Model Motor uses your graphics card. Run this installer again later to add it."
                         } elseif (Bajar "$web/$ik.sha256" "$tmp\sha" "" -Callado) {
                             $sha = ((Get-Content "$tmp\sha" -Raw) -split "\s+")[0]
                             if (Bajar "$web/$ik" "$tmp\ik.zip" $sha) { Sacar "$tmp\ik.zip" $bin | Out-Null }
@@ -184,10 +233,11 @@
                 Write-Host "✗ Not installed: see the message above, and run the installer again." -ForegroundColor Red
                 return $true   # (compilarlo aquí no lo arreglaría)
             }
+            $bien = $true
             Write-Host "⏱  Installed in $([math]::Round($reloj.Elapsed.TotalMinutes, 1)) minutes" -ForegroundColor Green
             return $true
         } finally {
-            Remove-Item -Recurse -Force $tmp -ErrorAction SilentlyContinue
+            if ($bien) { Remove-Item -Recurse -Force $tmp -ErrorAction SilentlyContinue } else { Limpiar }
             try { [Cece.Energia]::SetThreadExecutionState([uint32]2147483648) | Out-Null } catch {}
         }
     }

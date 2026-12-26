@@ -25,7 +25,10 @@
 #pragma once
 
 #include "motor.hpp"
+#include "compactar.hpp"
 #include "equipo.hpp"
+#include "proveedores.hpp"
+#include "uso_ia.hpp"
 
 #include <nlohmann/json.hpp>
 
@@ -49,217 +52,6 @@
 #endif
 
 namespace cece {
-
-enum class FormaApi { OpenAI, Anthropic, Google };
-
-struct Proveedor {
-    const char * id;
-    const char * nombre;
-    FormaApi forma;
-    const char * url;          // dirección base
-    const char * clave1;       // variables de entorno de la clave
-    const char * clave2;
-    const char * var_url;      // variable de entorno que cambia la dirección base (proxies, pasarelas, pruebas)
-    const char * modelo;       // el de siempre
-    int contexto;              // tokens de contexto que se cuentan por defecto
-    int max_salida;            // tope de tokens de salida que se pide
-};
-
-inline const Proveedor * proveedores(size_t & n) {
-    static const Proveedor t[] = {
-        {"openai", "OpenAI", FormaApi::OpenAI, "https://api.openai.com/v1", "OPENAI_API_KEY", "", "OPENAI_BASE_URL", "gpt-5.5", 400000, 128000},
-        {"anthropic", "Anthropic", FormaApi::Anthropic, "https://api.anthropic.com/v1", "ANTHROPIC_API_KEY", "", "ANTHROPIC_BASE_URL",
-         "claude-sonnet-5-5", 200000, 128000},
-        {"google", "Google (Gemini)", FormaApi::Google, "https://generativelanguage.googleapis.com/v1beta", "GEMINI_API_KEY", "GOOGLE_API_KEY",
-         "GEMINI_BASE_URL", "gemini-3.1-pro-preview", 1000000, 65536},
-        {"kimi", "Kimi (Moonshot)", FormaApi::OpenAI, "https://api.moonshot.ai/v1", "MOONSHOT_API_KEY", "KIMI_API_KEY", "MOONSHOT_BASE_URL",
-         "kimi-k3", 262144, 65536},
-        {"deepseek", "DeepSeek", FormaApi::OpenAI, "https://api.deepseek.com", "DEEPSEEK_API_KEY", "", "DEEPSEEK_BASE_URL", "deepseek-v4-pro",
-         128000, 65536},
-        {"groq", "Groq", FormaApi::OpenAI, "https://api.groq.com/openai/v1", "GROQ_API_KEY", "", "GROQ_BASE_URL", "openai/gpt-oss-120b", 131072, 32768},
-    };
-    n = sizeof t / sizeof t[0];
-    return t;
-}
-
-// «openai, anthropic, google, kimi, deepseek or groq», para los mensajes.
-inline std::string lista_proveedores(const std::string & y = " or ", const std::string & coma = ", ") {
-    size_t n = 0;
-    const Proveedor * t = proveedores(n);
-    std::string r;
-    for (size_t i = 0; i < n; ++i) r += (i == 0 ? "" : i + 1 == n ? y : coma) + t[i].id;
-    return r;
-}
-
-// openai, gpt, chatgpt · anthropic, claude · google, gemini · kimi, moonshot · deepseek, ds · groq
-inline const Proveedor * proveedor_buscar(const std::string & q_in) {
-    std::string q = minus(recortar(q_in));
-    static const char * const alias[][2] = {{"gpt", "openai"}, {"chatgpt", "openai"}, {"claude", "anthropic"}, {"gemini", "google"},
-                                            {"moonshot", "kimi"}, {"ds", "deepseek"}};
-    for (const auto & a : alias) if (q == a[0]) q = a[1];
-    size_t n = 0;
-    const Proveedor * t = proveedores(n);
-    for (size_t i = 0; i < n; ++i) if (q == t[i].id) return &t[i];
-    return nullptr;
-}
-
-// ------------------------------------------------------------------ qué modelo de cada empresa
-// UserAndChats/modelos-ia.json: {"groq": {"modelo": el que elegiste, "lista": los que ve tu clave, "cuando": segundos}}
-inline std::mutex & mu_modelos_ia() { static std::mutex m; return m; }
-inline nlohmann::ordered_json leer_modelos_ia() {
-    std::string t;
-    if (leer_archivo(carpeta_usuario() / "modelos-ia.json", t)) {
-        nlohmann::ordered_json j = nlohmann::ordered_json::parse(t, nullptr, false);
-        if (j.is_object()) return j;
-    }
-    return nlohmann::ordered_json::object();
-}
-template <class F> bool cambiar_modelos_ia(const Proveedor & p, F && f) {
-    std::lock_guard<std::mutex> l(mu_modelos_ia());
-    nlohmann::ordered_json j = leer_modelos_ia();
-    if (!j.contains(p.id) || !j[p.id].is_object()) j[p.id] = nlohmann::ordered_json::object();
-    f(j[p.id]);
-    if (j[p.id].empty()) j.erase(p.id);
-    return escribir_archivo(carpeta_usuario() / "modelos-ia.json", j.dump(1, ' ', false, nlohmann::ordered_json::error_handler_t::replace));
-}
-struct ModelosDe {
-    std::string modelo;               // el que se usa si no dices cuál
-    std::vector<std::string> lista;   // los que ve tu clave y sirven para chatear
-    int64_t cuando = 0;
-    bool vieja() const { return std::time(nullptr) - cuando > 24 * 3600; }
-};
-inline ModelosDe modelos_de(const Proveedor & p) {
-    ModelosDe r;
-    const nlohmann::ordered_json j = leer_modelos_ia();
-    try {
-        if (j.contains(p.id)) {
-            r.modelo = j[p.id].value("modelo", std::string());
-            r.cuando = j[p.id].value("cuando", (int64_t) 0);
-            if (j[p.id].contains("lista")) r.lista = j[p.id]["lista"].get<std::vector<std::string>>();
-        }
-    } catch (...) {}
-    if (r.modelo.empty()) r.modelo = p.modelo;
-    return r;
-}
-inline std::string modelo_de(const Proveedor & p) { return modelos_de(p).modelo; }
-inline bool nombre_de_modelo_vale(const std::string & m) {
-    if (m.empty() || m.size() > 200) return false;
-    for (unsigned char c : m) if (c <= ' ' || c == 127 || c == '"' || c == '\\') return false;
-    return true;
-}
-inline bool elegir_modelo(const Proveedor & p, const std::string & modelo) {
-    return cambiar_modelos_ia(p, [&](nlohmann::ordered_json & x) { if (modelo.empty()) x.erase("modelo"); else x["modelo"] = modelo; });
-}
-
-// La lista de la empresa trae de todo (voz, imágenes, buscadores, copias con fecha…): aquí, los de chatear.
-inline bool modelo_de_chat(const Proveedor & p, const std::string & id) {
-    const std::string m = minus(id);
-    for (const char * x : {"embed", "whisper", "tts", "transcribe", "audio", "realtime", "image", "dall-e", "moderation", "sora", "babbage", "davinci",
-                           "prompt-guard", "safeguard", "orpheus", "imagen", "veo-", "lyria", "aqa", "-live", "translate", "computer-use", "robotics"})
-        if (contiene(m, x)) return false;
-    if (std::string(p.id) == "openai")  // (estos solo van por su otra API, «responses» o «completions»)
-        for (const char * x : {"codex", "deep-research", "instruct"}) if (contiene(m, x)) return false;
-    if (std::string(p.id) == "openai" && (contiene(m, "-pro-") || (m.size() > 4 && m.compare(m.size() - 4, 4, "-pro") == 0))) return false;
-    return true;
-}
-inline std::vector<std::string> modelos_para_chat(const Proveedor & p, const std::vector<std::string> & ids) {
-    // «gpt-5.5-2026-04-23», «…-20250929» y «…-001» son copias fijas: sobran si también está el nombre sin fecha.
-    auto sin_fecha = [](const std::string & m) {
-        auto cola = [&](const char * f) {
-            const size_t n = std::strlen(f);
-            if (m.size() <= n) return false;
-            for (size_t i = 0; i < n; ++i) {
-                const char c = m[m.size() - n + i];
-                if (f[i] == '#' ? !std::isdigit((unsigned char) c) : c != f[i]) return false;
-            }
-            return true;
-        };
-        for (const char * f : {"-####-##-##", "-########", "-###"}) if (cola(f)) return m.substr(0, m.size() - std::strlen(f));
-        return std::string();
-    };
-    std::vector<std::string> r;
-    for (const auto & m : ids) {
-        if (!nombre_de_modelo_vale(m) || !modelo_de_chat(p, m)) continue;
-        const std::string b = sin_fecha(m);
-        if (!b.empty() && std::find(ids.begin(), ids.end(), b) != ids.end()) continue;
-        if (std::find(r.begin(), r.end(), m) == r.end()) r.push_back(m);
-    }
-    return r;
-}
-inline void guardar_modelos(const Proveedor & p, const std::vector<std::string> & ids) {
-    cambiar_modelos_ia(p, [&](nlohmann::ordered_json & x) { x["lista"] = modelos_para_chat(p, ids); x["cuando"] = (int64_t) std::time(nullptr); });
-}
-
-struct Destino {
-    const Proveedor * prov = nullptr;
-    std::string modelo;
-    std::string id() const { return std::string(prov->id) + ":" + modelo; }
-};
-
-// «proveedor:modelo» (o «proveedor:» para el modelo de siempre).  Las rutas, hf:… y los modelos locales no cuadran.
-inline bool destino_de_texto(const std::string & t, Destino & d) {
-    const size_t i = t.find(':');
-    if (i == std::string::npos) return false;
-    const Proveedor * p = proveedor_buscar(t.substr(0, i));
-    if (!p) return false;
-    d.prov = p;
-    d.modelo = recortar(t.substr(i + 1));
-    if (d.modelo.empty()) d.modelo = modelo_de(*p);  // (el que elegiste para esa empresa)
-    return true;
-}
-
-// ------------------------------------------------------------------ claves
-inline fs::path ruta_claves() { return carpeta_usuario() / "claves.json"; }
-
-inline nlohmann::ordered_json leer_claves() {
-    std::string t;
-    if (leer_archivo(ruta_claves(), t)) {
-        try {
-            nlohmann::ordered_json j = nlohmann::ordered_json::parse(t);
-            if (j.is_object()) return j;
-        } catch (...) {}
-    }
-    return nlohmann::ordered_json::object();
-}
-
-inline std::string clave_guardada(const Proveedor & p) {
-    const nlohmann::ordered_json j = leer_claves();
-    return j.contains(p.id) && j[p.id].is_string() ? j[p.id].get<std::string>() : std::string();
-}
-
-// La clave y de dónde sale: «variable NOMBRE» o «claves.json».  Vacía si no hay.
-inline std::string clave_de(const Proveedor & p, std::string * origen = nullptr) {
-    for (const char * v : {p.clave1, p.clave2}) {
-        if (!v || !*v) continue;
-        const std::string x = recortar(entorno(v));
-        if (!x.empty()) {
-            if (origen) *origen = std::string("variable ") + v;
-            return x;
-        }
-    }
-    const std::string g = recortar(clave_guardada(p));
-    if (!g.empty() && origen) *origen = "claves.json";
-    return g;
-}
-
-// Escribe claves.json de forma que solo lo lea el usuario (en POSIX, permisos 600 desde el primer byte).
-inline bool escribir_claves(const nlohmann::ordered_json & j) {
-#if !defined(_WIN32)
-    const mode_t antes = umask(077);
-#endif
-    const bool ok = escribir_archivo(ruta_claves(), j.dump(2, ' ', false, nlohmann::ordered_json::error_handler_t::replace));
-#if !defined(_WIN32)
-    umask(antes);
-    std::error_code ec;
-    fs::permissions(ruta_claves(), fs::perms::owner_read | fs::perms::owner_write, fs::perm_options::replace, ec);
-#endif
-    return ok;
-}
-
-inline std::string enmascarar(const std::string & k) {
-    if (k.size() <= 8) return "…" + std::string(k.size() > 4 ? k.substr(k.size() - 2) : "");
-    return k.substr(0, 3) + "…" + k.substr(k.size() - 4);
-}
 
 // ------------------------------------------------------------------ niveles → cada API
 // 0 bajo · 1 medio · 2 alto · 3 extra · 4 max (también xmax, sin límite, y los números según el tamaño).
@@ -307,6 +99,8 @@ struct Retoques {
     int forzar_modo = 0;         // Anthropic: 1 = manual, 2 = adaptativo
     bool sin_formato = false;    // Groq: sin reasoning_format
     int tope_minuto = 0;         // la salida que deja el límite de tokens por minuto (0: sin límite)
+    bool tope_nuevo = false;     // el tope se llama max_completion_tokens en vez de max_tokens
+    bool sin_tope = false;       // ninguno de los dos
     bool cierre = false;         // petición para cerrar un razonamiento cortado
 };
 
@@ -333,6 +127,14 @@ struct Peticion {
     std::vector<std::string> esfuerzos;  // los niveles que admite la plantilla del modelo (motores locales; vacío: cualquiera)
     Retoques ret;
 };
+
+// ¿Es una de las que solo se sabe que hablan como OpenAI?  (A las otras se les manda justo lo que admite cada una.)
+inline bool es_generica(const Proveedor & p) {
+    const std::string id = p.id;
+    if (p.forma != FormaApi::OpenAI) return false;
+    for (const char * x : {"openai", "kimi", "deepseek", "groq", "ik", "magnitude"}) if (id == x) return false;
+    return true;
+}
 
 // Esfuerzo que se manda: la lista va del que toca hacia abajo; pasada la lista, no se manda.
 inline std::string esfuerzo_para(const Proveedor & p, const Peticion & q, const std::string & modelo) {
@@ -366,6 +168,11 @@ inline std::string esfuerzo_para(const Proveedor & p, const Peticion & q, const 
         static const char * n[] = {"low", "medium", "high", "xhigh"};
         if (!q.pensar || q.ret.cierre) c = {apaga ? "none" : "low"};
         else c = {n[std::clamp(e, 0, muse ? 3 : 2)], apaga ? "default" : "medium"};
+    } else if (es_generica(p)) {
+        // Las demás que hablan como OpenAI: solo a los modelos que se sabe que lo entienden (los otros razonan a su manera).
+        if (!contiene(minus(modelo), "gpt-oss") && !openai_razona(modelo.substr(modelo.rfind('/') + 1))) return "";
+        static const char * n[] = {"low", "medium", "high"};
+        c = {!q.pensar || q.ret.cierre ? "low" : n[std::clamp(e, 0, 2)]};
     } else {  // Kimi y DeepSeek: low, high, max
         if (!q.pensar || q.ret.cierre) c = {"low"};
         else c = e >= 4 ? std::vector<std::string>{"max", "high"} : e >= 2 ? std::vector<std::string>{"high"} : std::vector<std::string>{"low"};
@@ -394,7 +201,7 @@ inline json cuerpo_openai(const Proveedor & p, const Peticion & q) {
                 c.push_back({{"type", "image_url"}, {"image_url", {{"url", "data:" + x.tipo(i) + ";base64," + x.imagenes[i]}}}});
             t["content"] = c;
         }
-        if (x.rol == "assistant" && !x.razon.empty() && id != "openai" && id != "groq") t["reasoning_content"] = x.razon;
+        if (x.rol == "assistant" && !x.razon.empty() && id != "openai" && id != "groq" && !es_generica(p)) t["reasoning_content"] = x.razon;
         msgs.push_back(t);
     }
     j["messages"] = msgs;
@@ -429,6 +236,13 @@ inline json cuerpo_openai(const Proveedor & p, const Peticion & q) {
         // El tope solo si alguien lo puso: cada modelo tiene su máximo, y el plan gratis cuenta los tokens por minuto.
         if (q.tope < 32000 || q.ret.dividir_tope > 1 || q.ret.tope_minuto > 0)
             j["max_completion_tokens"] = q.ret.tope_minuto > 0 ? std::min(tope, q.ret.tope_minuto) : q.tope_del_usuario ? std::max(1, q.tope) : tope;
+        if (q.enviar_temp && !q.ret.sin_temp) j["temperature"] = q.temp;
+    } else if (es_generica(p)) {
+        // Lo mínimo que entienden todas: el modelo, los mensajes y, si hace falta, un tope.
+        const std::string e = esfuerzo_para(p, q, q.modelo);
+        if (!e.empty()) j["reasoning_effort"] = e;
+        if (!q.ret.sin_tope && (q.tope < 32000 || q.ret.dividir_tope > 1 || q.ret.tope_minuto > 0))
+            j[q.ret.tope_nuevo ? "max_completion_tokens" : "max_tokens"] = q.ret.tope_minuto > 0 ? std::min(tope, q.ret.tope_minuto) : q.tope_del_usuario ? std::max(1, q.tope) : tope;
         if (q.enviar_temp && !q.ret.sin_temp) j["temperature"] = q.temp;
     } else if (id == "ik") {
         // ⚡ El servidor local de ik_llama.cpp: el razonamiento se enciende y se apaga con la plantilla del modelo, el
@@ -604,12 +418,14 @@ inline bool leer_linea_tubo(FILE * f, std::string & s) {
 
 struct Salida {
     int http = 0;
+    bool red = false;                       // la conexión se cortó (o no se pudo abrir)
     std::string texto, razon, error, fin;
     int tok_in = -1, tok_out = -1, tok_razon = -1;
     bool cortada_por_presupuesto = false;   // se abandonó el razonamiento al llegar al presupuesto
     bool parada = false;                    // Ctrl+C
     bool hubo_datos = false;
     int propuestos = 0, aceptados = 0;        // tokens del borrador (DFlash, MTP, diccionario) y los que acertó
+    double espera = 0;                        // ⏳ los segundos que pide esperar (retry-after o el texto del error)
     double lee_tok_s = 0, escribe_tok_s = 0;  // ⚡ las que mide el servidor local (ik_llama.cpp: «timings»)
 };
 
@@ -675,18 +491,35 @@ struct TuboCurl {
     std::unique_ptr<CarpetaTemporal> tmp;
 };
 inline std::vector<TuboCurl> & tubos_curl() {
-    static std::vector<TuboCurl> t;
+    static thread_local std::vector<TuboCurl> t;  // (cada hilo, las suyas: el servidor hace varias peticiones a la vez)
     return t;
 }
+// Las cabeceras de la última respuesta (en minúsculas).
+inline std::map<std::string, std::string> cabeceras_curl(FILE * f) {
+    std::map<std::string, std::string> r;
+    std::string t;
+    for (const auto & x : tubos_curl())
+        if (x.f == f) leer_archivo(x.tmp->dir() / "cabeceras.txt", t);
+    for (const auto & l : partir(t, '\n')) {
+        if (empieza(l, "HTTP/")) { r.clear(); continue; }  // (una redirección, o el proxy: cuenta la última)
+        const size_t k = l.find(':');
+        if (k != std::string::npos) r[minus(recortar(l.substr(0, k)))] = recortar(l.substr(k + 1));
+    }
+    return r;
+}
 inline FILE * abrir_curl(const std::string & metodo, const std::string & url, const std::vector<std::string> & cabeceras,
-                         const std::string * cuerpo, std::string & err) {
+                         const std::string * cuerpo, std::string & err, bool una_punto_uno = false) {
     auto tmp = std::make_unique<CarpetaTemporal>();
     if (!tmp->ok()) { err = "couldn't create a temporary folder"; return nullptr; }
     if (cuerpo && !escribir_archivo(tmp->dir() / "cuerpo.json", *cuerpo)) { err = "couldn't write the request"; return nullptr; }
     std::string cfg = "url = " + comillas_curl(url) + "\nrequest = " + comillas_curl(metodo) + "\n";
     for (const auto & h : cabeceras) cfg += "header = " + comillas_curl(h) + "\n";
     if (cuerpo) cfg += "data-binary = \"@cuerpo.json\"\n";
-    cfg += "silent\nshow-error\nno-buffer\nconnect-timeout = 30\nspeed-time = 900\nspeed-limit = 1\n"
+    // (sin esperar un «100 Continue» para mandar algo grande, y con señales de vida: un router que olvida la conexión la corta)
+    if (cuerpo) cfg += "header = \"Expect:\"\n";
+    if (una_punto_uno) cfg += "http1.1\n";
+    cfg += "dump-header = \"cabeceras.txt\"\nkeepalive-time = 20\ntcp-nodelay\n";
+    cfg += "silent\nshow-error\nno-buffer\nconnect-timeout = 20\nspeed-time = 900\nspeed-limit = 1\n"
            "write-out = \"\\n[[HTTP %{http_code}]]\\n\"\n";
     if (!escribir_archivo(tmp->dir() / "curl.cfg", cfg)) { err = "couldn't prepare the request"; return nullptr; }
     std::error_code ec;
@@ -742,14 +575,12 @@ class MotorRemoto {
   public:
     Muestreo muestreo;
 
-    // 🖼 ¿Ve imágenes?  OpenAI, Anthropic y Google sí; Kimi con sus modelos de visión; DeepSeek no.
+    // 🖼 ¿Ve imágenes?
     bool ve_imagenes() const {
-        const std::string id = d_.prov ? d_.prov->id : "", m = minus(d_.modelo);
-        if (es_motor_local(id.c_str())) return ve_local_;
-        if (id == "openai" || id == "anthropic" || id == "google") return true;
-        if (id == "groq") return contiene_alguno(m, {"qwen3.8", "muse-spark", "llama-4", "vision", "-vl"});
-        if (id == "kimi") return contiene(m, "vision") || contiene(m, "-vl") || contiene(m, "k2.5") || contiene(m, "k3");
-        return false;
+        if (!d_.prov) return false;
+        if (es_motor_local(d_.prov->id)) return ve_local_;
+        if (es_nube_auto(d_.prov)) return !candidatos_ia(1000, true).empty();
+        return modelo_ve(*d_.prov, d_.modelo);
     }
 
     void configurar(const Destino & d, const std::string & clave, const std::string & url_base, uint32_t contexto) {
@@ -762,11 +593,19 @@ class MotorRemoto {
         }
         while (url_.size() > 1 && url_.back() == '/') url_.pop_back();
         ctx_ = contexto > 0 ? contexto : (uint32_t) d.prov->contexto;
+        if (contexto == 0 && !es_motor_local(d.prov->id) && !es_nube_auto(d.prov))
+            if (const int c = dato_de(*d.prov, d.modelo).ctx; c > 0) ctx_ = (uint32_t) std::clamp(c, 2048, 10000000);
     }
+    const Destino & destino() const { return d_; }
+    // ☁️ Los tokens que deja por petición el plan de la empresa, si se sabe (0: no hay límite conocido).
+    long limite_peticion() const { return !d_.prov || es_motor_local(d_.prov->id) || es_nube_auto(d_.prov) ? 0 : UsoIA::una().cuenta(d_.id()).lim.tpm; }
 
     uint32_t contexto() const { return ctx_; }
     int tokens_de(const std::string & t) const { return (int) (t.size() + 3) / 4; }  // aproximado (como Hermes: 4 letras)
-    std::string descripcion() const { return std::string(d_.prov->nombre) + " · " + d_.modelo + " · " + url_; }
+    std::string descripcion() const {
+        if (es_nube_auto(d_.prov)) return "Cloud Auto · the best of your AIs that has room each time";
+        return std::string(d_.prov->nombre) + " · " + d_.modelo + " · " + url_;
+    }
     const std::string & url() const { return url_; }
     void rehacer_muestreo() { enviar_temp_ = true; }   // solo se manda la temperatura si la pides (--temp, /temp)
     std::string huella_estado() const { return "remoto"; }
@@ -775,9 +614,98 @@ class MotorRemoto {
     bool guardar_estado_ram(std::vector<uint8_t> &, size_t) { return false; }
     size_t cargar_estado_ram(const std::vector<uint8_t> &) { return 0; }
 
+    // ☁️ Contesta el modelo elegido y, si no puede (está lleno, no le cabe, falla o no hay conexión), otra de tus IA.  Lo que ya se
+    // está leyendo no se repite: solo se pasa a otra si aún no había escrito nada.
     Respuesta responder(const std::vector<Mensaje> & mensajes, const std::string & sistema, const NivelPensar & nivel, int max_tokens,
                         int & olvidados) {
+        if (es_motor_local(d_.prov->id)) return responder_uno(mensajes, sistema, nivel, max_tokens, olvidados);
+        const bool nube = es_nube_auto(d_.prov);
+        const bool relevo = nube || (con_relevo_ && ajustes_nube().relevo);
+        bool imagenes = false;
+        long tokens = est_tokens(sistema.size()) + 1024;
+        for (size_t i = (size_t) std::max(0, olvidados); i < mensajes.size(); ++i) {
+            imagenes = imagenes || !mensajes[i].imagenes.empty();
+            tokens += est_tokens(mensajes[i].texto.size()) + 4 + 1600 * (long) mensajes[i].imagenes.size();
+        }
+        const auto avisar = [](const std::string & t) {
+            std::printf("%s   ☁ %s%s\n", TENUE, t.c_str(), RESET);
+            std::fflush(stdout);
+            if (g_aviso_api) (*g_aviso_api)("☁ " + t);
+        };
         Respuesta r;
+        std::string primero;  // el error del que elegiste (es el que se cuenta si no puede ninguna)
+        std::vector<std::string> hechos;
+        if (!nube) {
+            const int antes = olvidados;
+            puede_otra_ = relevo && !candidatos_ia(tokens, imagenes, d_.id()).empty();
+            r = responder_uno(mensajes, sistema, nivel, max_tokens, olvidados);
+            if (r.error.empty() || r.parada || !relevo || !r.texto.empty() || !r.razonamiento.empty() || que_fallo(http_, r.error) == FalloIA::Peticion) return r;
+            if (r.no_cupo > 0 && g_puede_encoger) return r;  // (mejor el modelo que elegiste, con las instrucciones más cortas)
+            olvidados = antes;
+            primero = r.error;
+            hechos.push_back(d_.id());
+        }
+        const long no_cupo = r.no_cupo;
+        const auto quitar = [&](std::vector<CandidatoIA> v) {
+            std::vector<CandidatoIA> x;
+            for (auto & c : v) if (std::find(hechos.begin(), hechos.end(), c.d.id()) == hechos.end()) x.push_back(c);
+            return x;
+        };
+        auto lista = quitar(candidatos_ia(tokens, imagenes));
+        if (lista.empty() && nube) {
+            // Ninguna la acepta entera: se prueba con la que más deja, que encoge lo que se manda.
+            lista = quitar(candidatos_ia(2500, imagenes));
+            if (lista.empty() && imagenes) lista = quitar(candidatos_ia(2500, false));
+            std::sort(lista.begin(), lista.end(), [](const CandidatoIA & a, const CandidatoIA & b) {
+                const auto deja = [](const CandidatoIA & c) { const long l = UsoIA::una().cuenta(c.d.id()).lim.tpm; return l > 0 ? l : 1000000000L; };
+                return deja(a) > deja(b);
+            });
+            if (lista.empty()) {
+                r.error = empresa_lista(*d_.prov) ? "none of your AIs can answer right now: in «API keys» you can see what each one is waiting for (and tick more of them)"
+                                                  : "Cloud Auto needs an API key: add one in «API keys» (Groq, Google, Cerebras, Mistral and OpenRouter have free ones)";
+                return r;
+            }
+        }
+        for (size_t k = 0; k < lista.size() && k < 8; ++k) {
+            const CandidatoIA & c = lista[k];
+            if (hay_que_parar()) { r.parada = true; return r; }
+            if (c.espera > 3) {  // (todas llenas: a la que menos falte)
+                avisar(std::string("your AIs are full for now: ") + c.d.prov->nombre + " has room in " + std::to_string((int) std::ceil(c.espera)) + " s");
+                if (!esperar(c.espera)) { r.parada = true; return r; }
+            }
+            MotorRemoto otro;
+            otro.con_relevo_ = false;
+            otro.puede_otra_ = k + 1 < lista.size();
+            otro.muestreo = muestreo;
+            otro.enviar_temp_ = enviar_temp_;
+            otro.configurar(c.d, clave_de(*c.d.prov), "", 0);
+            if (!nube) avisar(std::string(d_.prov->nombre) + " can't answer now (" + en_corto(primero) + "): " + c.d.prov->nombre + " · " + c.d.modelo + " answers");
+            const int antes = olvidados;
+            Respuesta x = otro.responder_uno(mensajes, sistema, nivel, max_tokens, olvidados);
+            hechos.push_back(c.d.id());
+            http_ = otro.http_;
+            if (x.error.empty() || x.parada || !x.texto.empty() || !x.razonamiento.empty()) {
+                x.quien = c.d.id();
+                if (nube && x.error.empty() && !x.parada && !g_callado) std::printf("%s   ☁ answered by %s · %s%s\n", TENUE, c.d.prov->nombre, c.d.modelo.c_str(), RESET);
+                return x;
+            }
+            olvidados = antes;
+            if (x.no_cupo > 0 && g_puede_encoger && nube) return x;
+            if (primero.empty()) primero = x.error;
+            r = x;
+        }
+        if (r.no_cupo == 0) r.no_cupo = no_cupo;
+        if (!primero.empty()) r.error = primero + (hechos.size() > 1 ? " · and none of your other AIs could answer either (" + std::to_string(hechos.size() - 1) + " tried)" : "");
+        return r;
+    }
+
+    // Una pregunta a este modelo y a ningún otro.
+    Respuesta responder_uno(const std::vector<Mensaje> & mensajes_in, const std::string & sistema, const NivelPensar & nivel, int max_tokens,
+                            int & olvidados) {
+        std::vector<Mensaje> encogidos;
+        const std::vector<Mensaje> * de = &mensajes_in;
+        Respuesta r;
+        if (d_.modelo.empty() && !elegir_si_falta(r.error)) return r;
         Peticion q;
         q.modelo = d_.modelo;
         q.sistema = sistema;
@@ -805,9 +733,40 @@ class MotorRemoto {
 
         // Lo que se manda: el historial desde `olvidados`; si no cabe en la entrada que toca, se olvidan los más antiguos.
         // (en este equipo, como mucho medio contexto para la respuesta: con uno pequeño, el historial también tiene que caber)
-        const int limite_entrada = nivel.personalizado() ? nivel.entrada
+        int limite_entrada = nivel.personalizado() ? nivel.entrada
                                                          : std::max(std::min(2048, (int) ctx_ / 2), (int) ctx_ - (aqui ? std::min(q.tope, (int) ctx_ / 2) : q.tope) - (aqui ? (int) ctx_ / 16 : 1024));
-        olvidados = std::clamp(olvidados, 0, std::max(0, (int) mensajes.size() - 1));
+        // ⏱ El plan de la empresa deja tantos tokens por minuto, y la respuesta también cuenta: lo que se manda se hace a esa medida.
+        const CuentaIA cuenta = aqui ? CuentaIA{} : UsoIA::una().cuenta(d_.id());
+        const long por_minuto = cuenta.lim.tpm;
+        const double factor = cuenta.factor > 0 ? std::max(1.0, cuenta.factor) : 1.1;
+        if (por_minuto > 0) limite_entrada = std::min(limite_entrada, std::max(512, (int) ((por_minuto - std::min(por_minuto / 4, 2048L) - 128) / factor)));
+        olvidados = std::clamp(olvidados, 0, std::max(0, (int) mensajes_in.size() - 1));
+        auto coste_de = [&](const std::vector<Mensaje> & v, size_t desde) {
+            int t = est_tokens(sistema.size());
+            for (size_t i = desde; i < v.size(); ++i) t += est_tokens(v[i].texto.size()) + 4 + 1600 * (int) v[i].imagenes.size();
+            return t;
+        };
+        if (por_minuto > 0 && est_tokens(sistema.size()) > limite_entrada * 3 / 4) {  // (ni sin conversación: quien llama manda menos instrucciones)
+            r.no_cupo = por_minuto;
+            r.error = que_no_cabe(por_minuto);
+            http_ = 413;
+            return r;
+        }
+        // Con un límite así, antes de olvidar mensajes enteros se recortan por el centro los largos (archivos, resultados), los viejos primero.
+        if (por_minuto > 0 && coste_de(mensajes_in, (size_t) olvidados) > limite_entrada) {
+            encogidos = mensajes_in;
+            for (int vuelta = 0; vuelta < 2; ++vuelta)
+                for (size_t i = (size_t) olvidados; i < encogidos.size() && coste_de(encogidos, (size_t) olvidados) > limite_entrada; ++i) {
+                    const bool ultimo = i + 1 == encogidos.size();
+                    if (ultimo != (vuelta == 1)) continue;
+                    const size_t sobra = (size_t) std::max(0, coste_de(encogidos, (size_t) olvidados) - limite_entrada) * 7 / 2, hay = encogidos[i].texto.size();
+                    const size_t minimo = ultimo ? 3000 : 700;
+                    if (hay > minimo + 200) encogidos[i].texto = sin_centro(encogidos[i].texto, std::max(minimo, hay > sobra ? hay - sobra : 0));
+                    if (!ultimo && encogidos[i].imagenes.size() > 0) { encogidos[i].imagenes.clear(); encogidos[i].texto += "\n[an earlier image, left out]"; }
+                }
+            de = &encogidos;
+        }
+        const std::vector<Mensaje> & mensajes = *de;
         auto coste = [&](size_t desde) {
             int t = est_tokens(sistema.size());
             for (size_t i = desde; i < mensajes.size(); ++i) t += est_tokens(mensajes[i].texto.size()) + 4 + 1600 * (int) mensajes[i].imagenes.size();
@@ -824,6 +783,8 @@ class MotorRemoto {
                 for (const auto & f : mensajes[i].imagenes) {
                     std::string datos;
                     if (!adjuntos::leer_imagen(f, datos) || adjuntos::mime(datos).empty()) continue;
+                    if (!aqui) aligerar(datos, 700000, 1568);
+                    else if (lado_imagen_ > 0) aligerar(datos, 0, lado_imagen_);
                     q.mensajes.back().imagenes.push_back(equipo::base64(std::vector<uint8_t>(datos.begin(), datos.end())));
                     q.mensajes.back().tipos.push_back(adjuntos::mime(datos));
                 }
@@ -865,18 +826,35 @@ class MotorRemoto {
             }
             std::fflush(stdout);
         };
+        const auto t_api = std::chrono::steady_clock::now();
         Salida s = pedir(q, nivel, emitir);
+        http_ = s.http;
+        if (!aqui) {
+            const std::string id = d_.id();
+            const double seg = std::chrono::duration<double>(std::chrono::steady_clock::now() - t_api).count();
+            bool fotos = false;  // (con imágenes, la cuenta no dice nada de las letras por token)
+            for (const auto & x : q.mensajes) fotos = fotos || !x.imagenes.empty();
+            if (s.error.empty() && !s.parada) UsoIA::una().bien(id, s.tok_in > 0 ? s.tok_in : (long) coste((size_t) olvidados), fotos ? 0 : coste((size_t) olvidados), s.tok_out > 0 ? s.tok_out : est_tokens(s.texto.size() + s.razon.size()), seg);
+            else if (!s.parada) UsoIA::una().mal(id, que_fallo(s.http, s.error), s.error, s.espera);
+        }
+        // ✂️ No le cabe a su plan, y ahora ya se sabe cuánto deja: otra vez, a la medida.
+        if (long limite = 0, pedido = 0; !aqui && !s.parada && s.texto.empty() && s.razon.empty() && por_minuto == 0 && no_cabe_en_el_minuto(s.error, limite, pedido) &&
+            UsoIA::una().cuenta(d_.id()).lim.tpm > 0) {
+            if (g_aviso_api) (*g_aviso_api)("✂️ " + std::string(d_.prov->nombre) + " takes " + std::to_string(limite) + " tokens per minute in your plan: sending less of this conversation");
+            g_generando = false;
+            return responder_uno(mensajes_in, sistema, nivel, max_tokens, olvidados);
+        }
         int tok_in = s.tok_in, tok_out = s.tok_out, tok_razon = s.tok_razon;
         std::string texto = s.texto, razon = s.razon;
 
         // Cierre: el razonamiento llegó a su presupuesto (o se comió el tope sin llegar a responder): el modelo responde ya.
         // Si el tope lo puso el usuario (--max, max_tokens), se respeta: el cierre solo gasta lo que quede.
         const bool truncada = s.fin == "length" || s.fin == "max_tokens" || s.fin == "MAX_TOKENS";
-        if (s.error.empty() && !s.parada && (s.cortada_por_presupuesto || (truncada && texto.empty() && !q.tope_del_usuario))) {
+        if (s.error.empty() && !s.parada && (s.cortada_por_presupuesto || (texto.empty() && ((truncada && !q.tope_del_usuario) || (s.red && !razon.empty()))))) {
             if (en_razon) { std::printf("%s", RESET); en_razon = false; }
             std::printf("\n%s   ✂ reasoning closed (%s): answering with what was thought%s\n\n", TENUE,
                         s.cortada_por_presupuesto ? ("level " + nivel.en_ingles() + ", " + std::to_string(nivel.presupuesto()) + " tokens").c_str()
-                                                  : "the token limit ran out", RESET);
+                                                  : s.red ? "the connection was cut" : "the token limit ran out", RESET);
             Peticion c = q;
             c.ret = Retoques{};
             c.ret.cierre = true;
@@ -892,15 +870,16 @@ class MotorRemoto {
             Salida s2 = pedir(c, nivel, emitir, /*cierre=*/true);
             texto += s2.texto;
             if (!s2.error.empty()) s.error = s2.error;
+            http_ = s2.http;
             if (s.tok_in >= 0 && s2.tok_in >= 0) tok_in += s2.tok_in;
             if (s.tok_out >= 0 && s2.tok_out >= 0) tok_out += s2.tok_out;
             s.parada = s2.parada;
             r.razon_recortada = s.cortada_por_presupuesto;
             r.cortada = s2.fin == "length" || s2.fin == "max_tokens" || s2.fin == "MAX_TOKENS";
-        } else if (s.error.empty() && !s.parada && truncada) {
-            r.cortada = true;
+        } else if (s.error.empty() && !s.parada && (truncada || (s.red && !texto.empty()))) {
+            r.cortada = true;  // (también si se cortó la conexión a mitad: continuar.hpp sigue por donde iba)
         }
-        if (r.cortada && (q.tope_del_usuario || nivel.personalizado())) {  // (el límite lo pusiste tú)
+        if (r.cortada && !s.red && (q.tope_del_usuario || nivel.personalizado())) {  // (el límite lo pusiste tú)
             r.cortada = false;
             if (!aqui) s.error = fmt("the answer reached the limit of %d tokens (raise --max or the level)", q.tope);
         }
@@ -931,19 +910,23 @@ class MotorRemoto {
     }
 
     // Los modelos que ve la clave (GET /models).  También sirve para comprobar que la clave vale (no gasta nada).
-    bool listar_modelos(std::vector<std::string> & ids, std::string & err) {
+    bool listar_modelos(std::vector<std::string> & ids, std::string & err, DatosModelos * datos = nullptr) {
         ids.clear();
         const std::string url = url_ + (d_.prov->forma == FormaApi::Google ? "/models?pageSize=1000"
                                         : d_.prov->forma == FormaApi::Anthropic ? "/models?limit=1000" : "/models");
-        FILE * f = abrir_curl("GET", url, cabeceras(false), nullptr, err);
-        if (!f) return false;
         std::string linea, cuerpo;
         int http = 0;
-        while (leer_linea_tubo(f, linea)) {
-            if (linea.rfind("[[HTTP ", 0) == 0) http = std::atoi(linea.c_str() + 7);
-            else cuerpo += linea + "\n";
+        for (int vez = 0; vez < 3 && http == 0; ++vez) {  // (si se corta la conexión, otra vez)
+            if (vez > 0) std::this_thread::sleep_for(std::chrono::milliseconds(500 * vez));
+            FILE * f = abrir_curl("GET", url, cabeceras(false), nullptr, err, vez > 0);
+            if (!f) return false;
+            cuerpo.clear();
+            while (leer_linea_tubo(f, linea)) {
+                if (linea.rfind("[[HTTP ", 0) == 0) http = std::atoi(linea.c_str() + 7);
+                else cuerpo += linea + "\n";
+            }
+            cerrar_curl(f);
         }
-        cerrar_curl(f);
         if (http != 200) {
             err = http == 0 ? "couldn't connect to " + std::string(d_.prov->nombre) + (cuerpo.empty() ? "" : ": " + recortar(cuerpo).substr(0, 300))
                             : std::string(d_.prov->nombre) + " answered " + std::to_string(http) + ": " + mensaje_de_error(cuerpo);
@@ -952,9 +935,10 @@ class MotorRemoto {
         }
         try {
             const json j = json::parse(cuerpo);
-            const char * lista = j.contains("models") ? "models" : "data";
-            if (j.contains(lista) && j[lista].is_array())
-                for (const json & x : j[lista]) {
+            const json & todos = j.is_array() ? j : j.contains("models") ? j["models"] : j.contains("data") ? j["data"] : j;
+            if (todos.is_array())
+                for (const json & x : todos) {
+                    if (!x.is_object()) continue;
                     if (x.contains("active") && x["active"] == false) continue;  // (Groq: retirado)
                     if (x.contains("supportedGenerationMethods") && x["supportedGenerationMethods"].is_array()) {  // (Google: solo los que escriben)
                         const json & g = x["supportedGenerationMethods"];
@@ -963,7 +947,19 @@ class MotorRemoto {
                     std::string id = x.contains("id") && x["id"].is_string() ? x["id"].get<std::string>()
                                      : x.contains("name") && x["name"].is_string() ? x["name"].get<std::string>() : "";
                     if (empieza(id, "models/")) id = id.substr(7);
-                    if (!id.empty()) ids.push_back(id);
+                    if (id.empty()) continue;
+                    ids.push_back(id);
+                    if (!datos) continue;
+                    // Cada una lo llama a su manera; lo que no diga, se queda sin saber.
+                    DatoModelo d;
+                    for (const char * k : {"context_length", "context_window", "max_context_length", "inputTokenLimit", "max_model_len", "max_input_tokens"})
+                        if (d.ctx == 0 && x.contains(k) && x[k].is_number() && x[k].get<double>() >= 1024) d.ctx = (int) std::min(x[k].get<double>(), 1e7);
+                    const json * en = x.contains("architecture") && x["architecture"].is_object() && x["architecture"].contains("input_modalities") ? &x["architecture"]["input_modalities"]
+                                      : x.contains("input_modalities") ? &x["input_modalities"] : nullptr;
+                    if (en && en->is_array()) d.ve = std::any_of(en->begin(), en->end(), [](const json & m) { return m == "image"; }) ? 1 : 0;
+                    if (x.contains("capabilities") && x["capabilities"].is_object() && x["capabilities"].contains("vision") && x["capabilities"]["vision"].is_boolean())
+                        d.ve = x["capabilities"]["vision"].get<bool>() ? 1 : 0;
+                    (*datos)[id] = d;
                 }
         } catch (...) {
             err = "an answer I don't understand";
@@ -982,6 +978,9 @@ class MotorRemoto {
   protected:
     bool sin_cache_ = false;  // (bench)
     std::vector<std::string> esfuerzos_;  // los niveles de razonamiento que admite la plantilla (motores locales)
+    int lado_imagen_ = 0;      // 👁 si las imágenes las mira la CPU: de más píxeles que esto no se mandan (0: tal cual)
+    bool con_relevo_ = true;   // si no puede, que conteste otra
+    bool puede_otra_ = false;  // hay otra que puede contestar ya: mejor pasar a ella que esperar
     bool ve_local_ = false;  // ⚡ servidor local de ik_llama.cpp: ve imágenes si se arrancó con su mmproj
 
   private:
@@ -989,6 +988,41 @@ class MotorRemoto {
     std::string clave_, url_;
     uint32_t ctx_ = 0;
     bool enviar_temp_ = false;
+    int http_ = 0;  // lo que contestó la última petición
+
+    std::string que_no_cabe(long limite) const {
+        return std::string(d_.prov->nombre) + " takes " + std::to_string(limite) + " tokens per minute in your plan, and the instructions and tools of this session need more: add another key in «API keys», "
+               "use «Only chat» or choose another model";
+    }
+    // Un error, para una nota de una línea.
+    static std::string en_corto(const std::string & e) {
+        const std::string m = minus(e);
+        if (contiene(m, "tokens per minute") || contiene(m, "per-minute") || contiene(m, "rate limit")) return "its per-minute limit";
+        if (contiene(m, "per day") || contiene(m, "daily")) return "its daily limit";
+        if (contiene(m, "credit") || contiene(m, "quota") || contiene(m, "balance")) return "no credit";
+        if (contiene(m, "key")) return "its key isn't valid";
+        if (contiene(m, "connect") || contiene(m, "curl")) return "no connection with it";
+        std::string c = e.substr(0, e.find('\n'));
+        return cortar(c, 90);
+    }
+    // Espera (contándolo en el panel).  false: lo paraste.
+    static bool esperar(double seg) {
+        if (g_espera_api) *g_espera_api = (int64_t) std::time(nullptr) + (int64_t) std::ceil(seg);
+        const auto hasta = std::chrono::steady_clock::now() + std::chrono::milliseconds((int64_t) (seg * 1000) + 300);
+        while (std::chrono::steady_clock::now() < hasta && !hay_que_parar()) std::this_thread::sleep_for(std::chrono::milliseconds(100));
+        if (g_espera_api) *g_espera_api = 0;
+        return !hay_que_parar();
+    }
+    // 🖼 Una foto o una captura grande se manda más pequeña (1568 píxeles de lado, en JPEG): la IA ve lo mismo y no se corta el envío.
+    static void aligerar(std::string & datos, size_t desde, int lado) {
+        if (datos.size() < desde) return;
+        equipo::Imagen im;
+        if (!equipo::leer_imagen(std::vector<uint8_t>(datos.begin(), datos.end()), im)) return;
+        const bool grande = std::max(im.ancho, im.alto) > lado;
+        if (desde == 0 && !grande) return;
+        const auto j = equipo::jpeg(equipo::reducir(im, lado), desde == 0 ? 92 : 85);
+        if (!j.empty() && (desde == 0 || j.size() < datos.size())) datos.assign(j.begin(), j.end());
+    }
 
     std::string direccion(const Peticion &) const {
         switch (d_.prov->forma) {
@@ -1012,10 +1046,24 @@ class MotorRemoto {
         return h;
     }
 
+    // Una empresa sin modelo puesto y sin lista aún: se mira la lista y se coge el mejor.
+    bool elegir_si_falta(std::string & err) {
+        std::vector<std::string> ids;
+        DatosModelos datos;
+        if (!listar_modelos(ids, err, &datos)) return false;
+        guardar_modelos(*d_.prov, ids, datos);
+        d_.modelo = modelo_de(*d_.prov);
+        if (d_.modelo.empty()) { err = std::string(d_.prov->nombre) + " doesn't list any chat model for this key: write its name in «API keys»"; return false; }
+        if (const int c = dato_de(*d_.prov, d_.modelo).ctx; c > 0) ctx_ = (uint32_t) std::clamp(c, 2048, 10000000);
+        return true;
+    }
+
     // Una petición, con los reintentos por parámetros que la API no admita.
     template <class F> Salida pedir(Peticion q, const NivelPensar & nivel, F && emitir, bool cierre = false) {
         Salida s;
-        int esperas = 0;
+        int esperas = 0, cortes = 0;
+        const bool aqui = es_motor_local(d_.prov->id);
+        const bool prueba = std::getenv("CECE_PRUEBA_SIN_ESPERA") != nullptr;
         for (int intento = 0; intento < 6; ++intento) {
             s = Salida{};
             json cuerpo;
@@ -1025,19 +1073,31 @@ class MotorRemoto {
                 case FormaApi::Google: cuerpo = cuerpo_google(*d_.prov, q); break;
             }
             const std::string datos = cuerpo.dump(-1, ' ', false, json::error_handler_t::replace);
-            enviar(q, datos, nivel, emitir, s, cierre);
+            enviar(q, datos, nivel, emitir, s, cierre, cortes > 0);
             if (s.http == 200 || s.hubo_datos || s.parada) return s;
-            // ⏳ Límite por minuto: si dice cuánto falta y es poco, se espera y se repite.
-            if (const double seg = s.http == 429 ? segundos_que_pide(s.error) : 0; seg > 0 && seg <= 65 && esperas < 4) {
+            // 🔁 Se cortó la conexión sin contestar nada (el Wi-Fi, el router, su servidor): otra vez, de nuevas.
+            if (s.red && !aqui && cortes < (puede_otra_ ? 2 : 5)) {
+                static const double pausa[] = {0.4, 1.5, 4, 8, 15};
+                std::printf("%s   🔁 The connection with %s was cut: trying again…%s\n", TENUE, d_.prov->nombre, RESET);
+                std::fflush(stdout);
+                if (!prueba && !esperar(pausa[cortes])) { s = Salida{}; s.parada = true; return s; }
+                ++cortes;
+                --intento;
+                continue;
+            }
+            if (s.http >= 500 && !aqui && cortes < (puede_otra_ ? 0 : 2)) {  // (su servidor falla un momento)
+                if (!prueba && !esperar(cortes ? 4 : 1.5)) { s = Salida{}; s.parada = true; return s; }
+                ++cortes;
+                --intento;
+                continue;
+            }
+            // ⏳ Límite por minuto: si dice cuánto falta y es poco, se espera y se repite (si no hay otra que pueda ya).
+            if (const double seg = s.http == 429 ? s.espera : 0; seg > 0 && seg <= (puede_otra_ ? 4 : 65) && esperas < 4) {
                 ++esperas;
                 --intento;
                 std::printf("%s   ⏳ %s: per-minute limit reached, waiting %.0f s%s\n", TENUE, d_.prov->nombre, std::ceil(seg), RESET);
                 std::fflush(stdout);
-                if (g_espera_api) *g_espera_api = (int64_t) std::time(nullptr) + (int64_t) std::ceil(seg);
-                const auto hasta = std::chrono::steady_clock::now() + std::chrono::milliseconds((int64_t) (seg * 1000) + 300);
-                while (std::chrono::steady_clock::now() < hasta && !hay_que_parar()) std::this_thread::sleep_for(std::chrono::milliseconds(100));
-                if (g_espera_api) *g_espera_api = 0;
-                if (hay_que_parar()) { s = Salida{}; s.parada = true; return s; }
+                if (!esperar(prueba ? 0.05 : seg)) { s = Salida{}; s.parada = true; return s; }
                 continue;
             }
             // La API rechazó la petición: si se puede arreglar quitando o bajando algo, se reintenta.
@@ -1092,6 +1152,11 @@ class MotorRemoto {
             r.sin_nivel_google = true;
             return "this Google model doesn't support thinkingConfig: removing it";
         }
+        if (contiene(m, "max_completion_tokens") && !r.tope_nuevo && es_generica(*d_.prov)) { r.tope_nuevo = true; return nombre + " calls the token limit max_completion_tokens: changing it"; }
+        if (contiene_alguno(m, {"max_tokens", "max_completion_tokens"}) && contiene_alguno(m, {"unsupported", "not supported", "unknown", "unrecognized", "extra", "unexpected"}) && !r.sin_tope && es_generica(*d_.prov)) {
+            r.sin_tope = true;
+            return nombre + " doesn't take a token limit with this model: removing it";
+        }
         if (contiene(m, "temperature") && !r.sin_temp) { r.sin_temp = true; return "this model doesn't support temperature: removing it"; }
         if (contiene_alguno(m, {"max_tokens", "max_completion_tokens", "maxoutputtokens", "output tokens", "max output"}) && q.tope / r.dividir_tope > 4096) {
             r.dividir_tope *= 2;
@@ -1100,9 +1165,9 @@ class MotorRemoto {
         return "";
     }
 
-    template <class F> void enviar(const Peticion & q, const std::string & datos, const NivelPensar & nivel, F & emitir, Salida & s, bool cierre) {
+    template <class F> void enviar(const Peticion & q, const std::string & datos, const NivelPensar & nivel, F & emitir, Salida & s, bool cierre, bool una_punto_uno = false) {
         std::string err;
-        FILE * f = abrir_curl("POST", direccion(q), cabeceras(), &datos, err);
+        FILE * f = abrir_curl("POST", direccion(q), cabeceras(), &datos, err, una_punto_uno);
         if (!f) { s.error = err; return; }
         std::string linea, ajeno;
         int razon_est = 0;
@@ -1141,23 +1206,36 @@ class MotorRemoto {
             if (vigilar && s.texto.empty() && razon_est > limite_razon) { abortar = true; break; }
         }
         const bool interrumpido = s.parada || abortar;
-        cerrar_curl(f);
+        const bool aqui = es_motor_local(d_.prov->id);
+        if (!aqui && !interrumpido) {
+            const auto h = cabeceras_curl(f);
+            UsoIA::una().cabeceras(d_.id(), h);
+            if (const auto it = h.find("retry-after"); it != h.end()) s.espera = segundos_de_reinicio(it->second);
+        }
+        const int rc = cerrar_curl(f);
         if (abortar) {
             s.cortada_por_presupuesto = true;
             s.fin = "";
         }
         if (interrumpido) return;
+        // (curl dice por qué se cortó: «curl: (55) Send failure…»; si ya había contestado, es que se cortó a mitad)
+        s.red = !aqui && (s.http == 0 || (s.http == 200 && s.fin.empty() && (contiene(ajeno, "curl: (") || (rc != 0 && !s.hubo_datos))));
+        if (s.red && s.http == 200 && s.texto.empty() && s.razon.empty()) { s.http = 0; s.hubo_datos = false; }  // (no llegó nada: como si no)
         if (s.http != 200 && s.error.empty()) {
             const std::string cuerpo = ajeno.empty() ? "" : ajeno;
             std::string msg = mensaje_de_error(cuerpo);
             if (s.http == 0 && cuerpo.empty()) msg = "couldn't connect to " + std::string(d_.prov->nombre) + " (is there internet and is curl installed?)";
+            else if (s.http == 0 && !aqui)
+                msg = "the connection with " + std::string(d_.prov->nombre) + " keeps being cut (" + recortar(cuerpo).substr(0, 160) + "): check your internet connection";
             else if (s.http == 0) msg = recortar(cuerpo).substr(0, 300);
             if (s.http == 401 || s.http == 403) msg += " · check the key: cece-local-ai-run keys set " + std::string(d_.prov->id);
             else if (long limite = 0, pedido = 0; no_cabe_en_el_minuto(msg, limite, pedido))
-                msg += " · this conversation is too big for your plan (" + std::to_string(limite) + " tokens per minute): start a new session, use «Only chat» (it sends less) or choose another model";
-            else if (s.http == 429) msg += " · usage limit or no credit in your account";
+                msg += " · this conversation is too big for your plan (" + std::to_string(limite) + " tokens per minute)";
+            else if (s.http == 429 && !contiene_alguno(minus(msg), {"limit", "quota", "credit", "balance"})) msg += " · usage limit or no credit in your account";
             s.error = (s.http ? std::string(d_.prov->nombre) + " answered " + std::to_string(s.http) + ": " : std::string()) + msg;
         }
+        if (s.http == 429)
+            if (const double t = segundos_que_pide(s.error); t > 0) s.espera = t;
         if (s.http == 200 && s.texto.empty() && s.razon.empty() && s.error.empty() && s.tok_out <= 0 && s.fin.empty() && !s.hubo_datos)
             s.error = std::string(d_.prov->nombre) + " returned nothing";
     }

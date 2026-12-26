@@ -45,7 +45,7 @@ compared in constant time. From this computer (`127.0.0.1`) the API needs no key
 | `GET /metrics` | Prometheus | requests, rejected, tokens, batch, guesser, contexts in RAM, CPU, RAM and VRAM (needs a key from other computers) |
 
 **Which model answers.** The name the client sends: an installed model, `provider:model` (by API key), `agente:NAME`
-(its instructions and model) or `auto` (the router picks). An unknown name (e.g. `claude-sonnet-…` from Claude Code or
+(its instructions and model), `auto` (the router picks) or `cloud:auto` (the best of your cloud keys that has room, see the README). An unknown name (e.g. `claude-sonnet-…` from Claude Code or
 `gpt-5` from Codex) uses the default model, so those tools work without touching their model list.
 
 **Tools.** Local models don't share one way of calling functions, so tools are described in the instructions in the
@@ -87,13 +87,13 @@ Before changing a file it keeps a copy (`….before-cece`). Running it twice cha
 ## Engine
 
 - **⚡ Which engine.** See the README table. A model that doesn't fit in the free GPU + RAM (10 % margin, measured when loading
-  it) goes to Magnitude by itself with `auto`, `mixto`, `magnitude` and `ik`, if it has experts or an Engram table and there's a
-  graphics card; otherwise ik_llama.cpp and the own engine run it from the SSD. `cece`, `llama` and `magnitude-solo` are
+  it) goes to Cece Gigant Model Motor by itself with `auto`, `mixto`, `gigant` and `ik`, if it has experts or an Engram table and there's a
+  graphics card; otherwise ik_llama.cpp and the own engine run it from the SSD. `cece`, `llama` and `gigant-only` are
   respected as they are. ik_llama.cpp starts with its lossless fast paths (`-mqkv`, and `-muge` for MoE); if a model refuses
   them, or it doesn't fit in RAM (they copy it there), it starts without (`CECE_IK_SIN_ATAJOS=1` turns them off).
 - **📦 Containers (Linux).** The memory limit of the container (cgroup v1 and v2) counts as the computer's RAM.
 - **✂ `max_tokens` is a limit**, also when the reasoning uses it up: the answer ends with `length`.
-- **📝 Logs:** `registros/ik-servidor.log`, `registros/magnitude.log`.
+- **📝 Logs:** `registros/ik-servidor.log`, `registros/gigant.log`.
 - **📖 Engram dictionary.** What clients write, the model's answers, agent tool results and documents are learned in
   `engram/` and any model uses it as a draft. `cece settings engram no` turns it off.
 - **🧠 Per-chat context cache.** Each chat keeps its K/V memory in RAM while another one is served; when it comes back,
@@ -156,7 +156,8 @@ offline. Reads text, Markdown, code, CSV/JSON/YAML, HTML and PDF (with `pdftotex
 
 ## 🌍 Tunnels
 
-`cece tunnel home` (your network, port 8095) and `cece tunnel internet` (SSH), or 🌍 Tunnels in the panel, with cece open.
+`cece tunnel home` (your network, port 8095) and `cece tunnel internet` (SSH), or 🌍 Tunnels in the panel, with cece open. The panel shows what the other
+device sees: it asks for the page through the tunnel's own address, so if it's there, it works.
 
 What comes through an SSH tunnel looks like it comes from this computer, which cece trusts. That's why a tunnel leads to a door of its own:
 
@@ -213,10 +214,13 @@ In the PC panel: `GET /api/movil` (address, code, QR, phones, network and firewa
 |---|---|
 | `GET /api/integraciones` · `POST /api/integraciones/conectar {"id"}` | coding tools: installed / connected · connect one |
 | `GET /api/claves-api` · `POST /api/claves-api {"nombre"}` · `POST /api/claves-api/borrar {"id"}` | API keys |
+| `GET /api/claves` · `POST /api/claves {"accion", "proveedor", …}` | cloud keys: `poner` · `quitar` · `probar` · `modelo` · `nueva {"nombre", "url", "clave", "modelo", "forma"}` (any other company) |
+| `GET /api/nube` · `POST /api/nube {"relevo", "orden", "usar": {"groq": true}}` | Cloud Auto: how it's set, and who would be asked now (with what's used of each plan) |
+| `GET /api/tuneles/vista?cual=casa\|internet` | the page another device gets, asked for through the tunnel itself |
 | `POST /api/actualizar` | update engine, app and panel |
 
 ## Not tested here
 
 With real Claude Code, Codex, OpenCode or VS Code: their API formats were tested end to end with requests like theirs and
-a fake model that calls tools. Magnitude and the full ik_llama.cpp with a real model and CUDA: here only with the CPU
+a fake model that calls tools. Cece Gigant Model Motor and the full ik_llama.cpp with a real model and CUDA: here only with the CPU
 and random-weight test models.

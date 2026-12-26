@@ -11,6 +11,7 @@
 // Nothing opens by itself: a tunnel is opened by the user, and it closes by itself after some hours or with cece.
 #pragma once
 
+#include "agentes.hpp"
 #include "claves_api.hpp"
 #include "integrar.hpp"
 #include "motor_ik.hpp"
@@ -162,7 +163,7 @@ class Puerta {
             if (q.method != "GET" || (q.path != "/" && q.path != "/movil")) return mal(r, 401, "the key of the tunnel is missing");
             r.set_header("Cache-Control", "no-store");
             r.set_header("X-Frame-Options", "DENY");
-            r.set_header("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'self'; form-action 'none'; base-uri 'none'");
+            r.set_header("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data:; connect-src 'self'; form-action 'none'; base-uri 'none'");
             r.set_content(pagina(), "text/html; charset=utf-8");
             return;
         }
@@ -199,17 +200,32 @@ class Puerta {
         });
     }
 
+  public:
+    // What someone sees before giving the key (and what a chat shows of the link).  It doesn't say whose it is.
     static std::string pagina() {
-        return "<!doctype html><html lang=en><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1'><title>Cece</title>"
-               "<style>body{font:16px system-ui;background:#0f1115;color:#e8eaf0;display:grid;place-items:center;min-height:100vh;margin:0}form{width:min(360px,88vw);display:grid;gap:12px}"
-               "input,button{font:inherit;padding:12px;border-radius:10px;border:1px solid #333a48;background:#171a21;color:inherit}button{background:#5b8cff;color:#fff;border:0}p{margin:0;color:#9aa3b5}</style>"
-               "<form id=f><h1 style='margin:0'>🔑 Cece</h1><p>Type the key of the tunnel. It's on the PC, in Tunnels.</p><input id=c autocomplete=off autocapitalize=off spellcheck=false aria-label=Key>"
-               "<button>Enter</button><p id=m role=status></p></form><script>const f=document.getElementById('f'),c=document.getElementById('c'),m=document.getElementById('m');"
-               "f.onsubmit=async e=>{e&&e.preventDefault();m.textContent='…';try{const r=await fetch('/puerta',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({clave:c.value})});"
-               "if(r.ok){location.replace('/movil');return}m.textContent=(await r.json()).error.message}catch(x){m.textContent='The PC does not answer'}};"
-               "if(location.hash.startsWith('#k=')){c.value=decodeURIComponent(location.hash.slice(3));history.replaceState(null,'',location.pathname);f.onsubmit()}</script>";
+        return R"HTML(<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><meta name="theme-color" content="#000000">
+<title>Cece · private access</title><meta name="description" content="A private door to a Cece at home. You need its key to get in.">
+<meta property="og:type" content="website"><meta property="og:site_name" content="Cece"><meta property="og:title" content="Cece · private access"><meta property="og:description" content="A private door to a Cece at home. You need its key to get in.">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 96 96'%3E%3Crect width='96' height='96' rx='22'/%3E%3Cpath d='M30 52a13 13 0 0 1-3-25 16 16 0 0 1 30-6 14 14 0 0 1 12 6 13 13 0 0 1-3 25v18H30z' fill='%23ededef'/%3E%3Cpath d='M30 63h36' stroke='%236b8dff' stroke-width='4'/%3E%3C/svg%3E">
+<style>:root{color-scheme:dark}*{box-sizing:border-box}body{margin:0;min-height:100dvh;display:grid;place-items:center;padding:24px;background:radial-gradient(70% 45% at 50% 0,#6b8dff1f,transparent),#000;color:#ededef;font:16px/1.5 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
+main{width:min(380px,100%);text-align:center}.logo{width:84px;height:84px;margin:0 auto 18px;border-radius:24px;background:#151517;border:1px solid #27272a;display:grid;place-items:center}
+h1{margin:0;font-size:28px;letter-spacing:-.02em}.sub{margin:6px 0 26px;color:#94949c}form{display:grid;gap:12px;text-align:left}label{font-size:14px;color:#94949c}
+.campo{display:flex;border:1px solid #27272a;border-radius:14px;background:#0b0b0c}.campo:focus-within{border-color:#6b8dff;box-shadow:0 0 0 3px #6b8dff33}
+input{flex:1;min-width:0;font:inherit;font-size:16px;padding:14px;border:0;background:none;color:inherit;outline:0}button{font:inherit;border:0;cursor:pointer;border-radius:14px}
+.ver{background:none;color:#94949c;padding:0 14px}.entrar{padding:14px;background:#ededef;color:#000;font-weight:600}.entrar:disabled{opacity:.5}button:focus-visible{outline:3px solid #6b8dff;outline-offset:2px}
+#m{min-height:1.5em;margin:0;text-align:center;color:#94949c}#m.mal{color:#ff7b72}.pie{margin:22px 0 0;font-size:13px;color:#77777f}</style></head>
+<body><main><div class="logo"><svg viewBox="16 8 64 72" width="50" aria-hidden="true"><path d="M30 52a13 13 0 0 1-3-25 16 16 0 0 1 30-6 14 14 0 0 1 12 6 13 13 0 0 1-3 25v18H30z" fill="#ededef"/><path d="M30 63h36" stroke="#6b8dff" stroke-width="4"/></svg></div><h1>Cece</h1><p class="sub">Private access</p>
+<form id="f"><label for="c">Key of the tunnel</label><div class="campo"><input id="c" type="password" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" autofocus><button type="button" class="ver" id="v" aria-controls="c" aria-pressed="false">Show</button></div>
+<button class="entrar" id="b">Enter</button><p id="m" role="status"></p></form><p class="pie">The key is on the computer, in Cece → Tunnels. It's a new one every time the tunnel opens.</p></main>
+<script>const $=x=>document.getElementById(x),f=$('f'),c=$('c'),m=$('m'),b=$('b'),v=$('v'),dice=(t,mal)=>{m.textContent=t;m.className=mal?'mal':''};
+v.onclick=()=>{const ver=c.type==='password';c.type=ver?'text':'password';v.textContent=ver?'Hide':'Show';v.setAttribute('aria-pressed',ver);c.focus()};
+f.onsubmit=async e=>{e&&e.preventDefault();if(!c.value.trim())return dice('Type the key first',true),c.focus();b.disabled=true;dice('Opening…');
+try{const r=await fetch('/puerta',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({clave:c.value})});if(r.ok){location.replace('/movil');return}
+dice((await r.json()).error.message,true);c.select()}catch(x){dice("The computer doesn't answer: is Cece open there?",true)}b.disabled=false};
+const enlace=()=>{if(location.hash.startsWith('#k=')){c.value=decodeURIComponent(location.hash.slice(3));history.replaceState(null,'',location.pathname);f.onsubmit()}};addEventListener('hashchange',enlace);enlace()</script></body></html>)HTML";
     }
 
+  private:
     Opciones o_;
     httplib::Server srv_;
     std::thread hilo_;
@@ -375,6 +391,42 @@ class Tunel {
             j["enlace"] = e;
             j["qr"] = movil::qr_svg(e);
         }
+        return j;
+    }
+
+    // 👁 The page as another device gets it: it's asked for through the address of the tunnel (from the Internet it goes out and comes
+    // back), so if it shows, the tunnel works.
+    json mirar() {
+        std::string url;
+        bool propio = false;
+        int puerto = 0;
+        {
+            std::lock_guard<std::mutex> l(mu_);
+            if (!abierto_ || !puerta_ || url_.empty()) return {{"ok", false}, {"abierto", abierto_}, {"html", Puerta::pagina()}};
+            url = url_;
+            propio = pedido_.internet && pedido_.servicio == "propio";
+            puerto = puerta_->puerto();
+        }
+        if (propio) url = "http://127.0.0.1:" + std::to_string(puerto);  // (only there, inside that server, is it reachable)
+        std::string out;
+        std::vector<std::string> a = {"curl", "-sS", "--connect-timeout", "8", "--max-time", "15", "--max-filesize", "300000", "-H", "Accept: text/html", "-H", "Cache-Control: no-cache", "-w", "\n[[%{http_code} %{time_total}]]"};
+        if (empieza(url, "http:")) a.insert(a.end(), {"--noproxy", "*"});  // (it's in this network)
+        a.push_back(url + "/");
+        const int rc = correr_con_tiempo(a, fs::temp_directory_path(), 20, out, 400000);
+        json j = {{"ok", false}, {"abierto", true}, {"propio", propio}};
+        const size_t i = out.rfind("\n[[");
+        const int http = i == std::string::npos ? 0 : std::atoi(out.c_str() + i + 3);
+        const std::string html = i == std::string::npos ? "" : out.substr(0, i);
+        if (i != std::string::npos) j["ms"] = (int) std::lround(std::atof(out.c_str() + out.find(' ', i) + 1) * 1000);
+        j["http"] = http;
+        if (rc != 0 || http == 0) {
+            j["error"] = rc == 6 ? "its address can't be found yet: it usually takes a few seconds" : rc == 28 ? "it takes too long to answer" : "it can't be reached (curl " + std::to_string(rc) + ")";
+            j["html"] = Puerta::pagina();
+            return j;
+        }
+        j["html"] = html;
+        j["ok"] = http == 200 && contiene(html, "Key of the tunnel");
+        if (!j["ok"].get<bool>()) j["error"] = http == 200 ? "that service shows a page of its own first: go through it and Cece's comes next" : "it answers " + std::to_string(http);
         return j;
     }
 

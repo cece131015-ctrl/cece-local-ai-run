@@ -288,8 +288,8 @@ function ConseguirRust {
         Bien "Rust: $((& cargo --version) 2>$null)"
         return
     }
-    if (-not (Existe winget)) { Write-Host "  (without Rust there's no Magnitude and the GPU/RAM scheduling runs in C++; for Rust install rustup from https://rustup.rs)" -ForegroundColor DarkGray; return }
-    if (-not (Pregunta "Install Rust (rustup, from rust-lang.org) to build Magnitude (an engine that uses your GPU without the CUDA Toolkit) and the GPU/RAM scheduling?")) { return }
+    if (-not (Existe winget)) { Write-Host "  (without Rust there's no Cece Gigant Model Motor and the GPU/RAM scheduling runs in C++; for Rust install rustup from https://rustup.rs)" -ForegroundColor DarkGray; return }
+    if (-not (Pregunta "Install Rust (rustup, from rust-lang.org) to build Cece Gigant Model Motor (an engine that uses your GPU without the CUDA Toolkit) and the GPU/RAM scheduling?")) { return }
     Paso "Installing Rust with winget…"
     Ejecutar winget install --id Rustlang.Rustup -e --silent --accept-package-agreements --accept-source-agreements
     RecargarPath
@@ -540,18 +540,18 @@ RecargarPath
 $cargoDir = Join-Path $env:USERPROFILE ".cargo\bin"
 if ((Test-Path "$cargoDir\cargo.exe") -and -not (Existe cargo)) { $env:Path = "$cargoDir;$env:Path" }
 if ($env:CECE_SIN_MAGNITUDE) {
-    Write-Host "  (CECE_SIN_MAGNITUDE: no Magnitude)" -ForegroundColor DarkGray
+    Write-Host "  (CECE_SIN_MAGNITUDE: no Cece Gigant Model Motor)" -ForegroundColor DarkGray
 } elseif (Existe cargo) {
-    Write-Host "Building Magnitude (it splits the model across GPU, RAM and SSD; the first time takes a while)…" -ForegroundColor Cyan
+    Write-Host "Building Cece Gigant Model Motor (it splits the model across GPU, RAM and SSD; the first time takes a while)…" -ForegroundColor Cyan
     $antes = $ErrorActionPreference
     $ErrorActionPreference = "Continue"
-    cmake --build build --config Release --target cece-magnitude 2>&1 | ForEach-Object { $l = "$_"; if ($l -eq 'System.Management.Automation.RemoteException') { '' } else { $l } } | Tee-Object -FilePath $registro -Append | Out-Host
+    cmake --build build --config Release --target cece-gigant 2>&1 | ForEach-Object { $l = "$_"; if ($l -eq 'System.Management.Automation.RemoteException') { '' } else { $l } } | Tee-Object -FilePath $registro -Append | Out-Host
     $codigoMag = $LASTEXITCODE
     $ErrorActionPreference = $antes
-    if ($codigoMag -eq 0 -and (Test-Path "$bin\cece-magnitude.exe")) { Bien "Magnitude ready (cece-magnitude.exe)" }
-    else { Write-Host "⚠ Magnitude couldn't be built: ik_llama.cpp runs those models (log: $registro)" -ForegroundColor Yellow }
+    if ($codigoMag -eq 0 -and (Test-Path "$bin\cece-gigant.exe")) { Bien "Cece Gigant Model Motor ready (cece-gigant.exe)" }
+    else { Write-Host "⚠ Cece Gigant Model Motor couldn't be built: ik_llama.cpp runs those models (log: $registro)" -ForegroundColor Yellow }
 } else {
-    Write-Host "  (without Rust there's no Magnitude: ik_llama.cpp runs the models it would run)" -ForegroundColor DarkGray
+    Write-Host "  (without Rust there's no Cece Gigant Model Motor: ik_llama.cpp runs the models it would run)" -ForegroundColor DarkGray
 }
 
 # Backends extra que necesitan otro compilador: se compila solo su biblioteca y se pone junto al programa.
@@ -592,7 +592,7 @@ $appAbierta = [bool](Get-Process cece-app -ErrorAction SilentlyContinue | Where-
 Get-Process cece-app -ErrorAction SilentlyContinue | Where-Object { $_.Path -like "$destino\*" } | ForEach-Object { $_.CloseMainWindow() | Out-Null }
 # Si se está cerrando (se actualiza a sí mismo), se le da un momento.  Si está abierto (una terminal, «cece serve»…), da igual.
 foreach ($i in 1..15) {
-    $abiertos = @(Get-Process cece-local-ai-run, cece, cece-app, cece-ik-servidor, cece-ik-servidor-cuda, cece-magnitude -ErrorAction SilentlyContinue | Where-Object { $_.Path -like "$destino\*" })
+    $abiertos = @(Get-Process cece-local-ai-run, cece, cece-app, cece-ik-servidor, cece-ik-servidor-cuda, cece-gigant, cece-magnitude -ErrorAction SilentlyContinue | Where-Object { $_.Path -like "$destino\*" })
     if ($abiertos.Count -eq 0) { break }
     Start-Sleep 1
 }
@@ -628,6 +628,7 @@ function Colocar($de, $a) {
     } finally { Remove-Item -Recurse -Force $nuevos, $viejos -ErrorAction SilentlyContinue }
 }
 try {
+    Remove-Item -Force "$destino\cece-magnitude.exe" -ErrorAction SilentlyContinue   # (ahora es cece-gigant.exe)
     if ($Hecho) {
         # Si aquí se compiló ik_llama.cpp con CUDA y el paquete no trae el suyo, se conserva (aparte: el nuevo va con la CPU).
         if ((Test-Path "$destino\cece-ik-servidor.gpu") -and (Test-Path "$destino\cece-ik-servidor.exe")) {

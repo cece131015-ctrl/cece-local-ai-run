@@ -2,6 +2,34 @@
 
 Newest first. Back to the [README](../README.md). (Entries before 4.10 are kept in Spanish, as they were written.)
 
+## ☁️ 6.3.0: all your AIs as one, and the AI with hands
+
+- **☁️ Cloud Auto (`cloud:auto`), in API keys:** all your keys as if they were one. Each message goes to the best AI that has room; if one is full, fails or your message
+  doesn't fit, the next one answers. It shows who would answer now, what you've used of each plan and how long each one is resting. The idea comes from
+  [FreeLLMAPI](https://github.com/tashfeenahmed/freellmapi); the code is Cece's. The ones that only work paying don't take part until you tick them.
+- **🔑 Any API and any model:** eleven more companies (Cerebras, Mistral, OpenRouter, NVIDIA, Cohere, Z.ai, Hugging Face, OpenCode Zen, Ollama Cloud, SiliconFlow, xAI) and «Any
+  other…»: a name, an address and, if it needs one, a key. If you don't choose a model, it takes the best your key can see.
+- **🐛 The errors with API keys:**
+  - «413 Request too large… tokens per minute»: Cece learns what your plan takes and sends that: the tools summed up and the old, long parts trimmed. Before, a session
+    with several plugins sent 18,000 tokens to a plan of 8,000.
+  - «curl: (55) Send failure»: it tries again by itself, on a new connection. Big pictures go smaller (they were what got cut most). If it's cut halfway through an
+    answer, it goes on from there.
+  - If the model you chose can't answer, another of your AIs does, and it says which one. You can switch it off.
+  - «The connection was cut at 36 MB»: a short cut isn't worth a message any more: the download goes on in a second. It notices a dead connection in 20 s instead of
+    60, asks another DNS if yours fails, and only says something if there's really no Internet. The installer keeps what it had downloaded even if you close it.
+- **🖐 The AI opens your browser and your apps:** in a normal session it searches, opens results, fills in forms, chooses, answers the page's messages, and tries the apps:
+  it opens them, reads their screen and clicks. Before, only the «operador» agent could. It asks before each click unless you give it full access.
+- **🌋 Magnitude is now Cece Gigant Model Motor** (`--engine gigant`; the old name still works), and faster:
+  - **It uses NVIDIA cards with CUDA.** NVIDIA's library that it needs was missing, so it had been going with Vulkan. Cece gets it from NVIDIA (80 MB, once).
+  - It's based on Magnitude 0.3.54: models that don't fit in the card no longer read with untuned programs, and they need less memory with Vulkan.
+  - After updating, it compiles itself for your card again, once.
+- **⚡ Less waiting before the first word:** with models of this computer, the instructions of the tools take a third (or less, with many plugins). Pictures that
+  the processor has to look at go at half the size. And when a cloud model can't see a picture, another of your AIs describes it in seconds, instead of opening
+  a big model here.
+- **🌍 Tunnels:** the page shows a preview of what the other device sees, asked for through the tunnel itself: if it's there, it works. The access page is new, and links
+  to it show a title in chats. The key is hidden until you ask for it.
+- **🐛** An app left running in the background by the AI (Linux and macOS) kept the AI waiting 30 s and was closed.
+
 ## 📲 6.2.1: the Android app installs from the web
 
 - **📲 Install it from the computer:** in Cece, **More → Phone** has a second QR code, «Install the Android app». Point the phone at it and its page

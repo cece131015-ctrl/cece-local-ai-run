@@ -551,14 +551,14 @@ class MotorIk : public MotorLocal {
         sin_cuda_ = !o.gpu || !nvidia;
         if (o.gpu && nvidia && !ik_servidor_con_gpu())
             aviso_gpu_ = "ik_llama.cpp runs on the CPU only: to use your NVIDIA, install the CUDA Toolkit (winget install Nvidia.CUDA) and "
-                         "run the installer again (or use Magnitude, which uses it without CUDA: --engine magnitude)";
+                         "run the installer again (or use Cece Gigant Model Motor, which uses it without CUDA: --engine gigant)";
         else if (o.gpu && !nvidia && e.gpus_a_mano && !e.gpus.empty())
             aviso_gpu_ = "ik_llama.cpp only uses NVIDIA cards, so with the one you chose (" + nombre_gpu(e.gpus[0]) + ") this model runs on the CPU. "
-                         "Magnitude can use it: --engine magnitude";
+                         "Cece Gigant Model Motor can use it: --engine gigant";
         else if (hay_gpu && e.gpus_a_mano) {  // (de las elegidas, las que este motor no usa)
             std::string otras;
             for (const auto & g : e.gpus) if (g.fabricante != Fabricante::NVIDIA) otras += (otras.empty() ? "" : " and the ") + nombre_gpu(g);
-            if (!otras.empty()) aviso_gpu_ = "ik_llama.cpp only uses NVIDIA cards: this time the model goes without the " + otras + (o.magnitude ? ". To share it: --engine magnitude-only" : "");
+            if (!otras.empty()) aviso_gpu_ = "ik_llama.cpp only uses NVIDIA cards: this time the model goes without the " + otras + (o.magnitude ? ". To share it: --engine gigant-only" : "");
         }
         // Su caché de prompts en la RAM: 8 GB de serie, demasiado con 16 GB.  Un octavo de la RAM, como mucho 4 GB.
         uint64_t cache_mb = std::max<uint64_t>(256, std::min<uint64_t>(4096, e.ram_total / 8 / (1024 * 1024)));
@@ -669,6 +669,8 @@ class MotorIk : public MotorLocal {
             vision_ = con_vision && intento + 1 < intentos.size();
             if (vision_) {
                 args.push_back("--mmproj"); args.push_back(ruta_txt(m.mmproj));
+                // (mirar una captura entera con la CPU tarda minutos: a 896 píxeles de lado tarda la mitad y se sigue leyendo)
+                lado_imagen_ = !con_gpu || vision_en_cpu(peso_vision, e) ? 896 : 0;
                 if (con_gpu && vision_en_cpu(peso_vision, e)) args.push_back("--no-mmproj-offload");
             }
             espec_.clear();

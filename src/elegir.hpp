@@ -54,7 +54,7 @@ static std::vector<std::string> notas_gpus(const Equipo & e) {
         r.push_back("The " + nombre_gpu(*integrada) + " has no memory of its own (it uses the RAM): it helps when the model doesn't fit in the " + nombre_gpu(*dedicada) +
                     ", and if it fits, the " + nombre_gpu(*dedicada) + " alone is usually faster.");
     if (e.gpus_a_mano && !e.gpus.empty() && magnitude_disponible())
-        r.push_back("Magnitude compiles itself for each new card or combination: the first time it can take up to 20 minutes.");
+        r.push_back("Cece Gigant Model Motor compiles itself for each new card or combination: the first time it can take up to 20 minutes.");
     return r;
 }
 
@@ -67,7 +67,7 @@ static void imprimir_gpus(const Equipo & e, bool con_magnitude) {
         std::string por, no;
         for (const auto & [b, n] : g.nombres) por += (por.empty() ? "" : ", ") + b;
         std::string m;
-        if (!mag.empty()) m = selector_magnitude(e, g, mag, no).empty() ? " · Magnitude can't use it (" + cortar(no, 90) + ")" : " · Magnitude ✓";
+        if (!mag.empty()) m = selector_magnitude(e, g, mag, no).empty() ? " · Cece Gigant Model Motor can't use it (" + cortar(no, 90) + ")" : " · Cece Gigant Model Motor ✓";
         std::printf(" %s%s%s %s%d%s  %s%-34s%s %s%s · %s%s%s\n", VERDE, usada ? "▶" : " ", RESET, CIAN, g.n, RESET, usada ? NEGRITA : "", clave_gpu(e.vistas, (size_t) g.n).c_str(),
                     RESET, TENUE, g.integrada ? "uses the RAM" : (gb(g.total) + " of its own").c_str(), por.c_str(), m.c_str(), RESET);
     }
@@ -112,7 +112,7 @@ static int cmd_gpu(const Args & a, Equipo & e) {
     }
     std::printf("%s✓ From now on the AI runs on: %s%s%s\n", VERDE, nombres_gpus(n.gpus).c_str(), n.gpus_a_mano ? "" : " (automatic)", RESET);
     for (const auto & x : notas_gpus(n)) std::printf("   %s%s%s\n", TENUE, x.c_str(), RESET);
-    std::printf("   %sIt works with every engine (Magnitude too). If the AI is open in another window, open it again.%s\n", TENUE, RESET);
+    std::printf("   %sIt works with every engine (Cece Gigant Model Motor too). If the AI is open in another window, open it again.%s\n", TENUE, RESET);
     return 0;
 }
 

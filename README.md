@@ -9,7 +9,7 @@
 Own C++ engine · OpenAI- and Anthropic-compatible API · web panel · agent that drives the computer · Windows, macOS, Linux, ARM64 and Android
 
 [![Tests](https://github.com/cece131015-ctrl/cece-local-ai-run/actions/workflows/pruebas.yml/badge.svg)](https://github.com/cece131015-ctrl/cece-local-ai-run/actions/workflows/pruebas.yml)
-![Version](https://img.shields.io/badge/version-6.2.1-blue)
+![Version](https://img.shields.io/badge/version-6.3.0-blue)
 ![Systems](https://img.shields.io/badge/Windows%20%7C%20macOS%20%7C%20Linux%20%7C%20ARM64%20%7C%20Android-informational)
 [![License](https://img.shields.io/badge/license-MIT-green)](LICENSE)
 
@@ -32,7 +32,7 @@ curl -fsSL https://raw.githubusercontent.com/cece131015-ctrl/cece-local-ai-run/m
 ```
 
 - **🪟 Windows x64: about 5 minutes** (it depends on your connection). It downloads Cece ready to use, with every engine and
-  Magnitude inside; with an NVIDIA, CUDA too. Nothing to compile and no Visual Studio.
+  Cece Gigant Model Motor inside; with an NVIDIA, CUDA too. Nothing to compile and no Visual Studio.
 - **🐧 🍎 🤖 and Windows on ARM:** it installs whatever is missing (compiler, CMake, Git, Vulkan) and builds everything: from
   20 minutes to more than an hour.
 
@@ -91,19 +91,19 @@ flowchart LR
 | Engine (`cece settings motor …`) | Who reads the prompt | Who writes the answer |
 |---|---|---|
 | **`mixto`** ⭐ (mixed) | ⚡ ik_llama.cpp | 🧠 own engine |
-| **`magnitude`** 🌋 | The three engines: like `mixto`, plus 🌋 Magnitude for models with an Engram table or vision | |
-| **`magnitude-solo`** | 🌋 Magnitude (GPU + RAM + SSD, Engram table on the SSD) | 🌋 Magnitude |
+| **`gigant`** 🌋 | The three engines: like `mixto`, plus 🌋 Cece Gigant Model Motor for models with an Engram table or vision | |
+| **`gigant-only`** | 🌋 Cece Gigant Model Motor (GPU + RAM + SSD, Engram table on the SSD) | 🌋 Cece Gigant Model Motor |
 | **`ik`** | ⚡ full ik_llama.cpp | ⚡ full ik_llama.cpp |
 | **`cece`** | ⚡ ik_llama.cpp (🧠 own engine with `--reader cece`) | 🧠 own engine |
 
-**🌋 The model doesn't fit in GPU + RAM? Nothing to choose:** with `auto`, `mixto`, `magnitude` or `ik`, Cece picks by itself:
+**🌋 The model doesn't fit in GPU + RAM? Nothing to choose:** with `auto`, `mixto`, `gigant` or `ik`, Cece picks by itself:
 
 | The model that doesn't fit | Runs with |
 |---|---|
-| With experts (MoE) or an Engram table, and you have a graphics card | 🌋 Magnitude (GPU + RAM + SSD). If memory is short, it turns off vision and speculative writing by itself |
-| Magnitude doesn't know it or can't load it, it has no experts, or there's no graphics card | ⚡ ik_llama.cpp reads + 🧠 own engine writes, with the rest on the SSD |
+| With experts (MoE) or an Engram table, and you have a graphics card | 🌋 Cece Gigant Model Motor (GPU + RAM + SSD). If memory is short, it turns off vision and speculative writing by itself |
+| Cece Gigant Model Motor doesn't know it or can't load it, it has no experts, or there's no graphics card | ⚡ ik_llama.cpp reads + 🧠 own engine writes, with the rest on the SSD |
 
-`cece settings magnitude no` turns it off. It works, but the SSD is much slower than the RAM: expect fewer tok/s.
+`cece settings gigant no` turns it off. It works, but the SSD is much slower than the RAM: expect fewer tok/s.
 
 Models the own engine can't run yet (Gemma 4, Phi…) go to the full ik_llama.cpp (`cece-ik-servidor`). **llama.cpp is
 only a backup** for a model nobody else can open.
@@ -116,13 +116,19 @@ only a backup** for a model nobody else can open.
 | 🔮 **Guesser** | CPU | Guesses the next layer's experts (~99.5 %) and fetches them early |
 | 🥫 **Pantry** | SSD | The whole model, even if it doesn't fit in RAM |
 
+## 🖐 The AI uses your browser and your apps
+
+In a **Standard** session (and in a chat, if you ask it to), the AI opens a real browser window, searches, reads the results, clicks, types and chooses, and also opens
+the apps of your computer, reads what's on their screen and uses them with the mouse and the keyboard. That's how it tries what it makes. With «Asks before
+changing» it looks by itself but asks before each click; «Read only» leaves it without hands. `cece settings hands no` turns it off.
+
 ## ⚙️ Settings: everything in one place
 
 Panel → **Settings** (or `cece settings`):
 
 | Setting | Options |
 |---|---|
-| 🧠 Engine | `auto` · `mixto` (ik reads + own writes) · `magnitude` · `magnitude-solo` · `ik` · `cece` · `llama` (backup) |
+| 🧠 Engine | `auto` · `mixto` (ik reads + own writes) · `gigant` · `gigant-only` · `ik` · `cece` · `llama` (backup) |
 | 📖 Reader | `ik` · `cece` · `auto` |
 | 🎮 Graphics card | one, the other or both: `cece gpu` (`cece gpu both`) |
 | 💽 Disk | where the models live and run from: `cece disk D:` · `cece disk move MODEL D:` |
@@ -134,7 +140,7 @@ Panel → **Settings** (or `cece settings`):
 
 ### 🎮💽 Which graphics card, which disk
 
-They work with every engine, **Magnitude too**, and apply from your next message.
+They work with every engine, **Cece Gigant Model Motor too**, and apply from your next message.
 
 | You want | Type (or pick it in **Settings**) |
 |---|---|
@@ -146,9 +152,9 @@ They work with every engine, **Magnitude too**, and apply from your next message
 | Run the AI from another disk | `cece disk D:` (it offers to move your models) |
 | Move just one model | `cece disk move qwen3.6-35b-a3b D:` |
 
-- **Two cards help when the model doesn't fit in one.** If it fits, one is usually faster, and Magnitude checks it by itself: when it
+- **Two cards help when the model doesn't fit in one.** If it fits, one is usually faster, and Cece Gigant Model Motor checks it by itself: when it
   opens the model, Cece says how it was shared («RTX 5060 65% + Radeon 780M 35%») or why only one is used.
-- **ik_llama.cpp only uses NVIDIA cards.** To share a model with an AMD or Intel one: `--engine magnitude-only`.
+- **ik_llama.cpp only uses NVIDIA cards.** To share a model with an AMD or Intel one: `--engine gigant-only`.
 - **An SSD, better NVMe.** What doesn't fit in the graphics card and the RAM is read from the disk while it writes.
 
 ## 🏎️ Speed (token generation)
@@ -338,6 +344,14 @@ cece chat openai:gpt-5.5 --think alto
 cece chat anthropic:claude-sonnet-5-5   # also google:… · kimi:… · deepseek:… · groq:…
 cece keys model groq                    # choose which of their models to use
 ```
+
+Also Cerebras, Mistral, OpenRouter, NVIDIA, Cohere, Z.ai, Hugging Face, OpenCode Zen, Ollama Cloud, SiliconFlow and xAI, and **any other** that talks like
+OpenAI, Anthropic or Google, with its address: `cece keys add NAME https://api.example.com/v1`. Many have a free plan.
+
+**☁️ Cloud Auto (`cloud:auto`): all your keys as if they were one.** Each message goes to the best AI that has room; when one is full, fails or your message
+doesn't fit in its plan, the next one answers. It counts what you use of each and learns its limits from its answers. Set it up in **API keys** in the panel
+(the order, which ones take part) or with `cece keys auto`. The ones that only work paying don't take part until you say so. If you choose a model yourself and
+it can't answer, another of your AIs does and Cece tells you which; you can switch that off.
 
 Keys live in `UserAndChats/claves.json`, readable only by your user. They never go on the command line.
 

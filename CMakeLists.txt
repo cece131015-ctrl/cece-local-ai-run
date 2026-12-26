@@ -177,20 +177,21 @@ if(CECE_IK)
     EXCLUDE_FROM_ALL TRUE)
 endif()
 
-# 🌋 Magnitude (github.com/magnitudedev/magnitude, Apache 2.0): reparte el modelo entre la gráfica, la RAM y el SSD y deja
-# la tabla Engram de Qwen4 y DeepSeek V4.1 en el SSD.  Programa aparte (cece-magnitude) compilado con Rust (cargo) del
-# commit fijado; los instaladores lo compilan con «--target cece-magnitude» y, si falla, esos modelos los ejecuta
+# 🌋 Cece Gigant Model Motor, que es Magnitude (github.com/magnitudedev/magnitude, Apache 2.0) con cambios: reparte el modelo entre la gráfica, la RAM y el SSD y deja
+# la tabla Engram de Qwen4 y DeepSeek V4.1 en el SSD.  Programa aparte (cece-gigant) compilado con Rust (cargo) del
+# commit fijado; los instaladores lo compilan con «--target cece-gigant» y, si falla, esos modelos los ejecuta
 # ik_llama.cpp.
-set(CECE_MAGNITUDE_COMMIT e441222d95fdab3e89e2978448a4201a21900a30)
+set(CECE_MAGNITUDE_COMMIT ca1c1d1ef9172a93983874cf508f54f064b391d8)
 if(CMAKE_CONFIGURATION_TYPES)
   set(_mag_salida ${CMAKE_BINARY_DIR}/bin/Release)
 else()
   set(_mag_salida ${CMAKE_BINARY_DIR}/bin)
 endif()
-add_custom_target(cece-magnitude
+add_custom_target(cece-gigant
   COMMAND ${CMAKE_COMMAND} -DCOMMIT=${CECE_MAGNITUDE_COMMIT} -DTRABAJO=${CMAKE_BINARY_DIR}/magnitude -DSALIDA=${_mag_salida}
           -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/magnitude.cmake
   USES_TERMINAL VERBATIM)
+add_custom_target(cece-magnitude DEPENDS cece-gigant)  # (su nombre hasta la 6.2)
 
 # 🪟 Cece: la app de Windows (cece-app.exe).  Una ventana con el panel, sin navegador: arranca el motor en segundo plano
 # y lo enseña con WebView2 (el motor de Edge que trae Windows 10 y 11).  El SDK de WebView2 se baja de NuGet al configurar

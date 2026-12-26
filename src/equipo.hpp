@@ -22,6 +22,7 @@
 #include <mutex>
 #include <string>
 #include <thread>
+#include <array>
 #include <vector>
 
 #if defined(_WIN32)
@@ -41,10 +42,11 @@
 #  include <unistd.h>
 #endif
 
-#if !defined(_WIN32) && !defined(CECE_EQUIPO_SIN_STB)
+#if !defined(CECE_EQUIPO_SIN_STB)
 #  define STB_IMAGE_STATIC
 #  define STB_IMAGE_IMPLEMENTATION
 #  define STBI_ONLY_PNG
+#  define STBI_ONLY_JPEG
 #  define STBI_ONLY_BMP
 #  define STBI_ONLY_PNM
 #  if defined(__GNUC__)
@@ -90,6 +92,137 @@ inline Imagen reducir(const Imagen & a, int lado) {
         }
     }
     return b;
+}
+
+// 🖼 Una foto en JPEG (básico, sin submuestreo de color): lo que se manda por internet pesa unas diez veces menos que en PNG.
+inline std::vector<uint8_t> jpeg(const Imagen & im, int calidad = 85) {
+    static const uint8_t zz[64] = {0, 1, 8, 16, 9, 2, 3, 10, 17, 24, 32, 25, 18, 11, 4, 5, 12, 19, 26, 33, 40, 48, 41, 34, 27, 20, 13, 6, 7, 14, 21, 28,
+                                   35, 42, 49, 56, 57, 50, 43, 36, 29, 22, 15, 23, 30, 37, 44, 51, 58, 59, 52, 45, 38, 31, 39, 46, 53, 60, 61, 54, 47, 55, 62, 63};
+    static const uint8_t ql[64] = {16, 11, 10, 16, 24, 40, 51, 61, 12, 12, 14, 19, 26, 58, 60, 55, 14, 13, 16, 24, 40, 57, 69, 56, 14, 17, 22, 29, 51, 87, 80, 62,
+                                   18, 22, 37, 56, 68, 109, 103, 77, 24, 35, 55, 64, 81, 104, 113, 92, 49, 64, 78, 87, 103, 121, 120, 101, 72, 92, 95, 98, 112, 100, 103, 99};
+    static const uint8_t qc[64] = {17, 18, 24, 47, 99, 99, 99, 99, 18, 21, 26, 66, 99, 99, 99, 99, 24, 26, 56, 99, 99, 99, 99, 99, 47, 66, 99, 99, 99, 99, 99, 99,
+                                   99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99};
+    // Las tablas de Huffman de siempre (anexo K del estándar): cuántos códigos hay de cada largo y sus valores.
+    static const uint8_t dcl_n[16] = {0, 1, 5, 1, 1, 1, 1, 1, 1}, dcc_n[16] = {0, 3, 1, 1, 1, 1, 1, 1, 1, 1, 1};
+    static const uint8_t dc_v[12] = {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11};
+    static const uint8_t acl_n[16] = {0, 2, 1, 3, 3, 2, 4, 3, 5, 5, 4, 4, 0, 0, 1, 0x7d}, acc_n[16] = {0, 2, 1, 2, 4, 4, 3, 4, 7, 5, 4, 4, 0, 1, 2, 0x77};
+    static const uint8_t acl_v[162] = {
+        0x01, 0x02, 0x03, 0x00, 0x04, 0x11, 0x05, 0x12, 0x21, 0x31, 0x41, 0x06, 0x13, 0x51, 0x61, 0x07, 0x22, 0x71, 0x14, 0x32, 0x81, 0x91, 0xa1, 0x08, 0x23, 0x42, 0xb1,
+        0xc1, 0x15, 0x52, 0xd1, 0xf0, 0x24, 0x33, 0x62, 0x72, 0x82, 0x09, 0x0a, 0x16, 0x17, 0x18, 0x19, 0x1a, 0x25, 0x26, 0x27, 0x28, 0x29, 0x2a, 0x34, 0x35, 0x36, 0x37,
+        0x38, 0x39, 0x3a, 0x43, 0x44, 0x45, 0x46, 0x47, 0x48, 0x49, 0x4a, 0x53, 0x54, 0x55, 0x56, 0x57, 0x58, 0x59, 0x5a, 0x63, 0x64, 0x65, 0x66, 0x67, 0x68, 0x69, 0x6a,
+        0x73, 0x74, 0x75, 0x76, 0x77, 0x78, 0x79, 0x7a, 0x83, 0x84, 0x85, 0x86, 0x87, 0x88, 0x89, 0x8a, 0x92, 0x93, 0x94, 0x95, 0x96, 0x97, 0x98, 0x99, 0x9a, 0xa2, 0xa3,
+        0xa4, 0xa5, 0xa6, 0xa7, 0xa8, 0xa9, 0xaa, 0xb2, 0xb3, 0xb4, 0xb5, 0xb6, 0xb7, 0xb8, 0xb9, 0xba, 0xc2, 0xc3, 0xc4, 0xc5, 0xc6, 0xc7, 0xc8, 0xc9, 0xca, 0xd2, 0xd3,
+        0xd4, 0xd5, 0xd6, 0xd7, 0xd8, 0xd9, 0xda, 0xe1, 0xe2, 0xe3, 0xe4, 0xe5, 0xe6, 0xe7, 0xe8, 0xe9, 0xea, 0xf1, 0xf2, 0xf3, 0xf4, 0xf5, 0xf6, 0xf7, 0xf8, 0xf9, 0xfa};
+    static const uint8_t acc_v[162] = {
+        0x00, 0x01, 0x02, 0x03, 0x11, 0x04, 0x05, 0x21, 0x31, 0x06, 0x12, 0x41, 0x51, 0x07, 0x61, 0x71, 0x13, 0x22, 0x32, 0x81, 0x08, 0x14, 0x42, 0x91, 0xa1, 0xb1, 0xc1,
+        0x09, 0x23, 0x33, 0x52, 0xf0, 0x15, 0x62, 0x72, 0xd1, 0x0a, 0x16, 0x24, 0x34, 0xe1, 0x25, 0xf1, 0x17, 0x18, 0x19, 0x1a, 0x26, 0x27, 0x28, 0x29, 0x2a, 0x35, 0x36,
+        0x37, 0x38, 0x39, 0x3a, 0x43, 0x44, 0x45, 0x46, 0x47, 0x48, 0x49, 0x4a, 0x53, 0x54, 0x55, 0x56, 0x57, 0x58, 0x59, 0x5a, 0x63, 0x64, 0x65, 0x66, 0x67, 0x68, 0x69,
+        0x6a, 0x73, 0x74, 0x75, 0x76, 0x77, 0x78, 0x79, 0x7a, 0x82, 0x83, 0x84, 0x85, 0x86, 0x87, 0x88, 0x89, 0x8a, 0x92, 0x93, 0x94, 0x95, 0x96, 0x97, 0x98, 0x99, 0x9a,
+        0xa2, 0xa3, 0xa4, 0xa5, 0xa6, 0xa7, 0xa8, 0xa9, 0xaa, 0xb2, 0xb3, 0xb4, 0xb5, 0xb6, 0xb7, 0xb8, 0xb9, 0xba, 0xc2, 0xc3, 0xc4, 0xc5, 0xc6, 0xc7, 0xc8, 0xc9, 0xca,
+        0xd2, 0xd3, 0xd4, 0xd5, 0xd6, 0xd7, 0xd8, 0xd9, 0xda, 0xe2, 0xe3, 0xe4, 0xe5, 0xe6, 0xe7, 0xe8, 0xe9, 0xea, 0xf2, 0xf3, 0xf4, 0xf5, 0xf6, 0xf7, 0xf8, 0xf9, 0xfa};
+    struct Tabla { uint16_t cod[256] = {}; uint8_t lar[256] = {}; };
+    const auto tabla = [](const uint8_t * n, const uint8_t * v) {
+        Tabla t;
+        uint16_t c = 0;
+        for (int l = 0, k = 0; l < 16; ++l, c = (uint16_t) (c << 1))
+            for (int i = 0; i < n[l]; ++i, ++k) { t.cod[v[k]] = c++; t.lar[v[k]] = (uint8_t) (l + 1); }
+        return t;
+    };
+    static const Tabla t_dc[2] = {tabla(dcl_n, dc_v), tabla(dcc_n, dc_v)}, t_ac[2] = {tabla(acl_n, acl_v), tabla(acc_n, acc_v)};
+    std::vector<uint8_t> o;
+    if (im.ancho <= 0 || im.alto <= 0 || im.ancho > 65500 || im.alto > 65500) return o;
+    const int q = std::clamp(calidad, 1, 100), esc = q < 50 ? 5000 / q : 200 - 2 * q;
+    int cuant[2][64];
+    for (int i = 0; i < 64; ++i) {
+        cuant[0][i] = std::clamp((ql[i] * esc + 50) / 100, 1, 255);
+        cuant[1][i] = std::clamp((qc[i] * esc + 50) / 100, 1, 255);
+    }
+    const auto dos = [&](int v) { o.push_back((uint8_t) (v >> 8)); o.push_back((uint8_t) v); };
+    o = {0xFF, 0xD8, 0xFF, 0xE0, 0, 16, 'J', 'F', 'I', 'F', 0, 1, 1, 0, 0, 1, 0, 1, 0, 0};
+    for (int t = 0; t < 2; ++t) {
+        o.push_back(0xFF); o.push_back(0xDB); dos(67); o.push_back((uint8_t) t);
+        for (int i = 0; i < 64; ++i) o.push_back((uint8_t) cuant[t][zz[i]]);
+    }
+    o.push_back(0xFF); o.push_back(0xC0); dos(17); o.push_back(8); dos(im.alto); dos(im.ancho); o.push_back(3);
+    for (int c = 0; c < 3; ++c) { o.push_back((uint8_t) (c + 1)); o.push_back(0x11); o.push_back(c ? 1 : 0); }
+    const auto dht = [&](int id, const uint8_t * n, const uint8_t * v, int total) {
+        o.push_back(0xFF); o.push_back(0xC4); dos(19 + total); o.push_back((uint8_t) id);
+        o.insert(o.end(), n, n + 16);
+        o.insert(o.end(), v, v + total);
+    };
+    dht(0x00, dcl_n, dc_v, 12); dht(0x10, acl_n, acl_v, 162); dht(0x01, dcc_n, dc_v, 12); dht(0x11, acc_n, acc_v, 162);
+    o.push_back(0xFF); o.push_back(0xDA); dos(12); o.push_back(3);
+    for (int c = 0; c < 3; ++c) { o.push_back((uint8_t) (c + 1)); o.push_back(c ? 0x11 : 0x00); }
+    o.push_back(0); o.push_back(63); o.push_back(0);
+    uint32_t acc = 0;
+    int nb = 0;
+    const auto bits = [&](uint32_t v, int n) {  // (nunca más de 16 a la vez)
+        acc = (acc << n) | (v & ((1u << n) - 1));
+        nb += n;
+        while (nb >= 8) {
+            const uint8_t x = (uint8_t) (acc >> (nb - 8));
+            o.push_back(x);
+            if (x == 0xFF) o.push_back(0);
+            nb -= 8;
+        }
+    };
+    static const auto cosenos = [] {
+        std::array<float, 64> c{};
+        for (int u = 0; u < 8; ++u)
+            for (int x = 0; x < 8; ++x) c[(size_t) (u * 8 + x)] = (float) (std::cos((2 * x + 1) * u * 3.14159265358979323846 / 16) * (u ? 0.5 : 0.35355339059327373));
+        return c;
+    }();
+    int antes[3] = {0, 0, 0};
+    for (int by = 0; by < im.alto; by += 8)
+        for (int bx = 0; bx < im.ancho; bx += 8) {
+            float p[3][64];
+            for (int y = 0; y < 8; ++y)
+                for (int x = 0; x < 8; ++x) {
+                    const uint8_t * s = &im.rgb[((size_t) std::min(by + y, im.alto - 1) * im.ancho + std::min(bx + x, im.ancho - 1)) * 3];
+                    const float r = s[0], g = s[1], b = s[2];
+                    p[0][y * 8 + x] = 0.299f * r + 0.587f * g + 0.114f * b - 128;
+                    p[1][y * 8 + x] = -0.168736f * r - 0.331264f * g + 0.5f * b;
+                    p[2][y * 8 + x] = 0.5f * r - 0.418688f * g - 0.081312f * b;
+                }
+            for (int c = 0; c < 3; ++c) {
+                float t[64], f[64];
+                for (int y = 0; y < 8; ++y)
+                    for (int u = 0; u < 8; ++u) {
+                        float v = 0;
+                        for (int x = 0; x < 8; ++x) v += p[c][y * 8 + x] * cosenos[(size_t) (u * 8 + x)];
+                        t[y * 8 + u] = v;
+                    }
+                for (int u = 0; u < 8; ++u)
+                    for (int w = 0; w < 8; ++w) {
+                        float v = 0;
+                        for (int y = 0; y < 8; ++y) v += t[y * 8 + u] * cosenos[(size_t) (w * 8 + y)];
+                        f[w * 8 + u] = v;
+                    }
+                const int k = c ? 1 : 0;
+                int co[64];
+                for (int i = 0; i < 64; ++i) co[i] = (int) std::lround(f[zz[i]] / (float) cuant[k][zz[i]]);
+                const auto largo = [](int v) { int n = 0; for (v = std::abs(v); v; v >>= 1) ++n; return n; };
+                const auto valor = [&](int v, int n) { if (n) bits((uint32_t) (v < 0 ? v + (1 << n) - 1 : v), n); };
+                const int dif = co[0] - antes[c], nd = largo(dif);
+                antes[c] = co[0];
+                bits(t_dc[k].cod[nd], t_dc[k].lar[nd]);
+                valor(dif, nd);
+                int fin = 63, ceros = 0;
+                while (fin > 0 && co[fin] == 0) --fin;
+                for (int i = 1; i <= fin; ++i) {
+                    if (co[i] == 0) { ++ceros; continue; }
+                    for (; ceros > 15; ceros -= 16) bits(t_ac[k].cod[0xF0], t_ac[k].lar[0xF0]);
+                    const int n = std::min(10, largo(co[i])), s = (ceros << 4) | n;
+                    bits(t_ac[k].cod[s], t_ac[k].lar[s]);
+                    valor(co[i], n);
+                    ceros = 0;
+                }
+                if (fin < 63) bits(t_ac[k].cod[0], t_ac[k].lar[0]);
+            }
+        }
+    if (nb > 0) bits(0x7F, 8 - nb);
+    o.push_back(0xFF); o.push_back(0xD9);
+    return o;
 }
 
 namespace detalle {
@@ -286,7 +419,7 @@ inline bool leer_ppm(const std::vector<uint8_t> & f, Imagen & im) {
     return true;
 }
 
-#if !defined(_WIN32) && !defined(CECE_EQUIPO_SIN_STB)
+#if !defined(CECE_EQUIPO_SIN_STB)
 // PNG, BMP o PPM (lo que den las herramientas de captura del sistema).
 inline bool leer_imagen(const std::vector<uint8_t> & f, Imagen & im) {
     int w = 0, h = 0, c = 0;

@@ -87,6 +87,8 @@ struct Respuesta {
     bool cortada = false;              // ➡️ se quedó sin sitio a mitad de la respuesta (ver continuar.hpp)
     int continuaciones = 0;            // veces que siguió sola
     bool bucle = false;                // 🔁 se cortó porque repetía lo mismo una y otra vez (queda una sola copia)
+    std::string quien;                 // ☁️ qué IA contestó («cerebras:gpt-oss-120b»), si no fue la que se pidió
+    long no_cupo = 0;                  // ☁️ no cabía en el límite de la empresa: cuántos tokens deja por petición
 };
 
 // 🔁 Tras generar con un vigía: si saltó, no fue una parada del usuario, y en el historial queda una sola copia de lo

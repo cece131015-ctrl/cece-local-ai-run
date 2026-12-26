@@ -37,6 +37,8 @@ struct Agente {
 
 struct ConversacionAgente {
     std::string agente, modelo, nivel, sistema;
+    bool sin_manos = false;  // 🛡 llega de fuera, sin permiso para controlar el equipo: ni navegador, ni pantalla, ni aplicaciones
+    std::string quien;  // ☁️ qué IA contestó, si no fue la elegida
     int profundidad = 0;
     double tok_s = 0;
     int tokens = 0, usados = 0, pasos = 0;
@@ -252,6 +254,7 @@ inline int correr_con_tiempo(const std::vector<std::string> & args, const fs::pa
 #else
     int tubo[2];
     if (pipe(tubo) != 0) return -1;
+    for (int t : tubo) fcntl(t, F_SETFD, FD_CLOEXEC);  // (lo que se deja en segundo plano no se queda con él: si no, aquí se esperaría a que acabe)
     posix_spawn_file_actions_t acc;
     posix_spawn_file_actions_init(&acc);
     posix_spawn_file_actions_adddup2(&acc, tubo[1], 1);

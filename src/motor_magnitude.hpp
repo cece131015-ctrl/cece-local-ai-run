@@ -11,6 +11,7 @@
 #pragma once
 
 #include "motor_ik.hpp"
+#include "nvrtc.hpp"
 
 #include <regex>
 #include <set>
@@ -20,19 +21,23 @@
 namespace cece {
 
 inline fs::path ruta_magnitude() {
-    if (const std::string e = entorno("CECE_MAGNITUDE"); !e.empty()) return ruta(e);
+    for (const char * v : {"CECE_GIGANT", "CECE_MAGNITUDE"})
+        if (const std::string e = entorno(v); !e.empty()) return ruta(e);
 #if defined(_WIN32)
-    return carpeta_del_programa() / "cece-magnitude.exe";
+    const char * const exe = ".exe";
 #else
-    return carpeta_del_programa() / "cece-magnitude";
+    const char * const exe = "";
 #endif
+    std::error_code ec;
+    const fs::path nuevo = carpeta_del_programa() / (std::string("cece-gigant") + exe), viejo = carpeta_del_programa() / (std::string("cece-magnitude") + exe);
+    return !fs::exists(nuevo, ec) && fs::exists(viejo, ec) ? viejo : nuevo;  // (hasta la 6.2 se llamaba de otra forma)
 }
 
 inline bool magnitude_disponible(std::string * por_que = nullptr) {
     std::error_code ec;
     if (fs::exists(ruta_magnitude(), ec)) return true;
     if (por_que)
-        *por_que = "cece-magnitude isn't next to the program: run the installer again (it builds it from the code on "
+        *por_que = "cece-gigant isn't next to the program: run the installer again (it builds it from the code on "
                    "GitHub with Rust; if that fails, ik_llama.cpp takes over)";
     return false;
 }
@@ -45,7 +50,7 @@ inline bool magnitude_sabe(const std::string & arch) {
 }
 
 inline const Proveedor & proveedor_magnitude() {
-    static const Proveedor p{"magnitude", "Magnitude", FormaApi::OpenAI, "http://127.0.0.1", "", "", "", "local", 131072, 262144};
+    static const Proveedor p{"magnitude", "Cece Gigant Model Motor", FormaApi::OpenAI, "http://127.0.0.1", "", "", "", "local", 131072, 262144};
     return p;
 }
 
@@ -57,7 +62,7 @@ struct OpcionesMagnitude {
     int espera_s = 3600;       // la primera vez afina los núcleos para tu chip: puede tardar
 };
 
-inline constexpr const char * kMagnitudeVersion = "e441222-2";  // (0.3.51: el commit de CMakeLists.txt, y cuántas veces ha cambiado lo que puede con magnitude.patch)
+inline constexpr const char * kMagnitudeVersion = "ca1c1d1-1";  // (0.3.54: el commit de CMakeLists.txt, y cuántas veces ha cambiado lo que puede con magnitude.patch)
 
 // 🎮 Las gráficas tal como las ve Magnitude («cece-magnitude --list-devices»): cada una por su selector («vulkan:<uuid>»), que es
 // con lo que se eligen.  Una NVIDIA sale dos veces, por CUDA y por Vulkan.
@@ -65,16 +70,22 @@ struct GraficaMagnitude {
     std::string selector, nombre, backend, por_que_no;
     bool cpu = false;
 };
+// 🟩 Si la biblioteca de NVIDIA está en la carpeta de los datos y no junto al programa, se le dice dónde.
+inline void usar_nvrtc() {
+    if (!entorno("SEISMIC_NVRTC_DIRECTORY").empty() || nvrtc::lista(carpeta_del_programa().parent_path() / "runtime")) return;
+    if (nvrtc::lista(nvrtc::carpeta())) poner_entorno("SEISMIC_NVRTC_DIRECTORY", ruta_txt(nvrtc::carpeta()));
+}
 // (Se pregunta una vez por minuto como mucho: abre los controladores.)  Vacío: no lo sabe decir (una copia de antes de la 5.5).
-inline std::vector<GraficaMagnitude> graficas_magnitude() {
+inline std::vector<GraficaMagnitude> graficas_magnitude(bool otra_vez = false) {
     static std::mutex mu;
     static std::vector<GraficaMagnitude> v;
     static std::chrono::steady_clock::time_point cuando{};
     std::lock_guard<std::mutex> l(mu);
     const auto ahora_mismo = std::chrono::steady_clock::now();
-    if (!v.empty() && ahora_mismo - cuando < std::chrono::minutes(1)) return v;
+    if (!otra_vez && !v.empty() && ahora_mismo - cuando < std::chrono::minutes(1)) return v;
     v.clear();
-    const fs::path f = carpeta_datos() / "registros" / "magnitude-graficas.log";
+    usar_nvrtc();
+    const fs::path f = carpeta_datos() / "registros" / "gigant-graficas.log";
     std::string err, t;
     {
         ProcesoHijo p;
@@ -140,7 +151,7 @@ class MotorMagnitude : public MotorLocal {
         if (vram == 0 || hace_falta <= vram) return "";
         std::string integrada;
         for (const auto & g : gs) if (g.integrada && varias) integrada = nombre_gpu(g);
-        return "Magnitude needs about " + gb(hace_falta) + " in the graphics card" + (varias ? "s" : "") + " for this model, and there are " + gb(vram) + " free" +
+        return "Cece Gigant Model Motor needs about " + gb(hace_falta) + " in the graphics card" + (varias ? "s" : "") + " for this model, and there are " + gb(vram) + " free" +
                (integrada.empty() ? "" : " (the " + integrada + " uses the RAM: close other programs to free " + gb(hace_falta - vram) + " more)");
     }
     static constexpr uint64_t kMasPorGrafica = 600000000;  // (en cada una: su parte de la conversación, las cuentas y la tabla de palabras, que va en todas)
@@ -162,7 +173,7 @@ class MotorMagnitude : public MotorLocal {
         if (!magnitude_disponible(&err)) return false;
         muestreo_de_familia(muestreo, m.arch);  // 🔁 (Qwen: presence_penalty 1.5 contra los bucles)
         ctx_ = std::max<uint32_t>(2048, p.cp.n_ctx > 0 ? p.cp.n_ctx : 8192);
-        registro_ = carpeta_datos() / "registros" / "magnitude.log";
+        registro_ = carpeta_datos() / "registros" / "gigant.log";
         const fs::path cache = carpeta_datos() / "magnitude";  // núcleos afinados para este equipo (se reutilizan)
         std::error_code ec;
         fs::create_directories(cache, ec);
@@ -170,6 +181,7 @@ class MotorMagnitude : public MotorLocal {
         if (!dflash.empty() && recordar(m, "magnitude", kMagnitudeVersion, "borrador") == ruta_txt(dflash.filename())) dflash.clear();  // (ya se vio que no puede con él)
         const bool hay_gpu = o.gpu && (!e.gpus.empty() || std::getenv("CECE_PRUEBA_GPU"));
         esfuerzos_ = m.esfuerzos;
+        if (hay_gpu) preparar_nvidia(e);
         // 🪜 De más a menos hasta que quepa: con todo; sin la visión (su proyector ocupa memoria); sin especulativa; con
         // menos contexto.  Con la gráfica solo necesita en la memoria lo que no son expertos: los demás los trae del SSD.  Con la
         // CPU necesita el modelo entero en la RAM: si no cabe, ni se intenta.
@@ -210,7 +222,7 @@ class MotorMagnitude : public MotorLocal {
         }
         if (intentos.empty()) {
             err = !cabe_en_gpu ? no_en_gpu
-                          : "without a graphics card Magnitude needs the whole model in RAM: " + gb(pesos) + ", and there are " + gb(e.ram_libre) + " free";
+                          : "without a graphics card Cece Gigant Model Motor needs the whole model in RAM: " + gb(pesos) + ", and there are " + gb(e.ram_libre) + " free";
             return false;
         }
         // 📝 Lo que funcionó la otra vez va primero, y lo que no cupo no se repite (cada intento tarda), salvo que ahora haya
@@ -226,7 +238,7 @@ class MotorMagnitude : public MotorLocal {
             if (j.value("version", std::string()) == kMagnitudeVersion && j.value("ctx_pedido", 0u) == ctx_pedido && j.value("borrador", std::string()) == ruta_txt(dflash.filename()) && j.value("vision_pedida", false) == hay_vision && j.value("obligada", false) == o.vision_obligada && j.value("gpu", false) == hay_gpu &&
                 j.value("graficas", std::string("auto")) == elegidas) {
                 if (faltaba > 0 && libre < antes + faltaba) {
-                    err = "it needs " + gb(faltaba) + " more of free memory (close other programs to use Magnitude with this model)";
+                    err = "it needs " + gb(faltaba) + " more of free memory (close other programs to use Cece Gigant Model Motor with this model)";
                     return false;
                 }
                 varias_no = j.value("varias_no", std::string());
@@ -271,12 +283,12 @@ class MotorMagnitude : public MotorLocal {
             } else {
                 args.insert(args.end(), {"--method", "plain"});
             }
-            std::printf("%s   🌋 Magnitude loading the model%s%s%s%s…%s\n", TENUE, con_gpu ? " (GPU + RAM + SSD)" : " (CPU + SSD)",
+            std::printf("%s   🌋 Cece Gigant Model Motor loading the model%s%s%s%s…%s\n", TENUE, con_gpu ? " (GPU + RAM + SSD)" : " (CPU + SSD)",
                         espec_.empty() ? "" : (" · speculative " + espec_).c_str(), vision_ ? " · 👁 vision" : "",
                         m.engram ? " · 📖 Engram on the SSD" : "", RESET);
             std::printf("%s      (the first time, and after an update, it compiles itself for your computer: up to 20 minutes)%s\n", TENUE, RESET);
             std::fflush(stdout);
-            fase_ = std::string("🌋 Magnitude") + (con_gpu ? "" : " (CPU)");
+            fase_ = std::string("🌋 Cece Gigant Model Motor") + (con_gpu ? "" : " (CPU)");
             const int r = arrancar(ruta_magnitude(), args, 3, o.espera_s, err);
             if (r == 1) {
                 gpu_ = con_gpu;
@@ -288,11 +300,11 @@ class MotorMagnitude : public MotorLocal {
             uint64_t falta = 0;
             const std::string por_que = motivo(cola_registro(registro_, 1), falta);
             parar();
-            fs::copy_file(registro_, carpeta_datos() / "registros" / fmt("magnitude-%d.log", (int) intento + 1),
+            fs::copy_file(registro_, carpeta_datos() / "registros" / fmt("gigant-%d.log", (int) intento + 1),
                           fs::copy_options::overwrite_existing, ec);  // (el siguiente intento lo pisa)
             const std::string pq = minus(cola_registro(registro_, 6, false, 20000));
             if (con_esp && falta == 0 && !dflash.empty() && r != -3 && (contiene(pq, "draft") || contiene(pq, "dflash"))) {
-                std::printf("%s   ⚠ Magnitude can't use this drafter (%s): trying %s%s\n", AMARILLO, cortar(por_que, 200).c_str(),
+                std::printf("%s   ⚠ Cece Gigant Model Motor can't use this drafter (%s): trying %s%s\n", AMARILLO, cortar(por_que, 200).c_str(),
                             m.capas_mtp > 0 ? "the model's MTP head" : "without it", RESET);
                 apuntar_no(m, "magnitude", kMagnitudeVersion, "borrador", ruta_txt(dflash.filename()));
                 dflash.clear();
@@ -303,7 +315,7 @@ class MotorMagnitude : public MotorLocal {
             // 👁 Lo que no entiende es la visión del modelo: se abre sin ella.
             if (vision_ && falta == 0 && r == -1 && (contiene(pq, "projector") || contiene(pq, "mmproj") || contiene(pq, "clip.") ||
                                                      contiene(pq, "weight \"v.") || contiene(pq, "weight \"mm."))) {
-                std::printf("%s   👁 Magnitude can't use this model's vision (%s): opening it without vision%s\n", AMARILLO, cortar(por_que, 160).c_str(), RESET);
+                std::printf("%s   👁 Cece Gigant Model Motor can't use this model's vision (%s): opening it without vision%s\n", AMARILLO, cortar(por_que, 160).c_str(), RESET);
                 apuntar_no(m, "magnitude", kMagnitudeVersion, "vision", cortar(por_que, 200));
                 for (auto & x : intentos) x.vision = false;
                 vision_rara = true;
@@ -335,11 +347,11 @@ class MotorMagnitude : public MotorLocal {
             while (vision_rara && sig < intentos.size() && intentos[sig].gpu == con_gpu && intentos[sig].esp == con_esp && intentos[sig].ctx == ctx_) ++sig;  // (sería repetir)
             if (sig >= intentos.size() || r == -3 || no_lo_lee) {
                 if (falta > 0) apuntar(falta);
-                err = "Magnitude couldn't load the model" + (por_que.empty() ? std::string() : ": " + por_que) + " (log: " + ruta_txt(registro_) + ")";
+                err = "Cece Gigant Model Motor couldn't load the model" + (por_que.empty() ? std::string() : ": " + por_que) + " (log: " + ruta_txt(registro_) + ")";
                 return false;
             }
             const Intento & x = intentos[sig];
-            std::printf("%s   ⚠ Magnitude didn't start like that (%s): trying %s%s\n", AMARILLO, cortar(por_que, 200).c_str(),
+            std::printf("%s   ⚠ Cece Gigant Model Motor didn't start like that (%s): trying %s%s\n", AMARILLO, cortar(por_que, 200).c_str(),
                         !x.gpu ? "with the CPU only" : x.disp != disp_ ? ("with " + nombre_gpu(sola_) + " alone").c_str() : x.ctx < ctx_ ? "with a shorter context" : !x.esp && con_esp ? "without speculative decoding or vision"
                                                                                                : "without vision", RESET);
             intento = sig - 1;
@@ -348,13 +360,44 @@ class MotorMagnitude : public MotorLocal {
         if (hay_vision && !vision_ && gpu_ && !vision_rara)
             std::printf("%s   👁 Without vision this time: there isn't enough free memory for it.%s\n", TENUE, RESET);
         conectar(proveedor_magnitude());
-        desc_ = "Magnitude (reads and writes) · " + m.arch + " · " + m.tipo_principal + " · context " + std::to_string(ctx_) +
+        desc_ = "Cece Gigant Model Motor (reads and writes) · " + m.arch + " · " + m.tipo_principal + " · context " + std::to_string(ctx_) +
                 (gpu_ ? " · GPU + RAM + SSD" : " · CPU + SSD") + (reparto.empty() ? "" : " · 🎮 " + reparto) + (espec_.empty() ? "" : " · speculative " + espec_) +
                 (vision_ ? " · 👁 sees images" : "") + (m.engram ? " · 📖 Engram on the SSD" : "");
         return true;
     }
 
   private:
+    // 🟩 Una NVIDIA sin la biblioteca con la que se preparan sus programas iría por Vulkan, bastante más lenta: se consigue (una vez).
+    void preparar_nvidia(const Equipo & e) {
+        usar_nvrtc();
+        if (!nvrtc::paquete() || !entorno("SEISMIC_NVRTC_DIRECTORY").empty() || nvrtc::lista(carpeta_del_programa().parent_path() / "runtime")) return;
+        const bool nvidia = std::any_of(e.gpus.begin(), e.gpus.end(), [](const Gpu & g) {
+            const std::string n = minus(g.descripcion + " " + g.nombre);
+            return contiene(n, "nvidia") || contiene(n, "geforce") || contiene(n, "cuda");
+        });
+        if (!nvidia && entorno("CECE_PRUEBA_NVRTC").empty()) return;
+        // (si no pudo, no se insiste en cada apertura: mañana)
+        const fs::path nota = carpeta_datos() / "perfiles" / "nvrtc.txt";
+        std::string t;
+        if (leer_archivo(nota, t) && std::time(nullptr) - std::atoll(t.c_str()) < 86400) return;
+        const auto v = graficas_magnitude();
+        if (std::none_of(v.begin(), v.end(), [](const GraficaMagnitude & g) { return contiene(minus(g.por_que_no), "nvrtc"); }) && entorno("CECE_PRUEBA_NVRTC").empty()) return;
+        std::printf("%s   🟩 Getting NVIDIA's library to use your card with CUDA (faster than Vulkan): 80 MB, only this once…%s\n", TENUE, RESET);
+        std::fflush(stdout);
+        fase_ = "🟩 Getting NVIDIA's library for your card (80 MB, only this once)";
+        const std::string mal = nvrtc::conseguir();
+        if (!mal.empty()) {
+            std::error_code ec;
+            fs::create_directories(nota.parent_path(), ec);
+            escribir_archivo(nota, std::to_string((long long) std::time(nullptr)));
+            std::printf("%s   ⚠ I couldn't get it (%s): this time your card goes with Vulkan, and I'll try again tomorrow%s\n", AMARILLO, mal.c_str(), RESET);
+            return;
+        }
+        usar_nvrtc();
+        graficas_magnitude(true);
+        std::printf("%s   ✓ NVIDIA's library is ready: your card goes with CUDA%s\n", VERDE, RESET);
+    }
+
     std::string disp_ = "auto";
     std::map<std::string, std::string> nombres_;  // selector → el nombre de la tarjeta
     Gpu sola_;                                    // la que va si no se puede con varias
@@ -370,7 +413,7 @@ class MotorMagnitude : public MotorLocal {
         const std::vector<GraficaMagnitude> v = graficas_magnitude();
         if (v.empty()) {  // (una copia de Magnitude de antes: coge la mejor, que casi siempre es la primera de la lista)
             if (e.gpus_a_mano && (e.gpus.size() > 1 || e.gpus[0].n != 0))
-                std::printf("%s   ⚠ This copy of Magnitude can't be told which graphics card to use: it takes the best one. Update Cece to choose it.%s\n", AMARILLO, RESET);
+                std::printf("%s   ⚠ This copy of Cece Gigant Model Motor can't be told which graphics card to use: it takes the best one. Update Cece to choose it.%s\n", AMARILLO, RESET);
             return true;
         }
         std::vector<std::string> s;
@@ -388,10 +431,10 @@ class MotorMagnitude : public MotorLocal {
         }
         if (s.empty()) {
             if (!e.gpus_a_mano) return true;
-            err = "Magnitude can't use the graphics card you chose (" + no + ")";
+            err = "Cece Gigant Model Motor can't use the graphics card you chose (" + no + ")";
             return false;
         }
-        if (!no.empty()) std::printf("%s   ⚠ Magnitude can't use %s%s\n", AMARILLO, no.c_str(), RESET);
+        if (!no.empty()) std::printf("%s   ⚠ Cece Gigant Model Motor can't use %s%s\n", AMARILLO, no.c_str(), RESET);
         disp.clear();
         if (s.size() > 1) {
             std::string todas;
@@ -425,9 +468,9 @@ class MotorMagnitude : public MotorLocal {
         if (pedidas_varias && cuales.size() == 1) {
             const std::string q = linea("one device: ");
             std::printf("%s   🎮 Only %s: %s%s\n", AMARILLO, r.c_str(),
-                        contiene(q, "not supported") ? "Magnitude can't share this kind of model between graphics cards"
+                        contiene(q, "not supported") ? "Cece Gigant Model Motor can't share this kind of model between graphics cards"
                         : contiene(q, "slower")      ? "the model fits in it, and sharing it with the other card would be slower"
-                                                     : "Magnitude measured your cards and it's faster with one", RESET);
+                                                     : "Cece Gigant Model Motor measured your cards and it's faster with one", RESET);
         }
         (void) e;
         return r;

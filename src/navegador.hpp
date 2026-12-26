@@ -10,7 +10,9 @@
 #include "imagenes.hpp"
 #include "util.hpp"
 
+#include <algorithm>
 #include <chrono>
+#include <map>
 #include <random>
 #include <string>
 #include <thread>
@@ -276,8 +278,12 @@ class Pagina {
         // ws://127.0.0.1:PUERTO/devtools/page/ID → la ruta
         const size_t p = ws_url.find("/devtools/");
         if (p == std::string::npos) { err = "odd tab address: " + ws_url; return false; }
-        return ws_.conectar(puerto, ws_url.substr(p), err);
+        if (!ws_.conectar(puerto, ws_url.substr(p), err)) return false;
+        ws_.enviar(json({{"id", ++id_}, {"method", "Page.enable"}, {"params", json::object()}}).dump());  // (para enterarse de los avisos)
+        return true;
     }
+    // Los avisos que sacó la página (alert, confirm…): paran la página entera hasta que alguien contesta.
+    std::string avisos;
     // Una orden de CDP; el «result» (o null con err).
     json llamar(const std::string & metodo, const json & params, std::string & err, int ms = 20000) {
         const int id = ++id_;
@@ -290,6 +296,14 @@ class Pagina {
             if (queda <= 0) { err = "the browser didn't answer " + metodo; return nullptr; }
             if (!ws_.recibir(m, (int) queda)) { err = "the browser didn't answer " + metodo; return nullptr; }
             json r = json::parse(m, nullptr, false);
+            if (r.is_object() && r.value("method", "") == "Page.javascriptDialogOpening" && r.contains("params")) {
+                const json & d = r["params"];
+                const std::string tipo = d.value("type", std::string("alert"));
+                const bool si = tipo != "prompt";
+                avisos += "The page showed a message (" + tipo + "): «" + cortar(d.value("message", std::string()), 300) + "» — " + (si ? "accepted" : "cancelled") + ".\n";
+                ws_.enviar(json({{"id", ++id_}, {"method", "Page.handleJavaScriptDialog"}, {"params", {{"accept", si}}}}).dump());
+                continue;
+            }
             if (r.is_discarded() || !r.contains("id") || r["id"] != id) continue;  // (eventos y otras respuestas)
             if (r.contains("error")) { err = r["error"].value("message", std::string("error")); return nullptr; }
             return r.contains("result") ? r["result"] : json::object();
@@ -538,23 +552,23 @@ inline const char * kLeerJs = R"JS((() => {
     return r.bottom > 0 && r.right > 0 && r.top < innerHeight && r.left < innerWidth; };
   const sel = 'a[href],button,input:not([type=hidden]),textarea,select,summary,[role=button],[role=link],[role=tab],[role=menuitem],' +
               '[role=checkbox],[role=radio],[role=option],[role=switch],[role=textbox],[role=combobox],[contenteditable=""],[contenteditable=true],[onclick]';
-  document.querySelectorAll('[data-cece]').forEach(e => e.removeAttribute('data-cece'));
-  const tipos = {A: 'enlace', BUTTON: 'botón', INPUT: 'campo', TEXTAREA: 'campo', SELECT: 'desplegable', SUMMARY: 'botón'};
-  const els = []; let n = 0;
-  for (const e of document.querySelectorAll(sel)) {
+  const tipos = {A: 'link', BUTTON: 'button', INPUT: 'field', TEXTAREA: 'field', SELECT: 'dropdown', SUMMARY: 'button'};
+  const els = [], lista = window.__cece = [null]; let n = 0;
+  const todos = function* (raiz) { for (const e of raiz.querySelectorAll('*')) { if (e.matches(sel)) yield e; if (e.shadowRoot) yield* todos(e.shadowRoot); } };
+  for (const e of todos(document)) {
     if (!visible(e)) continue;
     if (++n > 150) break;
-    e.setAttribute('data-cece', n);
+    lista.push(e);
     let t = (e.getAttribute('aria-label') || (e.tagName === 'INPUT' || e.tagName === 'TEXTAREA' ? '' : e.innerText) || e.placeholder ||
              e.title || e.alt || e.name || e.id || '').trim().replace(/\s+/g, ' ').slice(0, 80);
-    let tipo = tipos[e.tagName] || (e.getAttribute('role') === 'link' ? 'enlace' : e.isContentEditable ? 'campo' : 'botón');
+    let tipo = tipos[e.tagName] || (e.getAttribute('role') === 'link' ? 'link' : e.isContentEditable ? 'field' : 'button');
     if (e.tagName === 'INPUT') { const ty = (e.type || 'text').toLowerCase();
-      if (ty === 'checkbox' || ty === 'radio') tipo = (ty === 'checkbox' ? 'casilla' : 'opción') + (e.checked ? ' ✓' : '');
-      else if (ty === 'submit' || ty === 'button') { tipo = 'botón'; t = t || e.value; } else tipo = 'campo' + (ty !== 'text' ? ':' + ty : ''); }
+      if (ty === 'checkbox' || ty === 'radio') tipo = (ty === 'checkbox' ? 'checkbox' : 'option') + (e.checked ? ' ✓' : '');
+      else if (ty === 'submit' || ty === 'button') { tipo = 'button'; t = t || e.value; } else tipo = 'field' + (ty !== 'text' ? ':' + ty : ''); }
     let v = '';
-    if ((e.tagName === 'INPUT' || e.tagName === 'TEXTAREA') && e.type !== 'password' && e.value && tipo.startsWith('campo')) v = String(e.value).slice(0, 50);
+    if ((e.tagName === 'INPUT' || e.tagName === 'TEXTAREA') && e.type !== 'password' && e.value && tipo.startsWith('field')) v = String(e.value).slice(0, 50);
     if (e.tagName === 'SELECT' && e.selectedOptions[0]) v = e.selectedOptions[0].text.slice(0, 50);
-    els.push('[' + n + '] ' + tipo + ' «' + t + '»' + (v ? ' = «' + v + '»' : '') + (e.disabled ? ' (desactivado)' : ''));
+    els.push('[' + n + '] ' + tipo + ' «' + t + '»' + (v ? ' = «' + v + '»' : '') + (e.disabled ? ' (disabled)' : ''));
   }
   const texto = (document.body ? document.body.innerText : '').replace(/[ \t]+/g, ' ').replace(/\n\s*\n+/g, '\n').trim();
   return {titulo: document.title, url: location.href, elementos: els, texto: texto.slice(0, 6000), largo: texto.length,
@@ -564,7 +578,7 @@ inline const char * kLeerJs = R"JS((() => {
 // El centro (en la ventana) de un elemento [n], o de uno cuyo texto contenga `texto`; lo trae a la vista.
 inline std::string js_buscar(int n, const std::string & texto) {
     return "(() => { let e = null;" +
-           (n > 0 ? "e = document.querySelector('[data-cece=\"" + std::to_string(n) + "\"]');"
+           (n > 0 ? "e = (window.__cece || [])[" + std::to_string(n) + "]; if (e && !e.isConnected) e = null;"
                   : "const q = " + json(minus(texto)).dump() +
                         "; const todos = [...document.querySelectorAll('a,button,input,textarea,select,summary,label,[role],[onclick],[contenteditable]')];"
                         "const t = el => ((el.getAttribute('aria-label')||'') + ' ' + (el.innerText||'') + ' ' + (el.value||'') + ' ' + (el.placeholder||'') + ' ' + (el.title||'')).toLowerCase();"
@@ -572,7 +586,7 @@ inline std::string js_buscar(int n, const std::string & texto) {
                         "if (!e) { const w = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT); let nd;"
                         " while ((nd = w.nextNode())) if (nd.textContent.toLowerCase().includes(q)) { e = nd.parentElement; break; } }") +
            "if (!e) return null; e.scrollIntoView({block: 'center', inline: 'center'}); const r = e.getBoundingClientRect();"
-           "return {x: r.left + r.width / 2, y: r.top + r.height / 2, tag: e.tagName, editable: e.isContentEditable || ['INPUT','TEXTAREA'].includes(e.tagName)}; })()";
+           "window.__cece_ahora = e; return {x: r.left + r.width / 2, y: r.top + r.height / 2, tag: e.tagName, editable: e.isContentEditable || ['INPUT','TEXTAREA'].includes(e.tagName)}; })()";
 }
 
 struct Tecla {
@@ -609,11 +623,24 @@ class Herramienta {
     bool directo = true;
     std::function<std::string(const std::string &)> guardar_png;  // (bytes PNG → ruta del archivo)
 
+    // Qué quiere hacer, con el nombre de aquí.
+    static std::string accion_de(const json & a) {
+        // (los modelos también lo dicen en inglés)
+        static const std::map<std::string, std::string> kAlias = {{"open", "abrir"}, {"goto", "abrir"}, {"navigate", "abrir"}, {"ir", "abrir"}, {"search", "abrir"}, {"buscar", "abrir"}, {"read", "leer"},
+            {"click", "pulsar"}, {"type", "escribir"}, {"fill", "escribir"}, {"write", "escribir"}, {"press", "teclas"}, {"key", "teclas"}, {"keys", "teclas"}, {"scroll", "bajar"}, {"scroll_down", "bajar"},
+            {"down", "bajar"}, {"scroll_up", "subir"}, {"up", "subir"}, {"back", "atras"}, {"forward", "adelante"}, {"reload", "recargar"}, {"refresh", "recargar"}, {"wait", "esperar"},
+            {"screenshot", "captura"}, {"tabs", "pestanas"}, {"tab", "pestana"}, {"close_tab", "cerrar_pestana"}, {"select", "escribir"}, {"elegir", "escribir"}};
+        const std::string acc = minus(a.contains("accion") && a["accion"].is_string() ? a["accion"].get<std::string>() : a.contains("action") && a["action"].is_string() ? a["action"].get<std::string>()
+                                : a.contains("url") || a.contains("buscar") ? std::string("abrir") : std::string("leer"));
+        const auto it = kAlias.find(acc);
+        return it != kAlias.end() ? it->second : acc;
+    }
+
     Resultado usar(const json & a) {
         Resultado r;
         std::string err;
         Navegador & nv = Navegador::uno();
-        const std::string acc = minus(a.value("accion", std::string("leer")));
+        const std::string acc = accion_de(a);
         if (!nv.asegurar(err)) { r.texto = "ERROR: " + err; return r; }
         auto texto = [&](const char * k) { return a.contains(k) && a[k].is_string() ? a[k].get<std::string>() : std::string(); };
         auto entero = [&](const char * k, int def) {
@@ -639,7 +666,8 @@ class Herramienta {
             if (acc.rfind("cerrar", 0) == 0) { nv.cerrar(v[n - 1]); r.texto = "Closed."; return r; }
             nv.elegir(v[n - 1]);
         }
-        const std::string url_q = texto("url");
+        std::string url_q = texto("url");
+        for (const char * k : {"buscar", "query", "texto", "text"}) if (url_q.empty() && acc == "abrir") url_q = texto(k);
         if (acc == "abrir" && a.value("nueva", false)) {
             if (!nv.nueva(normalizar(url_q), p, err)) { r.texto = "ERROR: " + err; return r; }
         } else if (!nv.actual(p, err)) {
@@ -664,7 +692,9 @@ class Herramienta {
             pre = "Opened " + u + ".\n";
         } else if (acc == "pulsar" || acc == "clic" || acc == "escribir" || acc == "rellenar") {
             const int n = entero("n", 0);
-            const std::string q = texto("elemento");
+            const std::string q = !texto("elemento").empty() ? texto("elemento") : texto("element");
+            std::vector<std::string> antes;  // (las pestañas que había: un enlace puede abrir otra)
+            for (const auto & t : nv.pestanas()) antes.push_back(t.id);
             if (n <= 0 && q.empty()) { r.texto = "ERROR: say which element: n (its number in «leer») or elemento (its text)"; return r; }
             json e = pg.evaluar(js_buscar(n, q), err);
             if (e.is_null() || !e.is_object()) {
@@ -677,8 +707,16 @@ class Herramienta {
             pg.llamar("Input.dispatchMouseEvent", {{"type", "mousePressed"}, {"x", x}, {"y", y}, {"button", "left"}, {"clickCount", 1}}, err);
             pg.llamar("Input.dispatchMouseEvent", {{"type", "mouseReleased"}, {"x", x}, {"y", y}, {"button", "left"}, {"clickCount", 1}}, err);
             const std::string nombre = n > 0 ? "[" + std::to_string(n) + "]" : "«" + q + "»";
-            if (acc == "escribir" || acc == "rellenar") {
-                const std::string t = texto("texto");
+            if ((acc == "escribir" || acc == "rellenar") && e.value("tag", "") == "SELECT") {  // un desplegable: se elige la opción
+                const std::string t = !texto("texto").empty() ? texto("texto") : texto("text");
+                const json v = pg.evaluar("(() => { const e = window.__cece_ahora, q = " + json(minus(t)).dump() + "; const o = [...e.options]; const x = o.find(i => i.text.trim().toLowerCase() === q || String(i.value).toLowerCase() === q) || "
+                                          "o.find(i => i.text.toLowerCase().includes(q)); if (!x) return o.slice(0, 40).map(i => i.text.trim()).join(' | '); e.value = x.value; e.dispatchEvent(new Event('input', {bubbles: true})); "
+                                          "e.dispatchEvent(new Event('change', {bubbles: true})); return true; })()", err);
+                if (!v.is_boolean()) { r.texto = "ERROR: that dropdown doesn't have «" + t + "». Its options: " + (v.is_string() ? v.get<std::string>() : std::string("(none)")); return r; }
+                pg.llamar("Input.dispatchKeyEvent", {{"type", "rawKeyDown"}, {"key", "Escape"}, {"code", "Escape"}, {"windowsVirtualKeyCode", 27}}, err);
+                pre = "Chose «" + cortar(t, 80) + "» in " + nombre + ".\n";
+            } else if (acc == "escribir" || acc == "rellenar") {
+                const std::string t = !texto("texto").empty() ? texto("texto") : texto("text");
                 if (a.value("borrar", true))
                     pg.evaluar("(() => { const e = document.activeElement; if (!e) return; if ('value' in e && e.tagName !== 'BUTTON') { e.select ? e.select() : 0; "
                                "e.value = ''; e.dispatchEvent(new Event('input', {bubbles: true})); } else if (e.isContentEditable) { "
@@ -686,14 +724,25 @@ class Herramienta {
                                err);
                 if (!t.empty()) pg.llamar("Input.insertText", {{"text", t}}, err);
                 if (a.value("enter", false)) pulsar_tecla(pg, *tecla("enter"), 0, err);
-                pre = "Typed «" + cortar(t, 80) + "» en " + nombre + (a.value("enter", false) ? " y Enter" : "") + ".\n";
+                pre = "Typed «" + cortar(t, 80) + "» in " + nombre + (a.value("enter", false) ? " and Enter" : "") + ".\n";
             } else {
                 pre = "Clicked " + nombre + ".\n";
             }
             std::this_thread::sleep_for(std::chrono::milliseconds(400));
             esperar_carga(pg);
+            for (const auto & t : nv.pestanas())
+                if (std::find(antes.begin(), antes.end(), t.id) == antes.end()) {  // 🗂 se abrió en otra pestaña: se sigue en ella
+                    nv.elegir(t);
+                    Pagina otra;
+                    if (!otra.conectar(nv.puerto(), t.ws, err)) break;
+                    esperar_carga(otra);
+                    r.texto = pg.avisos + pre + "It opened in a new tab (you are in it now).\n" + leer(otra, 2500);
+                    if (ve_imagenes && directo && guardar_png)
+                        if (json c = otra.llamar("Page.captureScreenshot", {{"format", "png"}}, err, 30000); !c.is_null() && c.contains("data")) r.imagen = guardar_png(adjuntos::desde_base64(c["data"].get<std::string>()));
+                    return r;
+                }
         } else if (acc == "teclas" || acc == "tecla") {
-            std::string combo = minus(texto("teclas"));
+            std::string combo = minus(!texto("teclas").empty() ? texto("teclas") : texto("keys"));
             int mods = 0;
             std::string k;
             size_t i = 0;
@@ -721,7 +770,7 @@ class Herramienta {
             pulsar_tecla(pg, *t, mods, err);
             std::this_thread::sleep_for(std::chrono::milliseconds(300));
             esperar_carga(pg);
-            pre = "Clicked " + texto("teclas") + ".\n";
+            pre = "Pressed " + combo + ".\n";
         } else if (acc == "bajar" || acc == "subir") {
             const int c = std::max(1, entero("cantidad", 1));
             pg.evaluar("window.scrollBy(0, " + std::to_string((acc == "bajar" ? 1 : -1) * c * 600) + ")", err);
@@ -768,7 +817,8 @@ class Herramienta {
             return r;
         }
         // 👁 En directo: cómo quedó la página (y su captura si el modelo ve).
-        r.texto = pre + leer(pg, acc == "leer" ? 6000 : 2500);
+        const std::string pagina = leer(pg, acc == "leer" ? 6000 : 2500);
+        r.texto = pg.avisos + pre + pagina;
         if (ve_imagenes && directo && guardar_png && acc != "leer" && acc != "esperar") {
             json c = pg.llamar("Page.captureScreenshot", {{"format", "png"}}, err, 30000);
             if (!c.is_null() && c.contains("data")) r.imagen = guardar_png(adjuntos::desde_base64(c["data"].get<std::string>()));
@@ -788,8 +838,10 @@ class Herramienta {
             return std::string("file://") + (p[0] == '/' ? "" : "/") + p;
         }
         if (u.rfind("localhost", 0) == 0 || u.rfind("127.0.0.1", 0) == 0) return "http://" + u;
-        if (u.find(' ') != std::string::npos || u.find('.') == std::string::npos)  // (no es una dirección: se busca)
-            return "https://duckduckgo.com/?q=" + codificar(u);
+        if (u.find(' ') != std::string::npos || u.find('.') == std::string::npos) {  // (no es una dirección: se busca)
+            const std::string b = entorno("CECE_BUSCADOR_WEB");  // («https://www.google.com/search?q=»: otro buscador)
+            return (b.empty() ? std::string("https://duckduckgo.com/?q=") : b) + codificar(u);
+        }
         return "https://" + u;
     }
     static std::string codificar(const std::string & s) {
@@ -826,7 +878,7 @@ class Herramienta {
         json v = pg.evaluar(kLeerJs, err);
         if (!v.is_object()) return "(couldn't read the page: " + err + ")";
         // (entre [Página] y [/Página]: el agente deja al modelo solo la última vista de la página)
-        std::string r = "[Página]\nPágina: «" + v.value("titulo", std::string()) + "» — " + v.value("url", std::string()) + "\n";
+        std::string r = "[Página]\nPage: «" + v.value("titulo", std::string()) + "» — " + v.value("url", std::string()) + "\n";
         if (v.contains("elementos") && !v["elementos"].empty()) {
             r += "Elements (click/type with n):\n";
             for (const auto & e : v["elementos"]) r += "  " + e.get<std::string>() + "\n";

@@ -463,7 +463,7 @@ inline void imprimir_plan(const InfoModelo & m, const Equipo & e, const Plan & p
                 p.cp.n_ctx, p.cp.type_k == GGML_TYPE_Q8_0 ? " (8-bit K/V)" : "",
                 p.cp.n_ubatch > 512 ? fmt(" · reads the prompt %u at a time out of %u", p.cp.n_ubatch, p.cp.n_ubatch).c_str() : "");
     if (const fs::path f = borrador::instalado(m); !f.empty())
-        std::printf("%s⚡ Guesser:%s %s (with ik_llama.cpp and Magnitude)\n", NEGRITA, RESET, borrador::leer(f).v2 ? "DFlash-2" : "DFlash");
+        std::printf("%s⚡ Guesser:%s %s (with ik_llama.cpp and Cece Gigant Model Motor)\n", NEGRITA, RESET, borrador::leer(f).v2 ? "DFlash-2" : "DFlash");
     if (!p.tipos_esp.empty()) {
         std::string q;
         for (auto t : p.tipos_esp) {

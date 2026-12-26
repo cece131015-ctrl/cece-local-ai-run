@@ -155,7 +155,7 @@ jobs:
           github-token: ${{ github.token }}
       - name: El paquete arranca y pasa las pruebas
         run: |
-          foreach ($f in "cece-local-ai-run.exe", "cece-app.exe", "cece-magnitude.exe", "cece_ik.dll", "cece-ik-servidor.exe", "avx512/cece_ik.dll", "avx512/cece-ik-servidor.exe", "LICENSE-magnitude.txt") {
+          foreach ($f in "cece-local-ai-run.exe", "cece-app.exe", "cece-gigant.exe", "cece_ik.dll", "cece-ik-servidor.exe", "avx512/cece_ik.dll", "avx512/cece-ik-servidor.exe", "LICENSE-magnitude.txt") {
             if (-not (Test-Path "p/bin/$f")) { throw "falta $f en el paquete" }
           }
           & p/bin/cece-local-ai-run.exe --version
@@ -201,9 +201,13 @@ jobs:
           $b = "$env:LOCALAPPDATA\cece-local-ai\bin"
           Write-Host "tardó $m minutos"
           if (Test-Path "$env:LOCALAPPDATA\cece-local-ai\src") { throw "se puso a compilar" }
-          foreach ($f in "cece-local-ai-run.exe", "cece.exe", "cece-app.exe", "cece-magnitude.exe", "ggml-cuda.dll", "ggml-vulkan.dll", "cublasLt64_13.dll", "avx512\cece_ik.dll") {
+          foreach ($f in "cece-local-ai-run.exe", "cece.exe", "cece-app.exe", "cece-gigant.exe", "ggml-cuda.dll", "ggml-vulkan.dll", "cublasLt64_13.dll", "avx512\cece_ik.dll") {
             if (-not (Test-Path "$b\$f")) { throw "falta $f" }
           }
+          foreach ($f in "nvrtc64_120_0.dll", "nvrtc-builtins64_129.dll", "NVRTC-LICENSE.txt") {
+            if (-not (Test-Path "$env:LOCALAPPDATA\cece-local-ai\runtime\$f")) { throw "falta runtime\$f" }
+          }
+          & "$b\cece-gigant.exe" --list-devices
           & "$b\cece.exe" --version
           if ($LASTEXITCODE -ne 0) { exit 1 }
           if ($m -gt 5) { throw "tardó más de 5 minutos" }

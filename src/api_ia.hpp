@@ -30,6 +30,7 @@ struct HerramientaAPI {
     std::string nombre, descripcion;
     jsonv parametros = jsonv::object();
     bool libre = false;  // Responses "custom": la herramienta recibe un texto libre (se pasa como {"input": "..."})
+    std::string corta;   // lo que hace, en una línea (para cuando van resumidas; vacío: la primera frase de la descripción)
 };
 
 struct LlamadaAPI {
@@ -82,6 +83,92 @@ inline std::string bloque_herramientas(const std::vector<HerramientaAPI> & hs) {
          "XML tags:\n<tool_call>\n{\"name\": <function-name>, \"arguments\": <args-json-object>}\n</tool_call>\n"
          "After the calls, stop and wait: the results come back inside <tool_response></tool_response>.";
     return s;
+}
+
+// La primera frase de una descripción (sin pasarse).
+inline std::string primera_frase(const std::string & d_in, size_t max) {
+    std::string d = d_in;
+    for (char & c : d) if (c == '\n' || c == '\t') c = ' ';
+    d = recortar(d);
+    for (size_t i = 0; i + 1 < d.size() && i < max; ++i)
+        if ((d[i] == '.' || d[i] == ';') && d[i + 1] == ' ') return d.substr(0, i);
+    return d.size() <= max ? d : cortar(d, max);
+}
+// Una herramienta en una línea: «leer_archivo(ruta, desde?: int, accion: abrir|leer)».  Lo obligatorio, sin «?».
+inline std::string firma_herramienta(const HerramientaAPI & h) {
+    std::string s = h.nombre + "(";
+    const jsonv & p = h.parametros;
+    if (p.is_object() && p.contains("properties") && p["properties"].is_object()) {
+        const auto obligatorio = [&](const std::string & k) {
+            if (p.contains("required") && p["required"].is_array()) for (const auto & r : p["required"]) if (r == k) return true;
+            return false;
+        };
+        bool primero = true;
+        for (const auto & [k, v] : p["properties"].items()) {
+            s += (primero ? "" : ", ") + k + (obligatorio(k) ? "" : "?");
+            primero = false;
+            if (!v.is_object()) continue;
+            if (v.contains("enum") && v["enum"].is_array()) {
+                std::string e;
+                size_t n = 0;
+                for (const auto & x : v["enum"]) if (++n <= 20) e += (e.empty() ? "" : "|") + (x.is_string() ? x.get<std::string>() : x.dump());
+                s += ": " + e;
+            } else if (v.contains("type") && v["type"].is_string() && v["type"] != "string") {
+                const std::string t = v["type"].get<std::string>();
+                s += t == "integer" ? ": int" : t == "boolean" ? ": bool" : ": " + t;
+            }
+        }
+    }
+    return s + ")";
+}
+
+// 🧰 Las herramientas, a la medida del sitio que hay (`max_letras`): enteras; si no caben, cada una en una línea con lo que hace; las
+// de los plugins solo con su nombre (y «mas_herramientas» para verlas); y, como mucho, las `basicas`.  Leer las instrucciones
+// también cuesta: un modelo de este equipo tarda minutos con las de cinco plugins, y a un plan gratis no le caben.
+inline constexpr const char * kMasHerramientas = "mas_herramientas";
+inline std::string bloque_a_medida(const std::vector<HerramientaAPI> & hs, size_t max_letras, int * modo = nullptr) {
+    if (modo) *modo = 0;
+    if (hs.empty()) return "";
+    const std::string entero = bloque_herramientas(hs);
+    if (entero.size() <= max_letras) return entero;
+    static const std::string cab = "# Tools\n\nYou can call these tools (name(arguments): what it does; «?» = optional, the rest are text unless they say otherwise):\n";
+    static const std::string pie = "\nTo call one, write a JSON object inside <tool_call></tool_call> tags, exactly like this:\n<tool_call>\n{\"name\": \"tool\", \"arguments\": {\"key\": \"value\"}}\n</tool_call>\n"
+                                   "After the calls, stop and wait: the results come back inside <tool_response></tool_response>.";
+    const auto de_plugin = [](const HerramientaAPI & h) { return empieza(h.nombre, "plugin_"); };
+    std::string s;
+    for (const size_t frase : {(size_t) 200, (size_t) 90}) {
+        s = cab;
+        for (const auto & h : hs) s += "- " + firma_herramienta(h) + ": " + (h.corta.empty() ? primera_frase(h.descripcion, frase) : h.corta) + "\n";
+        s += pie;
+        if (modo) *modo = 1;
+        if (s.size() <= max_letras) return s;
+    }
+    // Las de los plugins, por su nombre.
+    std::string otras;
+    for (const auto & h : hs) if (de_plugin(h)) otras += (otras.empty() ? "" : ", ") + h.nombre;
+    for (const size_t frase : {(size_t) 90, (size_t) 45}) {
+        s = cab;
+        for (const auto & h : hs) if (!de_plugin(h)) s += "- " + firma_herramienta(h) + ": " + (h.corta.empty() || h.corta.size() > frase * 3 ? primera_frase(h.descripcion, frase) : h.corta) + "\n";
+        if (!otras.empty())
+            s += std::string("- ") + kMasHerramientas + "(nombres): how to use the plugin tools (several names separated by commas). They are: " + cortar(otras, max_letras / 4) + "\n";
+        s += pie;
+        if (modo) *modo = 2;
+        if (s.size() <= max_letras) return s;
+    }
+    s = cab;
+    for (const auto & h : hs) if (!de_plugin(h)) s += "- " + firma_herramienta(h) + "\n";
+    if (modo) *modo = 3;
+    return s + pie;
+}
+// Lo que contesta «mas_herramientas».
+inline std::string explicar_herramientas(const std::vector<HerramientaAPI> & hs, const std::string & nombres) {
+    std::string r;
+    for (std::string n : partir(nombres, ',')) {
+        n = recortar(n);
+        for (const auto & h : hs)
+            if (!n.empty() && (h.nombre == n || h.nombre == "plugin_" + n)) r += h.nombre + ": " + h.descripcion + "\narguments: " + h.parametros.dump() + "\n\n";
+    }
+    return r.empty() ? "ERROR: there's no tool with that name." : recortar(r);
 }
 
 inline std::string texto_llamada(const std::string & nombre, const jsonv & args) {

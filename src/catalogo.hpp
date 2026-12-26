@@ -615,9 +615,18 @@ inline bool bajar_a_parte(std::vector<std::string> a, const std::string & url, c
         const auto n = fs::file_size(parte, e);
         return e ? 0 : (uint64_t) n;
     };
-    // (--speed-*: una conexión muerta que no se cierra cuenta como cortada al minuto)
-    a.push_back(g_color || g_barra ? "-#" : "-sS");  // (la barra, solo en una terminal o para el panel: en un registro son miles de líneas)
-    for (const char * x : {"-C", "-", "--connect-timeout", "30", "--speed-limit", "1000", "--speed-time", "60", "-o"}) a.push_back(x);
+    // 🤫 Cuando no hay red, se pregunta sin ruido si ya ha vuelto antes de seguir bajando (curl escribiría un error cada vez).
+    std::vector<std::string> pregunta = a;
+#if defined(_WIN32)
+    const char * const nada = "NUL";
+#else
+    const char * const nada = "/dev/null";
+#endif
+    for (const char * x : {"-s", "-I", "--connect-timeout", "15", "--max-time", "30", "-o", nada}) pregunta.push_back(x);
+    pregunta.push_back(url);
+    // (--speed-*: una conexión muerta que no se cierra cuenta como cortada a los 20 segundos)
+    a.push_back(g_color || g_barra ? "-#" : "-s");  // (la barra, solo en una terminal o para el panel: en un registro son miles de líneas)
+    for (const char * x : {"-C", "-", "--connect-timeout", "15", "--speed-limit", "1000", "--speed-time", "20", "--keepalive-time", "15", "-o"}) a.push_back(x);
     a.push_back(ruta_txt(parte));
     fs::path cabeceras = parte;  // lo que contesta el servidor: para distinguir un 404 de un fallo pasajero
     cabeceras += ".http";
@@ -626,8 +635,10 @@ inline bool bajar_a_parte(std::vector<std::string> a, const std::string & url, c
     a.push_back(url);
     static const std::set<int> de_red = {5, 6, 7, 16, 18, 28, 35, 52, 55, 56, 92, 95, 96};
     const bool prueba = std::getenv("CECE_PRUEBA_SIN_ESPERA") != nullptr;
-    int sin_avance = 0, del_servidor = 0;
-    bool de_cero = false;
+    int sin_avance = 0, del_servidor = 0, sin_nombre = 0;
+    bool de_cero = false, avisado = false;
+    const auto empezo = std::chrono::steady_clock::now();
+    auto ultima_vez = empezo;
     for (;;) {
         std::error_code ec;
         const uint64_t antes = tam();
@@ -636,7 +647,14 @@ inline bool bajar_a_parte(std::vector<std::string> a, const std::string & url, c
         int rc;
         {
             const optimizar::Despierto no_dormir;
-            rc = ejecutar(a);
+            std::vector<std::string> mas;
+            // (6: no encuentra el servidor.  Si es el DNS del router lo que falla, y no Internet, se pregunta a otro)
+            if (sin_nombre >= 2 && sin_nombre % 2 == 0) mas = {"--doh-url", "https://1.1.1.1/dns-query"};
+            if (sin_avance >= 2 && sin_avance % 2 == 1) mas.push_back("--http1.1");
+            const auto con = [&](std::vector<std::string> v) { v.insert(v.begin() + 1, mas.begin(), mas.end()); return ejecutar(v); };
+            // (una de cada tres, sin preguntar: a un servidor raro que no conteste a la pregunta también se le baja)
+            rc = sin_avance > 0 && sin_avance % 3 != 0 ? con(pregunta) : 0;
+            if (de_red.count(rc) == 0) rc = con(a);
         }
         std::string http;
         leer_archivo(cabeceras, http);
@@ -674,15 +692,24 @@ inline bool bajar_a_parte(std::vector<std::string> a, const std::string & url, c
             return false;
         }
         if (g_con_prisa && !avanzo) { err = fmt("no connection now (curl %d)", rc); return false; }
-        sin_avance = avanzo ? 0 : sin_avance + 1;
-        if (sin_avance > 40) {
-            err = fmt("no connection for a long time (curl %d); run it again to resume", rc);
+        sin_nombre = rc == 6 ? sin_nombre + 1 : 0;
+        if (avanzo) { sin_avance = 0; avisado = false; ultima_vez = std::chrono::steady_clock::now(); }
+        else ++sin_avance;
+        if (sin_avance > 90) {
+            err = fmt("no Internet for a long time (curl %d): what was downloaded is saved; run it again to go on", rc);
             return false;
         }
-        const int espera = std::min(60, 3 << std::min(sin_avance, 5));
-        std::printf("\n   🔁 The connection was cut at %s (%s): resuming by itself in %d s…\n", gb(hay).c_str(),
-                    (rc == 22 ? fmt("HTTP %d", codigo) : fmt("curl %d", rc)).c_str(), espera);
-        std::fflush(stdout);
+        // Un corte suelto no se cuenta: se sigue y ya está.  Si dura, se dice una vez (y otra cada cinco minutos), sin asustar.
+        static const int pausas[] = {1, 2, 3, 5, 10, 15, 20, 30};
+        const int espera = pausas[std::min(sin_avance, 7)];
+        const auto parado = std::chrono::duration_cast<std::chrono::minutes>(std::chrono::steady_clock::now() - ultima_vez).count();
+        if ((sin_avance >= 2 && !avisado) || (sin_avance > 2 && sin_avance % 12 == 0)) {
+            avisado = true;
+            std::printf("\n   📶 %s: %s are saved and the download goes on by itself when it's back%s\n",
+                        rc == 22 ? fmt("The server is busy (HTTP %d)", codigo).c_str() : "There's no Internet right now", gb(hay).c_str(),
+                        parado >= 2 ? fmt(" (%d minutes waiting)", (int) parado).c_str() : "");
+            std::fflush(stdout);
+        }
         if (!prueba) std::this_thread::sleep_for(std::chrono::seconds(espera));
     }
 }

@@ -97,7 +97,7 @@ class M(http.server.BaseHTTPRequestHandler):
 
 
 if __name__ == "__main__":
-    apuntar({"arranque": OPC})
+    apuntar({"arranque": OPC, "nvrtc": os.environ.get("SEISMIC_NVRTC_DIRECTORY", "")})
     if os.environ.get("MAGNITUDE_FALSO_FALLA"):
         print("error: unsupported model architecture (prueba)", file=sys.stderr)
         sys.exit(1)

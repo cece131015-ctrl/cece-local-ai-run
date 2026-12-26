@@ -128,7 +128,7 @@ inline int cpu_take(const CpuBusRates& r, double blob, int n, const std::vector<
 }  // namespace cece::prefill
 // ==================================================================================================================================================
 
-static const char * kVersion = "6.2.1";
+static const char * kVersion = "6.3.0";
 static bool g_verbose = false;
 
 // ------------------------------------------------------------------ argumentos
@@ -191,7 +191,7 @@ static const std::map<std::string, std::string> & alias_opciones() {
         {"--hardware-profile", "--equipo"}, {"--vram-margin", "--margen-vram"}, {"--load", "--carga"}, {"--input", "--entrada"},
         {"--output", "--salida"}, {"--model", "--modelo"}, {"--provider", "--proveedor"}, {"--external-dir", "--externo-dir"},
         {"--external-config", "--externo-config"}, {"--keep", "--conservar"}, {"--redo", "--rehacer"}, {"--permisos", "--permissions"}, {"--no-optimize", "--sin-optimizar"}, {"--close", "--cerrar"}, {"--help", "--ayuda"},
-        {"--disk", "--disco"}, {"--drive", "--disco"}, {"--gpus", "--gpu"}, {"--graphics", "--gpu"}};
+        {"--disk", "--disco"}, {"--drive", "--disco"}, {"--gpus", "--gpu"}, {"--graphics", "--gpu"}, {"--gigant", "--magnitude"}, {"--no-hands", "--sin-manos"}};
     return m;
 }
 // Values in English → the internal ones.
@@ -204,7 +204,8 @@ static std::string valor_en_espanol(const std::string & op, const std::string & 
     if (op == "--motor" && (x == "mixed")) return "mixto";
     if (op == "--motor" && (x == "external")) return "externo";
     if (op == "--motor" && (x == "own" || x == "cece-only")) return "cece";
-    if (op == "--motor" && (x == "magnitude-only")) return "magnitude-solo";
+    if (op == "--motor" && (x == "magnitude-only" || x == "gigant-only" || x == "gigant-solo")) return "magnitude-solo";
+    if (op == "--motor" && (x == "gigant" || x == "cece-gigant" || x == "giant")) return "magnitude";
     if (op == "--leer" && x == "own") return "cece";
     if (x == "always" && op == "--vision") return "siempre";
     if (x == "yes" && (op == "--vision" || op == "--especulativa")) return "si";
@@ -216,7 +217,7 @@ static Args leer_args(const std::vector<std::string> & a) {
                                       "--ayuda", "-h", "--help", "--version", "--medir", "--sin-especulativa",
                                       "--repetitivo", "--sin-mtp", "--sin-dflash", "--sin-adivino", "--sin-revisar", "--sin-perfil", "--sin-memoria", "--sin-plugins", "--todos",
                                       "--reordenar", "--abrir", "--escribir", "--accion", "--sin-vision", "--sin-engram", "--sin-movil",
-                                      "--auto", "--control", "--rehacer", "--conservar", "--sin-optimizar", "--progreso", "--sonidos"};
+                                      "--auto", "--control", "--rehacer", "--conservar", "--sin-optimizar", "--sin-manos", "--progreso", "--sonidos"};
     Args r;
     for (size_t i = 1; i < a.size(); ++i) {
         std::string x = a[i];
@@ -253,7 +254,7 @@ static const PerfilEquipo * g_perfil = nullptr;  // --equipo ID
 
 static void ayuda() {
     std::printf(
-        "%s👨‍🍳 cece-local-ai-run %s%s · own engine (nucleo) + Magnitude + ik_llama.cpp · llama.cpp %s as backup\n\n"
+        "%s👨‍🍳 cece-local-ai-run %s%s · own engine (nucleo) + Cece Gigant Model Motor + ik_llama.cpp · llama.cpp %s as backup\n\n"
         "  %sserve%s [model] [--port 8080] [--key X] [--parallel N] [--open]   🌐 local AI environment: web panel, OpenAI- and\n"
         "        Anthropic-compatible API (VS Code, OpenCode, Codex, Claude Code…), agents, documents, monitor and the phone.  Panel: http://127.0.0.1:8080\n"
         "  app                         🪟 Cece in its own window: the panel without a browser, the engine started for you\n"
@@ -275,7 +276,7 @@ static void ayuda() {
         "  %ssearch%s <text>                searches GGUF models on Hugging Face\n"
         "  %schats%s [delete N]             your saved chats\n"
         "  %scomputer%s                     GPUs, RAM and CPU the engine sees\n"
-        "  %sgpu%s [0|1|both|NAME|auto|none]   🎮 which graphics card the AI uses: one, the other or both (every engine, Magnitude too)\n"
+        "  %sgpu%s [0|1|both|NAME|auto|none]   🎮 which graphics card the AI uses: one, the other or both (every engine, Cece Gigant Model Motor too)\n"
         "  %sdisk%s [D:|auto] [--measure]    💽 which disk the AI runs from · disk move <model> D: moves a model to it\n"
         "  gpus                          checks the graphics cards and offers the recommended driver for AI\n"
         "  %sbench%s [model] [--prompt 512] [--gen 128] [--rep 3] [--repetitive]   measures real tok/s\n"
@@ -296,8 +297,8 @@ static void ayuda() {
         "  Disk: --disk D: (this time) · to keep it: disk D:\n"
         "  Engine: --engine auto|mixed|cece|ik|magnitude|magnitude-only|llama|external\n"
         "         auto: the best for each model · mixed (or cece): ik_llama.cpp reads the prompt and the own engine writes ·\n"
-        "         ik: ik_llama.cpp reads and writes · magnitude: the three engines (Magnitude for what doesn't fit in VRAM+RAM,\n"
-        "         mixed for what fits) · magnitude-only: Magnitude alone · llama: llama.cpp, the backup · --temp 0.7 · --max 4096 · --threads N\n"
+        "         ik: ik_llama.cpp reads and writes · gigant: the three engines (Cece Gigant Model Motor for what doesn't fit in VRAM+RAM,\n"
+        "         mixed for what fits) · gigant-only: Cece Gigant Model Motor alone · llama: llama.cpp, the backup · --temp 0.7 · --max 4096 · --threads N\n"
         "         --reader ik|cece|auto  who reads the prompt for the own engine (ik: ik_llama.cpp, the default; cece: the own\n"
         "         engine; auto: the faster on this computer)\n"
         "         --mode chat|agent  💬 chat (default) · 🤖 agent: the AI controls your whole computer (screen, mouse, keyboard,\n"
@@ -373,12 +374,13 @@ struct Ajuste {
     const char * ayuda;
 };
 static const Ajuste kAjustes[] = {
-    {"motor", "--motor", "auto|externo|cece|mixto|ik|magnitude|magnitude-solo|llama", "engine (mixto or cece: ik_llama.cpp reads and the own engine writes; ik: ik_llama.cpp reads and writes everything; magnitude: the three, Magnitude for what doesn't fit in fast memory and mixed for what fits; magnitude-solo: Magnitude alone; llama: llama.cpp, the backup)"},
-    {"magnitude", "--magnitude", "auto|no", "🌋 Magnitude by itself for what doesn't fit in GPU + RAM, Engram models and those the own engine can't run; no: never"},
+    {"motor", "--motor", "auto|externo|cece|mixto|ik|magnitude|magnitude-solo|llama", "engine (mixto or cece: ik_llama.cpp reads and the own engine writes; ik: ik_llama.cpp reads and writes everything; gigant: the three, Cece Gigant Model Motor for what doesn't fit in fast memory and mixed for what fits; gigant-only: Cece Gigant Model Motor alone; llama: llama.cpp, the backup)"},
+    {"magnitude", "--magnitude", "auto|no", "🌋 Cece Gigant Model Motor by itself for what doesn't fit in GPU + RAM, Engram models and those the own engine can't run; no: never"},
     {"engram", "--sin-engram", "si/no", "📖 Engram dictionary: learns from your chats, code and documents and suggests text to any model"},
     {"leer", "--leer", "ik|cece|auto", "who reads the prompt for the own engine (ik: ik_llama.cpp, the default)"},
     {"modo", "--modo", "chat|agente", "chat: talk; agente: the AI controls the whole computer to code and test"},
     {"permissions", "--permissions", "ask|free|admin", "🔐 what the agent may do on the computer: ask = it asks you before each action; free = it acts without asking, without administrator (default); admin = it acts without asking, as administrator (the system asks you once, at start)"},
+    {"manos", "--sin-manos", "si/no", "🖐 normal sessions can use the browser and the apps of this computer (asking first, unless you give them full access)"},
     {"optimizar", "--sin-optimizar", "si/no", "🧹 at start, idle programs give back the RAM they don't need (Windows; nothing is closed)"},
     {"cerrar", "--cerrar", "texto", "🧹 programs to close when Cece starts, as with the X: discord,chrome (none by default)"},
     {"vision", "--vision", "auto|si|siempre|no", "👁 auto: the own engine writes (it can't see yet) and the other engines see; si: models with mmproj always see (another engine runs them, slower)"},
@@ -425,11 +427,20 @@ static const Ajuste kAjustes[] = {
     {"servir-modelos", "--modelos-a-la-vez", "num", "🌐 serve: local models loaded at once"},
     {"servir-cola", "--cola", "num", "🌐 serve: requests waiting per model before answering «busy» (32)"},
 };
+// 🌋 Por dentro el motor se sigue llamando «magnitude»; en lo que se lee, «gigant».
+static std::string valores_a_la_vista(std::string v) {
+    for (const auto & [de, a] : {std::pair<std::string, std::string>{"magnitude-solo", "gigant-only"}, {"magnitude", "gigant"}})
+        for (size_t p = 0; (p = v.find(de, p)) != std::string::npos; p += a.size()) v.replace(p, de.size(), a);
+    return v;
+}
 static const Ajuste * buscar_ajuste(const std::string & c_in) {
     std::string c = c_in;
     while (!c.empty() && c.back() == ':') c.pop_back();  // («config censure: no» también vale)
     if (c == "permisos" || c == "permission") c = "permissions";
     if (c == "optimize") c = "optimizar";
+    if (c == "hands") c = "manos";
+    if (c == "gigant" || c == "cece-gigant") c = "magnitude";
+    if (c == "engine") c = "motor";
     if (c == "close") c = "cerrar";
     if (c == "disk" || c == "drive" || c == "discos") c = "disco";
     if (c == "gpus" || c == "grafica" || c == "gráfica" || c == "graficas" || c == "gráficas" || c == "graphics" || c == "card") c = "gpu";
@@ -457,8 +468,9 @@ static std::string valor_ajuste(const Ajuste & x, const std::string & v_in, std:
         return "";
     }
     if (tipo == "texto") return v;
-    for (const std::string & o : partir(tipo, '|')) if (v == o) return v;
-    err = "use " + tipo;
+    const std::string dentro = valor_en_espanol(x.bandera, v);  // («gigant», «mixed»…)
+    for (const std::string & o : partir(tipo, '|')) if (v == o || dentro == o) return o;
+    err = "use " + valores_a_la_vista(tipo);
     for (char & c : err) if (c == '|') c = ',';
     return "";
 }
@@ -504,11 +516,11 @@ static int cmd_config(const Args & a) {
     const std::string q = s.empty() ? "ver" : minus(s[0]);
     auto mostrar = [&](const Ajuste & x) {
         const bool puesto = op.contains(x.clave);
-        const std::string v = puesto ? op[x.clave].get<std::string>() : "";
-        std::string vs = x.valores;
+        const std::string v = puesto ? valores_a_la_vista(op[x.clave].get<std::string>()) : "", clave = valores_a_la_vista(x.clave);
+        std::string vs = valores_a_la_vista(x.valores);
         if (vs == "num") vs = "a number";
         for (size_t p = vs.find('|'); p != std::string::npos; p = vs.find('|', p)) vs.replace(p, 1, ", ");
-        std::printf("  %s%-14s%s %s%-12s%s %s%s (%s)%s\n", CIAN, x.clave, RESET, puesto ? VERDE : TENUE, puesto ? v.c_str() : "(normal)",
+        std::printf("  %s%-14s%s %s%-12s%s %s%s (%s)%s\n", CIAN, clave.c_str(), RESET, puesto ? VERDE : TENUE, puesto ? v.c_str() : "(normal)",
                     RESET, TENUE, x.ayuda, vs.c_str(), RESET);
     };
     if (q == "ver" || q == "lista" || q == "claves" || q == "list") {
@@ -587,7 +599,7 @@ static int cmd_config(const Args & a) {
     if (v.empty()) { std::printf("%s✗ %s: %s.%s\n", ROJO, x->clave, err.c_str(), RESET); return 1; }
     op[x->clave] = v;
     guardar_config(c);
-    std::printf("%s✓ %s = %s%s %s(from now on, in every command)%s\n", VERDE, x->clave, v.c_str(), RESET, TENUE, RESET);
+    std::printf("%s✓ %s = %s%s %s(from now on, in every command)%s\n", VERDE, valores_a_la_vista(x->clave).c_str(), valores_a_la_vista(v).c_str(), RESET, TENUE, RESET);
     return 0;
 }
 
@@ -605,10 +617,10 @@ static int cmd_completar(const Args & a) {
         claves;
     std::vector<std::pair<std::string, std::string>> valores;  // clave/opción → valores separados por espacios
     for (const Ajuste & x : kAjustes) {
-        claves.push_back(x.clave);
-        const std::string b = x.bandera;
+        claves.push_back(valores_a_la_vista(x.clave));
+        const std::string b = x.bandera == std::string("--magnitude") ? "--gigant" : x.bandera;
         if (std::find(opciones.begin(), opciones.end(), b) == opciones.end()) opciones.push_back(b);
-        std::string vs = x.valores;
+        std::string vs = valores_a_la_vista(x.valores);
         if (vs == "si/no") vs = "si no";
         else if (vs == "num" || vs == "texto") vs.clear();
         for (char & c : vs) if (c == '|') c = ' ';
@@ -1678,9 +1690,9 @@ static bool magnitude_por_sitio(const Args & a, const InfoModelo & m, bool avisa
     if (!vale || minus(a.str("--magnitude", "auto")) == "no" || cabe_en_memoria_rapida(m)) return false;
     const std::string pide = gb(m.bytes_total - m.bytes_tablas);
     std::string por_que;
-    if (!magnitude_sabe(m.arch)) por_que = "Magnitude can't run «" + m.arch + "» yet";
-    else if (!m.es_moe() && !m.engram) por_que = "Magnitude needs this kind of model (without experts) whole in memory";
-    else if (!g_hay_gpu) por_que = "without a graphics card Magnitude needs it whole in RAM";
+    if (!magnitude_sabe(m.arch)) por_que = "Cece Gigant Model Motor can't run «" + m.arch + "» yet";
+    else if (!m.es_moe() && !m.engram) por_que = "Cece Gigant Model Motor needs this kind of model (without experts) whole in memory";
+    else if (!g_hay_gpu) por_que = "without a graphics card Cece Gigant Model Motor needs it whole in RAM";
     else magnitude_disponible(&por_que);
     if (!por_que.empty()) {
         const bool propio = motor_cece_sabe(m) && q.rfind("ik", 0) != 0;
@@ -1690,7 +1702,7 @@ static bool magnitude_por_sitio(const Args & a, const InfoModelo & m, bool avisa
         return false;
     }
     if (avisar)
-        std::printf("%s🌋 The model (%s) doesn't fit in the free GPU + RAM → Magnitude mode: it splits it across GPU, RAM and SSD.%s\n", TENUE,
+        std::printf("%s🌋 The model (%s) doesn't fit in the free GPU + RAM → Cece Gigant Model Motor mode: it splits it across GPU, RAM and SSD.%s\n", TENUE,
                     pide.c_str(), RESET);
     return true;
 }
@@ -1713,12 +1725,12 @@ static bool usar_motor_magnitude(const Args & a, const InfoModelo & m, bool avis
     if (minus(a.str("--magnitude", "auto")) == "no") return false;
     std::string por_que;
     if (!magnitude_disponible(&por_que)) {
-        if (q != "auto" && avisar) std::printf("%s⚠ Magnitude: %s → going on with another engine.%s\n", AMARILLO, por_que.c_str(), RESET);
+        if (q != "auto" && avisar) std::printf("%s⚠ Cece Gigant Model Motor: %s → going on with another engine.%s\n", AMARILLO, por_que.c_str(), RESET);
         return false;
     }
     if (!magnitude_sabe(m.arch)) {
         if (q != "auto" && avisar)
-            std::printf("%s⚠ Magnitude can't run «%s» yet → going on with another engine.%s\n", AMARILLO, m.arch.c_str(), RESET);
+            std::printf("%s⚠ Cece Gigant Model Motor can't run «%s» yet → going on with another engine.%s\n", AMARILLO, m.arch.c_str(), RESET);
         return false;
     }
     if (magnitude_solo(a)) return true;
@@ -1770,7 +1782,7 @@ static int cmd_dflash(const Args & a) {
     if (f.empty()) { std::printf("%s✗ %s%s\n", AMARILLO, err.c_str(), RESET); return 1; }
     borrador::apuntar(m, "lento", false);
     borrador::apuntar(m, "siempre", true);  // (lo pidió: también donde la gráfica va justa)
-    std::printf("%s✓ %s%s · it's used by ik_llama.cpp and Magnitude the next time the model opens.\n", VERDE, ruta_txt(f.filename()).c_str(), RESET);
+    std::printf("%s✓ %s%s · it's used by ik_llama.cpp and Cece Gigant Model Motor the next time the model opens.\n", VERDE, ruta_txt(f.filename()).c_str(), RESET);
     return 0;
 }
 
@@ -1817,7 +1829,7 @@ static Plan planificar_para(const Args & a, const InfoModelo & m, const Equipo &
 // Quién lo ejecuta si no es el motor propio (para los avisos).
 static const char * nombre_motor_local(const Args & a, const InfoModelo & m) {
     if (magnitude_disponible() && magnitude_sabe(m.arch) && minus(a.str("--magnitude", "auto")) != "no")
-        return "Magnitude (GPU + RAM + SSD)";
+        return "Cece Gigant Model Motor (GPU + RAM + SSD)";
     return ik_servidor_disponible() ? "ik_llama.cpp (reads and writes)" : "llama.cpp";
 }
 
@@ -1828,14 +1840,14 @@ static bool usar_motor_cece(const Args & a, const InfoModelo & m) {
     if (magnitude_por_sitio(a, m)) return false;  // (ya se dijo al cargarlo)
     if (pide_magnitude(a) && usar_motor_magnitude(a, m, false)) {
         if (magnitude_no_cabe(a, m).empty())  // (si no, cargar_magnitude dice por qué)
-            std::printf("%s🌋 Magnitude mode: %s → Magnitude runs it (GPU + RAM + SSD).%s\n", TENUE,
+            std::printf("%s🌋 Cece Gigant Model Motor mode: %s → Cece Gigant Model Motor runs it (GPU + RAM + SSD).%s\n", TENUE,
                         m.engram ? "has an Engram table" : !motor_cece_sabe(m) ? "the own engine can't run it yet"
                                                         : "with vision",
                         RESET);
         return false;
     }
     if (q == "auto" && m.engram && motor_cece_sabe(m) && usar_motor_magnitude(a, m, false)) {
-        std::printf("%s📖 It has an Engram table (%s): Magnitude runs it, keeping the table on the SSD and reading it like a dictionary.%s\n", TENUE,
+        std::printf("%s📖 It has an Engram table (%s): Cece Gigant Model Motor runs it, keeping the table on the SSD and reading it like a dictionary.%s\n", TENUE,
                     gb(m.bytes_tablas).c_str(), RESET);
         return false;
     }
@@ -1849,7 +1861,7 @@ static bool usar_motor_cece(const Args & a, const InfoModelo & m) {
         std::printf("%s👁 It has vision (%s), but the own engine writes and can't see images yet (cece settings vision si: see, slower).%s\n",
                     TENUE, ruta_txt(m.mmproj.filename()).c_str(), RESET);
     if (pide_magnitude(a) && sabe && cabe_en_memoria_rapida(m))
-        std::printf("%s🌋 Magnitude mode: it fits in fast memory → ik_llama.cpp reads the prompt and the own engine writes.%s\n", TENUE, RESET);
+        std::printf("%s🌋 Cece Gigant Model Motor mode: it fits in fast memory → ik_llama.cpp reads the prompt and the own engine writes.%s\n", TENUE, RESET);
     if ((q == "cece" || q == "mixto" || pide_magnitude(a)) && !sabe)
         std::printf("%s⚠ The own engine can't run «%s» yet: using %s.%s\n", AMARILLO, m.arch.c_str(), nombre_motor_local(a, m), RESET);
     else if (q == "auto" && !sabe)
@@ -1873,7 +1885,7 @@ static bool abrible(Args & a, const InfoModelo & m, std::string & err) {
             err.clear();
             return true;
         }
-        std::printf("%s🔀 %s → Magnitude runs it%s.%s\n", TENUE, err.c_str(), ik_servidor_disponible() ? " (or ik_llama.cpp if it can't)" : "", RESET);
+        std::printf("%s🔀 %s → Cece Gigant Model Motor runs it%s.%s\n", TENUE, err.c_str(), ik_servidor_disponible() ? " (or ik_llama.cpp if it can't)" : "", RESET);
         a.v["--motor"] = "magnitude-solo";
         err.clear();
         return true;
@@ -1910,14 +1922,14 @@ static bool cargar_ik(MotorIk & motor, const Args & a, const InfoModelo & m, con
 static bool cargar_magnitude(MotorMagnitude & motor, const Args & a, const InfoModelo & m, const Equipo & e, const Plan & plan) {
     std::string err;
     if (const std::string por = MotorMagnitude::no_puede(m); !por.empty()) {
-        std::printf("%s   (Magnitude can't run this model yet: %s)%s\n", TENUE, por.c_str(), RESET);
+        std::printf("%s   (Cece Gigant Model Motor can't run this model yet: %s)%s\n", TENUE, por.c_str(), RESET);
         return false;
     }
     if (const std::string por = magnitude_no_cabe(a, m); !por.empty()) {
         std::printf("%s🌋 %s → another engine splits it between the graphics card and the RAM.%s\n", TENUE, por.c_str(), RESET);
         return false;
     }
-    std::printf("\n%s🌋 Magnitude:%s starting its server on this computer (it splits the model across GPU, RAM and SSD)…\n", NEGRITA, RESET);
+    std::printf("\n%s🌋 Cece Gigant Model Motor:%s starting its server on this computer (it splits the model across GPU, RAM and SSD)…\n", NEGRITA, RESET);
     { std::string nada; (void) asegurar_borrador(a, m, false, nada); }
     if (motor.cargar(m, plan, e, err, opciones_magnitude(a))) {
         std::printf("   %s%s%s\n", TENUE, motor.descripcion().c_str(), RESET);
@@ -2140,7 +2152,11 @@ static int chat_remoto(const Args & a) {
     }
     std::string origen;
     const std::string clave = clave_de(*d.prov, &origen);
-    if (clave.empty()) {
+    if (es_nube_auto(d.prov) && !empresa_lista(*d.prov)) {
+        std::printf("%s✗ Cloud Auto needs at least one API key.%s Groq, Google, Cerebras, Mistral and OpenRouter have free ones: %scece-local-ai-run keys set groq%s\n", ROJO, RESET, CIAN, RESET);
+        return 1;
+    }
+    if (!empresa_lista(*d.prov)) {
         std::printf("%s✗ The %s API key is missing.%s Set it with: %scece-local-ai-run keys set %s%s  (or the variable %s)\n", ROJO,
                     d.prov->nombre, RESET, CIAN, d.prov->id, RESET, d.prov->clave1);
         return 1;
@@ -2149,7 +2165,7 @@ static int chat_remoto(const Args & a) {
     motor.configurar(d, clave, a.str("--url"), (uint32_t) std::max(0.0, a.num("--contexto", 0)));
     if (a.tiene("--temp")) { motor.muestreo.temp = (float) a.num("--temp", 0.7); motor.muestreo.temp_usuario = true; motor.rehacer_muestreo(); }
     std::printf("\n%s☁️  %s%s by API · %s%s%s %s(%s key: %s)%s\n", NEGRITA, d.prov->nombre, RESET, CIAN, d.modelo.c_str(), RESET,
-                TENUE, origen.c_str(), enmascarar(clave).c_str(), RESET);
+                TENUE, clave.empty() ? "no" : origen.c_str(), clave.empty() ? "not needed" : enmascarar(clave).c_str(), RESET);
     InfoModelo m;
     m.ok = true;
     m.nombre = d.id();
@@ -2195,29 +2211,62 @@ static void olvidar_empresa(const Proveedor & p) {
 static int cmd_claves(const Args & a) {
     std::vector<std::string> s = a.sueltos;
     const std::string q = s.empty() ? "ver" : minus(s[0]);
-    size_t n = 0;
-    const Proveedor * t = proveedores(n);
     auto proveedor_de = [&](size_t i) -> const Proveedor * {
         if (s.size() <= i) { std::printf("The provider is missing: %s.\n", lista_proveedores().c_str()); return nullptr; }
         const Proveedor * p = proveedor_buscar(s[i]);
+        if (es_nube_auto(p)) p = nullptr;
         if (!p) std::printf("%s✗ I don't know the provider «%s».%s There are: %s.\n", ROJO, s[i].c_str(), RESET, lista_proveedores(" and ").c_str());
         return p;
     };
+    // ➕ keys add NAME URL [KEY]: cualquier servidor que hable como OpenAI (o --format anthropic / google)
+    if (q == "add" || q == "nueva" || q == "otra") {
+        if (s.size() < 3) { std::printf("Usage: cece-local-ai-run keys add NAME https://api.example.com/v1 [KEY] [--format openai|anthropic|google]\n"); return 1; }
+        std::string err;
+        const Proveedor * p = anadir_propio(s[1], s[2], a.str("--format", a.str("--formato", "openai")), 0, err);
+        if (!p) { std::printf("%s✗ %s%s\n", ROJO, err.c_str(), RESET); return 1; }
+        if (s.size() > 3) {
+            json j = leer_claves();
+            j[p->id] = recortar(s[3]);
+            if (!escribir_claves(j)) { std::printf("%s✗ I couldn't save the key.%s\n", ROJO, RESET); return 1; }
+        }
+        std::printf("%s✓ Added as «%s»%s (%s). Test it: %scece-local-ai-run keys test %s%s\n", VERDE, p->id, RESET, p->url, CIAN, p->id, RESET);
+        return 0;
+    }
+    if (q == "auto" || q == "cloud" || q == "nube") {
+        AjustesNube x = ajustes_nube();
+        bool cambia = false;
+        if (s.size() > 1)
+            if (const std::string o = minus(s[1]); o == "smart" || o == "fast" || o == "balanced") { x.orden = o; cambia = true; }
+        for (size_t i = 1; i + 1 < s.size(); ++i) {
+            const std::string v = minus(s[i + 1]);
+            if (v != "on" && v != "off") continue;
+            if (minus(s[i]) == "failover") { x.relevo = v == "on"; cambia = true; }
+            else if (const Proveedor * p = proveedor_buscar(s[i]); p && !es_nube_auto(p)) { x.usar[p->id] = v == "on"; cambia = true; }
+        }
+        if (cambia && !guardar_nube(x)) { std::printf("%s✗ I couldn't save it.%s\n", ROJO, RESET); return 1; }
+        std::printf("\n%s☁️  Cloud Auto%s %s(order: %s · if the model you choose can't answer, another one does: %s)%s\n", NEGRITA, RESET, TENUE, x.orden.c_str(), x.relevo ? "yes" : "no", RESET);
+        const auto v = candidatos_ia(1500, false);
+        for (size_t i = 0; i < v.size(); ++i)
+            std::printf("  %2zu  %s%s%s%s\n", i + 1, CIAN, v[i].d.id().c_str(), RESET, v[i].espera > 0 ? fmt("  %s, %d s", v[i].por.c_str(), (int) v[i].espera).c_str() : "");
+        if (v.empty()) std::printf("  None can answer now: add a key (cece-local-ai-run keys set groq)\n");
+        std::printf("\n  Use it:  %scece-local-ai-run chat cloud:auto%s   ·   %skeys auto fast%s | smart | balanced   ·   %skeys auto openai on%s   ·   %skeys auto failover off%s\n", CIAN, RESET, CIAN, RESET, CIAN, RESET, CIAN, RESET);
+        return 0;
+    }
     if (q == "ver" || q == "lista" || q == "list") {
         std::printf("\n%s🔑 API keys%s %s(%s)%s\n", NEGRITA, RESET, TENUE, ruta_txt(ruta_claves()).c_str(), RESET);
-        for (size_t i = 0; i < n; ++i) {
+        for (const Proveedor * p : todos_los_proveedores()) {
             std::string origen;
-            const std::string k = clave_de(t[i], &origen);
-            std::printf("  %s %s%-10s%s %-17s %s%s%s\n", k.empty() ? " " : "✓", CIAN, t[i].id, RESET, t[i].nombre,
-                        k.empty() ? TENUE : VERDE, k.empty() ? ("no key (" + std::string(t[i].clave1) + ")").c_str()
-                                                         : (enmascarar(k) + " · " + origen).c_str(), RESET);
-            const std::string md = modelo_de(t[i]);
-            std::printf("    %sdefault model: %s · chat %s:%s%s\n", TENUE, md.c_str(), t[i].id, md.c_str(), RESET);
+            const std::string k = clave_de(*p, &origen);
+            const bool lista = empresa_lista(*p);
+            std::printf("  %s %s%-12s%s %-17s %s%s%s\n", lista ? "✓" : " ", CIAN, p->id, RESET, p->nombre, lista ? VERDE : TENUE,
+                        !k.empty() ? (enmascarar(k) + " · " + origen).c_str() : p->propio ? p->url : ("no key (" + std::string(p->clave1) + ")").c_str(), RESET);
+            if (const std::string md = modelo_de(*p); !md.empty()) std::printf("    %sdefault model: %s · chat %s:%s%s\n", TENUE, md.c_str(), p->id, md.c_str(), RESET);
         }
         std::printf("\n  Set:   %scece-local-ai-run keys set openai%s (asks for it without showing it)   ·   remove: %skeys remove openai%s\n"
                     "  Test:  %skeys test openai%s   ·   see its models: %skeys models openai%s   ·   choose one: %skeys model openai%s\n"
-                    "  Use:   %scece-local-ai-run chat openai:gpt-5.5 --think medium%s  (same levels: low, medium, high, extra, max, xmax, custom)\n",
-                    CIAN, RESET, CIAN, RESET, CIAN, RESET, CIAN, RESET, CIAN, RESET, CIAN, RESET);
+                    "  Use:   %scece-local-ai-run chat openai:gpt-5.5 --think medium%s  (same levels: low, medium, high, extra, max, xmax, custom)\n"
+                    "  All as one: %scece-local-ai-run chat cloud:auto%s (see: keys auto)   ·   any other: %skeys add NAME URL [KEY]%s\n",
+                    CIAN, RESET, CIAN, RESET, CIAN, RESET, CIAN, RESET, CIAN, RESET, CIAN, RESET, CIAN, RESET, CIAN, RESET);
         return 0;
     }
     if (q == "poner" || q == "set" || q == "añadir" || q == "anadir") {
@@ -2236,6 +2285,7 @@ static int cmd_claves(const Args & a) {
         j[p->id] = k;
         if (!escribir_claves(j)) { std::printf("%s✗ I couldn't save the key.%s\n", ROJO, RESET); return 1; }
         cambiar_modelos_ia(*p, [](json & x) { x.erase("lista"); x.erase("cuando"); });  // (otra clave puede ver otros)
+        UsoIA::una().olvidar(p->id);
         std::printf("%s✓ %s key saved%s (%s) in %s, for your user only.\n", VERDE, p->nombre, RESET, enmascarar(k).c_str(),
                     ruta_txt(ruta_claves()).c_str());
         if (!recortar(entorno(p->clave1)).empty() || (*p->clave2 && !recortar(entorno(p->clave2)).empty()))
@@ -2249,7 +2299,8 @@ static int cmd_claves(const Args & a) {
         j.erase(p->id);
         escribir_claves(j);
         olvidar_empresa(*p);
-        std::printf("%s✓ %s key removed.%s\n", VERDE, p->nombre, RESET);
+        if (p->propio) quitar_propio(*p);
+        std::printf("%s✓ %s %s.%s\n", VERDE, p->nombre, p->propio ? "removed" : "key removed", RESET);
         return 0;
     }
     if (q == "probar" || q == "modelos" || q == "test" || q == "modelo" || q == "model") {
@@ -2258,7 +2309,7 @@ static int cmd_claves(const Args & a) {
         if (!p) return 1;
         std::string origen;
         const std::string k = clave_de(*p, &origen);
-        if (k.empty()) { std::printf("%s✗ There's no %s key.%s Set it with: cece-local-ai-run keys set %s\n", ROJO, p->nombre, RESET, p->id); return 1; }
+        if (!empresa_lista(*p)) { std::printf("%s✗ There's no %s key.%s Set it with: cece-local-ai-run keys set %s\n", ROJO, p->nombre, RESET, p->id); return 1; }
         MotorRemoto m;
         m.configurar({p, p->modelo}, k, a.str("--url"), 0);
         std::vector<std::string> ids;
@@ -2270,8 +2321,9 @@ static int cmd_claves(const Args & a) {
             std::printf("%s✓ %s: from now on, %s%s\n", VERDE, p->nombre, x.c_str(), RESET);
             return 0;
         }
-        if (!m.listar_modelos(ids, err)) { std::printf("%s✗ %s%s\n", ROJO, err.c_str(), RESET); return 1; }
-        if (a.str("--url").empty()) guardar_modelos(*p, ids);
+        DatosModelos datos;
+        if (!m.listar_modelos(ids, err, &datos)) { std::printf("%s✗ %s%s\n", ROJO, err.c_str(), RESET); return 1; }
+        if (a.str("--url").empty()) { guardar_modelos(*p, ids, datos); UsoIA::una().olvidar(p->id); }
         if (elegir) {
             const ModelosDe md = modelos_de(*p);
             const std::vector<std::string> v = modelos_para_chat(*p, ids);
@@ -2292,11 +2344,11 @@ static int cmd_claves(const Args & a) {
             for (const auto & x : ids) std::printf("  %s%s:%s%s\n", CIAN, p->id, x.c_str(), RESET);
         } else {
             std::printf("%s✓ The %s key works%s (%s) · it sees %zu models%s\n", VERDE, p->nombre, RESET, origen.c_str(), ids.size(),
-                        std::find(ids.begin(), ids.end(), p->modelo) != ids.end() ? (std::string(", also ") + p->modelo).c_str() : "");
+                        std::find(ids.begin(), ids.end(), modelo_de(*p)) != ids.end() ? (std::string(", also ") + modelo_de(*p)).c_str() : "");
         }
         return 0;
     }
-    std::printf("Usage: cece-local-ai-run keys [set|remove|test|models|model] <%s>\n", lista_proveedores("|", "|").c_str());
+    std::printf("Usage: cece-local-ai-run keys [set|remove|test|models|model|add|auto] <%s>\n", lista_proveedores("|", "|").c_str());
     return 1;
 }
 
@@ -3162,12 +3214,12 @@ static int probar_navegador_aqui(const Args & a) {
         if (!bien) ++fallos;
         return r.texto;
     };
-    paso("abrir", {{"accion", "abrir"}, {"url", a.sueltos[0]}}, {"Página de prueba", "Saludar", "campo"});
+    paso("abrir", {{"accion", "abrir"}, {"url", a.sueltos[0]}}, {"Página de prueba", "Saludar", "field"});
     paso("escribir", {{"accion", "escribir"}, {"elemento", "Tu nombre"}, {"texto", "Cece"}}, {"Typed «Cece»", "= «Cece»"});
     paso("pulsar", {{"accion", "pulsar"}, {"elemento", "Saludar"}}, {"Clicked", "Hola, Cece"});
     paso("escribir y enter", {{"accion", "escribir"}, {"elemento", "Tu nombre"}, {"texto", "Mundo"}, {"enter", true}}, {"Hola, Mundo"});
     paso("js", {{"accion", "js"}, {"codigo", "document.getElementById('saludo').textContent"}}, {"Hola, Mundo"});
-    paso("teclas", {{"accion", "teclas"}, {"teclas", "tab"}}, {"Clicked tab"});
+    paso("teclas", {{"accion", "teclas"}, {"teclas", "tab"}}, {"Pressed tab"});
     paso("pestañas", {{"accion", "pestanas"}}, {"Página de prueba"});
     paso("captura (sin ver: texto)", {{"accion", "captura"}}, {"can't see images", "Página de prueba"});
     paso("pulsar un número que no está", {{"accion", "pulsar"}, {"n", 999}}, {});
