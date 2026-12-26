@@ -23,6 +23,7 @@
 #include "internet.hpp"
 #include "monitor.hpp"
 #include "movil.hpp"
+#include "notas.hpp"
 #include "optimizar.hpp"
 #include "panel_web.hpp"
 #include "titulos.hpp"
@@ -67,6 +68,20 @@ template <class M> class Adaptador : public MotorServidor {
     void fijar_base() { base_ = m.muestreo; }
 
     Respuesta responder(const std::vector<Mensaje> & v, const std::string & s, const NivelPensar & n, int max_tokens, int & olv) override {
+        if constexpr (std::is_same_v<M, MotorRemoto>) {
+            // ☁️ Por API no hay por qué esperar turno: cada petición va con su copia (el título de un chat no para al siguiente mensaje).
+            M mio;
+            {
+                std::lock_guard<std::mutex> l(mu_api_);
+                mio = m;
+            }
+            if (g_temp_hilo >= 0) { mio.muestreo.temp = (float) g_temp_hilo; mio.muestreo.temp_usuario = true; mio.rehacer_muestreo(); }
+            if (g_top_p_hilo >= 0) mio.muestreo.top_p = (float) g_top_p_hilo;
+            const Respuesta r = mio.responder(v, s, n, max_tokens, olv);
+            std::lock_guard<std::mutex> l(mu_api_);
+            if (m.destino().modelo.empty() && !mio.destino().modelo.empty() && g_temp_hilo < 0 && g_top_p_hilo < 0) m = mio;  // (ya sabe cuál es el mejor de los que ve tu clave)
+            return r;
+        }
         return m.responder(v, s, n, max_tokens, olv);
     }
     std::string descripcion() const override { return desc; }
@@ -98,7 +113,7 @@ template <class M> class Adaptador : public MotorServidor {
     }
     bool concurrente() const override {
         if constexpr (std::is_same_v<M, MotorCece>) return m.en_lote();
-        return false;
+        return std::is_same_v<M, MotorRemoto>;
     }
     jsonv lote() const override {
         if constexpr (std::is_same_v<M, MotorCece>) {
@@ -114,6 +129,7 @@ template <class M> class Adaptador : public MotorServidor {
   private:
     const char * tipo_;
     Muestreo base_;
+    std::mutex mu_api_;
 };
 
 // ------------------------------------------------------------------ un modelo cargado
@@ -186,7 +202,7 @@ struct EmisorSSE : Emisor {
     void evento(const char * nombre, const jsonv & d) {
         enviar(std::string("event: ") + nombre + "\ndata: " + d.dump(-1, ' ', false, jsonv::error_handler_t::replace) + "\n\n");
     }
-    void dato(const jsonv & d) { enviar("data: " + d.dump(-1, ' ', false, jsonv::error_handler_t::replace) + "\n\n"); }
+    virtual void dato(const jsonv & d) { enviar("data: " + d.dump(-1, ' ', false, jsonv::error_handler_t::replace) + "\n\n"); }
     bool vivo() override { return ok && sink->is_writable(); }
 };
 
@@ -491,22 +507,23 @@ class Servidor {
     }
 
     bool pedir_permiso(const std::string & nombre, const jsonv & args, ConversacionAgente & conv, bool admin = false) {
-        if (!admin && conv.permisos && conv.permisos->count(nombre)) return true;  // «sí a todas» en esta conversación
         if (!conv.emisor) return false;
         const std::string id = id_aleatorio("perm_", 16);
         {
             std::lock_guard<std::mutex> l(mu_perm_);
+            if (!admin && conv.permisos && conv.permisos->count(nombre)) return true;  // «sí a todas» en esta conversación
             permisos_[id] = Permiso{};
         }
         conv.emisor->dato({{"tipo", "permiso"}, {"id", id}, {"nombre", nombre}, {"args", args}, {"admin", admin}});
         std::unique_lock<std::mutex> l(mu_perm_);
         const auto fin = std::chrono::steady_clock::now() + std::chrono::minutes(10);
-        while (permisos_[id].estado == 0 && std::chrono::steady_clock::now() < fin) {
+        while (permisos_[id].estado == 0 && !(!admin && conv.permisos && conv.permisos->count(nombre)) && std::chrono::steady_clock::now() < fin) {
             cv_perm_.wait_for(l, std::chrono::milliseconds(500));
             if (!conv.emisor->vivo() || parando_) break;
         }
-        const Permiso p = permisos_[id];
+        Permiso p = permisos_[id];
         permisos_.erase(id);
+        if (p.estado == 0 && !admin && conv.permisos && conv.permisos->count(nombre)) p.estado = 1;  // (dijiste «sí a todas» a otro ayudante)
         if (p.estado == 1 && p.siempre && !admin && conv.permisos) conv.permisos->insert(nombre);
         return p.estado == 1;
     }
@@ -941,14 +958,26 @@ class Servidor {
         g_aviso_api = &aviso_api;
         // 🧰 Las herramientas ocupan lo justo: enteras si hay sitio de sobra; más cortas si lo lee este equipo (cada mil tokens de
         // instrucciones son segundos de espera), si el contexto es pequeño o si el plan de la empresa deja poco por minuto.
+        // ☁️ A los modelos por API les llegan aparte, que es como saben usarlas (herramientas_nube.hpp).
+        HerramientasNube aparte;
+        struct SinAparte { ~SinAparte() { g_herramientas_nube = nullptr; } } sin_aparte;
         const auto con_instrucciones = [&](long plan) {
             std::string s = p.sistema;
+            g_herramientas_nube = nullptr;
             if (!con_herr) return s;
             const long ctx = (long) mc.motor->contexto();
             long sitio = mc.motor->local() ? std::clamp(ctx / 12, 1000L, 1500L) : std::max(6000L, ctx / 6);  // (en tokens)
             if (plan > 0) sitio = std::max(400L, std::min(sitio, plan * 22 / 100));  // (cada paso las vuelve a mandar)
             if (p.api != "" && p.api != "panel" && plan == 0) sitio = 1000000;  // (las de otro programa van como él las manda)
             const std::string b = bloque_a_medida(p.herramientas, (size_t) sitio * 7 / 2);
+            if (!mc.motor->local()) {
+                aparte.hs = herramientas_a_medida(p.herramientas, (size_t) sitio * 7 / 2, p.pedidas);
+                aparte.en_texto = b;
+                aparte.letras = 0;
+                for (const auto & h : aparte.hs) aparte.letras += letras_de(h);
+                g_herramientas_nube = &aparte;
+                return s;
+            }
             return s + (s.empty() ? "" : "\n\n") + b;
         };
         long plan = mc.motor->limite_peticion();
@@ -957,6 +986,7 @@ class Servidor {
         nivel.nombre = !p.nivel.empty() ? p.nivel : cargar_config().value("opciones", jsonv::object()).value("pensar", std::string("medio"));
         if (!NivelPensar::es_numero(nivel.nombre) && std::string(" no bajo medio alto extra max xmax ").find(" " + nivel.nombre + " ") == std::string::npos)
             nivel.nombre = "medio";
+        if (!mc.motor->local() && p.nivel.empty()) nivel = nivel_nube(cargar_config().value("opciones", jsonv::object()).value("pensar-nube", std::string("auto")));
         FiltroSalida filtro(con_herr, p.paradas);
         bool parado_por_parada = false;
         // 📈 tok/s en vivo para el monitor (cada trozo es más o menos un token).
@@ -1130,6 +1160,7 @@ class Servidor {
         for (const auto & m : p.mensajes)
             for (const auto & f : m.imagenes) {
                 std::error_code ec;
+                if (m.local && !mc->motor->local()) continue;  // 🔒
                 if (fs::exists(ruta(f), ec) && !fs::exists(nota(f), ec)) faltan.push_back(f);
             }
         if (faltan.size() > 4) faltan.erase(faltan.begin(), faltan.end() - 4);
@@ -2114,12 +2145,17 @@ class Servidor {
             u.hora = ahora();
             chat->mensajes.push_back(u);
             // 🧠 memoria: «recuerda que…» / «olvida que…»
-            std::vector<DatoMemoria> memoria = con_memoria ? cargar_memoria() : std::vector<DatoMemoria>{};
+            std::vector<DatoMemoria> memoria;
             if (con_memoria) {
+                std::lock_guard<std::recursive_mutex> l(mu_memoria());
+                memoria = cargar_memoria();
                 std::string dato;
                 const int que = memoria_pedida(texto, dato);
-                if (que > 0 && memoria_anadir(memoria, dato) && guardar_memoria(memoria)) em.dato({{"tipo", "aviso"}, {"texto", "🧠 Noted in memory"}});
+                Destino d;
+                const bool nube = destino_de_texto(resolver(pedido, nullptr), d);
+                if (que > 0 && memoria_anadir(memoria, dato, nube) && guardar_memoria(memoria)) em.dato({{"tipo", "aviso"}, {"texto", "🧠 Noted in memory"}});
                 else if (que < 0 && memoria_quitar_texto(memoria, dato) > 0 && guardar_memoria(memoria)) em.dato({{"tipo", "aviso"}, {"texto", "🧠 Forgotten"}});
+                if (que != 0) olvidar_bloques();
             }
             // Se guarda ya: si algo falla o te vas, la pregunta no se pierde.
             guardar_chat(*chat);
@@ -2147,7 +2183,9 @@ class Servidor {
             conv.tareas = std::make_shared<nlohmann::ordered_json>(chat->tareas);
             conv.modelo = con_modo && (pedido.empty() || empieza(pedido, "agente:")) ? modelo_defecto() : pedido;
             conv.nivel = nivel;
-            conv.sistema = sistema_con_memoria(chat->sistema, memoria);
+            conv.sistema = chat->sistema;
+            conv.memoria = memoria;
+            conv.chat = cid;
             if (con_docs) {
                 const std::string ctx = rag_.contexto(texto, 6);
                 if (!ctx.empty()) {
@@ -2171,7 +2209,28 @@ class Servidor {
             if (const std::string resto = em.corrida ? recortar(em.corrida->tomar()) : std::string(); !resto.empty()) fin["sin_leer"] = resto;
             em.dato(fin);
             titular(*chat, conv, modelo_usado, em);
+            if (con_memoria) anotar(*chat, conv, modelo_usado, em);
         });
+    }
+
+    // 🧠 La memoria que va en las instrucciones de un chat es la misma mientras dure: si cambiara con cada nota, un modelo de este equipo
+    // tendría que volver a leer la conversación entera (lo nuevo ya lo tiene en ella).  Al borrar algo, se rehace.
+    std::mutex mu_bloques_;
+    std::map<std::string, std::vector<DatoMemoria>> bloques_;
+    void olvidar_bloques() { std::lock_guard<std::mutex> l(mu_bloques_); bloques_.clear(); }
+    std::string con_su_memoria(const std::string & sistema, const ConversacionAgente & conv, bool nube, uint32_t ctx) {
+        if (conv.memoria.empty()) return sistema;
+        std::string texto;
+        std::vector<DatoMemoria> va;
+        const std::string k = conv.chat + (nube ? "|n" : "|l");
+        std::lock_guard<std::mutex> l(mu_bloques_);
+        if (const auto it = bloques_.find(k); it != bloques_.end() && !conv.chat.empty()) va = it->second;
+        else {
+            va = memoria_que_va(conv.memoria, nube, conv.pregunta, std::clamp<size_t>((size_t) ctx / 8, 600, 5000));
+            if (bloques_.size() > 200) bloques_.clear();
+            if (!conv.chat.empty()) bloques_[k] = va;
+        }
+        return sistema_con_memoria(sistema, va);
     }
 
     // 📁 Lo que el agente sabe de su carpeta: dónde está, sus instrucciones (AGENTS.md o CLAUDE.md) y su lista de antes.
@@ -2205,6 +2264,8 @@ class Servidor {
             p.mensajes.back().texto += "\n\n[Notice from the app: the user said this out loud (a transcription: it may have mistakes) and hears your answer. Answer the way people "
                                        "talk: a few short sentences, in the language they spoke, no lists, tables, headings, emojis or links; code and long texts go in files.]";
         if (!conv.agente.empty()) agentes_.aplicar(conv.agente, p, true);
+        // 🔒 Un ayudante de un modelo de este equipo, también en este equipo (aunque su agente tenga puesto uno por API).
+        if (Destino d; conv.solo_local && destino_de_texto(p.modelo, d)) p.modelo = conv.modelo;
         std::shared_ptr<ModeloCargado> mc;
         std::string modelo, err;
         // (abrir un modelo grande puede tardar minutos: el panel va contando cómo va)
@@ -2216,11 +2277,27 @@ class Servidor {
         };
         bool listo = false;
         contando([&] { listo = preparar(p, mc, modelo, err); });
+        if (listo && !mc->motor->local()) {
+            // 🔒 Pediste uno de este equipo y ya no está: no se manda a una empresa por su cuenta.
+            Destino d;
+            const std::string q = minus(recortar(conv.modelo));
+            const bool a_mano = !q.empty() && q != "auto" && q != "cece" && q != "default" && !empieza(q, "agente:") && !destino_de_texto(conv.modelo, d);
+            if (conv.solo_local || (a_mano && conv.agente.empty())) {
+                listo = false;
+                err = "«" + conv.modelo + "» isn't on this computer any more: choose another model (I haven't sent this to any company)";
+            }
+        }
         if (!listo) {
             em.dato({{"tipo", "error"}, {"texto", err}});
             mensajes.pop_back();
             return modelo;
         }
+        const bool aqui = mc->motor->local();
+        const ParaNube para_nube(!aqui);
+        conv.local = aqui;
+        if (!mensajes.empty()) mensajes.back().local = p.mensajes.back().local = aqui;
+        for (const auto & m : p.mensajes) if (m.rol == "user") conv.pregunta = m.texto;
+        p.sistema = con_su_memoria(p.sistema, conv, !aqui, mc->motor->contexto());
         // 🎥 En directo hacen falta ojos: si el modelo los tiene y se abrió sin ellos, se vuelve a abrir (se prueba una vez).
         if (conv.vivo && mc && mc->motor->local() && !mc->motor->ve_imagenes() && tiene_ojos(modelo)) {
             const auto apuntado = [&](bool nuevo) {
@@ -2242,7 +2319,12 @@ class Servidor {
             }
         }
         const auto ag = conv.agente.empty() ? std::nullopt : agentes_.buscar(conv.agente);
-        const std::vector<std::string> permitidas = ag ? ag->herramientas : std::vector<std::string>{};
+        std::vector<std::string> permitidas = ag ? ag->herramientas : std::vector<std::string>{};
+        if (conv.profundidad > 0) {  // 🐝 (un ayudante no crea ayudantes ni lleva la lista)
+            const auto sobra = [](const std::string & n) { return n == "mini_agentes" || n == "tareas"; };
+            permitidas.erase(std::remove_if(permitidas.begin(), permitidas.end(), sobra), permitidas.end());
+            p.herramientas.erase(std::remove_if(p.herramientas.begin(), p.herramientas.end(), [&](const HerramientaAPI & h) { return sobra(h.nombre); }), p.herramientas.end());
+        }
         conv.aprobar_auto = (ag && ag->aprobar_auto) || conv.acceso == "libre";
         conv.emisor = &em;
         // 🤖 Un agente con «equipo» controla el ordenador entero (sin pedir permiso; solo puede preguntar).
@@ -2303,7 +2385,7 @@ class Servidor {
         }), p.herramientas.end());
         const std::string buscador = cargar_config().value("opciones", jsonv::object()).value("buscador", ajustes().str("--buscador", "auto"));
         const bool ve = mc->motor->ve_imagenes();
-        const long max_rondas = conv.agente.empty() ? (mano ? 40 : 10) : conv.agente == "estandar" ? 80 : 24;
+        const long max_rondas = conv.agente.empty() ? (mano ? 40 : 10) : conv.agente == "estandar" && conv.profundidad == 0 ? 80 : 24;
         conv.contexto = ctx;
         // 🎥 El agente mira la pantalla sin parar: nada de fotos (ni en el disco ni en el chat).
         std::unique_ptr<Ojo::Sesion> mirando;
@@ -2350,6 +2432,7 @@ class Servidor {
                     ia.rol = "assistant";
                     ia.texto = x.r.texto;
                     ia.hora = ahora();
+                    ia.local = aqui;
                     mensajes.push_back(ia);
                     p.mensajes.push_back(ia);
                 }
@@ -2357,6 +2440,7 @@ class Servidor {
                 u.rol = "user";
                 u.texto = dicho;
                 u.hora = ahora();
+                u.local = aqui;
                 mensajes.push_back(u);
                 if (!x.llamadas.empty()) u.texto = "[System note: the actions of your last message were NOT done, because the user spoke] " + u.texto;
                 p.mensajes.push_back(u);
@@ -2379,6 +2463,7 @@ class Servidor {
             ia.razonamiento = x.r.razonamiento;
             ia.hora = ahora();
             ia.tok_s = x.r.tok_s;
+            ia.local = aqui;
             mensajes.push_back(ia);
             p.mensajes.push_back(ia);
             if (x.llamadas.empty() || !em.vivo()) break;
@@ -2389,7 +2474,9 @@ class Servidor {
                 em.dato({{"tipo", "herramienta"}, {"nombre", ll.nombre}, {"args", ll.args}});
                 std::string r;
                 if (ll.nombre == kMasHerramientas) {  // 🧰 cómo se usa una de las que van resumidas
-                    r = explicar_herramientas(p.herramientas, ll.args.is_object() && ll.args.contains("nombres") && ll.args["nombres"].is_string() ? ll.args["nombres"].get<std::string>() : "");
+                    const std::string cuales = ll.args.is_object() && ll.args.contains("nombres") && ll.args["nombres"].is_string() ? ll.args["nombres"].get<std::string>() : "";
+                    for (std::string n : partir(cuales, ',')) if (!(n = recortar(n)).empty()) p.pedidas.insert({n, "plugin_" + n});
+                    r = explicar_herramientas(p.herramientas, cuales);
                     em.dato({{"tipo", "resultado"}, {"nombre", ll.nombre}, {"texto", cortar(r, 700)}});
                 } else if (manos && es_herramienta_equipo(ll.nombre) && (eq || es_de_manos(ll.nombre))) {
                     const ResultadoEquipo re = manos->ejecutar(ll.nombre, ll.args);
@@ -2472,6 +2559,7 @@ class Servidor {
             rm.texto = resultados;
             if (!dicho_ahora.empty()) rm.texto += "\n\nThe user says now (this is what counts): " + dicho_ahora;
             rm.hora = ahora();
+            rm.local = aqui;
             if (!imagen.empty()) rm.imagenes = {imagen};
             rm.imagenes.insert(rm.imagenes.end(), web_imagenes.begin(), web_imagenes.end());
             mensajes.push_back(rm);
@@ -2501,7 +2589,8 @@ class Servidor {
         PeticionIA p;
         std::shared_ptr<ModeloCargado> mc;
         std::string real, err;
-        p.modelo = modelo;
+        const ParaNube para_nube(!conv.local);
+        p.modelo = conv.local ? modelo : de_recados(modelo);
         if (ultima_corrida_ != numero || !preparar(p, mc, real, err)) return;
         // (con un modelo de este equipo, un mensaje más al final: lo de antes ya lo tiene leído)
         if (mc->motor->local() && !conv.vivo && !conv.ultima->mensajes.empty() && conv.ultima->mensajes.back().rol == "assistant" &&
@@ -2533,6 +2622,176 @@ class Servidor {
         if (t.empty() || !poner_titulo(chat.id, t, titulo_definitivo(chat))) return;
         em.dato({{"tipo", "titulo"}, {"chat", chat.id}, {"titulo", t}});
     }
+    // ☁️ Para estos recados, uno pequeño de la misma empresa (si lo tiene): antes y sin gastar el plan del que usas.
+    static std::string de_recados(const std::string & modelo) {
+        Destino d;
+        if (!destino_de_texto(modelo, d) || es_nube_auto(d.prov)) return modelo;
+        const std::string m = modelo_de_recados(*d.prov, d.modelo);
+        return m.empty() ? modelo : std::string(d.prov->id) + ":" + m;
+    }
+
+    // 🧠 Lo que conviene recordar de ti, anotado sin preguntar (notas.hpp).  Tampoco hace esperar: si escribes, se deja para la próxima.
+    void anotar(const Chat & chat, const ConversacionAgente & conv, const std::string & modelo, EmisorPanel & em) {
+        if (chat.id.empty() || modelo.empty() || conv.vivo || !conv.ultima || !em.corrida || em.corrida->parar || ajustes().tiene("--sin-notas")) return;
+        if (cargar_config().value("opciones", jsonv::object()).value("notas", std::string("si")) == "no") return;
+        const uint64_t numero = em.corrida->numero;
+        const ParaNube para_nube(!conv.local);
+        const std::string cuenta = lo_que_cuenta(chat);
+        if (cuenta.empty()) return poner_anotados(chat.id, (int) chat.mensajes.size());
+        PeticionIA p;
+        std::shared_ptr<ModeloCargado> mc;
+        std::string real, err;
+        p.modelo = conv.local ? modelo : de_recados(modelo);
+        if (ultima_corrida_ != numero || !preparar(p, mc, real, err) || mc->motor->local() != conv.local) return;
+        const std::string pide = pedir_notas(cargar_memoria(), !conv.local);
+        Mensaje m;
+        m.rol = "user";
+        // (como el título: con un modelo de este equipo, detrás de la conversación, que ya tiene leída)
+        if (conv.local && !conv.ultima->mensajes.empty() && conv.ultima->mensajes.back().rol == "assistant" && conv.contexto > 0 && conv.usados + 1200 < (int) conv.contexto) {
+            const auto sitio = p.sitio;
+            p = *conv.ultima;
+            p.sitio = sitio;
+            m.texto = pide;
+            p.mensajes.push_back(m);
+        } else {
+            m.texto = cuenta + "\n\n" + pide;
+            p.mensajes.assign(1, m);
+        }
+        p.nivel = "no";
+        p.max_tokens = 220;
+        p.temp = 0.2;
+        struct Oye : Emisor {
+            const std::atomic<uint64_t> * ultima = nullptr;
+            uint64_t numero = 0;
+            std::string t;
+            void texto(const std::string & s) override { t += s; }
+            bool vivo() override { return ultima->load() == numero && t.size() < 1200 && !empieza(recortar(t), "NONE"); }
+        } oye;
+        oye.ultima = &ultima_corrida_;
+        oye.numero = numero;
+        const ResultadoIA x = ejecutar(*mc, p, oye);
+        mc.reset();
+        if (ultima_corrida_ != numero || (!x.r.error.empty() && oye.t.empty())) return;  // (no acabó: la próxima vez)
+        const auto nuevas = aplicar_notas(oye.t.empty() ? x.texto : oye.t, !conv.local);
+        poner_anotados(chat.id, (int) chat.mensajes.size());
+        if (!nuevas.empty()) em.dato({{"tipo", "nota"}, {"chat", chat.id}, {"textos", nuevas}});
+    }
+
+    // 🐝 Mini agentes: el modelo reparte un trabajo grande entre ayudantes (él mismo, con una conversación limpia cada uno) y recibe lo que
+    // trae cada uno.  Con un modelo por API trabajan a la vez; con uno de este equipo, por turnos (salvo que el motor atienda a varios).
+    std::string mini_agentes(const jsonv & args, ConversacionAgente & conv) {
+        struct Encargo { std::string nombre, tarea, trae; int tokens = 0; };
+        std::vector<Encargo> v;
+        const jsonv lista = args.is_object() && args.contains("tareas") ? args["tareas"] : jsonv();
+        if (lista.is_array())
+            for (const auto & t : lista) {
+                if (v.size() >= 6) break;
+                Encargo e;
+                if (t.is_string()) e.tarea = recortar(t.get<std::string>());
+                else if (t.is_object()) {
+                    const auto de = [&](const char * k) { return t.contains(k) && t[k].is_string() ? recortar(t[k].get<std::string>()) : std::string(); };
+                    e.nombre = de("nombre");
+                    e.tarea = de("tarea");
+                }
+                if (e.tarea.empty()) continue;
+                if (e.nombre.empty()) e.nombre = "helper " + std::to_string(v.size() + 1);
+                e.nombre = cortar(e.nombre, 40);
+                v.push_back(std::move(e));
+            }
+        if (v.empty()) return "ERROR: tell what each helper has to do: {\"tareas\": [{\"nombre\": \"…\", \"tarea\": \"…\"}]}";
+        if (conv.profundidad > 0) return "ERROR: a helper can't create more helpers: do it yourself.";
+        size_t juntos = 1;
+        if (Destino d; !conv.local && destino_de_texto(conv.modelo, d)) {
+            const long tpm = es_nube_auto(d.prov) ? 0 : UsoIA::una().cuenta(d.id()).lim.tpm;
+            juntos = tpm > 0 && tpm <= 12000 ? 1 : 3;  // (a la vez se quitarían los tokens por minuto unos a otros)
+        } else if (conv.local) {
+            std::lock_guard<std::mutex> l(mu_pool_);
+            const auto it = cargados_.find(resolver(conv.modelo, nullptr));
+            if (it != cargados_.end() && it->second->motor && it->second->motor->concurrente()) juntos = 2;
+        }
+        EmisorSSE * const padre = conv.emisor;
+        const auto contar = [&](const jsonv & d) { if (padre) padre->dato(d); };
+        jsonv nombres = jsonv::array();
+        for (const auto & e : v) nombres.push_back({{"nombre", e.nombre}, {"tarea", cortar(e.tarea, 400)}});
+        contar({{"tipo", "mini"}, {"lista", nombres}, {"juntos", juntos}});
+        // Lo que hace cada uno se cuenta en una línea; sus permisos y preguntas llegan como los de siempre, con su nombre.
+        struct Oye : EmisorSSE {
+            EmisorSSE * padre = nullptr;
+            int n = 0;
+            std::string nombre, mal;
+            bool vivo() override { return !padre || padre->vivo(); }
+            void dato(const jsonv & d) override {
+                if (!padre) return;
+                const std::string t = d.value("tipo", std::string());
+                if (t == "herramienta") {
+                    std::string que;
+                    if (d.contains("args") && d["args"].is_object())
+                        for (const char * k : {"ruta", "consulta", "url", "texto", "orden", "codigo", "accion"})
+                            if (que.empty() && d["args"].contains(k) && d["args"][k].is_string()) que = d["args"][k].get<std::string>();
+                    padre->dato({{"tipo", "mini"}, {"n", n}, {"estado", "trabaja"}, {"herramienta", d.value("nombre", std::string())}, {"que", cortar(que.substr(0, que.find('\n')), 120)}});
+                } else if (t == "permiso" || t == "pregunta") {
+                    jsonv x = d;
+                    x["ayudante"] = nombre;
+                    padre->dato(x);
+                } else if (t == "error") mal = d.value("texto", std::string());
+            }
+        };
+        const std::string carpeta = ruta_txt(carpeta_espacio());
+        std::atomic<size_t> siguiente{0};
+        std::mutex mu;
+        const auto trabajar = [&] {
+            const EnCarpeta en_carpeta(carpeta);
+            for (size_t i; (i = siguiente++) < v.size();) {
+                if (padre && !padre->vivo()) return;
+                Encargo & e = v[i];
+                contar({{"tipo", "mini"}, {"n", i}, {"estado", "empieza"}});
+                Oye s;
+                s.padre = padre;
+                s.n = (int) i;
+                s.nombre = e.nombre;
+                ConversacionAgente sub;
+                sub.agente = conv.agente.empty() ? "estandar" : conv.agente;
+                sub.profundidad = conv.profundidad + 1;
+                sub.permisos = conv.permisos;
+                sub.modelo = conv.modelo;
+                sub.nivel = conv.nivel;
+                sub.acceso = conv.acceso;
+                sub.web = conv.web;
+                sub.sin_manos = true;  // (un solo ratón y un solo navegador: los lleva quien reparte)
+                sub.solo_local = conv.local;
+                sub.sistema = "You are a helper: another AI is doing a bigger job and has given you one part of it. Do only that part, by yourself, without asking anything. The user doesn't read you: your last message goes "
+                              "to the AI that asked you, so make it complete and brief (400 words at most), with the facts, paths and sources it needs, and say what you couldn't do." +
+                              instrucciones_carpeta(nlohmann::ordered_json::array());
+                std::vector<Mensaje> ms(1);
+                ms[0].rol = "user";
+                ms[0].texto = e.tarea;
+                ms[0].hora = ahora();
+                try {
+                    correr_agente(sub, ms, s);
+                } catch (const std::exception & x) { s.mal = x.what(); }
+                std::string r;
+                for (const auto & m : ms) {
+                    std::string limpio;
+                    if (m.rol == "assistant") { extraer_llamadas(m.texto, limpio, {}); if (!limpio.empty()) r = limpio; }
+                }
+                std::lock_guard<std::mutex> l(mu);
+                e.trae = r.empty() ? "(it couldn't: " + (s.mal.empty() ? std::string("it didn't answer") : s.mal) + ")" : r;
+                e.tokens = sub.tokens;
+                contar({{"tipo", "mini"}, {"n", i}, {"estado", r.empty() ? "mal" : "hecho"}, {"que", cortar(e.trae, 600)}, {"tokens", sub.tokens}});
+            }
+        };
+        std::vector<std::thread> hilos;
+        for (size_t i = 1; i < std::min(juntos, v.size()); ++i) hilos.emplace_back(trabajar);
+        trabajar();
+        for (auto & h : hilos) h.join();
+        const size_t cabe = std::clamp<size_t>((size_t) conv.contexto * 3 / 2 / v.size(), 1500, 12000);
+        std::string r;
+        for (const auto & e : v) {
+            conv.tokens += e.tokens;
+            r += (r.empty() ? "" : "\n\n") + ("[" + e.nombre + "]\n") + sin_centro(e.trae.empty() ? "(not done)" : e.trae, cabe);
+        }
+        return r;
+    }
 
     // Herramientas de los agentes: las del programa (código, archivos, documentos, memoria, delegar) y los plugins.
     std::string herramientas_ejecutar(const std::string & nombre, const jsonv & args, ConversacionAgente & conv,
@@ -2562,9 +2821,14 @@ class Servidor {
             return "The user didn't allow running «" + nombre + "».";
         if (nombre == "buscar_documentos") return rag_.contexto(args.value("consulta", std::string()), args.value("cuantos", 5));
         if (nombre == "recordar") {
+            const std::string dato = args.value("dato", std::string());
+            if (es_secreto(dato)) return "ERROR: passwords, keys and card or document numbers aren't saved in the memory.";
+            std::lock_guard<std::recursive_mutex> l(mu_memoria());
             auto mem = cargar_memoria();
-            return memoria_anadir(mem, args.value("dato", std::string())) && guardar_memoria(mem) ? "Noted." : "Couldn't note it.";
+            for (const auto & d : mem) if (misma_nota(d.texto, dato) && (d.nube || !g_para_nube)) return "It was already noted.";
+            return memoria_anadir(mem, dato, g_para_nube, true) && guardar_memoria(mem) ? "Noted." : "Couldn't note it.";
         }
+        if (nombre == "mini_agentes") return mini_agentes(args, conv);
         if (nombre == "delegar") {
             // 🤝 Multiagente: otro agente (con su modelo) hace una parte y devuelve el resultado.
             const std::string otro = args.value("agente", std::string()), tarea = args.value("tarea", std::string());
@@ -2577,6 +2841,7 @@ class Servidor {
             sub.modelo = conv.modelo;
             sub.nivel = conv.nivel;
             sub.acceso = conv.acceso;
+            sub.solo_local = conv.local;
             sub.sistema = "";
             std::vector<Mensaje> ms;
             Mensaje m;
@@ -2837,19 +3102,27 @@ class Servidor {
         });
         srv_.Get("/api/memoria", [](const httplib::Request &, httplib::Response & r) {
             jsonv a = jsonv::array();
-            for (const auto & d : cargar_memoria()) a.push_back({{"texto", d.texto}, {"fecha", d.fecha}});
+            for (const auto & d : cargar_memoria()) a.push_back({{"texto", d.texto}, {"fecha", d.fecha}, {"nube", d.nube}, {"sola", d.sola}});
             responder_json(r, a);
         });
-        srv_.Post("/api/memoria", [](const httplib::Request & q, httplib::Response & r) {
+        srv_.Post("/api/memoria", [this](const httplib::Request & q, httplib::Response & r) {
             jsonv j;
             if (!leer_cuerpo(q, j)) return error_openai(r, 400, "JSON");
+            std::lock_guard<std::recursive_mutex> l(mu_memoria());
             auto mem = cargar_memoria();
             bool ok = false;
+            const auto el_de = [&](const std::string & t) { return std::find_if(mem.begin(), mem.end(), [&](const DatoMemoria & d) { return d.texto == t; }); };
             if (j.contains("borrar") && j["borrar"].is_number_integer()) {
                 const int i = j["borrar"];
                 if (i >= 0 && i < (int) mem.size()) { mem.erase(mem.begin() + i); ok = true; }
-            } else ok = memoria_anadir(mem, j.value("texto", ""));
-            if (ok) guardar_memoria(mem);
+            } else if (j.contains("olvidar")) {  // (por lo que dice: mientras miras la lista se puede haber anotado algo)
+                if (j["olvidar"] == true) { ok = !mem.empty(); mem.clear(); }
+                else if (const auto it = el_de(j.value("olvidar", std::string())); it != mem.end()) { mem.erase(it); ok = true; }
+            } else if (j.contains("de") && j["de"].is_string()) {  // quién lo puede ver
+                if (const auto it = el_de(j["de"].get<std::string>()); it != mem.end()) { it->nube = j.value("nube", false); ok = true; }
+            } else ok = memoria_anadir(mem, j.value("texto", ""), j.value("nube", true));
+            if (ok) ok = guardar_memoria(mem);
+            olvidar_bloques();
             responder_json(r, {{"ok", ok}});
         });
         srv_.Get("/api/agentes", [this](const httplib::Request &, httplib::Response & r) { responder_json(r, agentes_.json_todo()); });

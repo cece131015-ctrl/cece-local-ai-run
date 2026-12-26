@@ -143,6 +143,10 @@ details.herr pre{max-height:320px;margin:4px 0;color:var(--tenue)}
 .captura{display:block;max-width:100%;max-height:340px;margin-top:6px;border-radius:8px;border:1px solid var(--borde);cursor:zoom-in}
 .fotos{display:flex;flex-wrap:wrap;gap:8px;justify-content:flex-end}.m.user .captura{max-height:150px;margin:0}
 .traia{text-align:right;font-size:12.5px;color:var(--tenue)}.traia summary{cursor:pointer}.traia pre{text-align:left;white-space:pre-wrap;max-height:260px;overflow:auto;background:var(--panel);border:1px solid var(--borde);border-radius:8px;padding:8px 10px}
+.minis{display:grid;gap:6px;margin:8px 0;padding:10px 12px;border:1px solid var(--borde);border-radius:12px;font-size:13.5px}.minis>b{font-weight:550}
+.minis details>summary{cursor:pointer;display:grid;grid-template-columns:18px minmax(90px,auto) 1fr;gap:8px;list-style:none;align-items:baseline}.minis details>summary::-webkit-details-marker{display:none}
+.minis .que{color:var(--tenue);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.minis pre{white-space:pre-wrap;color:var(--tenue);margin:4px 0 4px 26px;max-height:260px}.minis .hecho .est{color:var(--ok)}.minis .mal .est{color:var(--mal)}
+.nota-mem{display:flex;gap:8px;align-items:baseline;flex-wrap:wrap;font-size:12.5px;color:var(--tenue);margin-top:8px}.nota-mem button{background:none;border:0;padding:0;color:var(--tenue);font:inherit;text-decoration:underline;cursor:pointer}
 .permiso{border:1px solid var(--aviso);background:color-mix(in srgb,var(--aviso) 9%,transparent);border-radius:12px;padding:10px 12px;margin:8px 0;color:var(--texto)}
 .abajo{width:100%;max-width:828px;margin:0 auto;padding:0 24px 12px;position:relative}
 .compositor{background:var(--panel);border:1px solid var(--borde);border-radius:20px;padding:12px 10px 10px;box-shadow:var(--sombra)}
@@ -375,7 +379,8 @@ a.btn{text-decoration:none;color:inherit}a.btn.prim{color:#000}
 
 <section class="vista" id="v-memoria">
   <h1>Memory</h1>
-  <p class="sub">What every model and chat remembers (the terminal ones too). In the chat you can say «remember that…» or «forget that…».</p>
+  <p class="sub">What the AI knows about you in every chat. It notes things down by itself, without asking, from what you tell it and what you do together. You can also say «remember that…» or «forget that…».</p>
+  <label class="fila" style="margin-bottom:10px"><input type="checkbox" class="inter" role="switch" id="mem-sola"> Note things down by itself</label>
   <div class="fila"><input type="text" id="mem-texto" placeholder="something to remember" style="flex:1"><button class="btn prim" onclick="anadirMemoria()">Add</button></div>
   <div id="memoria" style="margin-top:12px"></div>
 </section>
@@ -654,12 +659,12 @@ function evento(d, html, clase) { const e = document.createElement("div"); e.cla
 function fuera(d, html) { const e = document.createElement("div"); e.className = "evento"; e.innerHTML = html; d.querySelector(".fuera").appendChild(e); return e; }
 function paso(d, texto) { const e = document.createElement("div"); e.className = "dicho-paso"; e.textContent = texto; dentro(d).appendChild(e); d.razon = null; }
 const HACE = {ejecutar_codigo: "Run code", leer_archivo: "Read", escribir_archivo: "Write", editar_archivo: "Edit", listar_archivos: "List", buscar_en_archivos: "Search files", buscar_documentos: "Search documents", buscar_chats: "Search sessions",
-  recordar: "Remember", buscar_web: "Search the web", leer_web: "Open page", ver_imagen: "Look at image", ver_archivo: "Look at", delegar: "Delegate", tareas: "To-do"};
+  recordar: "Remember", buscar_web: "Search the web", leer_web: "Open page", ver_imagen: "Look at image", ver_archivo: "Look at", delegar: "Delegate", mini_agentes: "Helpers", tareas: "To-do", mas_herramientas: "More tools"};
 function herramienta(d, nombre, args) {
   const e = document.createElement("details"); e.className = "herr"; d.razon = null;
   const n = HACE[nombre] || nombre.replace(/^plugin_(mcp_)?/, "").replace(/_/g, " "), a = args && typeof args === "object" ? args : {"": args};
-  const corto = nombre === "tareas" ? "" : String(a.ruta ?? a.consulta ?? a.url ?? a.texto ?? a.tarea ?? a.codigo ?? Object.values(a)[0] ?? "").split("\n")[0].slice(0, 140);
-  e.innerHTML = `<summary><b>${esc(n)}</b> <code>${esc(corto)}</code></summary><pre>${esc(typeof a.codigo === "string" ? a.codigo : Array.isArray(a.tareas) ? a.tareas.map(t => ({hecha: "✓", en_curso: "▸"}[t.estado] || "○") + " " + t.texto).join("\n") : JSON.stringify(a, null, 2))}</pre>`;
+  const corto = nombre === "tareas" ? "" : nombre === "mini_agentes" && Array.isArray(a.tareas) ? a.tareas.map(t => t?.nombre || "").filter(Boolean).join(" · ").slice(0, 140) : String(a.ruta ?? a.consulta ?? a.url ?? a.texto ?? a.tarea ?? a.codigo ?? Object.values(a)[0] ?? "").split("\n")[0].slice(0, 140);
+  e.innerHTML = `<summary><b>${esc(n)}</b> <code>${esc(corto)}</code></summary><pre>${esc(typeof a.codigo === "string" ? a.codigo : Array.isArray(a.tareas) ? a.tareas.map(t => t.tarea ? "🐝 " + (t.nombre || "") + "\n" + t.tarea + "\n" : ({hecha: "✓", en_curso: "▸"}[t.estado] || "○") + " " + t.texto).join("\n") : JSON.stringify(a, null, 2))}</pre>`;
   dentro(d).appendChild(e); const p = d.querySelector(".pasos"); if (p) { p.classList.remove("nada"); p.dataset.n = +(p.dataset.n || 0) + 1; }
   if ($(".pest [data-t=pasos]").getAttribute("aria-selected") === "true") e.open = true;
   return e;
@@ -669,6 +674,26 @@ function acabarPasos(d, segundos) {
   const p = d.querySelector(".pasos"); if (!p || p.classList.contains("nada")) return;
   p.querySelector("summary").textContent = (segundos ? `Worked for ${segundos < 60 ? Math.round(segundos) + " s" : Math.floor(segundos / 60) + " min " + Math.round(segundos % 60) + " s"} · ` : "") + p.dataset.n + (p.dataset.n === "1" ? " step" : " steps");
   p.open = $(".pest [data-t=pasos]").getAttribute("aria-selected") === "true";
+}
+// 🐝 The helpers: one line each, with what it's doing; open it to see what it brought.
+function minis(d, ev) {
+  if (ev.lista) {
+    const e = evento(d, `<b>🐝 ${ev.lista.length} helper${ev.lista.length > 1 ? "s" : ""}${ev.juntos > 1 ? " at the same time" : ev.lista.length > 1 ? ", one after another" : ""}</b>` + ev.lista.map(x => `<details><summary><span class="est">○</span><span>${esc(x.nombre)}</span><span class="que">waiting</span></summary><pre>${esc(x.tarea)}</pre></details>`).join(""), "minis");
+    d.minis = e; return;
+  }
+  const f = d.minis?.querySelectorAll("details")[ev.n]; if (!f) return;
+  const est = f.querySelector(".est"), que = f.querySelector(".que");
+  if (ev.estado === "empieza") { est.textContent = "▸"; que.textContent = "thinking…"; }
+  else if (ev.estado === "trabaja") que.textContent = (HACE[ev.herramienta] || (ev.herramienta || "").replace(/^plugin_(mcp_)?/, "").replace(/_/g, " ")) + (ev.que ? " " + ev.que : "");
+  else { f.className = ev.estado; est.textContent = ev.estado === "hecho" ? "✓" : "✗"; que.textContent = (ev.que || "").split("\n")[0]; const p = document.createElement("pre"); p.textContent = "→ " + (ev.que || ""); f.appendChild(p); }
+}
+// 🧠 What the AI has noted down about you, by itself: you see it and can take it back.
+function notaMemoria(d, textos) {
+  for (const t of textos) {
+    const e = fuera(d, `<span>🧠 ${esc(t)}</span><button>Forget it</button>`); e.className = "nota-mem";
+    if (MOVIL) { e.querySelector("button").remove(); continue; }
+    e.querySelector("button").onclick = async () => { try { await api("/api/memoria", {olvidar: t}); e.remove(); } catch (x) { toast(x.message, true); } };
+  }
 }
 async function enviar() {
   const ta = $("#c-texto"), texto = ta.value.trim();
@@ -729,6 +754,8 @@ async function enviar() {
           else if (ev.tipo === "resultado") { if (!fila) fila = herramienta(d, ev.nombre, {}); resultado(fila, ev.texto); if (ev.imagen) { captura(evento(d, ""), ev.imagen); } }
           else if (ev.tipo === "pregunta") { decirMira(); pregunta(d, ev); }
           else if (ev.tipo === "sub") { let s = d.querySelector(".sub-" + CSS.escape(ev.agente)); if (!s) { s = evento(d, "🤝 <b>" + esc(ev.agente) + "</b>: <span></span>"); s.classList.add("sub-" + ev.agente); } s.querySelector("span").textContent += ev.texto; }
+          else if (ev.tipo === "mini") minis(d, ev);
+          else if (ev.tipo === "nota") notaMemoria(d, ev.textos);
           else if (ev.tipo === "permiso") { decirMira(); permiso(d, ev); }
           else if (ev.tipo === "aviso") { const e = evento(d, esc(ev.texto)); if (ev.imagen) captura(e, ev.imagen); }
           else if (ev.tipo === "error") VOZ.aviso = "✗ " + ev.texto, fuera(d, "✗ " + esc(ev.texto)).style.color = "var(--mal)";
@@ -744,6 +771,7 @@ async function enviar() {
     }
   } catch (e) { if (acabado) return; if (e.name !== "AbortError" && !(enMarcha && await esperarChat(enMarcha, d))) fuera(d, "✗ " + esc(e.message)).style.color = "var(--mal)"; acabarPasos(d); }
   await acabar();
+  await cargarSesiones().catch(() => {});
   const suya = sesiones.find(c => c.id === chatId); if (suya?.titulo && !controlador) $("#c-titulo").textContent = suya.titulo;
 }
 // 🎥 Live: the AI watches the screen by itself while it works; here it only says so.
@@ -825,7 +853,7 @@ async function captura(e, nombre) {
 }
 // ❓ The agent asks you something (the only thing it does with you).
 function pregunta(d, ev) {
-  const p = evento(d, `❓ <b>${esc(ev.texto)}</b><div class="fila"><input class="resp" style="flex:1" placeholder="Your answer"><button class="btn prim">Answer</button></div>`, "permiso");
+  const p = evento(d, `❓ ${ev.ayudante ? esc(ev.ayudante) + ": " : ""}<b>${esc(ev.texto)}</b><div class="fila"><input class="resp" style="flex:1" placeholder="Your answer"><button class="btn prim">Answer</button></div>`, "permiso");
   const inp = p.querySelector(".resp"), b = p.querySelector("button");
   const enviarR = async () => { b.disabled = inp.disabled = true; await api("/api/respuesta", {id: ev.id, texto: inp.value}).catch(e => toast(e.message, true)); p.querySelector(".fila").textContent = "→ " + inp.value; };
   b.onclick = enviarR;
@@ -833,7 +861,7 @@ function pregunta(d, ev) {
   inp.focus();
 }
 function permiso(d, ev) {
-  const p = evento(d, `${ev.admin ? "🛡️ <b>ADMINISTRATOR</b> · " : "🔐 "}The AI wants to use <b>${esc(HACE[ev.nombre] || ev.nombre.replace(/^plugin_(mcp_)?/, "").replace(/_/g, " "))}</b>:<pre>${esc(JSON.stringify(ev.args, null, 2))}</pre>
+  const p = evento(d, `${ev.admin ? "🛡️ <b>ADMINISTRATOR</b> · " : "🔐 "}${ev.ayudante ? `The helper «${esc(ev.ayudante)}»` : "The AI"} wants to use <b>${esc(HACE[ev.nombre] || ev.nombre.replace(/^plugin_(mcp_)?/, "").replace(/_/g, " "))}</b>:<pre>${esc(JSON.stringify(ev.args, null, 2))}</pre>
     <div class="fila"><button class="btn prim">Yes</button><button class="btn"${ev.admin ? " hidden" : ""}>Yes to all</button><button class="btn peligro">No</button></div>`, "permiso");
   const [si, todas, no] = p.querySelectorAll("button");
   const contestar = async (s, siempre) => { p.querySelectorAll("button").forEach(b => b.disabled = true); await api("/api/permiso", {id: ev.id, si: s, siempre}).catch(e => toast(e.message, true)); p.querySelector(".fila").textContent = s ? "✓ allowed" : "✗ not allowed"; };
@@ -1013,11 +1041,17 @@ async function buscarDocs() {
 // ---------- memory
 async function cargarMemoria() {
   const m = await api("/api/memoria");
-  $("#memoria").innerHTML = m.length ? "<table>" + m.map((d, i) => `<tr><td>${esc(d.texto)}<div class="tenue" style="font-size:12px">${esc(d.fecha)}</div></td>
-    <td style="width:1%"><button class="btn peq peligro" onclick="borrarMemoria(${i})">Forget</button></td></tr>`).join("") + "</table>" : '<div class="tenue">Empty.</div>';
+  $("#memoria").innerHTML = m.length ? "<table>" + m.map((d, i) => `<tr><td>${esc(d.texto)}<div class="tenue" style="font-size:12px">${esc(d.fecha)}${d.sola ? " · noted by the AI" : ""}</div></td>
+    <td style="width:1%;white-space:nowrap"><label class="tenue" style="font-size:12.5px" title="${d.nube ? "The models by API can read it too" : "Only the models of this computer read it"}"><input type="checkbox" data-nube="${i}" ${d.nube ? "checked" : ""}> also models by API</label></td>
+    <td style="width:1%"><button class="btn peq peligro" data-olvida="${i}">Forget</button></td></tr>`).join("") + '</table><p><button class="btn peq peligro" id="mem-todo">Forget everything</button></p>' : '<div class="tenue">Nothing yet.</div>';
+  const manda = async c => { try { await api("/api/memoria", c); } catch (e) { toast(e.message, true); } cargarMemoria(); };
+  document.querySelectorAll("#memoria [data-olvida]").forEach(b => b.onclick = () => manda({olvidar: m[+b.dataset.olvida].texto}));
+  document.querySelectorAll("#memoria [data-nube]").forEach(c => c.onchange = () => manda({de: m[+c.dataset.nube].texto, nube: c.checked}));
+  if (m.length) $("#mem-todo").onclick = () => confirm("Forget everything the AI knows about you?") && manda({olvidar: true});
+  const a = await api("/api/config").catch(() => []), n = a.find(x => x.clave === "notas"), s = $("#mem-sola");
+  s.checked = n?.valor !== "no"; s.onchange = async () => { try { await api("/api/config", {clave: "notas", valor: s.checked ? "" : "no"}); } catch (e) { toast(e.message, true); cargarMemoria(); } };
 }
 async function anadirMemoria() { const t = $("#mem-texto").value.trim(); if (!t) return; await api("/api/memoria", {texto: t}); $("#mem-texto").value = ""; cargarMemoria(); }
-async function borrarMemoria(i) { await api("/api/memoria", {borrar: i}); cargarMemoria(); }
 
 // ---------- settings
 const MOTORES = [

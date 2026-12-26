@@ -9,7 +9,7 @@
 Own C++ engine · OpenAI- and Anthropic-compatible API · web panel · agent that drives the computer · Windows, macOS, Linux, ARM64 and Android
 
 [![Tests](https://github.com/cece131015-ctrl/cece-local-ai-run/actions/workflows/pruebas.yml/badge.svg)](https://github.com/cece131015-ctrl/cece-local-ai-run/actions/workflows/pruebas.yml)
-![Version](https://img.shields.io/badge/version-6.3.0-blue)
+![Version](https://img.shields.io/badge/version-6.4.0-blue)
 ![Systems](https://img.shields.io/badge/Windows%20%7C%20macOS%20%7C%20Linux%20%7C%20ARM64%20%7C%20Android-informational)
 [![License](https://img.shields.io/badge/license-MIT-green)](LICENSE)
 
@@ -220,6 +220,9 @@ flowchart LR
 | 🧩 **Auto-connect** | if **Claude Code, Codex, OpenCode, Aider or Continue** are installed, the installer connects them as an *extra* option (their default stays): `cece-claude`, `codex --profile cece`… · `cece integrate --auto` |
 | 🖥️ **Web panel** | monitor (CPU, RAM, VRAM, tok/s), chat, models, downloads, history, integrations, settings |
 | 🤖 **Agents** | coder, researcher, coordinator… they run code and work with files |
+| 🐝 **Helpers** | for heavy work, the AI shares it out among up to six helpers like itself and joins what they bring (up to three at the same time with a model by API) |
+| 🧠 **Memory** | the AI notes down by itself what's worth remembering about you. You see it, delete it or turn it off in **Memory** |
+| 🔒 **What's local stays local** | what you say to a model of this computer, and what it notes down, is never sent to a company, even if you go on with a model by API in the same chat |
 | 🧭 **Router** | the `auto` model picks by task (your rules, or code / reasoning / fast) |
 | 📚 **RAG** | ask your documents (text, code, PDF) offline |
 | 🚥 **Reliable** | `503` + `Retry-After` when busy, clean stop with Ctrl+C, `/metrics` |

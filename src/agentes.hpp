@@ -10,6 +10,7 @@
 #include "api_ia.hpp"
 #include "chats.hpp"
 #include "mcp_cliente.hpp"
+#include "memoria.hpp"
 #include "plugins.hpp"
 #include "rag.hpp"
 
@@ -51,6 +52,11 @@ struct ConversacionAgente {
     std::shared_ptr<nlohmann::ordered_json> tareas;  // ✅ su lista de tareas (la enseña el panel)
     EmisorSSE * emisor = nullptr;
     std::shared_ptr<std::set<std::string>> permisos;  // herramientas con «sí a todas» en esta conversación
+    std::vector<DatoMemoria> memoria;  // 🧠 lo que se sabe de quien habla (va lo que pueda ver el modelo que conteste)
+    std::string chat;                  // el id de su conversación
+    std::string pregunta;              // lo último que se le ha dicho (para elegir qué memoria va)
+    bool local = false;                // contestó un modelo de este equipo
+    bool solo_local = false;           // 🔒 lo pide un modelo de este equipo: no puede acabar en una empresa
     std::shared_ptr<PeticionIA> ultima;               // 🏷 la última petición, con lo que respondió (para el título)
 };
 
@@ -94,6 +100,9 @@ inline const std::vector<InfoHerramienta> & herramientas_programa() {
          R"J({"type":"object","properties":{"url":{"type":"string","description":"https://…"},"desde":{"type":"integer","description":"character to go on from, if the page was long"}},"required":["url"]})J", false},
         {"ver_imagen", "Downloads an image from the internet so that you can look at it (and shows it to the user).",
          R"J({"type":"object","properties":{"url":{"type":"string","description":"address of the image"}},"required":["url"]})J", false},
+        {"mini_agentes", "For heavy work with two or more independent parts (looking into several things, reading many files, writing separate files, checking your work): creates helpers like you that do one part each, "
+                         "at the same time when it's possible, and brings you their answers. They don't see this conversation: give each one everything it needs. Don't use it for small things.",
+         R"J({"type":"object","properties":{"tareas":{"type":"array","description":"one per helper, six at most","items":{"type":"object","properties":{"nombre":{"type":"string","description":"two or three words"},"tarea":{"type":"string","description":"what to do, with all the details, paths and what to answer"}},"required":["nombre","tarea"]}}},"required":["tareas"]})J", false},
         {"delegar", "Gives a sub-task to another specialised agent and returns its answer.",
          R"J({"type":"object","properties":{"agente":{"type":"string"},"tarea":{"type":"string"}},"required":["agente","tarea"]})J", false},
     };
@@ -494,9 +503,9 @@ class Agentes {
         a.sistema = plan ? "You are in PLAN mode: you can only look. Read what you need (files, documents, the web), and then answer with a short plan: what you would change, in which "
                            "files, in what order and how you would check it. If something important isn't clear, ask it at the end. Don't write the finished code: the user will read the plan first."
                          : "Work in the user's folder with your tools. Look before you change something; make small changes with «editar_archivo»; then check that it works (run it, or its tests). "
-                           "For work with several steps keep the list with «tareas». If the user only talks or asks something you know, just answer, without tools. When you finish, say in a "
+                           "For work with several steps keep the list with «tareas». If the work is heavy and has independent parts, share them out with «mini_agentes». If the user only talks or asks something you know, just answer, without tools. When you finish, say in a "
                            "few lines what changed and what you couldn't check.";
-        a.herramientas = {"leer_archivo", "ver_archivo", "listar_archivos", "buscar_en_archivos", "buscar_documentos", "buscar_chats", "tareas"};
+        a.herramientas = {"leer_archivo", "ver_archivo", "listar_archivos", "buscar_en_archivos", "buscar_documentos", "buscar_chats", "tareas", "mini_agentes"};
         if (!plan) a.herramientas.insert(a.herramientas.end(), {"escribir_archivo", "editar_archivo", "ejecutar_codigo", "recordar", "plugins"});
         return a;
     }

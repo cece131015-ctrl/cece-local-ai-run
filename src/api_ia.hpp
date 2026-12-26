@@ -21,6 +21,7 @@
 #include <cstring>
 #include <memory>
 #include <random>
+#include <set>
 
 namespace cece {
 
@@ -46,6 +47,7 @@ struct PeticionIA {
     std::string sistema;
     std::vector<Mensaje> mensajes; // user / assistant
     std::vector<HerramientaAPI> herramientas;
+    std::set<std::string> pedidas; // 🧰 las que ha pedido con «mas_herramientas»
     bool sin_herramientas = false; // tool_choice "none"
     bool solo_web = false;         // sus herramientas son solo las de internet (una charla normal, no un agente que programa)
     std::string nivel;             // vacío: el de siempre

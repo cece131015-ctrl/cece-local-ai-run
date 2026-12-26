@@ -7,6 +7,7 @@
 #include "catalogo.hpp"
 #include "chats.hpp"
 #include "titulos.hpp"
+#include "notas.hpp"
 #include "gguf_info.hpp"
 #include "hardware.hpp"
 #include "memoria.hpp"
@@ -128,7 +129,7 @@ inline int cpu_take(const CpuBusRates& r, double blob, int n, const std::vector<
 }  // namespace cece::prefill
 // ==================================================================================================================================================
 
-static const char * kVersion = "6.3.0";
+static const char * kVersion = "6.4.0";
 static bool g_verbose = false;
 
 // ------------------------------------------------------------------ argumentos
@@ -181,7 +182,7 @@ static const std::map<std::string, std::string> & alias_opciones() {
         {"--open", "--abrir"}, {"--sounds", "--sonidos"}, {"--write", "--escribir"}, {"--yes", "--si"}, {"-y", "--si"}, {"--continue", "--continuar"},
         {"--context", "--contexto"}, {"--system", "--sistema"}, {"--think", "--pensar"}, {"--no-think", "--sin-pensar"},
         {"--no-thinking", "--sin-pensar"}, {"--quant", "--cuant"}, {"--choose", "--elegir"}, {"--no-color", "--sin-color"},
-        {"--threads", "--hilos"}, {"--mode", "--modo"}, {"--no-check", "--sin-revisar"}, {"--no-memory", "--sin-memoria"},
+        {"--threads", "--hilos"}, {"--think-cloud", "--pensar-nube"}, {"--mode", "--modo"}, {"--no-check", "--sin-revisar"}, {"--no-memory", "--sin-memoria"},
         {"--no-plugins", "--sin-plugins"}, {"--no-speculative", "--sin-especulativa"}, {"--speculative", "--especulativa"},
         {"--draft", "--borrador"}, {"--no-vision", "--sin-vision"}, {"--no-engram", "--sin-engram"}, {"--no-phone", "--sin-movil"},
         {"--phone-port", "--movil-puerto"}, {"--library", "--biblioteca"}, {"--no-predictor", "--sin-adivino"},
@@ -191,14 +192,14 @@ static const std::map<std::string, std::string> & alias_opciones() {
         {"--hardware-profile", "--equipo"}, {"--vram-margin", "--margen-vram"}, {"--load", "--carga"}, {"--input", "--entrada"},
         {"--output", "--salida"}, {"--model", "--modelo"}, {"--provider", "--proveedor"}, {"--external-dir", "--externo-dir"},
         {"--external-config", "--externo-config"}, {"--keep", "--conservar"}, {"--redo", "--rehacer"}, {"--permisos", "--permissions"}, {"--no-optimize", "--sin-optimizar"}, {"--close", "--cerrar"}, {"--help", "--ayuda"},
-        {"--disk", "--disco"}, {"--drive", "--disco"}, {"--gpus", "--gpu"}, {"--graphics", "--gpu"}, {"--gigant", "--magnitude"}, {"--no-hands", "--sin-manos"}};
+        {"--disk", "--disco"}, {"--drive", "--disco"}, {"--gpus", "--gpu"}, {"--graphics", "--gpu"}, {"--gigant", "--magnitude"}, {"--no-hands", "--sin-manos"}, {"--no-notes", "--sin-notas"}};
     return m;
 }
 // Values in English → the internal ones.
 static std::string valor_en_espanol(const std::string & op, const std::string & v) {
     const std::string x = minus(v);
     static const std::map<std::string, std::string> pensar = {{"low", "bajo"}, {"medium", "medio"}, {"high", "alto"}, {"custom", "personalizado"}};
-    if (op == "--pensar" && pensar.count(x)) return pensar.at(x);
+    if ((op == "--pensar" || op == "--pensar-nube") && pensar.count(x)) return pensar.at(x);
     if (op == "--precision" && x == "strict") return "estricta";
     if (op == "--modo" && x == "agent") return "agente";
     if (op == "--motor" && (x == "mixed")) return "mixto";
@@ -217,7 +218,7 @@ static Args leer_args(const std::vector<std::string> & a) {
                                       "--ayuda", "-h", "--help", "--version", "--medir", "--sin-especulativa",
                                       "--repetitivo", "--sin-mtp", "--sin-dflash", "--sin-adivino", "--sin-revisar", "--sin-perfil", "--sin-memoria", "--sin-plugins", "--todos",
                                       "--reordenar", "--abrir", "--escribir", "--accion", "--sin-vision", "--sin-engram", "--sin-movil",
-                                      "--auto", "--control", "--rehacer", "--conservar", "--sin-optimizar", "--sin-manos", "--progreso", "--sonidos"};
+                                      "--auto", "--control", "--rehacer", "--conservar", "--sin-optimizar", "--sin-manos", "--sin-notas", "--progreso", "--sonidos"};
     Args r;
     for (size_t i = 1; i < a.size(); ++i) {
         std::string x = a[i];
@@ -381,6 +382,7 @@ static const Ajuste kAjustes[] = {
     {"modo", "--modo", "chat|agente", "chat: talk; agente: the AI controls the whole computer to code and test"},
     {"permissions", "--permissions", "ask|free|admin", "🔐 what the agent may do on the computer: ask = it asks you before each action; free = it acts without asking, without administrator (default); admin = it acts without asking, as administrator (the system asks you once, at start)"},
     {"manos", "--sin-manos", "si/no", "🖐 normal sessions can use the browser and the apps of this computer (asking first, unless you give them full access)"},
+    {"notas", "--sin-notas", "si/no", "🧠 the AI notes down by itself what's worth remembering about you (you see and delete it in Memory)"},
     {"optimizar", "--sin-optimizar", "si/no", "🧹 at start, idle programs give back the RAM they don't need (Windows; nothing is closed)"},
     {"cerrar", "--cerrar", "texto", "🧹 programs to close when Cece starts, as with the X: discord,chrome (none by default)"},
     {"vision", "--vision", "auto|si|siempre|no", "👁 auto: the own engine writes (it can't see yet) and the other engines see; si: models with mmproj always see (another engine runs them, slower)"},
@@ -389,6 +391,7 @@ static const Ajuste kAjustes[] = {
     {"precision", "--precision", "normal|estricta", "estricta: K/V memory in 16 bits (the exact same text as llama.cpp: engine llama)"},
     {"contexto", "--contexto", "num", "chat context tokens (default: 65536, or less if the memory is short)"},
     {"pensar", "--pensar", "no|bajo|medio|alto|extra|max|xmax|personalizado", "how much it reasons before answering"},
+    {"pensar-nube", "--pensar-nube", "auto|no|bajo|medio|alto|extra|max|xmax", "☁️ how much the models by API reason when you don't choose it (auto: just enough, so that they answer soon)"},
     {"entrada", "--entrada", "num", "custom thinking: tokens to read (prompt and history)"},
     {"salida", "--salida", "num", "custom thinking: tokens to write (reasoning + answer)"},
     {"temp", "--temp", "num", "temperature (0 = always the most likely)"},
@@ -439,6 +442,9 @@ static const Ajuste * buscar_ajuste(const std::string & c_in) {
     if (c == "permisos" || c == "permission") c = "permissions";
     if (c == "optimize") c = "optimizar";
     if (c == "hands") c = "manos";
+    if (c == "notes") c = "notas";
+    if (c == "think-cloud" || c == "think-api") c = "pensar-nube";
+    if (c == "think") c = "pensar";
     if (c == "gigant" || c == "cece-gigant") c = "magnitude";
     if (c == "engine") c = "motor";
     if (c == "close") c = "cerrar";
@@ -502,6 +508,7 @@ static void aplicar_config(Args & a) {
             if (it.key() == "especulativa" && a.tiene("--sin-especulativa")) continue;
             if (it.key() == "kv" && a.tiene("--kv-f16")) continue;
             a.v[x->bandera] = v;
+            if (it.key() == "pensar") a.v["--pensar-guardado"] = "1";  // (no lo dijo la orden)
         }
     }
 }
@@ -2356,8 +2363,12 @@ static int cmd_claves(const Args & a) {
 template <class M>
 static int conversar(M & motor, const Args & a, const InfoModelo & m, const Equipo & e, Plan & plan, Chat & chat, const std::string & id) {
     chat.modelo = id;
+    constexpr bool por_api = std::is_same_v<M, MotorRemoto>;
+    const ParaNube para_nube(por_api);  // 🔒 lo que se habló con un modelo de este equipo no sale de él
     if (a.tiene("--sistema")) chat.sistema = a.str("--sistema");
     NivelPensar nivel = nivel_pensar(a, true);
+    if (std::is_same_v<M, MotorRemoto> && !a.tiene("--sin-pensar") && !nivel.personalizado() && (!a.tiene("--pensar") || a.tiene("--pensar-guardado")))
+        nivel = nivel_nube(minus(a.str("--pensar-nube", "auto")));  // ☁️
     const int max_pedido = (int) a.num("--max", 0);
     int max_tokens = max_pedido > 0 ? max_pedido : nivel.max_salida();  // personalizado: su salida
     // ¿Cabe el razonamiento del nivel en el contexto que hay?  Personalizado: si no cabe, entrada y salida se reducen
@@ -2558,11 +2569,24 @@ static int conversar(M & motor, const Args & a, const InfoModelo & m, const Equi
         return x;
     };
     auto sistema_actual = [&]() {
-        std::string s0 = sistema_con_memoria(chat.sistema, memoria);
-        if (con_web) s0 = internet::instrucciones() + (agente ? "" : "\n\n" + bloque_herramientas(herramientas)) + (s0.empty() ? "" : "\n\n" + s0);
-        if (agente) return ag.instrucciones() + "\n\n" + bloque_herramientas(herramientas) + (s0.empty() ? "" : "\n\n" + s0);
+        std::string s0 = sistema_con_memoria(chat.sistema, memoria_que_va(memoria, por_api, "", std::clamp<size_t>(motor.contexto() / 8, 600, 5000)));
+        const std::string bloque = std::is_same_v<M, MotorRemoto> ? std::string() : "\n\n" + bloque_herramientas(herramientas);  // (☁️ por API van aparte)
+        if (con_web) s0 = internet::instrucciones() + (agente ? "" : bloque) + (s0.empty() ? "" : "\n\n" + s0);
+        if (agente) return ag.instrucciones() + bloque + (s0.empty() ? "" : "\n\n" + s0);
         const std::string b = plugins_bloque(plugins, max_plugins);
         return b.empty() ? s0 : (s0.empty() ? b : s0 + "\n\n" + b);
+    };
+    HerramientasNube aparte;
+    if (std::is_same_v<M, MotorRemoto> && !herramientas.empty()) {
+        aparte.hs = herramientas_a_medida(herramientas, (size_t) std::max<uint32_t>(motor.contexto(), 8192) / 2);
+        aparte.en_texto = bloque_herramientas(herramientas);
+        for (const auto & h : aparte.hs) aparte.letras += letras_de(h);
+    }
+    const auto preguntar = [&]() {
+        g_herramientas_nube = aparte.hs.empty() ? nullptr : &aparte;
+        const Respuesta x = responder_entero(motor, vista_con_imagenes(chat, motor.ve_imagenes()), sistema_con_resumen(sistema_actual(), chat), nivel, max_tokens, chat.olvidados);
+        g_herramientas_nube = nullptr;
+        return x;
     };
     // 🏷 El nombre del chat lo pone la IA cuando ya ha contestado (Ctrl+C lo deja para otro día).
     std::string titulo_intentado;
@@ -2571,7 +2595,6 @@ static int conversar(M & motor, const Args & a, const InfoModelo & m, const Equi
         const std::string vez = chat.id + "/" + std::to_string(chat.mensajes.size());
         if (vez == titulo_intentado) return;
         titulo_intentado = vez;
-        constexpr bool por_api = std::is_same_v<M, MotorRemoto>;
         std::vector<Mensaje> h;
         if (por_api) h.push_back(titulo_en_corto(chat));
         else {
@@ -2593,6 +2616,30 @@ static int conversar(M & motor, const Args & a, const InfoModelo & m, const Equi
         chat.titulo_ia = titulo_definitivo(chat);
         guardar_chat(chat);
         std::printf("%s   🏷 %s%s\n", TENUE, t.c_str(), RESET);
+    };
+    // 🧠 Lo que conviene recordar de ti (notas.hpp): aquí se anota al dejar la conversación, para no hacerte esperar en cada mensaje.
+    const auto anotar = [&]() {
+        if (!con_memoria || a.tiene("--sin-notas") || chat.id.empty() || agente) return;
+        const std::string cuenta = lo_que_cuenta(chat);
+        const int n = (int) chat.mensajes.size();
+        chat.anotados = n;
+        if (cuenta.empty()) return poner_anotados(chat.id, n);
+        std::printf("%s🧠 Noting down what's worth remembering… (Ctrl+C: skip it)%s\n", TENUE, RESET);
+        std::fflush(stdout);
+        Mensaje q;
+        q.rol = "user";
+        q.texto = cuenta + "\n\n" + pedir_notas(cargar_memoria(), por_api);
+        q.local = !por_api;
+        NivelPensar no;
+        no.nombre = "no";
+        int olv = 0;
+        g_callado = true;
+        const Respuesta r = motor.responder(std::vector<Mensaje>{q}, std::string(), no, 220, olv);
+        g_callado = false;
+        if (r.parada || (r.texto.empty() && !r.error.empty())) return;
+        for (const auto & t : aplicar_notas(r.texto, por_api)) std::printf("%s🧠 Noted: %s%s\n", TENUE, t.c_str(), RESET);
+        poner_anotados(chat.id, n);
+        memoria = cargar_memoria();
     };
     if (!plugins.empty() && modo_plugins == 2)
         std::printf("%s⚠ The plugins don't fit in this model's context (%u tokens): the chat goes without them (use a larger --context).%s\n",
@@ -2671,13 +2718,14 @@ static int conversar(M & motor, const Args & a, const InfoModelo & m, const Equi
             else if (cmd == "/nuevo") {
                 guardar_chat(chat);
                 guardar_contexto(motor, chat);
+                anotar();
                 chat = Chat{};
                 chat.modelo = id;
                 std::printf("%s✓ New chat.%s\n", VERDE, RESET);
             }
             else if (cmd == "/recordar") {
                 if (!con_memoria) std::printf("%sMemory is off (--no-memory).%s\n", AMARILLO, RESET);
-                else if (memoria_anadir(memoria, arg) && guardar_memoria(memoria)) std::printf("%s🧠 Noted (%zu in memory).%s\n", VERDE, memoria.size(), RESET);
+                else if (memoria_anadir(memoria, arg, por_api) && guardar_memoria(memoria)) std::printf("%s🧠 Noted (%zu in memory).%s\n", VERDE, memoria.size(), RESET);
                 else std::printf("%sUse /recordar TEXT (if it was already noted it isn't repeated).%s\n", AMARILLO, RESET);
             }
             else if (cmd == "/plugins") {
@@ -2781,7 +2829,7 @@ static int conversar(M & motor, const Args & a, const InfoModelo & m, const Equi
         if (con_memoria) {   // «recuerda que…» / «olvida que…»: se apunta y además el mensaje llega al modelo
             std::string dato;
             const int que = memoria_pedida(texto, dato);
-            if (que > 0 && memoria_anadir(memoria, dato) && guardar_memoria(memoria))
+            if (que > 0 && memoria_anadir(memoria, dato, por_api) && guardar_memoria(memoria))
                 std::printf("%s🧠 Noted (%zu in memory).%s\n", VERDE, memoria.size(), RESET);
             else if (que < 0 && memoria_quitar_texto(memoria, dato) > 0 && guardar_memoria(memoria))
                 std::printf("%s🧠 Forgotten (%zu in memory).%s\n", VERDE, memoria.size(), RESET);
@@ -2795,6 +2843,7 @@ static int conversar(M & motor, const Args & a, const InfoModelo & m, const Equi
         u.hora = ahora();
         pend_img.clear();
         pend_txt.clear();
+        u.local = !por_api;
         chat.mensajes.push_back(u);
         if (agente && !a.tiene("--carpeta")) {  // 📁 una carpeta por proyecto
             std::error_code ec;
@@ -2819,7 +2868,7 @@ static int conversar(M & motor, const Args & a, const InfoModelo & m, const Equi
         };
         mirar();
         const int olvidados_antes = chat.olvidados;
-        const Respuesta r = responder_entero(motor, vista_con_imagenes(chat, motor.ve_imagenes()), sistema_con_resumen(sistema_actual(), chat), nivel, max_tokens, chat.olvidados);
+        const Respuesta r = preguntar();
         std::printf("\n");
         if (!r.error.empty() && r.texto.empty() && r.razonamiento.empty()) {
             std::printf("%s✗ %s%s\n", ROJO, r.error.c_str(), RESET);
@@ -2832,6 +2881,7 @@ static int conversar(M & motor, const Args & a, const InfoModelo & m, const Equi
         ia.razonamiento = r.razonamiento;
         ia.hora = ahora();
         ia.tok_s = r.tok_s;
+        ia.local = !por_api;
         chat.mensajes.push_back(ia);
         Engram::global().aprender(u.texto);  // 📖 lo que escribes y lo que responde, al diccionario
         Engram::global().aprender(r.texto);
@@ -2902,6 +2952,7 @@ static int conversar(M & motor, const Args & a, const InfoModelo & m, const Equi
             rm.texto = resultados;
             rm.hora = ahora();
             if (!imagen.empty()) rm.imagenes = {imagen};
+            rm.local = !por_api;
             chat.mensajes.push_back(rm);
             podar_vistas(chat.mensajes);  // 🧹 solo la última vista de la pantalla y de la página
             if (vigia_para) parar = true;
@@ -2916,7 +2967,7 @@ static int conversar(M & motor, const Args & a, const InfoModelo & m, const Equi
             std::fflush(stdout);
             mirar();
             compactar_conversacion(motor, chat, sistema_actual(), nivel, max_tokens, false);
-            const Respuesta r2 = responder_entero(motor, vista_con_imagenes(chat, motor.ve_imagenes()), sistema_con_resumen(sistema_actual(), chat), nivel, max_tokens, chat.olvidados);
+            const Respuesta r2 = preguntar();
             std::printf("\n");
             if (!r2.error.empty() && r2.texto.empty()) { std::printf("%s✗ %s%s\n", ROJO, r2.error.c_str(), RESET); break; }
             Mensaje ia2;
@@ -2925,6 +2976,7 @@ static int conversar(M & motor, const Args & a, const InfoModelo & m, const Equi
             ia2.razonamiento = r2.razonamiento;
             ia2.hora = ahora();
             ia2.tok_s = r2.tok_s;
+            ia2.local = !por_api;
             chat.mensajes.push_back(ia2);
             Engram::global().aprender(r2.texto);
             guardar_chat(chat);
@@ -2955,11 +3007,12 @@ static int conversar(M & motor, const Args & a, const InfoModelo & m, const Equi
             rm.texto = resultados;
             rm.imagenes = imgs;
             rm.hora = ahora();
+            rm.local = !por_api;
             chat.mensajes.push_back(rm);
             std::printf("%sAI ›%s ", MAGENTA, RESET);
             std::fflush(stdout);
             compactar_conversacion(motor, chat, sistema_actual(), nivel, max_tokens, false);
-            const Respuesta r2 = responder_entero(motor, vista_con_imagenes(chat, motor.ve_imagenes()), sistema_con_resumen(sistema_actual(), chat), nivel, max_tokens, chat.olvidados);
+            const Respuesta r2 = preguntar();
             std::printf("\n");
             if (!r2.error.empty() && r2.texto.empty()) { std::printf("%s✗ %s%s\n", ROJO, r2.error.c_str(), RESET); break; }
             Mensaje ia2;
@@ -2968,6 +3021,7 @@ static int conversar(M & motor, const Args & a, const InfoModelo & m, const Equi
             ia2.razonamiento = r2.razonamiento;
             ia2.hora = ahora();
             ia2.tok_s = r2.tok_s;
+            ia2.local = !por_api;
             chat.mensajes.push_back(ia2);
             guardar_chat(chat);
             std::printf("%s   %.1f tok/s · %d tokens%s%s\n", TENUE, r2.tok_s, r2.tokens, r2.parada ? " · cut" : "", RESET);
@@ -2994,11 +3048,12 @@ static int conversar(M & motor, const Args & a, const InfoModelo & m, const Equi
             rm.rol = "user";
             rm.texto = "[resultado de " + ll.nombre + "]\n" + res;
             rm.hora = ahora();
+            rm.local = !por_api;
             chat.mensajes.push_back(rm);
             std::printf("%sAI ›%s ", MAGENTA, RESET);
             std::fflush(stdout);
             compactar_conversacion(motor, chat, sistema_actual(), nivel, max_tokens, false);
-            const Respuesta r2 = responder_entero(motor, vista_con_imagenes(chat, motor.ve_imagenes()), sistema_con_resumen(sistema_actual(), chat), nivel, max_tokens, chat.olvidados);
+            const Respuesta r2 = preguntar();
             std::printf("\n");
             if (!r2.error.empty() && r2.texto.empty()) { std::printf("%s✗ %s%s\n", ROJO, r2.error.c_str(), RESET); break; }
             Mensaje ia2;
@@ -3007,6 +3062,7 @@ static int conversar(M & motor, const Args & a, const InfoModelo & m, const Equi
             ia2.razonamiento = r2.razonamiento;
             ia2.hora = ahora();
             ia2.tok_s = r2.tok_s;
+            ia2.local = !por_api;
             chat.mensajes.push_back(ia2);
             guardar_chat(chat);
         }
@@ -3016,6 +3072,7 @@ static int conversar(M & motor, const Args & a, const InfoModelo & m, const Equi
         std::printf("\n%s💾 Chat saved: %s%s\n", TENUE, chat.titulo.c_str(), RESET);
     }
     guardar_contextos_al_cerrar(motor, chat);
+    anotar();
     return 0;
 }
 

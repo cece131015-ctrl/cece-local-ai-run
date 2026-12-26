@@ -54,8 +54,8 @@ inline Mensaje titulo_en_corto(const Chat & c) {
     r.rol = "user";
     std::string suyo;
     for (const auto & m : c.mensajes)
-        if (m.rol == "user") { suyo = m.adjunto < m.texto.size() ? m.texto.substr(m.adjunto) : m.texto; break; }
-    r.texto = "[The user]\n" + cortar(suyo, 1500) + "\n\n[The answer]\n" + cortar(c.mensajes.back().texto, 1500) + "\n\n" + kPedirTitulo;
+        if (m.rol == "user" && !(g_para_nube && m.local)) { suyo = m.adjunto < m.texto.size() ? m.texto.substr(m.adjunto) : m.texto; break; }
+    r.texto = "[The user]\n" + cortar(suyo, 1500) + "\n\n[The answer]\n" + (g_para_nube && c.mensajes.back().local ? std::string() : cortar(c.mensajes.back().texto, 1500)) + "\n\n" + kPedirTitulo;
     return r;
 }
 

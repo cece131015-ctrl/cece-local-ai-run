@@ -413,6 +413,19 @@ inline void guardar_modelos(const Proveedor & p, const std::vector<std::string> 
         if (d.empty()) x.erase("datos"); else x["datos"] = d;
     });
 }
+// 🏃 Para lo que hace Cece por su cuenta (el título, las notas): uno pequeño de la misma empresa.  Contesta antes y no gasta los tokens
+// por minuto del que usas.  Vacío: no tiene, o no se sabe.
+inline std::string modelo_de_recados(const Proveedor & p, const std::string & usado) {
+    static const char * buenos[] = {"gpt-oss-20b", "flash-lite", "llama-3.1-8b", "haiku", "-nano", "-mini", "mistral-small", "ministral", "-flash", "-8b", "-9b"};
+    const auto lista = modelos_de(p).lista;
+    for (const char * b : buenos)
+        for (const auto & m : lista) {
+            if (!contiene(minus(m), b) || m == usado) continue;
+            if (mezcla_de_pago(p) && !modelo_gratis(m)) continue;
+            return m;
+        }
+    return "";
+}
 inline DatoModelo dato_de(const Proveedor & p, const std::string & modelo) {
     DatoModelo r;
     const auto leido = modelos_ia();

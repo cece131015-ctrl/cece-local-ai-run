@@ -1100,7 +1100,9 @@ def probar_graficas(modelo):
         c, s = con()
         comprobar("sin elegir: la dedicada, y se le dice a Cece Gigant Model Motor", c, s, 0, ["y responde", "gráficas: vulkan:aa"])
         c, s = con(CECE_PRUEBA_GPUS=RTX)
-        comprobar("con una sola gráfica no hay nada que decir", c, s, 0, ["y responde", "gráficas: auto"])
+        comprobar("con una sola NVIDIA: por Vulkan", c, s, 0, ["y responde", "gráficas: vulkan:aa"])
+        c, s = con(CECE_PRUEBA_GPUS=RADEON)
+        comprobar("con una sola gráfica que no es NVIDIA no hay nada que decir", c, s, 0, ["y responde", "gráficas: auto"])
         c, s = con(MENTIRA_RARO="antiguo")
         comprobar("sin elegir, y un Cece Gigant Model Motor de antes: como siempre", c, s, 0, ["y responde", "gráficas: auto"], no_espera=["can't be told"])
         c, s = prog(["gpu", "both"], env=env)
@@ -1114,7 +1116,9 @@ def probar_graficas(modelo):
         c, s = con(MENTIRA_RARO="radeon")
         comprobar("si no puede con una de las dos, lo dice y va con la otra", c, s, 0, ["Cece Gigant Model Motor can't use AMD Radeon 780M Graphics: it has no subgroup of 32", "y responde", "gráficas: vulkan:aa"])
         c, s = con(MENTIRA_RARO="cuda")
-        comprobar("con CUDA disponible, la NVIDIA va por CUDA", c, s, 0, ["y responde", "gráficas: cuda:aa,vulkan:bb"])
+        comprobar("aunque tenga CUDA, la NVIDIA va por Vulkan", c, s, 0, ["y responde", "gráficas: vulkan:aa,vulkan:bb"])
+        c, s = con(MENTIRA_RARO="cuda", CECE_GIGANT_CUDA="1")
+        comprobar("CECE_GIGANT_CUDA=1: por CUDA", c, s, 0, ["y responde", "gráficas: cuda:aa,vulkan:bb"])
         c, s = prog(["gpu", "radeon"], env=env)
         comprobar("cece gpu radeon", c, s + ajuste(), 0, ["runs on: AMD Radeon 780M Graphics", "AMD Radeon 780M Graphics"], no_espera=["NVIDIA"])
         c, s = con()
@@ -2003,7 +2007,9 @@ class ModeloGuion:
         class H(http.server.BaseHTTPRequestHandler):
             def log_message(self, *a): pass
             def do_POST(self):
-                b = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+                sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+                from ia_falsa import aplanar
+                b = aplanar(json.loads(self.rfile.read(int(self.headers["Content-Length"]))))
                 if "Name this conversation" in json.dumps(b["messages"][-1]["content"]):  # 🏷 el título, fuera del guion
                     yo.titulos.append(b)
                     x = yo.titulo
@@ -2081,7 +2087,7 @@ def probar_sesiones():
         editar = ("editar_archivo", {"ruta": "a.py", "buscar": "    return a - b\n", "poner": "    return a + b\n"})
         evs = hablar([[("tareas", {"tareas": [{"texto": "arreglar suma", "estado": "en_curso"}, {"texto": "probar", "estado": "pendiente"}]}), ("leer_archivo", {"ruta": "a.py"})],
                       [editar], [("ejecutar_codigo", {"lenguaje": "python", "codigo": "exec(open('a.py').read())"})], [("plugin_mcp_reves_del_reves", {"t": "abc"})], "Arreglado."], permiso=True, modo="estandar", acceso="preguntar")
-        ofrecidas = lambda: re.findall(r'"name":"(\w+)"', json.dumps([m for m in ia.vistas[0]["messages"] if m["role"] == "system"], ensure_ascii=False).replace("\\", ""))
+        ofrecidas = lambda: [t["function"]["name"] for t in ia.vistas[0].get("tools", [])] + re.findall(r'"name":"(\w+)"', json.dumps([m for m in ia.vistas[0]["messages"] if m["role"] == "system"], ensure_ascii=False).replace("\\", ""))
         nombres = ofrecidas()
         t = ver(evs)
         comprobar("sesión: trabaja en su carpeta, pide permiso, lleva la lista y usa un plugin de otros", 0,
@@ -2317,14 +2323,14 @@ def probar_nube():
         limites = {x["id"]: x for x in json.loads(pedir("GET", "/api/claves")[1])}["lenta"]["uso"]
         antes = len(visto["lenta"])
         t1, a1, _ = charlar(modelo="lenta:", modo="estandar", carpeta=str(obra), mensaje="mira la carpeta y dime qué hay")
-        sis = visto["lenta"][antes]["messages"][0]["content"]  # (la última es la del título)
+        sis = ia_falsa.instrucciones(visto["lenta"][antes])  # (la última es la del título)
         pedir("POST", "/api/claves", {"accion": "poner", "proveedor": "lenta", "clave": CLAVE})  # (olvida lo aprendido)
         antes2 = len(visto["lenta"])
         t2, a2, _ = charlar(modelo="lenta:", modo="estandar", carpeta=str(obra), mensaje="lee largo.txt " + "y cuéntame " * 6000)
         comprobar("☁ el plan deja pocos tokens por minuto: se manda menos (y las herramientas, resumidas) en vez de dar error", 0,
-                  f"{largo}\n{limites['limites']}\nsesión: {t1} «{a1}» en {len(visto['lenta']) - antes}… · instrucciones {len(sis)} letras · navegador {'- navegador(accion' in sis} · leer {'- leer_archivo(ruta' in sis} · cómo {'<tool_call>' in sis}\n"
-                  f"sin saberlo: {t2} «{a2}» · {[sum(len(m['content']) for m in c['messages']) // 4 + (c.get('max_tokens') or 0) <= 8000 for c in visto['lenta'][antes2:]]}", 0,
-                  ["eco: lenta", "'tpm': 8000", "sesión: eco: lenta", "navegador True · leer True · cómo True", "sin saberlo: eco: lenta", ", True]"], ["✗", "answered 413"])
+                  f"{largo}\n{limites['limites']}\nsesión: {t1} «{a1}» en {len(visto['lenta']) - antes}… · instrucciones {len(sis)} letras · navegador {'- navegador(accion' in sis} · leer {'- leer_archivo(ruta' in sis} · aparte {'tools' in visto['lenta'][antes]}\n"
+                  f"sin saberlo: {t2} «{a2}» · {[(sum(len(m['content']) for m in c['messages']) + len(json.dumps(c.get('tools') or ''))) // 4 + (c.get('max_tokens') or 0) <= 8000 for c in visto['lenta'][antes2:]]}", 0,
+                  ["eco: lenta", "'tpm': 8000", "sesión: eco: lenta", "navegador True · leer True · aparte True", "sin saberlo: eco: lenta", ", True]"], ["✗", "answered 413"])
         # 🔁 El relevo
         nueva("buena"); nueva("ojos")
         usar(ojos=False)
@@ -2373,6 +2379,179 @@ $r = Bajar "$url-no-esta" (Join-Path $tmp "otra") "" -Callado
 $r = Bajar "$url-mala" (Join-Path $tmp "mala") ("0" * 64) -Callado
 "mala: $r"
 """
+
+
+def probar_ayudantes(modelo=None):
+    """🧰🐝🧠🔒 Con una IA por API: sus herramientas aparte (y si no las admite, en el texto), mini agentes a la vez, lo que anota sola de ti, y que lo
+    hablado con un modelo de este equipo (`modelo`) no salga de él."""
+    import http.client
+    sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+    import ia_falsa
+    from ia_falsa import IaFalsa, CLAVE
+    ia, M = IaFalsa(), ia_falsa._Manejador
+    M.nube.clear(); M.guiones.clear()
+    visto = M.nube
+    casa = pathlib.Path(tempfile.mkdtemp(prefix="cece-ayuda-"))
+    obra = casa / "obra"
+    obra.mkdir()
+    for n in ("uno", "dos", "tres"): (obra / f"{n}.txt").write_text(f"dato-{n}\n")
+    with socket.socket() as x:
+        x.bind(("127.0.0.1", 0)); puerto = x.getsockname()[1]
+    env = {k: v for k, v in ENV.items() if not k.endswith("_API_KEY") and k != "HF_TOKEN"}
+    env.update(CECE_HOME=str(casa / "d"), NO_PROXY="127.0.0.1", no_proxy="127.0.0.1", CECE_PRUEBA_SIN_ESPERA="1")
+    # (el modelo de este equipo: un motor de mentira que repite lo último que le llega; en Windows un script no se puede arrancar así)
+    falso, reg = casa / "motor", casa / "local.txt"
+    if WIN: modelo = None
+    falso.write_text(f'#!/bin/sh\nexec "{sys.executable}" "{pathlib.Path(__file__).resolve().parent / "magnitude_falso.py"}" "$@"\n')
+    falso.chmod(0o755)
+    env.update(CECE_GIGANT=str(falso), MAGNITUDE_FALSO_REGISTRO=str(reg), GEMINI_BASE_URL=ia.url)
+    registro = open(casa / "salida.txt", "wb")
+    srv = subprocess.Popen([PROGRAMA, "serve", "--port", str(puerto), "--engine", "gigant-only", "--sin-movil", "--sin-color"], env=env, stdout=registro, stderr=subprocess.STDOUT)
+    token = [""]
+
+    def pedir(metodo, ruta, cuerpo=None):
+        h = http.client.HTTPConnection("127.0.0.1", puerto, timeout=120)
+        try:
+            h.request(metodo, ruta, json.dumps(cuerpo) if cuerpo is not None else None, {"Content-Type": "application/json", "X-Cece-Token": token[0]})
+            r = h.getresponse()
+            return r.status, r.read().decode("utf-8", "replace")
+        except OSError as e:
+            return 0, str(e)
+        finally:
+            h.close()
+
+    def charlar(modelo, mensaje, **mas):
+        t = pedir("POST", "/api/chat", {"mensaje": mensaje, "nivel": "no", "memoria": False, "web": False, "modelo": modelo, "carpeta": str(obra), "acceso": "libre", **mas})[1]
+        ev = [json.loads(l[6:]) for l in t.splitlines() if l.startswith("data: {")]
+        return ev, "".join(e.get("texto", "") for e in ev if e.get("tipo") == "texto"), " | ".join(e.get("texto", "") for e in ev if e.get("tipo") in ("aviso", "error"))
+
+    llamar = lambda herramienta, /, **a: "<tool_call>\n" + json.dumps({"name": herramienta, "arguments": a}, ensure_ascii=False) + "\n</tool_call>"
+    memoria = lambda: json.loads(pedir("GET", "/api/memoria")[1])
+    chat_de = lambda ev: next(e["chat"] for e in ev if e["tipo"] == "inicio")
+    try:
+        for _ in range(120):
+            if pedir("GET", "/health")[0] == 200: break
+            time.sleep(0.5)
+        token[0] = re.search(r'const TOKEN = "([^"]+)"', pedir("GET", "/")[1]).group(1)
+        for n in ("buena", "torpe", "sinherr"): pedir("POST", "/api/claves", {"accion": "nueva", "nombre": n, "url": f"{ia.url}/nube/{n}/v1", "clave": CLAVE})
+        pedir("POST", "/api/nube", {"relevo": False})
+
+        # 🧰 Aparte, como las pide cada una
+        M.guiones["buena"] = ["Miro dos.\n" + llamar("leer_archivo", ruta="uno.txt") + llamar("leer_archivo", ruta="dos.txt"), lambda u: f"He leído: {u.strip()}", "Un título"]
+        ev, dicho, mal = charlar("buena:", "lee uno y dos", modo="estandar")
+        c2 = visto["buena"][1]
+        roles = [x["role"] for x in c2["messages"]]
+        contado = [(e["nombre"], e["args"]) for e in ev if e["tipo"] == "herramienta"]
+        guardado = json.loads(pedir("GET", "/api/chats/" + chat_de(ev))[1])
+        M.guiones["buena"] = ["Sigo.", "Otro título"]
+        ev, d2, m2 = charlar("buena:", "sigue", modo="estandar", chat=chat_de(ev))
+        comprobar("🧰 las herramientas van aparte: dos a la vez, con argumentos a trozos, y sus resultados en su sitio", 0,
+                  f"{dicho} «{mal}» {contado}\n{roles} {[x.get('content') for x in c2['messages'] if x['role'] == 'tool']} en el texto {'<tool' in json.dumps(c2['messages'])}\n"
+                  f"en el chat {guardado['mensajes'][1]['texto'].count('<tool_call>')} · sigue {d2} «{m2}» {[x['role'] for x in visto['buena'][-2]['messages']][:6]}", 0,
+                  ["Miro dos.", "He leído: dato-dos «»", "('leer_archivo', {'ruta': 'uno.txt'}), ('leer_archivo', {'ruta': 'dos.txt'})", "['system', 'user', 'assistant', 'tool', 'tool'] ['dato-uno', 'dato-dos'] en el texto False",
+                   "en el chat 2 · sigue Sigo. «» ['system', 'user', 'assistant', 'tool', 'tool', 'assistant']"])
+        for n in ("torpe", "sinherr"): M.guiones[n] = [llamar("leer_archivo", ruta="tres.txt"), "Leído.", "Un título"]
+        _, d1, m1 = charlar("torpe:", "lee tres", modo="estandar")
+        _, d2, m2 = charlar("sinherr:", "lee tres", modo="estandar")
+        comprobar("🧰 si a la empresa le sale mal la llamada, se repite; y si el modelo no las admite, van en el texto", 0,
+                  f"torpe {d1} «{m1}» aparte {['tools' in c for c in visto['torpe'][:4]]}\nsinherr {d2} «{m2}» aparte {['tools' in c for c in visto['sinherr'][:3]]} resultado {'dato-tres' in str(visto['sinherr'][2]['messages'][-1])}", 0,
+                  ["torpe Leído. «» aparte [True, True, True, True]", "sinherr Leído. «» aparte [True, False, False] resultado True"])
+
+        pedir("POST", "/api/claves", {"accion": "poner", "proveedor": "google", "clave": CLAVE})
+        ev, dicho, mal = charlar("google:gemini-3.1-pro-preview", "usa leer_archivo", modo="estandar")
+        comprobar("🧰 Gemini: la llamada con su firma de vuelta y el resultado con su nombre", 0, f"{dicho} «{mal}»", 0, ["Voy.", "firma FIRMA-1 leer_archivo=dato-uno «»"])
+        pedir("POST", "/api/claves", {"accion": "quitar", "proveedor": "google"})
+
+        # 🐝 Mini agentes: tres a la vez, cada uno con lo suyo; no crean más ni tocan la lista
+        dentro, tope, mu = [0], [0], threading.Lock()
+
+        def guion(c):
+            sis, ultimo = ia_falsa.instrucciones(c), str(c["messages"][-1]["content"])
+            if "You are a helper" not in sis:
+                if "Name this conversation" in ultimo: return "Un título"
+                if c["messages"][-1]["role"] == "tool": return "Todo junto: " + ultimo.replace("\n", " ")
+                return "Lo reparto.\n" + llamar("mini_agentes", tareas=[{"nombre": n, "tarea": f"Resume {n}.txt en {n}.md"} for n in ("uno", "dos", "tres")])
+            if "- mini_agentes(" in sis or "- tareas(" in sis or "- navegador(" in sis: return "TENGO DE MÁS"
+            with mu:
+                dentro[0] += 1; tope[0] = max(tope[0], dentro[0])
+            time.sleep(0.5)
+            with mu: dentro[0] -= 1
+            n = re.search(r"Resume (\w+)\.txt", next(x["content"] for x in c["messages"] if x["role"] == "user")).group(1)
+            return f"Listo {n}." if c["messages"][-1]["role"] == "tool" else llamar("escribir_archivo", ruta=f"{n}.md", contenido=f"resumen de {n}")
+        M.guiones["buena"] = guion
+        t0 = time.time()
+        ev, dicho, mal = charlar("buena:", "resume los tres archivos", modo="estandar")
+        minis = [e for e in ev if e["tipo"] == "mini"]
+        comprobar("🐝 mini agentes: tres a la vez, cada uno hace su parte y quien reparte lo junta", 0,
+                  f"{dicho} «{mal}» a la vez {tope[0]} en {time.time() - t0:.1f} s\n{sorted(x.name + '=' + x.read_text() for x in obra.glob('*.md'))}\n{[x['nombre'] for x in minis[0]['lista']]} "
+                  f"hechos {sum(e.get('estado') == 'hecho' for e in minis)} trabajan {sorted({e.get('herramienta', '') for e in minis} - {''})} permisos {sum(e['tipo'] == 'permiso' for e in ev)}", 0,
+                  ["Lo reparto.", "Todo junto: [uno] Listo uno.  [dos] Listo dos.  [tres] Listo tres. «» a la vez 3", "['dos.md=resumen de dos', 'tres.md=resumen de tres', 'uno.md=resumen de uno']",
+                   "['uno', 'dos', 'tres'] hechos 3 trabajan ['escribir_archivo'] permisos 0"])
+        _, dicho, _ = charlar("buena:", "resume los tres archivos", modo="plan", acceso="")
+        comprobar("🐝 en modo plan los ayudantes tampoco cambian nada", 0, dicho + str((visto["buena"][-2]["messages"][-1])), 0, ["Todo junto"], ["TENGO DE MÁS"])
+
+        # 🧠 Lo que cuentas, anotado sin preguntar
+        notas = "+ Se llama Ana\n+ Está haciendo un juego de naves en HTML\n+ Su clave es sk-abc123def456ghi789\n- esto no estaba"
+        M.guiones["buena"] = ["Encantado, Ana.", "Un título", notas]
+        antes = len(visto["buena"])
+        ev, dicho, _ = charlar("buena:", "Me llamo Ana y estoy haciendo un juego de naves en HTML", modo="chat", memoria=True)
+        nota = next((e["textos"] for e in ev if e["tipo"] == "nota"), None)
+        van = len(visto["buena"]) - antes
+        antes = len(visto["buena"])
+        M.guiones["buena"] = ["París.", "Capital de Francia"]
+        charlar("buena:", "¿Cuál es la capital de Francia?", modo="chat", memoria=True)
+        sis, van2 = ia_falsa.instrucciones(visto["buena"][antes]), len(visto["buena"]) - antes
+        M.guiones["buena"] = ["Vale.", "Un título", "+ Ana se llama\n+ Tiene una perra que se llama Luna"]
+        charlar("buena:", "Mi perra se llama Luna", modo="chat", memoria=True)
+        quedan = [(d["texto"], d["nube"], d["sola"]) for d in memoria()]
+        pedir("POST", "/api/memoria", {"olvidar": "Se llama Ana"})
+        pedir("POST", "/api/config", {"clave": "notas", "valor": "no"})
+        antes = len(visto["buena"])
+        M.guiones["buena"] = ["Vale.", "Un título", "+ No debería estar"]
+        charlar("buena:", "Mi color favorito es el azul", modo="chat", memoria=True)
+        sis3, van3 = ia_falsa.instrucciones(visto["buena"][antes]), len(visto["buena"]) - antes
+        pedir("POST", "/api/config", {"clave": "notas", "valor": ""})
+        comprobar("🧠 anota sola lo que cuentas (ni claves ni repetido), lo sabe en otro chat, y se borra y se apaga", 0,
+                  f"{dicho} nota {nota} en {van} peticiones · una pregunta suelta {van2} · lo sabe {'- Se llama Ana' in sis and 'juego de naves' in sis}\nquedan {quedan}\napagado {van3} · olvidado {'Se llama Ana' not in sis3 and 'Luna' in sis3}", 0,
+                  ["nota ['Se llama Ana', 'Está haciendo un juego de naves en HTML'] en 3 peticiones · una pregunta suelta 2 · lo sabe True",
+                   "quedan [('Se llama Ana', True, True), ('Está haciendo un juego de naves en HTML', True, True), ('Tiene una perra que se llama Luna', True, True)]", "apagado 2 · olvidado True"])
+
+        # 🔒 Lo hablado con un modelo de este equipo se queda en él
+        if modelo:
+            M.guiones["buena"] = lambda c: "Un título" if "Name this conversation" in str(c["messages"][-1]["content"]) else "NONE" if "long-term memory" in str(c["messages"][-1]["content"]) else "Contesto yo."
+            visto["buena"].clear()
+            f = casa / "d" / "UserAndChats" / "memoria.json"
+            j = json.loads(f.read_text(encoding="utf-8")); j["datos"].append({"texto": "NOTA-DE-CASA", "fecha": "2026-12-26"}); f.write_text(json.dumps(j), encoding="utf-8")
+            pedir("POST", "/api/claves", {"accion": "nueva", "nombre": "ojos", "url": f"{ia.url}/nube/ojos/v1", "clave": CLAVE})
+            png_prueba(casa / "foto.png")
+            foto = "data:image/png;base64," + __import__("base64").b64encode((casa / "foto.png").read_bytes()).decode()
+            ev, _, mal1 = charlar(str(modelo), "SECRETO-LOCAL uno: mi plan", modo="chat", memoria=True, imagenes=[foto])
+            cid = chat_de(ev)
+            aqui = reg.read_text(encoding="utf-8")
+            ev, d2, avisos = charlar("buena:", "y ahora qué", modo="chat", memoria=True, chat=cid)
+            ev, d3, _ = charlar("buena:", "sigue tú", modo="chat", memoria=True, chat=cid)
+            marcas = [x.get("local", False) for x in json.loads(pedir("GET", "/api/chats/" + cid)[1])["mensajes"]]
+            M.guiones["buena"] = [llamar("buscar_chats", texto="SECRETO-LOCAL"), "Nada.", "Un título"]
+            charlar("buena:", "busca lo que hablamos del plan", modo="estandar", memoria=True)
+            _, _, mal2 = charlar("modelo-que-ya-no-esta", "SECRETO-LOCAL dos", modo="chat")
+            todo = json.dumps(visto["buena"], ensure_ascii=False)
+            van = sum(map(len, visto.values()))
+            ev, d4, _ = charlar(str(modelo), "DI «" + llamar("mini_agentes", tareas=[{"nombre": n, "tarea": f"DI «{n} hecho»"} for n in ("a", "b")]) + "»", modo="estandar")
+            minis = [e for e in ev if e["tipo"] == "mini"]
+            comprobar("🐝🔒 los ayudantes de un modelo de este equipo trabajan en este equipo, por turnos", 0,
+                      f"trae {[e.get('que') for e in minis if e.get('estado') == 'hecho']} · {minis[0].get('juntos') if minis else '-'} a la vez · a la nube {sum(map(len, visto.values())) - van}", 0,
+                      ["trae ['a hecho', 'b hecho'] · 1 a la vez · a la nube 0"])
+            comprobar("🔒 lo hablado con un modelo de este equipo (y lo que anotó) no llega a ninguna empresa", 0,
+                      f"local «{mal1}» la sabe {'NOTA-DE-CASA' in aqui} y también lo demás {'Luna' in aqui} · marcas {marcas}\n{d2} «{avisos}» {d3}\nsale {'SECRETO-LOCAL uno' in todo} {'NOTA-DE-CASA' in todo} {'SECRETO-LOCAL dos' in todo} · la foto {len(visto.get('ojos', []))} · busca {[m['content'] for c in visto['buena'] for m in c['messages'] if m['role'] == 'tool']}\n{mal2}", 0,
+                      ["local «» la sabe True y también lo demás True · marcas [True, True, False, False, False, False]", "Contesto yo. «🔒 What you talked about with the model of this computer stays here: buena starts from this message» Contesto yo.",
+                       "sale False False False · la foto 0 · busca ['Nothing found.']"])
+    finally:
+        srv.terminate()
+        try: srv.wait(20)
+        except Exception: srv.kill()
+        registro.close()
+        if fallos: print((casa / "salida.txt").read_text(errors="replace")[-3000:])
+        shutil.rmtree(casa, ignore_errors=True)
 
 
 def probar_descarga_instalador():
@@ -2548,7 +2727,7 @@ def probar_manos():
               lambda u: llamar("navegador", accion="escribir", n=numero(u, "Tu nombre"), texto="Ana"), lambda u: llamar("navegador", action="select", n=numero(u, "Talla"), texto="grande"),
               lambda u: llamar("navegador", action="click", n=numero(u, "Reservar")), "Hecho: reservado.")
         hechos, permisos, dicho = charlar(mensaje="Abre el buscador, busca la tienda de cece y reserva una talla grande para Ana", modo="estandar", acceso="preguntar")
-        sis = visto["buena"][0]["messages"][0]["content"]
+        sis = ia_falsa.instrucciones(visto["buena"][0])
         comprobar("🖐 una sesión normal abre el buscador, entra en un resultado, rellena y pulsa (y pregunta antes de tocar)", 0,
                   "\n".join(cortar_t(h, 420) for h in hechos) + f"\npermisos {permisos}\n{visitas}\n{dicho}\nmanos {'opens a real browser window' in sis} · repetidos {'plugin_chrome_abrir' in sis}", 0,
                   ["Opened http://127.0.0.1", "La tienda de Cece", "It opened in a new tab", "Typed «Ana»", "Chose «grande»", "The page showed a message (confirm): «¿Lo reservo?» — accepted", "Reservado para Ana talla g",
@@ -2557,11 +2736,11 @@ def probar_manos():
         _, p2, d2 = charlar(deja=False, mensaje="abre el navegador y pulsa en otra cosa", modo="chat", web=True)
         guion("Sin más.")
         charlar(mensaje="hola, ¿qué tal?", modo="chat", web=True)
-        s3 = visto["buena"][-1 if "opens a real" in str(visto["buena"][-1]["messages"][0]["content"]) else -2]["messages"][0]["content"]
+        s3 = "".join(ia_falsa.instrucciones(x) for x in visto["buena"][-2:])
         guion("Miro.")
         antes = len(visto["buena"])
         charlar(mensaje="abre el navegador", modo="estandar", acceso="leer")
-        s4 = visto["buena"][antes]["messages"][0]["content"]
+        s4 = ia_falsa.instrucciones(visto["buena"][antes])
         # 🛡 Lo que llega de fuera sin permiso para controlar el PC (así lo manda el servidor del móvil), aunque lo pida.
         antes = len(visto["buena"])
         guion(llamar("navegador", accion="abrir", url="la cartera"), "No puedo.")
@@ -3021,6 +3200,7 @@ def main():
     probar_sesiones()
     probar_claves_panel()
     probar_nube()
+    probar_ayudantes(pathlib.Path(a.modelos).resolve() / "llama-moe.gguf" if a.modelos else None)
     probar_manos()
     probar_descarga_instalador()
     if a.modelos: probar_nvrtc(pathlib.Path(a.modelos).resolve() / "llama-moe.gguf")

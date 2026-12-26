@@ -18,6 +18,18 @@ struct Mensaje {
     double tok_s = 0;
     std::vector<std::string> imagenes;  // 🖼 imágenes que van con el mensaje: adjuntas o capturas de pantalla (rutas)
     size_t adjunto = 0;                 // 📎 los primeros bytes de `texto` que son de lo adjunto (lo que se escribió va detrás)
+    bool local = false;                 // 🔒 dicho a (o por) un modelo de este equipo: no se manda a ninguna empresa
+};
+
+// ☁️ Lo que se prepara en este hilo es para un modelo por API: solo puede llevar lo que ya se habló con ellos.
+inline thread_local bool g_para_nube = false;
+struct ParaNube {
+    explicit ParaNube(bool si) : antes_(g_para_nube) { g_para_nube = si; }
+    ~ParaNube() { g_para_nube = antes_; }
+    ParaNube(const ParaNube &) = delete;
+    ParaNube & operator=(const ParaNube &) = delete;
+  private:
+    bool antes_;
 };
 
 // Llega una captura nueva: las anteriores dejan de ir al modelo (siguen en el disco).  Las imágenes adjuntas se quedan.
@@ -66,10 +78,12 @@ struct Chat {
     // en `resumen`.  Se siguen guardando y enseñando enteros.
     std::string resumen;
     int resumidos = 0, compactaciones = 0;
+    bool resumen_local = false;  // 🔒 el resumen cuenta algo que se habló con un modelo de este equipo
     // 🧭 La sesión del agente: cómo trabaja (estandar, plan o nada), en qué carpeta, con qué permiso y por dónde va su lista.
     std::string modo, carpeta, acceso;
     nlohmann::ordered_json tareas = nlohmann::ordered_json::array();
     bool titulo_ia = false;  // 🏷 el título ya lo puso la IA (titulos.hpp)
+    int anotados = 0;        // 🧠 los mensajes que ya se miraron para la memoria (notas.hpp)
 };
 
 inline fs::path carpeta_chats() { return carpeta_usuario() / "chats"; }
@@ -106,7 +120,10 @@ inline nlohmann::ordered_json chat_a_json(const Chat & c) {
         j["resumen"] = c.resumen;
         j["resumidos"] = c.resumidos;
         j["compactaciones"] = c.compactaciones;
+        if (c.resumen_local) j["resumen_local"] = true;
     }
+    if (c.anotados > 0) j["anotados"] = c.anotados;
+    j["privacidad"] = 1;  // (cada mensaje dice si fue con un modelo de este equipo)
     j["mensajes"] = nlohmann::ordered_json::array();
     for (const auto & m : c.mensajes) {
         nlohmann::ordered_json x;
@@ -119,6 +136,7 @@ inline nlohmann::ordered_json chat_a_json(const Chat & c) {
         for (const auto & f : m.imagenes) if (!adjuntos::es_memoria(f)) guardadas.push_back(f);
         if (!guardadas.empty()) x["imagenes"] = guardadas;
         if (m.adjunto > 0 && m.adjunto < m.texto.size()) x["adjunto"] = m.adjunto;
+        if (m.local) x["local"] = true;
         j["mensajes"].push_back(x);
     }
     return j;
@@ -153,6 +171,14 @@ inline bool guardar_chat(Chat & c) {
     return escribir_chat(c);
 }
 
+// ¿El nombre de un modelo por API?  Los chats de antes de la 6.4 no decían de quién era cada mensaje: ante la duda, de este equipo.
+inline bool nombre_de_nube(const std::string & modelo) {
+    for (const char * p : {"cloud:", "openai:", "anthropic:", "google:", "kimi:", "deepseek:", "groq:", "cerebras:", "mistral:", "openrouter:", "nvidia:", "cohere:", "zai:", "huggingface:", "opencode:",
+                           "ollama-cloud:", "siliconflow:", "xai:"})
+        if (empieza(modelo, p)) return true;
+    return false;
+}
+
 inline bool cargar_chat(const std::string & id, Chat & c) {
     std::string txt;
     if (!leer_archivo(carpeta_chats() / (id + ".json"), txt)) return false;
@@ -174,6 +200,9 @@ inline bool cargar_chat(const std::string & id, Chat & c) {
         c.resumen = j.value("resumen", "");
         c.resumidos = std::max(0, j.value("resumidos", 0));
         c.compactaciones = std::max(0, j.value("compactaciones", 0));
+        const bool de_antes = !j.contains("privacidad"), era_local = de_antes && !nombre_de_nube(c.modelo);
+        c.resumen_local = de_antes ? era_local : j.value("resumen_local", false);
+        c.anotados = std::max(0, j.value("anotados", 0));
         for (const auto & x : j.value("mensajes", nlohmann::ordered_json::array())) {
             Mensaje m;
             m.rol = x.value("rol", "user");
@@ -182,6 +211,7 @@ inline bool cargar_chat(const std::string & id, Chat & c) {
             m.hora = x.value("hora", "");
             m.tok_s = x.value("tok_s", 0.0);
             m.adjunto = x.value("adjunto", (size_t) 0);
+            m.local = de_antes ? era_local : x.value("local", false);
             if (x.contains("imagenes") && x["imagenes"].is_array())
                 for (const auto & i : x["imagenes"]) if (i.is_string()) m.imagenes.push_back(i.get<std::string>());
             c.mensajes.push_back(m);
@@ -238,7 +268,9 @@ inline std::vector<HalladoChat> buscar_en_chats(const std::string & q, size_t ma
     for (auto & c : listar_chats()) {
         if (r.size() >= max) break;
         std::string todo = minus(c.titulo), trozo;
+        if (g_para_nube && std::any_of(c.mensajes.begin(), c.mensajes.end(), [](const Mensaje & m) { return m.local; })) { todo.clear(); c.titulo = "(a conversation)"; }
         for (const auto & m : c.mensajes) {
+            if (g_para_nube && m.local) continue;  // 🔒
             const std::string t = minus(m.texto);
             todo += "\n" + t;
             const size_t i = t.find(palabras[0]);

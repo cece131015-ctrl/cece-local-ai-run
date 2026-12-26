@@ -81,6 +81,8 @@ class M(http.server.BaseHTTPRequestHandler):
                 c = " ".join(p.get("text", "") for p in c if isinstance(p, dict))
             ultimo = c or ultimo
         texto = f"magnitude: {ultimo[-60:]} · esfuerzo={q.get('reasoning_effort')}"
+        if ultimo.startswith("DI «"):  # (lo que se le pide que diga: así llama a una herramienta)
+            texto = ultimo[len("DI «"):ultimo.rindex("»")]
         self.send_response(200)
         self.send_header("Content-Type", "text/event-stream")
         self.end_headers()

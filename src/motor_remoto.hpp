@@ -27,6 +27,7 @@
 #include "motor.hpp"
 #include "compactar.hpp"
 #include "equipo.hpp"
+#include "herramientas_nube.hpp"
 #include "proveedores.hpp"
 #include "uso_ia.hpp"
 
@@ -61,6 +62,16 @@ inline int escala_nivel(const NivelPensar & n) {
     const int p = n.presupuesto();
     if (p < 0) return 4;
     return p <= NivelPensar::kBajo ? 0 : p <= NivelPensar::kMedio ? 1 : p <= NivelPensar::kAlto ? 2 : p <= NivelPensar::kExtra ? 3 : 4;
+}
+
+// ☁️ Sin elegir nivel, un modelo por API piensa lo justo (ajuste «pensar-nube»).  El de los modelos de este equipo («pensar») no vale
+// aquí: con «xmax» cada respuesta tardaría minutos y se comería los tokens por minuto del plan.
+inline NivelPensar nivel_nube(const std::string & ajuste) {
+    NivelPensar n;
+    n.nombre = "medio";
+    if (NivelPensar::valido(ajuste) && ajuste != "personalizado") n.nombre = ajuste;
+    else n.automatico = true;
+    return n;
 }
 
 inline bool empieza_con_alguno(const std::string & m, std::initializer_list<const char *> l) {
@@ -102,6 +113,7 @@ struct Retoques {
     bool tope_nuevo = false;     // el tope se llama max_completion_tokens en vez de max_tokens
     bool sin_tope = false;       // ninguno de los dos
     bool cierre = false;         // petición para cerrar un razonamiento cortado
+    int otra_llamada = 0;        // veces que la llamada a una herramienta le salió mal a la empresa y se ha repetido
 };
 
 struct Peticion {
@@ -125,6 +137,7 @@ struct Peticion {
     float presencia = 0.0f;              // 🔁 presence_penalty (servidores locales)
     int top_k = 40;
     std::vector<std::string> esfuerzos;  // los niveles que admite la plantilla del modelo (motores locales; vacío: cualquiera)
+    const HerramientasNube * herramientas = nullptr;  // 🧰 aparte, como las pide la empresa (nullptr: no hay, o van en el texto)
     Retoques ret;
 };
 
@@ -193,7 +206,31 @@ inline json cuerpo_openai(const Proveedor & p, const Peticion & q) {
     j["model"] = q.modelo;
     json msgs = json::array();
     if (!q.sistema.empty()) msgs.push_back({{"role", "system"}, {"content", q.sistema}});
-    for (const auto & x : q.mensajes) {
+    PasoHerramientas paso;
+    int llamadas = 0;
+    std::string detras;
+    bool con_detras = false;  // (el mensaje de los resultados ya ha ido: de él queda lo que decía además)
+    for (size_t k = 0; k < q.mensajes.size(); ++k) {
+        const auto & x0 = q.mensajes[k];
+        Peticion::Turno solo;
+        if (con_detras) {
+            con_detras = false;
+            if (detras.empty() && x0.imagenes.empty()) continue;
+            solo = x0;
+            solo.texto = detras.empty() ? "(what the tool shows)" : detras;
+        } else if (q.herramientas && x0.rol == "assistant" && k + 1 < q.mensajes.size() && paso_con_herramientas(x0.texto, q.mensajes[k + 1].texto, paso)) {
+            json t = {{"role", "assistant"}, {"content", paso.dicho}, {"tool_calls", json::array()}};
+            if (!x0.razon.empty() && id != "openai" && id != "groq" && !es_generica(p)) t["reasoning_content"] = x0.razon;
+            const int desde = llamadas;
+            for (const auto & ll : paso.llamadas)
+                t["tool_calls"].push_back({{"id", id_de_llamada(++llamadas)}, {"type", "function"}, {"function", {{"name", nombre_api(ll.nombre)}, {"arguments", ll.args.dump(-1, ' ', false, jsonv::error_handler_t::replace)}}}});
+            msgs.push_back(t);
+            for (size_t i = 0; i < paso.resultados.size(); ++i) msgs.push_back({{"role", "tool"}, {"tool_call_id", id_de_llamada(desde + (int) i + 1)}, {"content", paso.resultados[i]}});
+            detras = paso.detras;
+            con_detras = true;
+            continue;
+        }
+        const Peticion::Turno & x = solo.rol.empty() ? x0 : solo;
         json t = {{"role", x.rol}, {"content", x.texto}};
         if (!x.imagenes.empty()) {
             json c = json::array({{{"type", "text"}, {"text", x.texto}}});
@@ -205,6 +242,11 @@ inline json cuerpo_openai(const Proveedor & p, const Peticion & q) {
         msgs.push_back(t);
     }
     j["messages"] = msgs;
+    if (q.herramientas) {
+        j["tools"] = json::array();
+        for (const auto & h : q.herramientas->hs)
+            j["tools"].push_back({{"type", "function"}, {"function", {{"name", nombre_api(h.nombre)}, {"description", h.descripcion}, {"parameters", json::parse(h.parametros.dump())}}}});
+    }
     j["stream"] = true;
     if (!q.ret.sin_stream_opts) j["stream_options"] = {{"include_usage", true}};
     int tope = std::max(256, q.tope / std::max(1, q.ret.dividir_tope));
@@ -331,12 +373,40 @@ inline json cuerpo_anthropic(const Proveedor & p, const Peticion & q) {
 inline json cuerpo_google(const Proveedor &, const Peticion & q) {
     json j;
     json cont = json::array();
-    for (const auto & x : q.mensajes) {
-        json partes = json::array({{{"text", x.texto}}});
+    PasoHerramientas paso;
+    bool resultados = false;
+    for (size_t k = 0; k < q.mensajes.size(); ++k) {
+        const auto & x = q.mensajes[k];
+        if (q.herramientas && x.rol == "assistant" && k + 1 < q.mensajes.size() && paso_con_herramientas(x.texto, q.mensajes[k + 1].texto, paso)) {
+            json partes = json::array();
+            if (!paso.dicho.empty()) partes.push_back({{"text", paso.dicho}});
+            bool primera = true;
+            for (const auto & ll : paso.llamadas) {
+                json f = {{"functionCall", {{"name", nombre_api(ll.nombre)}, {"args", ll.args.is_object() ? json::parse(ll.args.dump(-1, ' ', false, jsonv::error_handler_t::replace)) : json::object()}}}};
+                if (primera && gemini_version(q.modelo) >= 3.0) f["thoughtSignature"] = FirmasGoogle::uno().de(FirmasGoogle::huella(ll.nombre, ll.args));
+                primera = false;
+                partes.push_back(f);
+            }
+            cont.push_back({{"role", "model"}, {"parts", partes}});
+            resultados = true;
+            continue;
+        }
+        json partes = json::array();
+        if (resultados) {
+            for (size_t i = 0; i < paso.resultados.size(); ++i)
+                partes.push_back({{"functionResponse", {{"name", nombre_api(paso.llamadas[i].nombre)}, {"response", {{"result", paso.resultados[i]}}}}}});
+            if (!paso.detras.empty()) partes.push_back({{"text", paso.detras}});
+            resultados = false;
+        } else partes.push_back({{"text", x.texto}});
         for (size_t i = 0; i < x.imagenes.size(); ++i) partes.push_back({{"inline_data", {{"mime_type", x.tipo(i)}, {"data", x.imagenes[i]}}}});
         cont.push_back({{"role", x.rol == "assistant" ? "model" : "user"}, {"parts", partes}});
     }
     j["contents"] = cont;
+    if (q.herramientas) {
+        json f = json::array();
+        for (const auto & h : q.herramientas->hs) f.push_back({{"name", nombre_api(h.nombre)}, {"description", h.descripcion}, {"parametersJsonSchema", json::parse(h.parametros.dump())}});
+        j["tools"] = json::array({{{"functionDeclarations", f}}});
+    }
     if (!q.sistema.empty()) j["systemInstruction"] = {{"parts", json::array({{{"text", q.sistema}}})}};
     json g = json::object();
     g["maxOutputTokens"] = std::max(1024, q.tope / std::max(1, q.ret.dividir_tope));
@@ -424,6 +494,7 @@ struct Salida {
     bool cortada_por_presupuesto = false;   // se abandonó el razonamiento al llegar al presupuesto
     bool parada = false;                    // Ctrl+C
     bool hubo_datos = false;
+    std::vector<std::pair<std::string, std::string>> llamadas;  // 🧰 las que llegan aparte: nombre y argumentos (a trozos)
     int propuestos = 0, aceptados = 0;        // tokens del borrador (DFlash, MTP, diccionario) y los que acertó
     double espera = 0;                        // ⏳ los segundos que pide esperar (retry-after o el texto del error)
     double lee_tok_s = 0, escribe_tok_s = 0;  // ⚡ las que mide el servidor local (ik_llama.cpp: «timings»)
@@ -619,10 +690,30 @@ class MotorRemoto {
     Respuesta responder(const std::vector<Mensaje> & mensajes, const std::string & sistema, const NivelPensar & nivel, int max_tokens,
                         int & olvidados) {
         if (es_motor_local(d_.prov->id)) return responder_uno(mensajes, sistema, nivel, max_tokens, olvidados);
+        // 🔒 Por aquí pasa todo lo que va a una empresa: lo que se habló con un modelo de este equipo se queda.
+        if (std::any_of(mensajes.begin(), mensajes.end(), [](const Mensaje & m) { return m.local; })) {
+            std::vector<Mensaje> van;
+            bool recien = false;  // (el primero después de lo de aquí: se dice)
+            for (const auto & m : mensajes) {
+                if (m.local) { recien = true; continue; }
+                if (m.rol == "assistant") recien = false;
+                van.push_back(m);
+            }
+            while (!van.empty() && van.front().rol != "user") van.erase(van.begin());
+            Respuesta r;
+            if (van.empty()) { r.error = "this was talked about with a model of this computer, so it isn't sent to " + std::string(d_.prov->nombre) + ": write it again, or go on with a model of this computer"; return r; }
+            if (recien) {
+                const std::string t = std::string("🔒 What you talked about with the model of this computer stays here: ") + d_.prov->nombre + " starts from this message";
+                std::printf("%s   %s%s\n", TENUE, t.c_str(), RESET);
+                if (g_aviso_api) (*g_aviso_api)(t);
+            }
+            int olv = 0;
+            return responder(van, sistema, nivel, max_tokens, olv);
+        }
         const bool nube = es_nube_auto(d_.prov);
         const bool relevo = nube || (con_relevo_ && ajustes_nube().relevo);
         bool imagenes = false;
-        long tokens = est_tokens(sistema.size()) + 1024;
+        long tokens = est_tokens(sistema.size() + (g_herramientas_nube ? g_herramientas_nube->letras : 0)) + 1024;
         for (size_t i = (size_t) std::max(0, olvidados); i < mensajes.size(); ++i) {
             imagenes = imagenes || !mensajes[i].imagenes.empty();
             tokens += est_tokens(mensajes[i].texto.size()) + 4 + 1600 * (long) mensajes[i].imagenes.size();
@@ -700,19 +791,28 @@ class MotorRemoto {
     }
 
     // Una pregunta a este modelo y a ningún otro.
-    Respuesta responder_uno(const std::vector<Mensaje> & mensajes_in, const std::string & sistema, const NivelPensar & nivel, int max_tokens,
+    Respuesta responder_uno(const std::vector<Mensaje> & mensajes_in, const std::string & sistema_in, const NivelPensar & nivel_in, int max_tokens,
                             int & olvidados) {
+        NivelPensar nivel = nivel_in;
+        if (nivel.automatico)  // (con un plan de pocos tokens por minuto, lo que piensa también cuenta)
+            if (const long tpm = limite_peticion(); tpm > 0 && tpm <= 12000) nivel.nombre = "bajo";
         std::vector<Mensaje> encogidos;
         const std::vector<Mensaje> * de = &mensajes_in;
         Respuesta r;
         if (d_.modelo.empty() && !elegir_si_falta(r.error)) return r;
         Peticion q;
         q.modelo = d_.modelo;
+        // 🧰 Las herramientas, aparte; Claude las entiende igual de bien en el texto (y así no hay que devolverle sus pensamientos firmados).
+        const HerramientasNube * const hn = es_motor_local(d_.prov->id) ? nullptr : g_herramientas_nube;
+        if (hn && !hn->hs.empty() && d_.prov->forma != FormaApi::Anthropic && !SinHerramientas::uno().es(d_.id())) q.herramientas = hn;
+        const std::string sistema = hn && !q.herramientas && !hn->en_texto.empty() ? sistema_in + (sistema_in.empty() ? "" : "\n\n") + hn->en_texto : sistema_in;
+        const size_t letras_sistema = sistema.size() + (q.herramientas ? hn->letras : 0);
         q.sistema = sistema;
         if (nivel.xmax()) q.sistema = sistema.empty() ? NivelPensar::kInstruccionXmax : sistema + "\n\n" + NivelPensar::kInstruccionXmax;
         q.escala = escala_nivel(nivel);
         q.pensar = nivel.activo();
         q.presupuesto = nivel.activo() ? nivel.presupuesto() : 0;
+        if (nivel.automatico && d_.prov->forma != FormaApi::Anthropic) q.presupuesto = -1;  // (sin cortarle: habría que preguntarle otra vez)
         q.enviar_temp = enviar_temp_;
         const Muestreo e = muestreo_efectivo(muestreo, nivel.activo());
         q.temp = e.temp;
@@ -742,11 +842,11 @@ class MotorRemoto {
         if (por_minuto > 0) limite_entrada = std::min(limite_entrada, std::max(512, (int) ((por_minuto - std::min(por_minuto / 4, 2048L) - 128) / factor)));
         olvidados = std::clamp(olvidados, 0, std::max(0, (int) mensajes_in.size() - 1));
         auto coste_de = [&](const std::vector<Mensaje> & v, size_t desde) {
-            int t = est_tokens(sistema.size());
+            int t = est_tokens(letras_sistema);
             for (size_t i = desde; i < v.size(); ++i) t += est_tokens(v[i].texto.size()) + 4 + 1600 * (int) v[i].imagenes.size();
             return t;
         };
-        if (por_minuto > 0 && est_tokens(sistema.size()) > limite_entrada * 3 / 4) {  // (ni sin conversación: quien llama manda menos instrucciones)
+        if (por_minuto > 0 && est_tokens(letras_sistema) > limite_entrada * 3 / 4) {  // (ni sin conversación: quien llama manda menos instrucciones)
             r.no_cupo = por_minuto;
             r.error = que_no_cabe(por_minuto);
             http_ = 413;
@@ -768,7 +868,7 @@ class MotorRemoto {
         }
         const std::vector<Mensaje> & mensajes = *de;
         auto coste = [&](size_t desde) {
-            int t = est_tokens(sistema.size());
+            int t = est_tokens(letras_sistema);
             for (size_t i = desde; i < mensajes.size(); ++i) t += est_tokens(mensajes[i].texto.size()) + 4 + 1600 * (int) mensajes[i].imagenes.size();
             return t;
         };
@@ -842,7 +942,7 @@ class MotorRemoto {
             UsoIA::una().cuenta(d_.id()).lim.tpm > 0) {
             if (g_aviso_api) (*g_aviso_api)("✂️ " + std::string(d_.prov->nombre) + " takes " + std::to_string(limite) + " tokens per minute in your plan: sending less of this conversation");
             g_generando = false;
-            return responder_uno(mensajes_in, sistema, nivel, max_tokens, olvidados);
+            return responder_uno(mensajes_in, sistema_in, nivel_in, max_tokens, olvidados);
         }
         int tok_in = s.tok_in, tok_out = s.tok_out, tok_razon = s.tok_razon;
         std::string texto = s.texto, razon = s.razon;
@@ -1074,6 +1174,13 @@ class MotorRemoto {
             }
             const std::string datos = cuerpo.dump(-1, ' ', false, json::error_handler_t::replace);
             enviar(q, datos, nivel, emitir, s, cierre, cortes > 0);
+            // 🧰 La llamada a una herramienta salió mal en la empresa (gpt-oss, a veces): otra vez; y si no, contadas en el texto.
+            if (!aqui && !s.parada && !s.error.empty() && fallo_de_herramienta(s.error)) {
+                if (const std::string que = sin_herramienta(q, s.error); !que.empty()) {
+                    std::printf("%s   ↻ %s%s\n", TENUE, que.c_str(), RESET);
+                    continue;
+                }
+            }
             if (s.http == 200 || s.hubo_datos || s.parada) return s;
             // 🔁 Se cortó la conexión sin contestar nada (el Wi-Fi, el router, su servidor): otra vez, de nuevas.
             if (s.red && !aqui && cortes < (puede_otra_ ? 2 : 5)) {
@@ -1108,6 +1215,23 @@ class MotorRemoto {
         return s;
     }
 
+    static bool fallo_de_herramienta(const std::string & error) {
+        const std::string m = minus(error);
+        return contiene_alguno(m, {"tool_use_failed", "failed to call a function", "tool call validation failed", "tool choice is none", "but model called a tool", "failed to parse tool call"});
+    }
+    // Lo que se cambia para que salga ("": nada más que probar).
+    std::string sin_herramienta(Peticion & q, const std::string & error) const {
+        const std::string nombre = d_.prov->nombre;
+        const bool mal_hecha = fallo_de_herramienta(error);
+        if (mal_hecha && q.ret.otra_llamada < 2) { ++q.ret.otra_llamada; return nombre + ": the tool call came out wrong: trying again"; }
+        if (!q.herramientas) return "";
+        if (!mal_hecha) SinHerramientas::uno().apuntar(d_.id());
+        if (!q.herramientas->en_texto.empty()) q.sistema += (q.sistema.empty() ? "" : "\n\n") + q.herramientas->en_texto;
+        q.herramientas = nullptr;
+        q.ret.otra_llamada = 0;
+        return nombre + " doesn't take tools with this model: describing them in the instructions";
+    }
+
     // ¿Qué parámetro rechazó la API?  Lo baja o lo quita; devuelve lo que hizo ("" si no sabe).
     std::string retocar(const std::string & msg_in, Peticion & q) const {
         const std::string m = minus(msg_in);
@@ -1124,6 +1248,9 @@ class MotorRemoto {
             r.tope_minuto = (int) sitio;
             return nombre + " allows " + std::to_string(limite) + " tokens per minute: asking for at most " + std::to_string(sitio);
         }
+        // (el texto del error que habla de herramientas, funciones o su esquema: este modelo no las admite así)
+        if (q.herramientas && contiene_alguno(m, {"tool", "function", "signature", "parametersjsonschema", "invalid schema"}))
+            if (const std::string que = sin_herramienta(q, msg_in); !que.empty()) return que;
         if (contiene(m, "reasoning_format") && !r.sin_formato) { r.sin_formato = true; return nombre + " doesn't support reasoning_format with this model: removing it"; }
         if (contiene(m, "stream_options") && !r.sin_stream_opts) {
             r.sin_stream_opts = true;
@@ -1207,6 +1334,8 @@ class MotorRemoto {
         }
         const bool interrumpido = s.parada || abortar;
         const bool aqui = es_motor_local(d_.prov->id);
+        if (!interrumpido && s.error.empty())  // 🧰 las llamadas que llegaron aparte, como si las hubiera escrito
+            for (const auto & [nombre, args] : s.llamadas) if (!nombre.empty()) emitir_texto((s.texto.empty() ? "" : "\n") + llamada_a_texto(nombre, args, q.herramientas));
         if (!aqui && !interrumpido) {
             const auto h = cabeceras_curl(f);
             UsoIA::una().cabeceras(d_.id(), h);
@@ -1236,6 +1365,8 @@ class MotorRemoto {
         }
         if (s.http == 429)
             if (const double t = segundos_que_pide(s.error); t > 0) s.espera = t;
+        if (s.http == 200 && s.error.empty() && s.texto.empty() && (s.fin == "MALFORMED_FUNCTION_CALL" || s.fin == "UNEXPECTED_TOOL_CALL"))
+            s.error = std::string(d_.prov->nombre) + ": tool_use_failed (" + minus(s.fin) + ")";
         if (s.http == 200 && s.texto.empty() && s.razon.empty() && s.error.empty() && s.tok_out <= 0 && s.fin.empty() && !s.hubo_datos)
             s.error = std::string(d_.prov->nombre) + " returned nothing";
     }
@@ -1255,6 +1386,18 @@ class MotorRemoto {
                     razon(cadena(dl, "reasoning_content"));
                     razon(cadena(dl, "reasoning"));
                     texto(cadena(dl, "content"));
+                    if (dl.contains("tool_calls") && dl["tool_calls"].is_array())
+                        for (const json & t : dl["tool_calls"]) {
+                            if (!t.is_object() || !t.contains("function") || !t["function"].is_object()) continue;
+                            const json & fn = t["function"];
+                            const std::string nombre = cadena(fn, "name");
+                            // (cada trozo dice de cuál es; si no lo dice, con nombre es otra y sin él, la última)
+                            size_t n = t.contains("index") && t["index"].is_number_integer() ? (size_t) std::max(0, t["index"].get<int>()) : nombre.empty() && !s.llamadas.empty() ? s.llamadas.size() - 1 : s.llamadas.size();
+                            if (n > 200) continue;
+                            if (s.llamadas.size() <= n) s.llamadas.resize(n + 1);
+                            if (s.llamadas[n].first.empty()) s.llamadas[n].first = nombre;
+                            if (fn.contains("arguments")) s.llamadas[n].second += fn["arguments"].is_string() ? fn["arguments"].get<std::string>() : fn["arguments"].is_null() ? "" : fn["arguments"].dump();
+                        }
                 }
                 if (c.contains("finish_reason") && c["finish_reason"].is_string()) s.fin = c["finish_reason"].get<std::string>();
                 if (c.contains("usage") && c["usage"].is_object()) usar_openai(c["usage"], s);   // Kimi lo da dentro de la opción
@@ -1292,6 +1435,13 @@ class MotorRemoto {
                 if (c.contains("content") && c["content"].contains("parts") && c["content"]["parts"].is_array())
                     for (const json & p : c["content"]["parts"]) {
                         const std::string t = cadena(p, "text");
+                        if (p.contains("functionCall") && p["functionCall"].is_object()) {
+                            const json & fn = p["functionCall"];
+                            const std::string nombre = cadena(fn, "name"), args = fn.contains("args") ? fn["args"].dump() : "{}";
+                            if (const std::string firma = cadena(p, "thoughtSignature"); !firma.empty()) FirmasGoogle::uno().poner(FirmasGoogle::huella(nombre, jsonv::parse(args, nullptr, false)), firma);
+                            s.llamadas.push_back({nombre, args});
+                            continue;
+                        }
                         if (p.contains("thought") && p["thought"].is_boolean() && p["thought"].get<bool>()) razon(t);
                         else texto(t);
                     }

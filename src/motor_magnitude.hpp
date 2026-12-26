@@ -2,7 +2,7 @@
 //
 // Magnitude reparte el modelo entre la gráfica, la RAM y el SSD: los expertos más usados en la VRAM, los siguientes en la
 // RAM y el resto en el SSD, y adivina y trae antes de tiempo los que van a hacer falta.  Afina sus núcleos para tu chip la
-// primera vez que abre cada modelo y usa la gráfica con CUDA (sin el CUDA Toolkit), Vulkan o Metal.  La tabla Engram de
+// primera vez que abre cada modelo y usa la gráfica con Vulkan (también las NVIDIA), CUDA (sin el CUDA Toolkit) o Metal.  La tabla Engram de
 // los modelos que la traen (Qwen4, DeepSeek V4.1) se queda en el SSD y se lee como un diccionario: solo las filas de los
 // n-gramas de cada token.
 //
@@ -62,7 +62,7 @@ struct OpcionesMagnitude {
     int espera_s = 3600;       // la primera vez afina los núcleos para tu chip: puede tardar
 };
 
-inline constexpr const char * kMagnitudeVersion = "ca1c1d1-1";  // (0.3.54: el commit de CMakeLists.txt, y cuántas veces ha cambiado lo que puede con magnitude.patch)
+inline constexpr const char * kMagnitudeVersion = "ca1c1d1-2";  // (0.3.54: el commit de CMakeLists.txt, y cuántas veces ha cambiado lo que puede con magnitude.patch)
 
 // 🎮 Las gráficas tal como las ve Magnitude («cece-magnitude --list-devices»): cada una por su selector («vulkan:<uuid>»), que es
 // con lo que se eligen.  Una NVIDIA sale dos veces, por CUDA y por Vulkan.
@@ -111,8 +111,15 @@ inline std::vector<GraficaMagnitude> graficas_magnitude(bool otra_vez = false) {
     return v;
 }
 
-// El selector de una tarjeta de Cece: por su uuid o, si no se sabe, por el nombre (y su orden, si hay dos iguales).  Con CUDA si
-// puede; si no, con Vulkan.  Vacío: no puede usarla, y por qué.
+inline bool es_nvidia(const Gpu & g) {
+    const std::string n = minus(g.descripcion + " " + g.nombre);
+    return contiene(n, "nvidia") || contiene(n, "geforce") || contiene(n, "cuda");
+}
+// 🌋 Las NVIDIA van con Vulkan aunque tengan CUDA; con CUDA, solo si Vulkan no puede con ellas (o CECE_GIGANT_CUDA=1).
+inline bool gigant_con_cuda() { return entorno("CECE_GIGANT_CUDA") == "1"; }
+
+// El selector de una tarjeta de Cece: por su uuid o, si no se sabe, por el nombre (y su orden, si hay dos iguales).  Vacío: no
+// puede usarla, y por qué.
 inline std::string selector_magnitude(const Equipo & e, const Gpu & g, const std::vector<GraficaMagnitude> & v, std::string & por_que) {
     por_que = "it doesn't see it";
     std::string elegido;
@@ -130,7 +137,7 @@ inline std::string selector_magnitude(const Equipo & e, const Gpu & g, const std
         const size_t n = igual ? van[x.backend]++ : 0;
         if (g.uuid.empty() ? !(igual && n == mia) : !termina(minus(x.selector), ":" + minus(g.uuid))) continue;
         if (!x.por_que_no.empty()) { if (elegido.empty()) por_que = x.por_que_no; continue; }
-        const int p = x.backend == "cuda" ? 0 : x.backend == "metal" ? 1 : 2;
+        const int p = x.backend == "metal" ? 1 : x.backend == "vulkan" ? 2 : gigant_con_cuda() ? 0 : 3;
         if (p < mejor) { mejor = p; elegido = x.selector; }
     }
     return elegido;
@@ -371,18 +378,20 @@ class MotorMagnitude : public MotorLocal {
     void preparar_nvidia(const Equipo & e) {
         usar_nvrtc();
         if (!nvrtc::paquete() || !entorno("SEISMIC_NVRTC_DIRECTORY").empty() || nvrtc::lista(carpeta_del_programa().parent_path() / "runtime")) return;
-        const bool nvidia = std::any_of(e.gpus.begin(), e.gpus.end(), [](const Gpu & g) {
-            const std::string n = minus(g.descripcion + " " + g.nombre);
-            return contiene(n, "nvidia") || contiene(n, "geforce") || contiene(n, "cuda");
-        });
+        const bool nvidia = std::any_of(e.gpus.begin(), e.gpus.end(), es_nvidia);
         if (!nvidia && entorno("CECE_PRUEBA_NVRTC").empty()) return;
         // (si no pudo, no se insiste en cada apertura: mañana)
         const fs::path nota = carpeta_datos() / "perfiles" / "nvrtc.txt";
         std::string t;
         if (leer_archivo(nota, t) && std::time(nullptr) - std::atoll(t.c_str()) < 86400) return;
         const auto v = graficas_magnitude();
+        // (con Vulkan no hace falta: solo si no puede, o si se pide CUDA)
+        const bool vulkan = std::any_of(v.begin(), v.end(), [](const GraficaMagnitude & g) {
+            return g.backend == "vulkan" && g.por_que_no.empty() && (contiene(minus(g.nombre), "nvidia") || contiene(minus(g.nombre), "geforce"));
+        });
+        if (vulkan && !gigant_con_cuda()) return;
         if (std::none_of(v.begin(), v.end(), [](const GraficaMagnitude & g) { return contiene(minus(g.por_que_no), "nvrtc"); }) && entorno("CECE_PRUEBA_NVRTC").empty()) return;
-        std::printf("%s   🟩 Getting NVIDIA's library to use your card with CUDA (faster than Vulkan): 80 MB, only this once…%s\n", TENUE, RESET);
+        std::printf("%s   🟩 Vulkan can't use your card: getting NVIDIA's library to use it with CUDA (80 MB, only this once)…%s\n", TENUE, RESET);
         std::fflush(stdout);
         fase_ = "🟩 Getting NVIDIA's library for your card (80 MB, only this once)";
         const std::string mal = nvrtc::conseguir();
@@ -390,7 +399,7 @@ class MotorMagnitude : public MotorLocal {
             std::error_code ec;
             fs::create_directories(nota.parent_path(), ec);
             escribir_archivo(nota, std::to_string((long long) std::time(nullptr)));
-            std::printf("%s   ⚠ I couldn't get it (%s): this time your card goes with Vulkan, and I'll try again tomorrow%s\n", AMARILLO, mal.c_str(), RESET);
+            std::printf("%s   ⚠ I couldn't get it (%s): going on without CUDA, and I'll try again tomorrow%s\n", AMARILLO, mal.c_str(), RESET);
             return;
         }
         usar_nvrtc();
@@ -407,7 +416,8 @@ class MotorMagnitude : public MotorLocal {
     bool elegir_dispositivos(const Equipo & equipo, std::vector<std::string> & disp, std::string & err) {
         disp = {"auto"};
         nombres_.clear();
-        if (equipo.gpus.empty() || (!equipo.gpus_a_mano && equipo.vistas.size() < 2)) return true;
+        const bool nvidia = std::any_of(equipo.gpus.begin(), equipo.gpus.end(), es_nvidia);  // (con «auto» cogería CUDA)
+        if (equipo.gpus.empty() || (!equipo.gpus_a_mano && equipo.vistas.size() < 2 && !nvidia)) return true;
         Equipo e = equipo;
         identificar_gpus(e);
         const std::vector<GraficaMagnitude> v = graficas_magnitude();

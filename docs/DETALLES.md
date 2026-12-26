@@ -129,7 +129,9 @@ src/motor_magnitude.hpp     Cece Gigant Model Motor (cmake/magnitude.cmake build
 src/motor_remoto.hpp        cloud models: how each one is asked, retries, and passing on to another
 src/proveedores.hpp         the companies (and your own), their keys and their models
 src/uso_ia.hpp              Cloud Auto: what's used of each plan, their limits, and who to ask
-src/nvrtc.hpp               NVIDIA's library for Cece Gigant Model Motor (downloaded once)
+src/herramientas_nube.hpp   the tools as each company wants them (function calling)
+src/notas.hpp               what the AI notes down about you by itself
+src/nvrtc.hpp               NVIDIA's library for Cece Gigant Model Motor with CUDA (only if Vulkan can't)
 src/servidor.hpp            cece serve: API, panel, agents, RAG, API keys
 src/claves_api.hpp          local API keys (SHA-256, constant-time compare)
 src/integrar.hpp            Claude Code, Codex, OpenCode, Aider, Continue

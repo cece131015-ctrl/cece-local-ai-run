@@ -98,7 +98,7 @@ inline std::string instrucciones_resumen(bool actualizar, int objetivo) {
 
 // Las instrucciones de sistema que ve el modelo: las de siempre y, si la conversación está compactada, el resumen.
 inline std::string sistema_con_resumen(const std::string & sistema, const Chat & c) {
-    if (c.resumen.empty()) return sistema;
+    if (c.resumen.empty() || (g_para_nube && c.resumen_local)) return sistema;  // 🔒
     const std::string r = std::string(kPrefijoResumen) + "\n\n" + c.resumen;
     return sistema.empty() ? r : sistema + "\n\n" + r;
 }
@@ -222,11 +222,13 @@ Compactacion compactar_conversacion(M & motor, Chat & chat, const std::string & 
     // Los turnos en texto, sin razonamientos.  Las salidas viejas de herramientas, recortadas (la poda previa de Hermes).
     std::vector<std::string> turnos;
     for (const auto & m : medio) {
+        if (g_para_nube && m.local) continue;  // 🔒
         std::string t = recortar(m.texto);
         if (m.rol == "user" && empieza(t, "[resultado de ")) t = cortar(t, 300) + " [salida antigua de herramienta recortada]";
         turnos.push_back((m.rol == "user" ? "USUARIO: " : "IA: ") + t);
     }
-    std::string resumen = chat.resumen;
+    std::string resumen = g_para_nube && chat.resumen_local ? std::string() : chat.resumen;
+    if (turnos.empty()) return res;
     bool fallo = false;
     NivelPensar sin_pensar;
     sin_pensar.nombre = "no";
@@ -265,12 +267,15 @@ Compactacion compactar_conversacion(M & motor, Chat & chat, const std::string & 
         else resumen = nuevo;
     }
     if (fallo) {
-        resumen = resumen_de_respaldo(medio, chat.resumen, (size_t) max_resumen * 3);
+        std::vector<Mensaje> los;
+        for (const auto & m : medio) if (!g_para_nube || !m.local) los.push_back(m);
+        resumen = resumen_de_respaldo(los, g_para_nube && chat.resumen_local ? std::string() : chat.resumen, (size_t) max_resumen * 3);
         res.respaldo = true;
     }
     // (≈ 3 letras por token; si el modelo se pasó del sitio, sin su centro)
     for (int k = 0; k < 4 && motor.tokens_de(resumen) > sitio; ++k) resumen = sin_centro(resumen, resumen.size() * 3 / 4);
     chat.resumen = resumen;
+    chat.resumen_local = !g_para_nube;
     chat.resumidos = (int) cola;
     chat.olvidados = 0;
     ++chat.compactaciones;

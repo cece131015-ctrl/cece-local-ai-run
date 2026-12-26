@@ -194,17 +194,6 @@
                             Write-Host "⚠ Without the CUDA libraries your NVIDIA goes with Vulkan." -ForegroundColor Yellow
                         }
                     }
-                    # 🟩 La biblioteca con la que Cece Gigant Model Motor prepara sus programas para la NVIDIA (sin ella va por Vulkan, más lento).
-                    $runtime = Join-Path $raiz "runtime"
-                    $rt = "nvrtc-builtins64_129.dll", "nvrtc64_120_0.dll"
-                    if ($de.nvrtc -and @($rt | Where-Object { Test-Path "$runtime\$_" }).Count -lt 2) {
-                        Write-Host "⬇  Downloading NVIDIA's library for Cece Gigant Model Motor (76 MB, only the first time)…"
-                        if ((Bajar $de.nvrtc.url "$tmp\nvrtc.zip" $de.nvrtc.sha256) -and (Sacar "$tmp\nvrtc.zip" "$tmp\nvrtc")) {
-                            New-Item -ItemType Directory -Force -Path $runtime | Out-Null
-                            foreach ($d in $rt) { Copy-Item "$tmp\nvrtc\nvidia\cuda_nvrtc\bin\$d" $runtime -Force -ErrorAction SilentlyContinue }
-                            Get-ChildItem "$tmp\nvrtc" -Recurse -Filter "License.txt" | Select-Object -First 1 | Copy-Item -Destination "$runtime\NVRTC-LICENSE.txt" -Force
-                        } else { Write-Host "  (it will try again by itself the first time that engine opens a model)" -ForegroundColor DarkGray }
-                    }
                     # ⚡ ik_llama.cpp con CUDA, si ya está publicado para esta CPU y esta generación de NVIDIA.
                     $cpu = "$(& "$bin\cece-local-ai-run.exe" __cpu-ik)".Trim()
                     if ($apagada) { $gpus += @(Get-PnpDevice -Class Display -ErrorAction SilentlyContinue | ForEach-Object { $_.FriendlyName }) }

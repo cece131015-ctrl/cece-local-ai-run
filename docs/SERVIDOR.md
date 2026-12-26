@@ -127,6 +127,7 @@ Before changing a file it keeps a copy (`….before-cece`). Running it twice cha
 | `escribir_archivo` | in the work folder | 🔐 |
 | `buscar_documentos` | RAG over your documents | |
 | `recordar` | long-term memory | |
+| `mini_agentes` | up to six helpers, each with one part of the work and a clean conversation (Standard and Plan sessions) | |
 | `delegar` | hands part of the work to another agent | |
 | `plugins` | all your plugins | 🔐 |
 | `equipo` | 🤖 drives the whole computer (screen, mouse, keyboard, apps, browser, terminal, files) and creates images, audio, videos and PDFs | — |

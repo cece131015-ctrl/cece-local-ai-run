@@ -2,6 +2,25 @@
 
 Newest first. Back to the [README](../README.md). (Entries before 4.10 are kept in Spanish, as they were written.)
 
+## 🐝 6.4.0: helpers, a memory that fills itself in, and private means private
+
+- **☁️ Models by API work better and answer sooner:**
+  - **They get the tools the way their company does it (function calling).** Until now they read about them in the instructions, and some models answered with their own kind of call, which the
+    company turned into an error or an empty answer (gpt-oss in Groq, for one). If a call comes out wrong it's tried again; if a model doesn't take tools, they go in the text as before.
+  - **They no longer think as much as the models of your computer.** The `pensar` setting (`xmax`, for example) also applied to them: minutes of thinking and the tokens per minute gone. Now they
+    think just enough, unless you choose the effort in the chat or with `cece settings think-cloud high`.
+  - **They don't wait in line.** Requests to the same model went one after another: the title of a chat held up your next message.
+  - The titles and the notes are made by a small model of the same company, so they don't spend the plan of the one you use.
+- **🐝 Helpers:** for heavy work, the AI creates up to six helpers like itself, gives each one a part and joins what they bring. With models by API, up to three work at the same time; with one of your
+  computer, by turns. You see what each one is doing. They follow the permission of the session and can't create more helpers.
+- **🧠 The memory fills itself in:** after answering, the AI notes down what's worth remembering about you (what you tell it and what you do), without asking. You see it under the answer, and in
+  **Memory** you can delete it, all of it if you want, or turn it off (`cece settings notes no`). It never notes passwords, keys or card and document numbers.
+- **🔒 What's local stays on your PC:** what you say to a model of this computer isn't sent to any company: not if you go on with a model by API in the same chat (it starts from your new message), nor
+  in the title, a summary, the search in old chats or the memory. A model that's no longer installed isn't replaced by one by API either. Searching the web still sends the words it searches. What was in
+  the memory from before starts as private: tick «also models by API» in **Memory** for what you want them to know.
+- **🌋 Cece Gigant Model Motor: NVIDIA cards go with Vulkan**, also when they have CUDA. CUDA is only used if Vulkan can't with your card (or with `CECE_GIGANT_CUDA=1`), so the installer no longer
+  downloads its library (76 MB).
+
 ## ☁️ 6.3.0: all your AIs as one, and the AI with hands
 
 - **☁️ Cloud Auto (`cloud:auto`), in API keys:** all your keys as if they were one. Each message goes to the best AI that has room; if one is full, fails or your message

@@ -260,6 +260,7 @@ struct Control {
 struct NivelPensar {
     std::string nombre = "alto";  // no, bajo, medio, alto, extra, max, xmax, personalizado o un número de tokens
     int entrada = 0, salida = 0;  // personalizado: tokens para leer y para escribir (0: sin elegir)
+    bool automatico = false;      // ☁️ no lo has elegido: por API, lo justo para que conteste pronto
     static constexpr int kBajo = 1024, kMedio = 4096, kAlto = 12000, kExtra = 20000, kMax = 56000;
     static constexpr const char * kNiveles = "no, low (1024), medium (4096), high (12000), extra (20000), max (56000), xmax, "
                                              "custom (--input N --output N) or a number of tokens";

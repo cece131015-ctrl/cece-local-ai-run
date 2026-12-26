@@ -13,6 +13,34 @@ CLAVE = "clave-prueba"
 GROQ = ("llama-3.3-70b-versatile", "meta-models/muse-spark-open", "openai/gpt-oss-120b", "openai/gpt-oss-20b", "qwen/qwen3-vieja", "qwen/qwen3.8-27b")
 
 
+def _revisar_herramientas(c):
+    """Tan estricto como las empresas: nombres válidos y cada llamada con su resultado justo detrás.  Devuelve el error, o nada."""
+    for t in c.get("tools") or []:
+        f = t.get("function") or {}
+        if t.get("type") != "function" or not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", f.get("name", "")):
+            return f"Invalid 'tools[].function.name': {f.get('name')!r}"
+        if len(f.get("description", "")) > 1024 or (f.get("parameters") or {}).get("type") != "object" or not isinstance(f["parameters"].get("properties"), dict):
+            return f"Invalid schema for function '{f.get('name')}'"
+    if len(c.get("tools") or []) > 128:
+        return "Invalid 'tools': array too long"
+    faltan = []
+    for i, x in enumerate(c.get("messages", [])):
+        if x["role"] == "tool":
+            if not faltan or x.get("tool_call_id") != faltan.pop(0):
+                return f"messages with role 'tool' must be a response to a preceding message with 'tool_calls' ({i})"
+            continue
+        if faltan:
+            return f"An assistant message with 'tool_calls' must be followed by tool messages responding to each 'tool_call_id' ({i})"
+        for t in x.get("tool_calls") or []:
+            if not re.fullmatch(r"[A-Za-z0-9]{9}", t["id"]) or not isinstance(t["function"]["arguments"], str):
+                return "Invalid tool_calls"
+            json.loads(t["function"]["arguments"])
+            faltan.append(t["id"])
+        if "tools" in c and ("<tool_call>" in str(x.get("content")) or "<tool_response>" in str(x.get("content"))):
+            return f"(prueba) una llamada quedó en el texto ({i})"
+    return "tool_calls without results" if faltan else ""
+
+
 def _adjuntos_openai(mensajes):
     """📎 Lo que llegó adjunto: imágenes de verdad (data:image/…;base64, que se puedan decodificar y empiecen como un PNG o
     un JPEG) y archivos de texto metidos en el mensaje.  Vacío si no hay nada (así los ecos de siempre no cambian)."""
@@ -35,6 +63,40 @@ def _adjuntos_openai(mensajes):
                     if d[:8] == b"\x89PNG\r\n\x1a\n" or d[:3] == b"\xff\xd8\xff":
                         imgs += 1
     return (f" imagenes={imgs}" if imgs else "") + (" archivo=sí" if archivo else "")
+
+
+def instrucciones(c):
+    """Todo lo que se le dice al modelo antes de la conversación: el sistema y las herramientas, vayan en el texto o aparte."""
+    s = next((_texto(x["content"]) for x in c["messages"] if x["role"] == "system"), "")
+    for t in c.get("tools") or []:
+        f = t["function"]
+        s += f"\n- {f['name']}({', '.join(f['parameters'].get('properties', {}))}): {f.get('description', '')}"
+    return s
+
+
+def aplanar(c):
+    """La misma petición con las herramientas contadas en el texto: para los modelos de mentira que siguen un guion mirando los mensajes."""
+    if "tools" not in c and not any(x["role"] == "tool" for x in c.get("messages", [])):
+        return c
+    m = []
+    for x in c["messages"]:
+        x = dict(x)
+        if x["role"] == "tool":
+            t = f"<tool_response>\n{x['content']}\n</tool_response>"
+            if m and m[-1].get("_t"): m[-1]["content"] += "\n" + t
+            else: m.append({"role": "user", "content": t, "_t": True})
+            continue
+        if x.get("tool_calls"):
+            x["content"] = (x["content"] or "") + "".join("\n<tool_call>\n" + json.dumps({"name": t["function"]["name"], "arguments": json.loads(t["function"]["arguments"])}, ensure_ascii=False) + "\n</tool_call>" for t in x.pop("tool_calls"))
+        if x["role"] == "user" and m and m[-1].get("_t"):  # (lo que venía además en el mensaje de los resultados)
+            antes = m.pop()["content"]
+            x["content"] = antes + "\n" + x["content"] if isinstance(x["content"], str) else [{"type": "text", "text": antes}] + x["content"]
+        m.append(x)
+    hs = "".join("\n" + json.dumps({"type": "function", "function": t["function"]}, ensure_ascii=False) for t in c.get("tools") or [])
+    if hs:
+        if m and m[0]["role"] == "system": m[0]["content"] += "\n<tools>" + hs + "\n</tools>"
+        else: m.insert(0, {"role": "system", "content": "<tools>" + hs + "\n</tools>"})
+    return {**c, "messages": m}
 
 
 class _Manejador(http.server.BaseHTTPRequestHandler):
@@ -92,7 +154,13 @@ class _Manejador(http.server.BaseHTTPRequestHandler):
         N = _Manejador.nube
         N.setdefault(quien, []).append(c)
         veces = len(N[quien])
-        letras = sum(len(x["content"]) if isinstance(x["content"], str) else sum(len(p.get("text") or "") for p in x["content"]) for x in c["messages"])
+        if mal := _revisar_herramientas(c):
+            return self._json(400, {"error": {"message": mal}})
+        if quien == "sinherr" and "tools" in c:  # (un modelo que no admite herramientas aparte)
+            return self._json(400, {"error": {"message": "`tool calling` is not supported with this model", "type": "invalid_request_error", "param": "tools"}})
+        if quien == "torpe" and "tools" in c and veces in (1, 2):  # (gpt-oss en Groq, a veces)
+            return self._json(400, {"error": {"message": "Failed to call a function. Please adjust your prompt. See 'failed_generation' for more details.", "type": "invalid_request_error", "code": "tool_use_failed"}})
+        letras = sum(len(x["content"]) if isinstance(x["content"], str) else sum(len(p.get("text") or "") for p in x["content"]) for x in c["messages"]) + len(json.dumps(c.get("tools") or ""))
         tokens = letras // 4 + (c.get("max_tokens") or 0)
         if quien == "rota" or (quien == "cae" and veces <= 2):
             return self._cortar()
@@ -116,14 +184,30 @@ class _Manejador(http.server.BaseHTTPRequestHandler):
         eco = "una foto de un gato" if imgs and "Describe this image" in ultimo else f"eco: {quien} modelo={c['model']} mensajes={len(c['messages'])} tokens={tokens} imagenes={imgs} gato={'gato' in ultimo}"
         if quien == "mitad": eco = "se queda a medias y aquí acaba."
         guion = _Manejador.guiones.get(quien)
-        if guion:  # (lo que contesta cada vez, por orden)
+        if callable(guion):  # (contesta según lo que le llega: para varias a la vez)
+            eco = guion(c)
+        elif guion:  # (lo que contesta cada vez, por orden)
             eco = guion.pop(0)
             if callable(eco): eco = eco(ultimo)
-        self._dato({"choices": [{"index": 0, "delta": {"content": eco}}]})
+        if isinstance(eco, tuple): time.sleep(eco[0]); eco = eco[1]
+        if "tools" in c:
+            eco = self._llamar_aparte(eco)
+        if eco: self._dato({"choices": [{"index": 0, "delta": {"content": eco}}]})
         self._dato({"choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}], "usage": {"prompt_tokens": letras // 4, "completion_tokens": 30}})
         self.wfile.write(b"data: [DONE]\n\n")
 
     guiones = {}
+
+    def _llamar_aparte(self, eco):
+        """Con «tools» en la petición, las llamadas van como las manda una empresa de verdad: aparte y con los argumentos a trozos."""
+        n = 0
+        for m in re.finditer(r"<tool_call>\s*(.*?)\s*</tool_call>", eco, re.S):
+            j = json.loads(m.group(1)); a = json.dumps(j["arguments"], ensure_ascii=False); k = len(a) // 2
+            self._dato({"choices": [{"index": 0, "delta": {"tool_calls": [{"index": n, "id": f"call_{n}x", "type": "function", "function": {"name": j["name"], "arguments": ""}}]}}]})
+            for t in (a[:k], a[k:]):
+                self._dato({"choices": [{"index": 0, "delta": {"tool_calls": [{"index": n, "function": {"arguments": t}}]}}]})
+            n += 1
+        return re.sub(r"<tool_call>.*?</tool_call>", "", eco, flags=re.S).strip()
 
     def do_GET(self):
         if n := self._de_nube():
@@ -186,7 +270,7 @@ class _Manejador(http.server.BaseHTTPRequestHandler):
             return mal(f"The model `{m}` does not exist or you do not have access to it.", 404)
         for i, x in enumerate(msgs):
             for k in x:
-                if k not in ("role", "content"):
+                if k not in ("role", "content", "tool_calls", "tool_call_id"):
                     return mal(f"'messages.{i}' : for 'role:{x['role']}' the following must be satisfied[('messages.{i}' : property '{k}' is unsupported)]")
         vale = next((v for k, v in (("gpt-oss", ("low", "medium", "high")), ("qwen3.8", ("none", "default", "low", "medium", "high")),
                                     ("qwen3-vieja", ("none", "default")), ("muse", ("low", "medium", "high", "xhigh"))) if k in m), ())
@@ -222,6 +306,10 @@ class _Manejador(http.server.BaseHTTPRequestHandler):
     # ------------------------------------------------------------------ OpenAI, Kimi y DeepSeek
     def _openai(self, c):
         m = c.get("model", "")
+        if mal := _revisar_herramientas(c):
+            return self._json(400, {"error": {"message": mal}})
+        aparte = "tools" in c
+        c = aplanar(c)
         esf = c.get("reasoning_effort")
         if esf == "max" and "sin-max" in m:
             return self._json(400, {"error": {"message": "Unsupported value: 'max' is not supported with this model.", "param": "reasoning_effort"}})
@@ -274,6 +362,7 @@ class _Manejador(http.server.BaseHTTPRequestHandler):
                 except (BrokenPipeError, ConnectionResetError, OSError):
                     pass
                 return
+        if aparte: eco = self._llamar_aparte(eco)
         for trozo in (eco[: len(eco) // 2], eco[len(eco) // 2:]):
             self._dato({"choices": [{"index": 0, "delta": {"content": trozo}}]})
         self._dato({"choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}]})
@@ -313,6 +402,17 @@ class _Manejador(http.server.BaseHTTPRequestHandler):
         self._sse()
         if t.get("includeThoughts"):
             self._dato({"candidates": [{"content": {"role": "model", "parts": [{"text": "pienso un poco", "thought": True}]}}]})
+        if c.get("tools"):  # (una llamada aparte, firmada: quiere la firma de vuelta y el resultado con su nombre)
+            fs = c["tools"][0]["functionDeclarations"]
+            partes = [p for x in c["contents"] for p in x["parts"]]
+            hecha = next((p for p in partes if "functionCall" in p), None)
+            r = next((p["functionResponse"] for p in partes if "functionResponse" in p), None)
+            if hecha is None and "usa leer_archivo" in _texto(c["contents"][-1]["parts"]) and any(f["name"] == "leer_archivo" and f["parametersJsonSchema"]["properties"] for f in fs):
+                self._dato({"candidates": [{"content": {"role": "model", "parts": [{"text": "Voy. "}, {"functionCall": {"name": "leer_archivo", "args": {"ruta": "uno.txt"}}, "thoughtSignature": "FIRMA-1"}]}, "finishReason": "STOP"}]})
+                return
+            if hecha is not None:
+                self._dato({"candidates": [{"content": {"role": "model", "parts": [{"text": f"firma {hecha.get('thoughtSignature')} {r and r['name']}={r and r['response']['result']}"}]}, "finishReason": "STOP"}]})
+                return
         eco = f"eco: modelo={modelo} nivel={t.get('thinkingLevel')} presupuesto={t.get('thinkingBudget')} tope={g.get('maxOutputTokens')} turnos={len(c.get('contents', []))}"
         self._dato({"candidates": [{"content": {"role": "model", "parts": [{"text": eco}]}, "finishReason": "STOP"}],
                     "usageMetadata": {"promptTokenCount": 9, "candidatesTokenCount": 20, "thoughtsTokenCount": 5}})
