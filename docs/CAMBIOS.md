@@ -22,7 +22,7 @@ Newest first. Back to the [README](../README.md). (Entries before 4.10 are kept 
 - **🌋 Magnitude is now Cece Gigant Model Motor** (`--engine gigant`; the old name still works), and faster:
   - **It uses NVIDIA cards with CUDA.** NVIDIA's library that it needs was missing, so it had been going with Vulkan. Cece gets it from NVIDIA (80 MB, once).
   - It's based on Magnitude 0.3.54: models that don't fit in the card no longer read with untuned programs, and they need less memory with Vulkan.
-  - After updating, it compiles itself for your card again, once.
+  - After updating, it compiles itself for your card again, once. On the processor alone it goes as fast as before.
 - **⚡ Less waiting before the first word:** with models of this computer, the instructions of the tools take less than half (and less still, with many plugins). Pictures that
   the processor has to look at go at half the size. And when a cloud model can't see a picture, another of your AIs describes it in seconds, instead of opening
   a big model here.

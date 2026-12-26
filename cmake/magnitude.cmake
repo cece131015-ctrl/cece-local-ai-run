@@ -78,20 +78,25 @@ if(_rustup AND _toolchain)
   endif()
 endif()
 
-# Algunas de sus piezas necesitan varios GB de RAM cada una para compilarse: tantas a la vez como quepan (≈3 GB cada una),
+# Algunas de sus piezas necesitan varios GB de RAM cada una para compilarse: tantas a la vez como quepan (≈5 GB cada una),
 # y sin información de depuración (no cambia el programa y gasta menos memoria).
 cmake_host_system_information(RESULT _ram QUERY TOTAL_PHYSICAL_MEMORY)
 cmake_host_system_information(RESULT _nucleos QUERY NUMBER_OF_LOGICAL_CORES)
-math(EXPR _trabajos "${_ram} / 3072")
+math(EXPR _trabajos "${_ram} / 5000")
 if(_trabajos LESS 1)
   set(_trabajos 1)
 endif()
 if(_nucleos AND _trabajos GREATER _nucleos)
   set(_trabajos ${_nucleos})
 endif()
+# (una de ellas, la que solo prepara las llamadas, pide más de 8 GB con todas las optimizaciones: con poca RAM, sin ellas)
+set(_ligero "")
+if(_ram LESS 14000)
+  set(_ligero --config "profile.release.package.magnitude-kernels-contracts.opt-level=1")
+endif()
 message(STATUS "🌋 Compilando Magnitude (cargo build --release, ${_trabajos} a la vez; la primera vez tarda)…")
 execute_process(COMMAND ${CMAKE_COMMAND} -E env ${_entorno} CARGO_TARGET_DIR=${TRABAJO}/target CARGO_PROFILE_RELEASE_DEBUG=false
-                        ${_cargo} build --release --locked -j ${_trabajos} -p magnitude-engine-cli
+                        ${_cargo} build --release --locked -j ${_trabajos} ${_ligero} -p magnitude-engine-cli
                 WORKING_DIRECTORY ${_src}/inference RESULT_VARIABLE r)
 if(NOT r EQUAL 0)
   message(FATAL_ERROR "Magnitude: cargo no pudo compilarlo")
