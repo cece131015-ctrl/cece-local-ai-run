@@ -132,7 +132,7 @@ def tocar(patrones, segundos=40, obligado=True, android=False, texto=False):
                     return t.strip()
         time.sleep(1)
     if obligado:
-        print("   ✗ no aparece", patrones, "· se ve:", [t for t, _, _ in pantalla()][:40])
+        print("   ✗ no aparece", patrones, "· se ve:", [t[:30] for t, _, _ in pantalla()][:14])
     return ""
 
 
@@ -166,8 +166,10 @@ def interruptor():
                 shell("input", "tap", str(s[0][1][0]), str(s[0][1][1]))
                 time.sleep(1.5)
             foto("permiso")
-            shell("input", "keyevent", "4")
-            time.sleep(2)
+            # (según el Android, la pregunta de instalar sale sola encima, o hay que volver)
+            if not espera(lambda: any(n.get("class", "").endswith("Button") and t in ("Install", "Update") for t, _, n in pantalla()), 6):
+                shell("input", "keyevent", "4")
+                time.sleep(2)
             return
         time.sleep(1)
 
@@ -181,7 +183,7 @@ def instalador(boton):
             if version() == apks[cual][1]:
                 break
             if not orden or time.time() > fin - 60:
-                print("   · se ve:", [(t, n.get("class", "")[-12:]) for t, _, n in pantalla()][:40])
+                print("   · se ve:", [t[:30] for t, _, _ in pantalla()][:14])
                 foto(f"{len(orden)}-espera")
             if orden and orden[-1] == "Download anyway":  # (el aviso «File downloaded · Open» dura poco: está en las notificaciones)
                 shell("cmd statusbar expand-notifications")
@@ -211,7 +213,7 @@ shell("pm grant com.android.chrome android.permission.POST_NOTIFICATIONS; am set
 
 print("1) Instalarla desde la página")
 shell("am start -a android.intent.action.VIEW -d 'http://10.0.2.2:8090/app#c=123456' com.android.chrome")
-mira("la página se abre en Chrome y dice qué versión hay", espera(lambda: any(f"Version {o.version} " in t for t, _, _ in pantalla()), 60), [t for t, _, _ in pantalla()][:30])
+mira("la página se abre en Chrome y dice qué versión hay", espera(lambda: any(f"Version {o.version} " in t for t, _, _ in pantalla()), 60), [t[:30] for t, _, _ in pantalla()][:14])
 foto("pagina")
 tocar(["Install"])
 orden = instalador("Install")
@@ -228,7 +230,7 @@ time.sleep(1)
 tocar(["Open Cece"])
 foto("abrir")
 tocar(["Continue", "Open"], 4, False, True)
-mira("antes de conectar, pregunta", espera(lambda: any("Connect to 10.0.2.2?" in t for t, _, _ in pantalla()), 30), [t for t, _, _ in pantalla()][:30])
+mira("antes de conectar, pregunta", espera(lambda: any("Connect to 10.0.2.2?" in t for t, _, _ in pantalla()), 30), [t[:30] for t, _, _ in pantalla()][:14])
 mira("…y mientras, no abre nada", not any(p == "/movil" for _, p, _ in vistas), vistas)
 foto("pregunta")
 tocar(["Connect"], android=True)
@@ -249,7 +251,7 @@ foto("actualizada")
 print("4) Un enlace de otra web")
 vistas.clear()
 shell("am start -a android.intent.action.VIEW -d 'cece://conectar?url=http%3A%2F%2F10.0.2.2%3A8091%2Fmovil'")
-mira("pregunta antes de ir a otro ordenador", espera(lambda: any("Connect to 10.0.2.2?" in t for t, _, _ in pantalla()), 20), [t for t, _, _ in pantalla()][:30])
+mira("pregunta antes de ir a otro ordenador", espera(lambda: any("Connect to 10.0.2.2?" in t for t, _, _ in pantalla()), 20), [t[:30] for t, _, _ in pantalla()][:14])
 tocar(["Cancel"], android=True)
 time.sleep(2)
 mira("y si dices que no, no va", not any(p == 8091 for p, _, _ in vistas), vistas)
