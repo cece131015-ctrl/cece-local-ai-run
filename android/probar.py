@@ -108,14 +108,24 @@ def foto(nombre):
         print("sin foto:", e)
 
 
-def tocar(patrones, segundos=40, obligado=True):
-    """Toca lo primero que aparezca de la lista (en ese orden).  Devuelve su texto."""
+ALTO = int((re.findall(r"x(\d+)", shell("wm size")) or ["2400"])[-1])
+
+
+def tocar(patrones, segundos=40, obligado=True, android=False, texto=False):
+    """Toca lo primero que aparezca de la lista (en ese orden).  Devuelve su texto.  Con «android», solo botones de Android (el
+    texto de la página dice lo mismo que ellos)."""
     fin = time.time() + segundos
     while time.time() < fin:
         v = pantalla()
         for p in patrones:
-            for t, (x, y), _ in v:
-                if re.fullmatch(p, t.strip(), re.I):
+            for t, (x, y), n in v:
+                if not re.fullmatch(p, t.strip(), re.I) or not (texto or n.get("class", "").endswith("Button") if android or texto else "true" in (n.get("clickable"), n.get("focusable"))):
+                    continue
+                if y > ALTO * 0.93:  # (más abajo de lo que se ve)
+                    shell("input", "swipe", "500", str(int(ALTO * .7)), "500", str(int(ALTO * .3)), "400")
+                    time.sleep(1)
+                    break
+                else:
                     shell("input", "tap", str(x), str(y))
                     print(f"   · toco «{t.strip()}»", flush=True)
                     time.sleep(1.5)
@@ -166,10 +176,18 @@ def instalador(boton):
     """Lo que pregunta Android hasta que acaba de instalar.  Devuelve el orden en que lo preguntó."""
     orden, fin = [], time.time() + 150
     while time.time() < fin:
-        t = tocar(["Download anyway", "Keep", "Settings", boton, "Install anyway", "Open", "Allow", "Continue", "Download"], 12, False)
+        t = tocar(["Download anyway", "Keep", "Settings", boton, "Install anyway", "Open", "Allow", "Continue", "Download"], 12, False, True)
         if not t:
-            if version() and orden:
+            if version() == apks[cual][1]:
                 break
+            if not orden or time.time() > fin - 60:
+                print("   · se ve:", [(t, n.get("class", "")[-12:]) for t, _, n in pantalla()][:40])
+                foto(f"{len(orden)}-espera")
+            if orden and orden[-1] == "Download anyway":  # (el aviso «File downloaded · Open» dura poco: está en las notificaciones)
+                shell("cmd statusbar expand-notifications")
+                time.sleep(2)
+                foto("notificaciones")
+                tocar(["cece.*apk", "Download complete.*", "File downloaded.*"], 5, False, texto=True) or shell("cmd statusbar collapse")
             continue
         orden.append(t)
         foto(f"{len(orden)}-{t}")
@@ -189,7 +207,7 @@ adb("uninstall", PAQUETE)
 if "com.android.chrome" not in shell("pm list packages"):
     print("✗ este Android no tiene Chrome")
     sys.exit(3)
-shell("am set-debug-app --persistent com.android.chrome; echo 'chrome --disable-fre --no-default-browser-check --no-first-run' > /data/local/tmp/chrome-command-line; am force-stop com.android.chrome")
+shell("pm grant com.android.chrome android.permission.POST_NOTIFICATIONS; am set-debug-app --persistent com.android.chrome; echo 'chrome --disable-fre --no-default-browser-check --no-first-run' > /data/local/tmp/chrome-command-line; am force-stop com.android.chrome")
 
 print("1) Instalarla desde la página")
 shell("am start -a android.intent.action.VIEW -d 'http://10.0.2.2:8090/app#c=123456' com.android.chrome")
@@ -205,14 +223,15 @@ print("2) «Open Cece» en la página: la app se abre y se conecta")
 vistas.clear()
 shell("am start -a android.intent.action.VIEW -d 'http://10.0.2.2:8090/app#c=123456' com.android.chrome")
 espera(lambda: any("Version" in t for t, _, _ in pantalla()), 30)
-if not any(t == "Open Cece" for t, _, _ in pantalla()):
-    shell("input swipe 500 1600 500 500 300")
+shell("input", "swipe", "500", str(int(ALTO * .8)), "500", str(int(ALTO * .2)), "300")
+time.sleep(1)
 tocar(["Open Cece"])
-tocar(["Continue", "Open"], 4, False)
+foto("abrir")
+tocar(["Continue", "Open"], 4, False, True)
 mira("antes de conectar, pregunta", espera(lambda: any("Connect to 10.0.2.2?" in t for t, _, _ in pantalla()), 30), [t for t, _, _ in pantalla()][:30])
 mira("…y mientras, no abre nada", not any(p == "/movil" for _, p, _ in vistas), vistas)
 foto("pregunta")
-tocar(["Connect"])
+tocar(["Connect"], android=True)
 mira("se conecta con el código y dice su versión", espera(lambda: any(p == "/visto?con=%23c%3D123456" and a == "CeceAndroid/" + o.version for _, p, a in vistas), 30), vistas)
 foto("conectada")
 
@@ -231,7 +250,7 @@ print("4) Un enlace de otra web")
 vistas.clear()
 shell("am start -a android.intent.action.VIEW -d 'cece://conectar?url=http%3A%2F%2F10.0.2.2%3A8091%2Fmovil'")
 mira("pregunta antes de ir a otro ordenador", espera(lambda: any("Connect to 10.0.2.2?" in t for t, _, _ in pantalla()), 20), [t for t, _, _ in pantalla()][:30])
-tocar(["Cancel"])
+tocar(["Cancel"], android=True)
 time.sleep(2)
 mira("y si dices que no, no va", not any(p == 8091 for p, _, _ in vistas), vistas)
 caidas = shell("logcat -d -b crash")
