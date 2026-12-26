@@ -9,7 +9,7 @@
 Own C++ engine · OpenAI- and Anthropic-compatible API · web panel · agent that drives the computer · Windows, macOS, Linux, ARM64 and Android
 
 [![Tests](https://github.com/cece131015-ctrl/cece-local-ai-run/actions/workflows/pruebas.yml/badge.svg)](https://github.com/cece131015-ctrl/cece-local-ai-run/actions/workflows/pruebas.yml)
-![Version](https://img.shields.io/badge/version-6.2.0-blue)
+![Version](https://img.shields.io/badge/version-6.2.1-blue)
 ![Systems](https://img.shields.io/badge/Windows%20%7C%20macOS%20%7C%20Linux%20%7C%20ARM64%20%7C%20Android-informational)
 [![License](https://img.shields.io/badge/license-MIT-green)](LICENSE)
 
@@ -53,7 +53,7 @@ cleanly when you close it (the context is saved) and only one can be open.
 | 🪟 Windows | Start menu and desktop | WebView2 (the Edge engine in Windows) · tray icon |
 | 🐧 Linux | applications menu | GTK + WebKitGTK |
 | 🍎 macOS | `~/Applications/Cece.app` | Cocoa + WKWebView |
-| 🤖 Android | `cece.apk` ([latest](https://github.com/cece131015-ctrl/cece-local-ai-run/releases/tag/android-latest)) | its own app: connects to Cece on your PC |
+| 🤖 Android | your phone, from the page `http://YOUR-PC:8090/app` ([or the file](https://github.com/cece131015-ctrl/cece-local-ai-run/releases/tag/android-latest)) | its own app: connects to Cece on your PC |
 
 > [!TIP]
 > On Windows, if the build fails with `MSB8066 … 4551`, it's **Smart App Control**: the installer detects it and
@@ -301,9 +301,11 @@ flowchart LR
     T["🤖 Termux on the phone"] -->|cece serve| PHS["📱 the phone itself<br/>as the server"]
 ```
 
-1. On the PC, open Cece → **📱 Phone**: a QR code and a 6-digit code appear.
-2. On the phone, install **[cece.apk](https://github.com/cece131015-ctrl/cece-local-ai-run/releases/tag/android-latest)**
-   (or just open the address in the browser) and pair with the code.
+1. On the PC, open Cece → **More → 📱 Phone**, with the phone on the same Wi-Fi.
+2. **To install the app,** point the phone's camera at the QR of «Install the Android app»: its page downloads it from the PC
+   and says what to tap. **To use it in the browser,** the other QR (or the address and the 6-digit code).
+
+The app updates itself from the PC; on an iPhone, the same page explains how to add Cece to the Home Screen.
 
 | On the phone | What it does |
 |---|---|

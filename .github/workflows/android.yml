@@ -1,20 +1,35 @@
 name: Cece for Android (APK)
 # Builds the Android app (android/compilar.sh, with the SDK tools of the runner) and publishes it in the release
-# «android-latest», where the installers pick it up (so the phone can install it from cece → 📱 Phone).
+# «android-latest», where Cece picks it up (so the phone can install it from the computer: http://PC:8090/app).  Before that,
+# a virtual Android installs it from that page with Chrome, opens it, connects it and updates it (android/probar.py).
 on:
   push:
     branches: [main]
-    paths: ["android/**", ".github/workflows/android.yml"]
+    paths: ["android/**", "panel/instalar.html", ".github/workflows/android.yml"]
   workflow_dispatch:
+  # (GitHub deletes what's in the cache after a week without using it, and the signing key is there: without it, a new version
+  # couldn't be installed over the old one)
+  schedule:
+    - cron: "17 4 */3 * *"
 permissions:
   contents: write
 concurrency:
   group: android-${{ github.ref }}
   cancel-in-progress: true
 jobs:
-  apk:
+  clave:
+    if: github.event_name == 'schedule'
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 5
+    steps:
+      - uses: actions/cache/restore@v5
+        with:
+          path: ~/.cece-apk
+          key: cece-apk-keystore-v1
+  apk:
+    if: github.event_name != 'schedule'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
     steps:
       # (the repository uses SHA-256 hashes, which actions/checkout can't read: it's cloned with git)
       - name: Code
@@ -46,6 +61,35 @@ jobs:
           version="$(grep -o 'kVersion = "[0-9.]*"' repo/src/cece-local-ai-run.cpp | grep -o '[0-9][0-9.]*')"
           CECE_VERSION="$version" bash repo/android/compilar.sh
           if [ ! -f ~/.cece-apk/clave.jks ] && [ -f repo/android/build/clave.jks ]; then mkdir -p ~/.cece-apk && cp repo/android/build/clave.jks ~/.cece-apk/; fi
+      - name: Try it on a virtual Android
+        shell: bash
+        env:
+          KS: ${{ secrets.CECE_APK_KEYSTORE }}
+          CLAVE_KS: ${{ secrets.CECE_APK_CLAVE }}
+          FOTOS: "1"
+        run: |
+          [ -n "$CLAVE_KS" ] && export CECE_APK_CLAVE="$CLAVE_KS"
+          if [ -f "$RUNNER_TEMP/cece.jks" ]; then export CECE_APK_KEYSTORE="$RUNNER_TEMP/cece.jks"; else export CECE_APK_KEYSTORE=~/.cece-apk/clave.jks; fi
+          version="$(grep -o 'kVersion = "[0-9.]*"' repo/src/cece-local-ai-run.cpp | grep -o '[0-9][0-9.]*')"
+          cp -r repo/android/build "$RUNNER_TEMP/esta"
+          CECE_VERSION=99.0.0 bash repo/android/compilar.sh
+          mv repo/android/build "$RUNNER_TEMP/nueva"; mv "$RUNNER_TEMP/esta" repo/android/build
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules > /dev/null
+          sudo udevadm control --reload-rules; sudo udevadm trigger --name-match=kvm
+          sdk="$ANDROID_HOME/cmdline-tools/latest/bin"; img="system-images;android-34;google_apis;x86_64"
+          "$sdk/sdkmanager" "emulator" "platform-tools" "$img" > "$RUNNER_TEMP/sdk.log" 2>&1 < /dev/null || { tail -20 "$RUNNER_TEMP/sdk.log"; echo "::warning::no virtual Android: not tried"; exit 0; }
+          export PATH="$ANDROID_HOME/platform-tools:$ANDROID_HOME/emulator:$PATH"
+          echo no | "$sdk/avdmanager" create avd -n cece -k "$img" -d pixel_6 > /dev/null
+          python3 -c "import PIL" 2>/dev/null || python3 -m pip install -q --break-system-packages pillow || true
+          nohup emulator -avd cece -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader_indirect -memory 3072 > "$RUNNER_TEMP/emulador.log" 2>&1 &
+          for i in $(seq 1 150); do [ "$(adb shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" = 1 ] && break; sleep 2; done
+          [ "$(adb shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" = 1 ] || { tail -20 "$RUNNER_TEMP/emulador.log"; echo "::warning::the virtual Android didn't start: not tried"; exit 0; }
+          sleep 15
+          rc=0
+          python3 repo/android/probar.py --apk repo/android/build/cece.apk --version "$version" --nueva "$RUNNER_TEMP/nueva/cece.apk" --version-nueva 99.0.0 || rc=$?
+          adb emu kill > /dev/null 2>&1 || true
+          [ "$rc" = 3 ] && { echo "::warning::the virtual Android can't run it: not tried"; exit 0; }
+          exit "$rc"
       - name: Publish (release android-latest)
         shell: bash
         env:
@@ -54,5 +98,7 @@ jobs:
           cd repo
           gh release view android-latest -R "${{ github.repository }}" >/dev/null 2>&1 || \
             gh release create android-latest -R "${{ github.repository }}" --prerelease --title "Cece for Android" \
-              --notes "The Cece Android app (Android 8+). The installers download it; on the phone, open cece → 📱 Phone on your PC and tap «cece for Android»."
-          gh release upload android-latest android/build/cece.apk -R "${{ github.repository }}" --clobber
+              --notes "The Cece Android app (Android 8+). On your PC open cece → More → Phone and point the phone at the QR code of «Install the Android app»."
+          version="$(grep -o 'kVersion = "[0-9.]*"' src/cece-local-ai-run.cpp | grep -o '[0-9][0-9.]*')"
+          printf '{"version": "%s", "bytes": %s, "sha256": "%s"}\n' "$version" "$(stat -c %s android/build/cece.apk)" "$(sha256sum android/build/cece.apk | cut -d' ' -f1)" > android/build/cece-apk.json
+          gh release upload android-latest android/build/cece.apk android/build/cece-apk.json -R "${{ github.repository }}" --clobber

@@ -1,0 +1,108 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#000000">
+<title>Install Cece</title>
+<link rel="icon" href="/movil/icono.svg">
+<style>
+/* 📲 the page to install the app from the phone (http://PC:8090/app), with the colours of the panel */
+:root{color-scheme:dark;--bg:#000;--panel:#0b0b0c;--panel2:#151517;--borde:#27272a;--texto:#ededef;--tenue:#94949c;--acento:#6b8dff;--acento2:#93abff;--mal:#ff6b63}
+*{box-sizing:border-box}[hidden]{display:none!important}
+body{margin:0;background:var(--bg);color:var(--texto);font:16px/1.5 Inter,system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;-webkit-font-smoothing:antialiased}
+main{max-width:460px;margin:auto;padding:max(28px,env(safe-area-inset-top)) 22px calc(36px + env(safe-area-inset-bottom))}
+.gorro{display:block;width:104px;height:104px;margin:0 auto}
+h1{font-size:28px;line-height:1.2;letter-spacing:-.02em;text-align:center;margin:4px 0 6px}
+.sub{color:var(--tenue);text-align:center;margin:0 0 24px;text-wrap:balance}
+.btn{display:flex;align-items:center;justify-content:center;min-height:54px;padding:12px 18px;border-radius:14px;border:1px solid var(--borde);background:var(--panel2);color:var(--texto);font-weight:600;text-decoration:none;text-align:center}
+.btn.prim{background:var(--texto);color:#000;border-color:var(--texto)}.btn[aria-disabled=true]{opacity:.45;pointer-events:none}
+.btn:focus-visible,summary:focus-visible,a:focus-visible{outline:2px solid var(--acento);outline-offset:3px}
+.pie-btn{color:var(--tenue);font-size:13.5px;text-align:center;margin:10px 0 0;min-height:20px}.pie-btn.mal{color:var(--mal)}
+ol{list-style:none;counter-reset:p;margin:26px 0 22px;padding:0;border:1px solid var(--borde);border-radius:16px;background:var(--panel)}
+li{counter-increment:p;display:grid;grid-template-columns:28px 1fr;gap:12px;padding:15px 16px}li+li{border-top:1px solid var(--borde)}
+li::before{content:counter(p);width:26px;height:26px;border-radius:50%;background:var(--panel2);border:1px solid var(--borde);display:grid;place-items:center;font-size:13px;font-weight:600;color:var(--acento2)}
+li b{font-weight:600}li span{color:var(--tenue);display:block;font-size:14.5px}
+.o{margin-top:12px}
+details{margin-top:24px;color:var(--tenue);font-size:14.5px}summary{cursor:pointer;color:var(--texto);padding:6px 0}details p{margin:8px 0}a{color:var(--acento2)}
+.qr{width:236px;max-width:100%;margin:0 auto 14px;background:#fff;border-radius:16px;padding:8px}.qr svg{display:block;width:100%;height:auto}
+.dir{text-align:center;font-weight:600;overflow-wrap:anywhere}
+</style>
+</head>
+<body>
+<main>
+  <img class="gorro" src="/movil/icono.svg" alt="" width="104" height="104">
+
+  <section id="android" hidden>
+    <h1>Cece for Android</h1>
+    <p class="sub">Your computer's Cece on this phone: chat, voice, movies and files.</p>
+    <a class="btn prim" id="instalar" href="/movil/cece.apk" aria-disabled="true">Install</a>
+    <p class="pie-btn" id="cual" role="status">Getting the app ready…</p>
+    <ol>
+      <li><div><b>Tap Install.</b><span>If the browser says the file might be harmful, choose <b>Download anyway</b>. It says that about every app that isn't from its store; this one comes from your computer.</span></div></li>
+      <li><div><b>Open the downloaded file,</b> cece.apk.<span>It's in the message at the bottom, or in the notifications.</span></div></li>
+      <li><div><b>Allow the browser to install apps</b><span>Only the first time: tap Settings, turn it on and go back. Then tap <b>Install</b>.</span></div></li>
+      <li><div><b>Come back here</b> and open it.<span>It connects to this computer.</span></div></li>
+    </ol>
+    <a class="btn" id="abrir" href="/movil">Open Cece</a>
+    <a class="btn o" data-navegador href="/movil">Use it in the browser instead</a>
+    <details><summary>It doesn't install</summary>
+      <p><b>“App not installed”</b> or a conflict: there's an older Cece on this phone signed with another key. Uninstall it and try again; you only have to pair the phone again.</p>
+      <p><b>The browser doesn't download it:</b> get it from <a id="github" href="https://github.com/cece131015-ctrl/cece-local-ai-run/releases/tag/android-latest">its page on GitHub</a>.</p>
+      <p>It needs Android 8 or later.</p>
+    </details>
+  </section>
+
+  <section id="app" hidden>
+    <h1>You're in the app</h1>
+    <p class="sub">There's nothing to install here.</p>
+    <a class="btn prim" href="/movil">Go to Cece</a>
+  </section>
+
+  <section id="iphone" hidden>
+    <h1>Cece on your iPhone</h1>
+    <p class="sub">It opens like an app, from the Home Screen.</p>
+    <ol>
+      <li><div><b>Open Cece</b> in Safari with the button below.</div></li>
+      <li><div>Tap <b>Share</b>, the square with an arrow.</div></li>
+      <li><div>Choose <b>Add to Home Screen</b>.</div></li>
+    </ol>
+    <a class="btn prim" data-navegador href="/movil">Open Cece</a>
+  </section>
+
+  <section id="ordenador" hidden>
+    <h1>Install Cece on your phone</h1>
+    <p class="sub">Point the phone's camera at this code. The phone has to be on the same Wi-Fi.</p>
+    <div class="qr"><!--CECE-QR--></div>
+    <p class="dir"><!--CECE-DIRECCION--></p>
+    <a class="btn o" href="/movil/cece.apk">Download cece.apk</a>
+    <p class="pie-btn" id="cual-pc" role="status"></p>
+  </section>
+</main>
+<script>
+const $ = s => document.querySelector(s), ua = navigator.userAgent, codigo = location.hash.match(/c=(\d{6})/)?.[1];
+const pagina = location.origin + "/movil" + (codigo ? "#c=" + codigo : "");
+const cual = /CeceAndroid/.test(ua) ? "app" : /Android/.test(ua) ? "android" : /iPhone|iPad|iPod/.test(ua) || (/Macintosh/.test(ua) && navigator.maxTouchPoints > 1) ? "iphone" : "ordenador";
+$("#" + cual).hidden = false;
+document.querySelectorAll("[data-navegador]").forEach(a => a.href = pagina);
+// The app opens and connects to this computer; if it isn't installed yet, the browser comes back here and says so.
+$("#abrir").href = "intent://conectar?url=" + encodeURIComponent(pagina) + "#Intent;scheme=cece;package=io.github.cece131015.cece;S.browser_fallback_url=" +
+  encodeURIComponent(location.origin + "/app?falta=1" + (codigo ? "#c=" + codigo : "")) + ";end";
+const falta = new URLSearchParams(location.search).has("falta");
+async function mirar() {
+  const di = cual === "ordenador" ? $("#cual-pc") : $("#cual"), b = $("#instalar");
+  try {
+    const j = await (await fetch("/movil/app.json", {cache: "no-store"})).json();
+    if (!j.hay) throw new Error(j.motivo);
+    b.removeAttribute("aria-disabled");
+    di.textContent = [falta && "It isn't installed yet", j.version && "Version " + j.version, Math.max(1, Math.round(j.bytes / 1024)) + " KB", "from your computer"].filter(Boolean).join(" · ");
+  } catch (e) {
+    di.classList.add("mal");
+    di.textContent = e.message && !/fetch|JSON/i.test(e.message) ? e.message : "I can't reach the computer. Is Cece open there?";
+    setTimeout(() => { di.classList.remove("mal"); mirar(); }, 15000);
+  }
+}
+if (cual === "android" || cual === "ordenador") mirar();
+</script>
+</body>
+</html>

@@ -268,8 +268,23 @@ def probar_movil(env, ia_clave):
             so.bind(("127.0.0.1", 0))
             puertos.append(so.getsockname()[1])
     pc, mv = f"http://127.0.0.1:{puertos[0]}", f"http://127.0.0.1:{puertos[1]}"
+    # 📲 (la web de donde el ordenador baja la app de Android, con una versión y luego otra)
+    import hashlib, http.server
+    web_app = {}
+    def publicar(version, bien=True):
+        apk = b"PK\x03\x04" + version.encode() * 4000
+        web_app["/cece.apk"] = apk
+        web_app["/cece-apk.json"] = json.dumps({"version": version, "bytes": len(apk), "sha256": hashlib.sha256(apk if bien else b"otra").hexdigest()}).encode()
+        return apk
+    class WebApp(http.server.BaseHTTPRequestHandler):
+        def log_message(self, *a): pass
+        def do_GET(self):
+            b = web_app.get(self.path)
+            self.send_response(200 if b else 404); self.send_header("Content-Length", str(len(b or b""))); self.end_headers(); self.wfile.write(b or b"")
+    web_a = http.server.ThreadingHTTPServer(("127.0.0.1", 0), WebApp)
+    threading.Thread(target=web_a.serve_forever, daemon=True).start()
     # (las máquinas de GitHub con Windows corren como administrador: ahí el móvil no controla el PC salvo que se diga)
-    env = dict(env, OPENAI_API_KEY=ia_clave, CECE_MOVIL_ADMIN="1")
+    env = dict(env, OPENAI_API_KEY=ia_clave, CECE_MOVIL_ADMIN="1", CECE_PRUEBA_SIN_ESPERA="1", CECE_APK_URL=f"http://127.0.0.1:{web_a.server_address[1]}")
     proc = subprocess.Popen([PROGRAMA, "servir", "--puerto", str(puertos[0]), "--movil-puerto", str(puertos[1]), "--sin-revisar", "--sin-color"],
                             stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env=env)
     registro = []
@@ -432,6 +447,22 @@ def probar_movil(env, ia_clave):
             c3, b3, _ = pedir(mv + "/movil/miniatura?ruta=" + urllib.parse.quote("series/capitulo.mkv"), cab=yo, crudo=True)
             comprobar("móvil: los vídeos con su miniatura y por dónde ibas", 0, f"{c} {c1} {c2} {json.dumps(v, ensure_ascii=False)} mini {c3} {b3[:3] if isinstance(b3, bytes) else b3!r}", 0,
                       ["200 200 200", "Mi serie S01E02", '"t": 1.25', "mini 200 b'\\xff\\xd8\\xff'"])
+        # 📲 La app se instala desde la web del ordenador, que la baja (y comprueba) solo; sin vincular, porque es solo la app.
+        c, t, _ = pedir(mv + "/app")
+        apk = publicar("6.9.2")
+        c1, j1, _ = pedir(mv + "/movil/app.json")
+        pasos = [j1.get("version")]
+        for v, bien in (("6.10.0", False), ("6.10.0", True), ("6.9.9", True)):  # (dañada: se queda la que hay; nueva; más vieja)
+            a = publicar(v, bien)
+            pasos.append(pedir(mv + "/movil/app.json")[1].get("version"))
+            apk = a if v == "6.10.0" and bien else apk
+        c2, b2, h2 = pedir(mv + "/movil/cece.apk", crudo=True)
+        c3, j3, _ = pedir(mv + "/api/movil/yo", cab=yo)
+        c4, j4, _ = pedir(pc + "/api/movil", cab=tok)
+        comprobar("móvil: la app se instala desde la web del ordenador", 0,
+                  f"{c} {t}\n{c1} {json.dumps(j1)}\npasos {pasos} {sorted(x.name for x in (datos_cece / 'app-android').iterdir())}\napk {c2} {b2 == apk} {h2.get('Content-Type')} {h2.get('Content-Disposition')}\nyo {j3.get('app')} · panel {j4['app']['url']} {j4['app']['version']} {j4['app']['qr'][:4]}", 0,
+                  ["200 <!doctype html>", "Cece for Android", "Add to Home Screen", "http://", '200 {"bytes": 20004, "hay": true, "version": "6.9.2"}',
+                   'apk 200 True application/vnd.android.package-archive attachment; filename="cece.apk"', "pasos ['6.9.2', '6.9.2', '6.10.0', '6.10.0'] ['cece-6.10.0.apk', 'cece-apk.json']", "yo 6.10.0 · panel http://", "/app 6.10.0 <svg"], ["<!--CECE-"])
         # 📡 Si la conexión se corta y se repite, no se hace dos veces; y el ordenador prueba que es el suyo sin enseñar la llave.
         marca = pathlib.Path(tempfile.mkdtemp()) / "veces.txt"
         orden_vez = {"orden": f"echo uno >> {marca.as_posix()}" if not WIN else f"Add-Content -Path '{marca}' -Value uno"}
@@ -2522,7 +2553,7 @@ def main():
     PROGRAMA = a.programa or buscar_programa()
     repo = pathlib.Path(a.repo).resolve()
     datos = pathlib.Path(tempfile.mkdtemp(prefix="cece prueba é "))
-    ENV = dict(os.environ, CECE_HOME=str(datos), PYTHONUTF8="1", PYTHONIOENCODING="utf-8", CECE_SIN_DFLASH="1")
+    ENV = dict(os.environ, CECE_HOME=str(datos), PYTHONUTF8="1", PYTHONIOENCODING="utf-8", CECE_SIN_DFLASH="1", CECE_APK_URL="http://127.0.0.1:9")
     ENV.pop("CECE_MODELOS", None)
     ENV.pop("CECE_USUARIO", None)
     print(f"Sistema: {platform.platform()} · {platform.machine()} · Python {platform.python_version()}")

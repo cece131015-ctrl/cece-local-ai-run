@@ -2,6 +2,16 @@
 
 Newest first. Back to the [README](../README.md). (Entries before 4.10 are kept in Spanish, as they were written.)
 
+## 📲 6.2.1: the Android app installs from the web
+
+- **📲 Install it from the computer:** in Cece, **More → Phone** has a second QR code, «Install the Android app». Point the phone at it and its page
+  (`http://YOUR-PC:8090/app`) downloads the app from the computer, says what to tap, and leaves it paired. No store, no cable. On an iPhone it explains how
+  to add Cece to the Home Screen.
+- The computer keeps the app up to date by itself: it downloads it from its release on GitHub when it's missing or there's a newer one, and checks its SHA-256.
+- **🔁 The app updates itself:** when the computer has a newer one it says so, and **Update** installs it. Android asks before installing.
+- A link can't take the app to another computer without asking you first, and a phone that's already paired doesn't mind an old QR code.
+- Every version is tried on a virtual Android before publishing it: installed from that page with Chrome, connected and updated (`android/probar.py`).
+
 ## 📱 6.2.0: a new phone app, a video player and long chats faster
 
 - **📱 The phone app, new from top to bottom** (the web page and the Android app): the same look as the computer's panel, with everything it has — sessions, projects, models,

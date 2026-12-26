@@ -1179,8 +1179,12 @@ async function cargarMovil(nuevo) {
           ${m.red ? "" : '<p style="color:var(--mal)">⚠ No network: connect this PC to the Wi-Fi.</p>'}
           ${m.windows && !m.windows.firewall ? `<p style="color:var(--mal)">⚠ The Windows firewall blocks the phone${m.windows.publica ? ` (your network «${esc(m.windows.red)}» is public)` : ""}.</p><p><button class="btn prim" id="b-movil-firewall">Allow the phone in the firewall</button> <span class="tenue">(asks for administrator permission)</span></p>` : ""}
           ${m.ffmpeg ? "" : '<p class="tenue">To watch MKV, AVI… on the phone (converted on the fly) you need ffmpeg: <code>winget install Gyan.FFmpeg</code></p>'}
-          <p class="tenue">Library: <code>${esc(m.biblioteca)}</code></p>
-          ${m.apk ? `<p><a class="btn" href="${esc(m.apk)}" download>⬇ cece for Android (.apk)</a></p>` : ""}</div></div>
+          <p class="tenue">Library: <code>${esc(m.biblioteca)}</code></p></div></div>
+      ${m.app ? `<div class="tarjeta" style="display:flex;gap:22px;flex-wrap:wrap;align-items:center;margin-top:12px">
+        <div style="width:150px;height:150px;background:#fff;border-radius:12px;padding:5px">${m.app.qr}</div>
+        <div style="flex:1;min-width:240px"><div style="font-size:16px"><b>Install the Android app</b></div>
+          <p class="tenue" style="margin:4px 0 8px">Point the phone's camera at this code: it installs from this computer, with no store, and it's left paired. It has the microphone, real full screen, and finds this computer by itself.</p>
+          <div><b>${esc(m.app.url)}</b>${m.app.version ? ` <span class="tenue">· version ${esc(m.app.version)}</span>` : ""}</div></div></div>` : ""}
       <h3>Paired phones</h3>
       <div>${m.dispositivos.length ? m.dispositivos.map(d => `<div class="tarjeta" style="display:flex;align-items:center;gap:10px;margin-bottom:8px"><span style="flex:1">📱 <b>${esc(d.nombre)}</b> <span class="tenue">· seen ${esc(d.visto)}</span></span><button class="btn peq peligro" data-q="${esc(d.id)}">Remove</button></div>`).join("") : '<p class="tenue">None yet.</p>'}</div>
       <p class="tenue">If Windows asks about the firewall when cece opens, let it in: that's how the phone reaches this PC.</p>`;

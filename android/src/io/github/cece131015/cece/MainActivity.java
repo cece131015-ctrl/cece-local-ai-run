@@ -1,17 +1,25 @@
 // Cece for Android: the phone page of cece (http://PC:8090/movil) in its own app, with what a page can't do by itself:
 //   - it finds the computer on the Wi-Fi, also when the router gives it another address (and only trusts the one it was paired with);
 //   - the microphone, to talk to the AI (Android's browser only gives it to https pages);
-//   - videos in full screen and on their side, with the screen on.
+//   - videos in full screen and on their side, with the screen on;
+//   - it updates itself from the computer (Android asks before installing anything).
+// It's installed from the computer too: http://PC:8090/app (panel/instalar.html).
 // The pairing itself (the 6-digit code) is done by the page, as in the browser, and its key stays in the app.
 package io.github.cece131015.cece;
 
 import android.Manifest;
 import android.app.Activity;
+import android.app.AlertDialog;
 import android.app.DownloadManager;
+import android.app.PendingIntent;
+import android.content.BroadcastReceiver;
 import android.content.Context;
+import android.content.DialogInterface;
 import android.content.Intent;
+import android.content.IntentFilter;
 import android.content.SharedPreferences;
 import android.content.pm.ActivityInfo;
+import android.content.pm.PackageInstaller;
 import android.content.pm.PackageManager;
 import android.graphics.Color;
 import android.graphics.drawable.GradientDrawable;
@@ -20,6 +28,7 @@ import android.media.AudioRecord;
 import android.media.MediaRecorder;
 import android.media.audiofx.AcousticEchoCanceler;
 import android.net.Uri;
+import android.os.Build;
 import android.os.Bundle;
 import android.os.Environment;
 import android.text.InputType;
@@ -50,7 +59,9 @@ import android.widget.TextView;
 import android.widget.Toast;
 
 import java.io.ByteArrayOutputStream;
+import java.io.IOException;
 import java.io.InputStream;
+import java.io.OutputStream;
 import java.net.HttpURLConnection;
 import java.net.Inet4Address;
 import java.net.InetAddress;
@@ -81,7 +92,7 @@ public class MainActivity extends Activity {
     private View pantallaCompleta;
     private WebChromeClient.CustomViewCallback cerrarPantallaCompleta;
     private volatile Thread oido;             // the microphone, while it's on
-    private volatile boolean buscando;
+    private volatile boolean buscando, actualizando;
 
     @Override
     protected void onCreate(Bundle guardado) {
@@ -100,25 +111,42 @@ public class MainActivity extends Activity {
             }
         });
         setContentView(raiz);
-        String url = deEnlace(getIntent());
-        if (url == null) url = prefs.getString("url", null);
+        // (only this app and Android's installer can send it: RECEIVER_NOT_EXPORTED, from Android 13)
+        if (Build.VERSION.SDK_INT >= 33) registerReceiver(instalador, new IntentFilter(INSTALAR), Context.RECEIVER_NOT_EXPORTED);
+        else registerReceiver(instalador, new IntentFilter(INSTALAR));
+        String url = prefs.getString("url", null);
         if (url == null) elegirPc(null);
         else abrir(url);
+        // (opened again from the recent apps, Android gives the old link: its code isn't valid any more)
+        if (guardado == null && (getIntent().getFlags() & Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) == 0) porEnlace(getIntent());
     }
 
     @Override
     protected void onNewIntent(Intent i) {
         super.onNewIntent(i);
-        String url = deEnlace(i);
-        if (url != null) abrir(url);
+        porEnlace(i);
     }
 
-    // http://PC:8090/movil#c=CODE from the QR code (or a link): the address of the phone page.
-    private static String deEnlace(Intent i) {
-        if (i == null || i.getData() == null) return null;
-        Uri u = i.getData();
-        if (u.getPath() == null || !u.getPath().startsWith("/movil")) return null;
-        return u.toString();
+    // A link opened the app: http://PC:8090/movil#c=CODE (the QR code of the computer) or cece://conectar?url=… (the button of the page that
+    // installs the app).  Any web page can have a link like that, and the page of the computer can use the microphone: so a computer that isn't
+    // the one of this phone is only opened if you say so.
+    private void porEnlace(Intent i) {
+        Uri u = i == null || !Intent.ACTION_VIEW.equals(i.getAction()) ? null : i.getData();
+        if (u != null && "cece".equals(u.getScheme())) u = u.isHierarchical() && u.getQueryParameter("url") != null ? Uri.parse(u.getQueryParameter("url")) : null;
+        if (u == null || u.getHost() == null || u.getPath() == null || !u.getPath().startsWith("/movil")) return;
+        if (!"http".equals(u.getScheme()) && !"https".equals(u.getScheme())) return;
+        final String url = normalizar(u.toString());
+        if (url == null) return;
+        if (mismoPc(Uri.parse(url))) { abrir(url); return; }
+        new AlertDialog.Builder(this)
+            .setTitle("Connect to " + u.getHost() + "?")
+            .setMessage("Do it only if it's your computer.")
+            .setPositiveButton("Connect", new DialogInterface.OnClickListener() {
+                @Override
+                public void onClick(DialogInterface d, int cual) { abrir(url); }
+            })
+            .setNegativeButton("Cancel", null)
+            .show();
     }
 
     // «192.168.1.20», «192.168.1.20:8090» or a whole address → http://192.168.1.20:8090/movil
@@ -363,7 +391,7 @@ public class MainActivity extends Activity {
         w.setMediaPlaybackRequiresUserGesture(false);
         w.setAllowFileAccess(false);
         w.setAllowContentAccess(false);
-        w.setUserAgentString(w.getUserAgentString() + " CeceAndroid/2");
+        w.setUserAgentString(w.getUserAgentString() + " CeceAndroid/" + version());
         CookieManager.getInstance().setAcceptCookie(true);
         web.addJavascriptInterface(new Puente(), "CeceApp");  // (only the page of the computer is opened here: see shouldOverrideUrlLoading)
         web.setWebViewClient(new WebViewClient() {
@@ -460,8 +488,92 @@ public class MainActivity extends Activity {
         });
     }
 
+    // ---------------------------------------------------------------- 📲 a new version, from the computer
+    private static final String INSTALAR = "io.github.cece131015.cece.INSTALAR";
+
+    private String version() {
+        try { return getPackageManager().getPackageInfo(getPackageName(), 0).versionName; } catch (PackageManager.NameNotFoundException e) { return "0"; }
+    }
+
+    private void decir(final String t) {
+        runOnUiThread(new Runnable() {
+            @Override
+            public void run() { Toast.makeText(MainActivity.this, t, Toast.LENGTH_LONG).show(); }
+        });
+    }
+
+    private static byte[] bajar(String url, int tope) throws IOException {
+        HttpURLConnection h = (HttpURLConnection) new URL(url).openConnection();
+        h.setConnectTimeout(8000);
+        h.setReadTimeout(60000);
+        if (h.getResponseCode() != 200) throw new IOException("the computer doesn't have it (" + h.getResponseCode() + ")");
+        ByteArrayOutputStream b = new ByteArrayOutputStream();
+        InputStream in = h.getInputStream();
+        byte[] t = new byte[65536];
+        for (int n; (n = in.read(t)) > 0; ) {
+            if (b.size() + n > tope) throw new IOException("it's too big");
+            b.write(t, 0, n);
+        }
+        in.close();
+        return b.toByteArray();
+    }
+
+    // Downloads the app that the computer has and gives it to Android's installer, which asks before doing anything and only takes this same app
+    // (its name and its signature) in a version that isn't older.
+    private void actualizar() {
+        final String url = prefs.getString("url", null);
+        if (url == null || actualizando) return;
+        actualizando = true;
+        new Thread(new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    byte[] apk = bajar(url + "/cece.apk", 100 << 20);
+                    PackageInstaller i = getPackageManager().getPackageInstaller();
+                    PackageInstaller.SessionParams p = new PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL);
+                    p.setAppPackageName(getPackageName());
+                    p.setSize(apk.length);
+                    int id = i.createSession(p);
+                    PackageInstaller.Session s = i.openSession(id);
+                    try {
+                        OutputStream o = s.openWrite("cece.apk", 0, apk.length);
+                        o.write(apk);
+                        s.fsync(o);
+                        o.close();
+                        // (Android fills in how it went: it has to be able to change it)
+                        int cambia = Build.VERSION.SDK_INT >= 31 ? PendingIntent.FLAG_MUTABLE : 0;
+                        s.commit(PendingIntent.getBroadcast(MainActivity.this, id, new Intent(INSTALAR).setPackage(getPackageName()),
+                                                            PendingIntent.FLAG_UPDATE_CURRENT | cambia).getIntentSender());
+                    } finally { s.close(); }
+                } catch (Exception e) {
+                    decir("Can't update: " + e.getMessage());
+                }
+                actualizando = false;
+            }
+        }).start();
+    }
+
+    private final BroadcastReceiver instalador = new BroadcastReceiver() {
+        @Override
+        @SuppressWarnings("deprecation")
+        public void onReceive(Context c, Intent i) {
+            int como = i.getIntExtra(PackageInstaller.EXTRA_STATUS, PackageInstaller.STATUS_FAILURE);
+            if (como == PackageInstaller.STATUS_PENDING_USER_ACTION) {  // Android's own question: «Do you want to update this app?»
+                Intent pregunta = i.getParcelableExtra(Intent.EXTRA_INTENT);
+                if (pregunta != null) startActivity(pregunta);
+            } else if (como == PackageInstaller.STATUS_FAILURE_CONFLICT || como == PackageInstaller.STATUS_FAILURE_INCOMPATIBLE) {
+                decir("This app was signed with another key: uninstall it and install it again from the computer");
+            } else if (como != PackageInstaller.STATUS_SUCCESS && como != PackageInstaller.STATUS_FAILURE_ABORTED) {
+                decir("Can't update: " + i.getStringExtra(PackageInstaller.EXTRA_STATUS_MESSAGE));
+            }
+        }
+    };
+
     // ---------------------------------------------------------------- what the page can ask for (panel/voz.js, medios.js and movil.html)
     private class Puente {
+        @JavascriptInterface
+        public void actualizar() { MainActivity.this.actualizar(); }
+
         @JavascriptInterface
         public void buscar() {
             runOnUiThread(new Runnable() {
@@ -595,6 +707,7 @@ public class MainActivity extends Activity {
     @Override
     protected void onDestroy() {
         callarMicrofono();
+        unregisterReceiver(instalador);
         if (web != null) web.destroy();
         super.onDestroy();
     }

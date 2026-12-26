@@ -177,7 +177,8 @@ What comes through an SSH tunnel looks like it comes from this computer, which c
 
 A second server, only for paired phones (see the README). Without the `cece_movil` cookie (`HttpOnly`,
 `SameSite=Strict`) or the `X-Cece-Movil` header of a paired phone it only answers `/movil` (the page), its icon, the
-Android app (`/movil/cece.apk`) and `POST /movil/vincular {"codigo", "nombre"}`. After 5 wrong codes pairing pauses
+Android app — `/app` (the page to install it), `/movil/app.json` (`{hay, version, bytes}`) and `/movil/cece.apk` — and
+`POST /movil/vincular {"codigo", "nombre"}`. After 5 wrong codes pairing pauses
 (1 min, doubling up to 1 h).
 
 | Route | What |
@@ -195,6 +196,10 @@ Android app (`/movil/cece.apk`) and `POST /movil/vincular {"codigo", "nombre"}`.
 
 `pc:` paths need control of the computer (not from the Internet tunnel without `--control`), and never show Cece's own data. The panel (port 8080) has
 the same media routes, only for its own page. A `POST` with the header `X-Cece-Vez: <any id>` is done once: if it's repeated, 409.
+
+The PC takes the app from the release `android-latest` of this repository (`cece-apk.json` says its version and SHA-256), at most
+every 6 hours and only when the phone or the panel asks for it, and keeps it in `<data>/app-android`. `CECE_APK_URL` changes the
+place, for example for an app built by you (`android/compilar.sh`).
 
 On an Android phone's own storage (Termux) the library shows the phone's folders (DCIM, Download, Movies…) and never
 deletes them.

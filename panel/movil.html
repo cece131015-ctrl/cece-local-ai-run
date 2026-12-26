@@ -40,6 +40,7 @@
   .movil .aviso-top{left:12px;right:12px;bottom:calc(var(--barra) + 14px);max-width:none}
   .movil nav{padding-top:calc(14px + env(safe-area-inset-top))}
 }
+#aviso-app{position:fixed;z-index:16;left:12px;right:12px;top:calc(56px + env(safe-area-inset-top));max-width:520px;margin:auto;display:flex;align-items:center;gap:8px;padding:11px 12px 11px 15px;background:var(--panel2);border:1px solid var(--borde);border-radius:14px;box-shadow:var(--sombra)}#aviso-app span{flex:1;font-size:14px;line-height:1.35}#aviso-app .btn{white-space:nowrap}
 @media (min-width:861px){#nueva-movil{display:none}.movil .ops-movil{display:none}}
 </style>
 
@@ -72,7 +73,7 @@
   <input type="text" id="nombre-movil" placeholder="Name of this phone (optional)" aria-label="Name of this phone">
   <button class="btn prim">Pair</button>
   <p id="v-error" role="alert" style="color:var(--mal);min-height:22px"></p>
-  <p id="apk-enlace" hidden><a class="btn" href="/movil/cece.apk" style="display:flex">Get the Cece app for Android</a></p>
+  <p id="apk-enlace" hidden><a class="btn" href="/app" style="display:flex">Install the Cece app</a></p>
 </form></div>
 
 <script>
@@ -91,7 +92,13 @@ async function vincular(codigo) {
 }
 $("#v-forma").onsubmit = e => { e.preventDefault(); vincular($("#codigo").value.trim()); };
 $("#codigo").oninput = e => { if (/^\d{6}$/.test(e.target.value.trim())) vincular(e.target.value.trim()); };
-const porEnlace = () => { const m = location.hash.match(/c=(\d{6})/); if (m) { $("#codigo").value = m[1]; vincular(m[1]); } return !!m; };
+// The link of the QR brings the code.  A phone that's already paired doesn't need it (and it's only valid once).
+const porEnlace = () => {
+  const m = location.hash.match(/c=(\d{6})/); if (!m) return false;
+  $("#codigo").value = m[1];
+  fetch("/api/movil/yo", {cache: "no-store"}).catch(() => ({ok: false})).then(r => { if (!r.ok) return vincular(m[1]); history.replaceState(null, "", "/movil"); empezarMovil(); });
+  return true;
+};
 addEventListener("hashchange", () => {  // (the Back button of the phone goes to the page before)
   if (porEnlace()) return; const v = location.hash.slice(1); if (v && "v-" + v !== document.querySelector(".vista.activa")?.id) ver(v);
 });
@@ -158,9 +165,24 @@ async function empezarMovil() {
   document.documentElement.classList.toggle("con-control", !!YO.control); $("#ver").textContent = YO.equipo + " · " + YO.version;
   estado(); if (!YO.control) { for (const s of ["#c-modo", "#c-acceso", "#c-carpeta"]) $(s).disabled = true; $("#c-modo").value = "chat"; $("#c-directo").closest("label").hidden = $("#c-pantalla").hidden = true; pintarModo(); }
   if (!navigator.mediaDevices?.getUserMedia && !window.CeceApp?.microfono) { $("#c-mic").hidden = $("#b-vivo").hidden = true; }  // (the browser only gives the microphone to https pages; the app has it)
-  ver((location.hash || "#chat").slice(1).replace(/^c=.*/, "chat"));
+  ver((location.hash || "#chat").slice(1).replace(/^c=.*/, "chat")); mirarApp();
 }
-// 📲 The Android app, offered when this page is open in the browser.
-if (/Android/.test(navigator.userAgent) && !/CeceAndroid/.test(navigator.userAgent)) fetch("/movil/cece.apk", {method: "HEAD"}).then(r => { $("#apk-enlace").hidden = !r.ok; }).catch(() => {});
+// 📲 The app: offered when this page is open in the browser of the phone, and updated from here when the computer has a newer one.
+const EN_APP = navigator.userAgent.match(/CeceAndroid\/([\d.]+)/)?.[1], PUEDE_APP = !EN_APP && (/Android/.test(navigator.userAgent) || (/iPhone|iPad|iPod/.test(navigator.userAgent) && !navigator.standalone));
+const mayor = (a, b) => { const x = a.split(".").map(Number), y = b.split(".").map(Number); for (let i = 0; i < 4; i++) if ((x[i] || 0) !== (y[i] || 0)) return (x[i] || 0) > (y[i] || 0); return false; };
+const recuerda = (k, v) => { try { return v === undefined ? localStorage.getItem(k) : localStorage.setItem(k, v); } catch { return null; } };
+function avisoApp(texto, boton, hacer, clave) {  // (once: «Not now» isn't asked again)
+  if (recuerda("cece-aviso-app") === clave || $("#aviso-app")) return;
+  const d = Object.assign(document.createElement("div"), {id: "aviso-app"}); d.setAttribute("role", "status");
+  d.innerHTML = `<span>${esc(texto)}</span><button class="btn peq" data-no>Not now</button><button class="btn peq prim" data-si>${esc(boton)}</button>`; document.body.append(d);
+  d.querySelector("[data-no]").onclick = () => { recuerda("cece-aviso-app", clave); d.remove(); }; d.querySelector("[data-si]").onclick = () => { d.remove(); hacer(); };
+}
+const ponerApp = () => { if (EN_APP && window.CeceApp?.actualizar) { toast("Downloading the new version…"); CeceApp.actualizar(); } else location.href = EN_APP ? "/movil/cece.apk" : "/app"; };
+function mirarApp() {
+  if ($("#nav-app")) return; const vieja = EN_APP && YO.app && mayor(YO.app, EN_APP); if (!vieja && !PUEDE_APP) return;
+  $("#pie").insertAdjacentHTML("beforebegin", `<button id="nav-app">${icono("bajar")} ${vieja ? "Update the app" : "Install the app"}</button>`); $("#nav-app").onclick = ponerApp;
+  if (vieja) avisoApp("There's a new version of the app: " + YO.app, "Update", ponerApp, YO.app); else if (/Android/.test(navigator.userAgent)) avisoApp("Cece has its own app: voice and full screen", "Install", ponerApp, "instalar");
+}
+$("#apk-enlace").hidden = !PUEDE_APP;
 if (!porEnlace()) empezarMovil();
 </script>

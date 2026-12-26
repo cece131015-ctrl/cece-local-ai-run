@@ -3,9 +3,9 @@
 // instalar modelos, una consola (cmd o PowerShell 5.1 en Windows; bash en Linux y macOS) y una biblioteca para
 // películas, series, música, vídeos, fotos y documentos (verlos, oírlos, subirlos desde el móvil).
 //
-// Nada que instalar en el móvil: es una página web (se puede añadir a la pantalla de inicio).  Idea de homedroid
-// (github.com/sudiptacmd/homedroid, que convierte un móvil en servidor), pero al revés y hecho aquí: el servidor es el
-// PC y el móvil, el mando.
+// No hace falta instalar nada en el móvil: es una página web.  Y hay una app de Android, que se instala desde aquí (/app).
+// Idea de homedroid (github.com/sudiptacmd/homedroid, que convierte un móvil en servidor), pero al revés y hecho aquí: el
+// servidor es el PC y el móvil, el mando.
 //
 // Seguridad: escucha en la red local (puerto 8090), pero nada funciona sin vincular el móvil antes con el código de 6
 // cifras (o el QR) que enseña el panel del PC; el código cambia cada 10 minutos y tras 5 intentos fallidos.  Cada móvil
@@ -14,6 +14,7 @@
 #pragma once
 
 #include "agentes.hpp"
+#include "app_movil.hpp"
 #include "claves_api.hpp"
 #include "equipo.hpp"
 #include "medios.hpp"
@@ -29,6 +30,7 @@
 #include <chrono>
 #include <fstream>
 #include <map>
+#include <memory>
 #include <mutex>
 #include <random>
 #include <sstream>
@@ -472,28 +474,30 @@ class ServidorMovil {
     ~ServidorMovil() { parar(); }
 
     Vinculos & vinculos() { return vinculos_; }
-    std::string url() const {
+    std::string raiz() const {
         const std::string ip = ip_lan();
-        return "http://" + (ip.empty() ? std::string("127.0.0.1") : ip) + ":" + std::to_string(o_.puerto) + "/movil";
+        return "http://" + (ip.empty() ? std::string("127.0.0.1") : ip) + ":" + std::to_string(o_.puerto);
     }
+    std::string url() const { return raiz() + "/movil"; }
     // Lo que enseña el panel del PC: la dirección, el código, su QR y los móviles vinculados.
     json estado() {
         const std::string c = vinculos_.codigo(), u = url();
         json j = {{"activo", true},        {"url", u},          {"codigo", c},          {"qr", qr_svg(u + "#c=" + c)},
                   {"red", !ip_lan().empty()}, {"puerto", o_.puerto}, {"biblioteca", ruta_txt(o_.biblioteca)}, {"dispositivos", vinculos_.lista()},
                   {"ffmpeg", hay_ffmpeg()}};
-        if (!apk().empty()) j["apk"] = u + "/cece.apk";
+        // 📲 La página para instalar la app: su QR lleva también el código, y al abrir la app ya queda vinculada.
+        j["app"] = {{"url", raiz() + "/app"}, {"qr", qr_svg(raiz() + "/app#c=" + c)}, {"version", app_->hay().version}};
+        app_en_segundo_plano();
         std::lock_guard<std::mutex> l(mu_red_);
         if (red_.sabido) j["windows"] = {{"red", red_.nombre}, {"publica", red_.publica}, {"firewall", red_.regla}};
         return j;
     }
 
   private:
-    // The Android app next to the program (cece.apk), or nothing.
-    static fs::path apk() {
-        std::error_code ec;
-        const fs::path f = carpeta_del_programa() / "cece.apk";
-        return fs::is_regular_file(f, ec) && fs::file_size(f, ec) > 10000 ? f : fs::path();
+    // 📲 La app de Android.  (Compartida con el hilo que la baja, que puede acabar después que este servidor.)
+    std::shared_ptr<AppAndroid> app_ = std::make_shared<AppAndroid>();
+    void app_en_segundo_plano() {
+        if (app_->toca()) std::thread([a = app_] { a->al_dia(); }).detach();
     }
     static void responder(httplib::Response & r, const json & j, int estado = 200) {
         r.status = estado;
@@ -619,7 +623,8 @@ class ServidorMovil {
             r.set_header("X-Frame-Options", "DENY");
             r.set_header("Referrer-Policy", "no-referrer");
             const bool libre = q.path == "/" || q.path == "/movil" || q.path == "/movil/" || q.path == "/movil/manifest.json" ||
-                               q.path == "/movil/icono.svg" || q.path == "/movil/vincular" || q.path == "/movil/cece.apk" || q.path == "/movil/hola";
+                               q.path == "/movil/icono.svg" || q.path == "/movil/vincular" || q.path == "/movil/cece.apk" || q.path == "/movil/hola" ||
+                               q.path == "/app" || q.path == "/app/" || q.path == "/movil/app.json";
             if (!libre) {
                 std::string quien;
                 if (!vinculos_.valido(token_de(q), &quien)) {
@@ -664,12 +669,31 @@ class ServidorMovil {
         };
         srv_.Get("/movil", pagina);
         srv_.Get("/movil/", pagina);
-        // 📲 Cece for Android (the installers download it next to the program): public, it's just the app.
-        srv_.Get("/movil/cece.apk", [](const httplib::Request &, httplib::Response & r) {
-            const fs::path f = apk();
-            if (f.empty()) return mal(r, 404, "the Android app isn't downloaded on this PC yet (update cece)");
+        // 📲 La app de Android, y la página que explica cómo instalarla.  Sin vincular: es solo la app.  (La página no está dentro de
+        // /movil para que la abra siempre el navegador, también con la app ya instalada.)
+        auto instalar = [this](const httplib::Request &, httplib::Response & r) {
+            std::string h = archivo_panel("instalar.html");
+            const auto cambia = [&](const std::string & a, const std::string & por) { if (const size_t k = h.find(a); k != std::string::npos) h.replace(k, a.size(), por); };
+            cambia("<!--CECE-QR-->", qr_svg(raiz() + "/app"));
+            cambia("<!--CECE-DIRECCION-->", raiz() + "/app");
+            r.set_header("Cache-Control", "no-store");
+            r.set_content(h.empty() ? "<!doctype html><p>The page is missing" : h, "text/html; charset=utf-8");
+        };
+        srv_.Get("/app", instalar);
+        srv_.Get("/app/", instalar);
+        srv_.Get("/movil/app.json", [this](const httplib::Request &, httplib::Response & r) {
+            const AppAndroid::Hay h = app_->al_dia();
+            r.set_header("Cache-Control", "no-store");
+            json j = {{"hay", !h.archivo.empty()}, {"version", h.version}, {"bytes", h.bytes}};
+            if (h.archivo.empty()) j["motivo"] = "The computer couldn't download the app: check its Internet connection";
+            responder(r, j);
+        });
+        srv_.Get("/movil/cece.apk", [this](const httplib::Request &, httplib::Response & r) {
+            AppAndroid::Hay h = app_->hay();
+            if (h.archivo.empty()) h = app_->al_dia();
+            if (h.archivo.empty()) return mal(r, 404, "the computer couldn't download the Android app: check its Internet connection");
             r.set_header("Content-Disposition", "attachment; filename=\"cece.apk\"");
-            r.set_file_content(ruta_txt(f), "application/vnd.android.package-archive");
+            r.set_file_content(ruta_txt(h.archivo), "application/vnd.android.package-archive");
         });
         srv_.Get("/movil/manifest.json", [](const httplib::Request &, httplib::Response & r) {
             r.set_content(json({{"name", "Cece"}, {"short_name", "Cece"}, {"start_url", "/movil"}, {"display", "standalone"},
@@ -737,7 +761,8 @@ class ServidorMovil {
         srv_.Get("/api/movil/yo", [this](const httplib::Request & q, httplib::Response & r) {
             std::string quien;
             vinculos_.valido(token_de(q), &quien);
-            responder(r, {{"movil", quien}, {"equipo", nombre_equipo()}, {"version", o_.version}, {"control", !sin_control(q)},
+            app_en_segundo_plano();
+            responder(r, {{"movil", quien}, {"equipo", nombre_equipo()}, {"version", o_.version}, {"control", !sin_control(q)}, {"app", app_->hay().version},
 #if defined(_WIN32)
                           {"sistema", "windows"}
 #elif defined(__APPLE__)
