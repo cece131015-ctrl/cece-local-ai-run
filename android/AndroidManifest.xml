@@ -2,9 +2,7 @@
 <!-- Cece for Android (8.0+): the phone panel of your PC (chat, tasks for the AI, apps, models, console and your library)
      in its own app.  Opens the address of your PC, or the cece link of the QR code (http://PC:8090/movil#c=CODE). -->
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
-    package="io.github.cece131015.cece"
-    android:versionCode="1"
-    android:versionName="4.10.0">
+    package="io.github.cece131015.cece">
 
     <uses-permission android:name="android.permission.INTERNET" />
     <!-- To talk to the AI: asked for the first time you press the microphone -->

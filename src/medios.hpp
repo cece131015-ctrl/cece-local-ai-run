@@ -19,6 +19,7 @@
 #include <atomic>
 #include <chrono>
 #include <cmath>
+#include <cwctype>
 #include <deque>
 #include <fstream>
 #include <functional>
@@ -714,7 +715,7 @@ class Medios {
 #if defined(_WIN32)
                         // (el disco del sistema no se recorre entero: sus vídeos están en las carpetas de siempre)
                         wchar_t w[MAX_PATH] = {0};
-                        if (s.icono == "disco" && GetWindowsDirectoryW(w, MAX_PATH) > 0 && std::towupper(w[0]) == (wint_t) s.nombre[0]) continue;
+                        if (s.icono == "disco" && GetWindowsDirectoryW(w, MAX_PATH) > 0 && towupper(w[0]) == (wint_t) s.nombre[0]) continue;
 #endif
                         busca(s.p, "pc:", s.nombre, s.icono == "disco" ? 5 : 6);
                     }
