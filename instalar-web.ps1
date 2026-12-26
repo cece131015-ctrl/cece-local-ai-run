@@ -65,6 +65,13 @@
         # 🔁 Si se corta la red (el Wi-Fi, el PC que se durmió…), espera y sigue por donde iba.  Y si se cierra todo, la próxima vez
         # también: lo bajado se guarda con el nombre de lo que es (el principio de su suma).
         $sha = "$sha".Trim()
+        # (sin Get-FileHash: en un Windows PowerShell abierto desde PowerShell 7 no está)
+        $suma = {
+            param($f)
+            $x = [Security.Cryptography.SHA256]::Create()
+            $leer = [IO.File]::OpenRead((Resolve-Path -LiteralPath $f).ProviderPath)
+            try { [BitConverter]::ToString($x.ComputeHash($leer)) -replace "-", "" } finally { $leer.Dispose(); $x.Dispose() }
+        }
         $parte = if ($sha.Length -ge 12) { "$a.$($sha.Substring(0, 12)).parte" } else { "$a.parte" }
         if (-not $sha) { Remove-Item $parte -ErrorAction SilentlyContinue }
         Remove-Item $a -ErrorAction SilentlyContinue
@@ -79,7 +86,7 @@
         $de_cero = $false
         try {
             while ($true) {
-                if ($sha -and $llevaba -gt 0 -and (Get-FileHash -Algorithm SHA256 $parte).Hash -eq $sha) { break }   # (ya estaba entero)
+                if ($sha -and $llevaba -gt 0 -and (& $suma $parte) -eq $sha) { break }   # (ya estaba entero)
                 # (6: no encuentra el servidor.  Si lo que falla es el DNS del router, y no Internet, se pregunta a otro)
                 $mas = @()
                 if ($sin_nombre -ge 2 -and $sin_nombre % 2 -eq 0) { $mas += "--doh-url", "https://1.1.1.1/dns-query" }
@@ -118,7 +125,7 @@
                 Start-Sleep -Seconds $pausas[[Math]::Min($parado, 7)]
             }
         } finally { $ErrorActionPreference = $antes }
-        if ($sha -and (Get-FileHash -Algorithm SHA256 $parte).Hash -ne $sha) {
+        if ($sha -and (& $suma $parte) -ne $sha) {
             Write-Host "  (the download of $(Split-Path $a -Leaf) is damaged)" -ForegroundColor Yellow
             Remove-Item $parte -ErrorAction SilentlyContinue
             return $false

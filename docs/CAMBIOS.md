@@ -23,7 +23,7 @@ Newest first. Back to the [README](../README.md). (Entries before 4.10 are kept 
   - **It uses NVIDIA cards with CUDA.** NVIDIA's library that it needs was missing, so it had been going with Vulkan. Cece gets it from NVIDIA (80 MB, once).
   - It's based on Magnitude 0.3.54: models that don't fit in the card no longer read with untuned programs, and they need less memory with Vulkan.
   - After updating, it compiles itself for your card again, once.
-- **⚡ Less waiting before the first word:** with models of this computer, the instructions of the tools take a third (or less, with many plugins). Pictures that
+- **⚡ Less waiting before the first word:** with models of this computer, the instructions of the tools take less than half (and less still, with many plugins). Pictures that
   the processor has to look at go at half the size. And when a cloud model can't see a picture, another of your AIs describes it in seconds, instead of opening
   a big model here.
 - **🌍 Tunnels:** the page shows a preview of what the other device sees, asked for through the tunnel itself: if it's there, it works. The access page is new, and links

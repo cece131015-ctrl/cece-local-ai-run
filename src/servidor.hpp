@@ -2131,7 +2131,7 @@ class Servidor {
             em.dato({{"tipo", "inicio"}, {"chat", cid}});
             ConversacionAgente conv;
             conv.web = web;
-            conv.sin_manos = sin_herramientas || movil::sin_control();
+            conv.sin_manos = sin_herramientas;  // (lo pone movil.hpp a lo que llega de fuera, o si el programa va de administrador)
             conv.vivo = vivo;
             conv.por_voz = por_voz;
             conv.permisos = std::make_shared<std::set<std::string>>();

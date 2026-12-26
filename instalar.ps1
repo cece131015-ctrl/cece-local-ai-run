@@ -96,13 +96,13 @@ function ActualizarCodigo {
         & git rev-parse --abbrev-ref --symbolic-full-name "@{u}" *> $null
         if ($LASTEXITCODE -ne 0) { return }
         if (& git status --porcelain --untracked-files=no) { Write-Host "  (you have changes in the code: not updating it)" -ForegroundColor DarkGray; return }
-        $hash = (Get-FileHash $PSCommandPath).Hash
+        $hash = [IO.File]::ReadAllText($PSCommandPath)
         Write-Host "🔄 Getting the latest cece-local-ai-run…" -ForegroundColor DarkGray
         & git pull --ff-only *> $null
         if ($LASTEXITCODE -ne 0) { Write-Host "  (couldn't update the code: keeping the current one)" -ForegroundColor DarkGray; return }
     } finally { $ErrorActionPreference = $antes }
     $env:CECE_CODIGO_AL_DIA = "1"
-    if ((Get-FileHash $PSCommandPath).Hash -ne $hash) {
+    if ([IO.File]::ReadAllText($PSCommandPath) -ne $hash) {
         Bien "Code updated: going on with the new installer."
         & $PSCommandPath @script:argumentos
         exit $LASTEXITCODE
