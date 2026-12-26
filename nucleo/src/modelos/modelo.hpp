@@ -15,6 +15,7 @@
 
 #include "../core/gguf.hpp"
 #include "../kernels/cpu/ops.hpp"
+#include "memoria_kv.hpp"
 
 #include <memory>
 #include <mutex>
@@ -122,11 +123,9 @@ struct Capa {
 // Estado de una conversación: caché de atención y estados recurrentes.
 struct Estado {
     int n_ctx = 0, n_pos = 0;
-    // 🧠 Memoria K/V dinámica: k y v tienen sitio para `cap` tokens y crecen al usarse (de 256 en 256 al principio,
-    // luego un 50 % cada vez), hasta n_ctx.  Una conversación corta ocupa poco aunque el contexto sea grande.
-    int cap = 0;
-    std::vector<std::vector<float>> k, v;          // por capa: [cap][dk] y [cap][dv]
-    std::vector<int64_t> dk, dv;                   // floats por token de cada capa (0: la capa no guarda K/V)
+    // 🧠 Memoria K/V dinámica (memoria_kv.hpp): crece por bloques de 256 tokens al usarse, hasta n_ctx.  Una conversación
+    // corta ocupa poco aunque el contexto sea grande.
+    std::vector<LadoKV> k, v;                      // por capa (vacío: la capa no guarda K o V)
     std::vector<std::vector<float>> conv, ssm;     // por capa recurrente
     // ⚡ Para volver atrás en las capas recurrentes tras comprobar un borrador de la escritura especulativa: con
     // `activo`, cada capa recurrente apunta su estado de antes del lote y lo que usó con cada token (ver volver_atras).
@@ -137,19 +136,13 @@ struct Estado {
     } deshacer;
     // Que quepan `tokens` posiciones (crece si hace falta; nunca pasa de n_ctx).
     void reservar(int tokens) {
-        if (tokens <= cap) return;
         if (tokens > n_ctx) throw std::runtime_error("it doesn't fit in the context");
-        int nueva = std::max(tokens, cap + std::max(256, cap / 2));
-        nueva = std::min(n_ctx, (nueva + 255) / 256 * 256);
-        for (size_t il = 0; il < k.size(); ++il) {
-            if (dk[il]) k[il].resize((size_t) nueva * (size_t) dk[il]);
-            if (dv[il]) v[il].resize((size_t) nueva * (size_t) dv[il]);
-        }
-        cap = nueva;
+        for (LadoKV & x : k) x.reservar(tokens);
+        for (LadoKV & x : v) x.reservar(tokens);
     }
     uint64_t bytes_kv() const {
         uint64_t b = 0;
-        for (size_t il = 0; il < k.size(); ++il) b += (k[il].capacity() + v[il].capacity()) * sizeof(float);
+        for (size_t il = 0; il < k.size(); ++il) b += k[il].bytes() + v[il].bytes();
         return b;
     }
 };
@@ -192,6 +185,9 @@ class Modelo {
     uint64_t usar_gpus(const std::vector<Cocinero *> & cs, uint64_t reserva = 0);
     Cocinero * gpu() const { return gpu_; }
 
+    // En cuánto se guarda la memoria K/V de los estados nuevos (vista_kv.hpp).
+    void usar_kv(TipoKV t) { tipo_kv_ = t; }
+    TipoKV tipo_kv() const { return tipo_kv_; }
     Estado nuevo_estado(int n_ctx) const;
     // Evalúa `n` tokens desde la posición st.n_pos.  Escribe los logits de todos (o solo del último) en `logits`.
     void evaluar(Estado & st, const int32_t * tokens, int n, std::vector<float> & logits, bool todos = false);
@@ -222,6 +218,7 @@ class Modelo {
     Hilos hilos_;
     std::unique_ptr<FuenteExpertos> directa_;
     FuenteExpertos * fuente_ = nullptr;
+    TipoKV tipo_kv_ = TipoKV::F32;
     bool adivino_ = false, adivino_sincrono_ = false;
     // Mientras calcula un borrador: menos expertos, solo las filas de `cand_borr_` y sin tocar al adivino.
     bool en_borrador_ = false;

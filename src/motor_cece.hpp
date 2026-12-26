@@ -31,6 +31,7 @@ struct OpcionesCece {
     bool especulativa = true;    // comprobar de golpe lo que ya se escribió antes (n-gramas)
     bool borrador_propio = true; // ⚡ y, si eso no da pistas, lo que propone el propio modelo con menos expertos
     int borrador = 6;
+    std::string kv = "auto";     // 🧠 la memoria K/V en 8 bits (auto, q8) o en 16 (f16, --precision strict)
     std::string leer = "auto";   // 🔀 quién lee el prompt: ik (ik_llama.cpp) | cece (el propio) | auto (el más rápido)
     bool leer_pedido = false;    // lo pidió el usuario (--leer o config), no es el valor por defecto
 };
@@ -64,7 +65,9 @@ class MotorCece {
             o.especulativa = oc.especulativa;
             o.borrador_propio = oc.borrador_propio;
             o.borrador = oc.borrador;
-            {   // la caché K/V (en float) como mucho en el 40 % de la RAM libre, como con llama.cpp
+            kv8_ = oc.kv != "f16";
+            o.kv = kv8_ ? nucleo::TipoKV::Q8 : nucleo::TipoKV::F16;
+            {   // la caché K/V como mucho en el 40 % de la RAM libre, como con llama.cpp
                 uint64_t total = 0, libre = 0;
                 leer_ram(total, libre);
                 o.ram_kv_max = (uint64_t) ((double) libre * 0.4);
@@ -359,7 +362,7 @@ class MotorCece {
     std::string firma_ik(const InfoModelo & m) const {
         std::error_code ec;
         const auto t = fs::last_write_time(m.archivos.at(0), ec).time_since_epoch().count();
-        return std::string("3.10.1 · ") + BibliotecaIk::una().commit + " · " + std::to_string(m.bytes_total) + " · " + std::to_string((long long) t);
+        return std::string("6.2") + (ik_kv8(m) ? " · kv8 · " : " · ") + BibliotecaIk::una().commit + " · " + std::to_string(m.bytes_total) + " · " + std::to_string((long long) t);
     }
     void apuntar_ik(const InfoModelo & m, bool ok, const std::string & motivo, double dif) {
         nlohmann::ordered_json j;
@@ -389,10 +392,14 @@ class MotorCece {
         if (std::getenv("CECE_SIN_PRUEBA_IK")) return true;
         std::printf("   %s🔀 Testing ik_llama.cpp with this model (only the first time)…%s\n", TENUE, RESET);
         std::fflush(stdout);
-        if (!probar_ik_aparte(m.archivos.at(0), motivo, reordenar)) { apuntar_ik(m, false, motivo, 0); return false; }
+        if (!probar_ik_aparte(m.archivos.at(0), motivo, reordenar, ik_kv8(m))) { apuntar_ik(m, false, motivo, 0); return false; }
         return true;
     }
-    bool ik_ya_validado_ = false;
+    bool ik_ya_validado_ = false, kv8_ = true;
+    // ¿Puede ik_llama.cpp leer este modelo con su memoria K/V en 8 bits?  (cabezas de 32 en 32 números; con MLA, en 16)
+    bool ik_kv8(const InfoModelo & m) const {
+        return kv8_ && m.kv_en_8;
+    }
     // Lee un texto corto con los dos y compara la memoria que dejan (K/V y estado recurrente), capa a capa.
     bool validar_ik(LectorIk & l, const InfoModelo & m, std::string & motivo, double & dif) {
         if (ik_ya_validado_) return true;
@@ -413,6 +420,11 @@ class MotorCece {
         }
         l.reiniciar();
         // Diferencia relativa (norma 2) de cada parte de cada capa; se queda la peor.
+        auto filas = [n](const nucleo::LadoKV & x) {
+            std::vector<float> r((size_t) (x.ancho() * n));
+            for (int p = 0; p < n && !x.vacio(); ++p) x.leer(p, r.data() + (size_t) (p * x.ancho()));
+            return r;
+        };
         auto rel = [](const std::vector<float> & x, const std::vector<float> & y, size_t n_) {
             double d = 0, r = 0;
             for (size_t i = 0; i < n_ && i < x.size() && i < y.size(); ++i) {
@@ -423,16 +435,15 @@ class MotorCece {
         };
         dif = 0;
         for (size_t il = 0; il < a.k.size(); ++il) {
-            const size_t fk = (size_t) a.dk[il], fv = (size_t) a.dv[il];
-            dif = std::max(dif, rel(a.k[il], b.k[il], fk * (size_t) n));
-            dif = std::max(dif, rel(a.v[il], b.v[il], fv * (size_t) n));
+            const auto ak = filas(a.k[il]), av = filas(a.v[il]);
+            const double dk = rel(ak, filas(b.k[il]), ak.size()), dv = rel(av, filas(b.v[il]), av.size());
+            dif = std::max({dif, dk, dv});
             if (il < a.conv.size() && !a.conv[il].empty()) {
                 dif = std::max(dif, rel(a.conv[il], b.conv[il], a.conv[il].size()));
                 dif = std::max(dif, rel(a.ssm[il], b.ssm[il], a.ssm[il].size()));
             }
             if (std::getenv("CECE_DEPURAR"))
-                std::fprintf(stderr, "[lector] capa %zu: K %.4f V %.4f conv %.4f ssm %.4f\n", il, rel(a.k[il], b.k[il], fk * (size_t) n),
-                             rel(a.v[il], b.v[il], fv * (size_t) n), il < a.conv.size() ? rel(a.conv[il], b.conv[il], a.conv[il].size()) : 0.0,
+                std::fprintf(stderr, "[lector] capa %zu: K %.4f V %.4f conv %.4f ssm %.4f\n", il, dk, dv, il < a.conv.size() ? rel(a.conv[il], b.conv[il], a.conv[il].size()) : 0.0,
                              il < a.ssm.size() ? rel(a.ssm[il], b.ssm[il], a.ssm[il].size()) : 0.0);
         }
         const bool ok = dif < 0.15;  // (cuantizados: unas centésimas; si algo no casa, del orden de 1)
@@ -484,7 +495,7 @@ class MotorCece {
             auto l = std::make_unique<LectorIk>();
             const auto & hp = ch_->modelo().hp();
             const int ventana = std::max(0, hp.ssm_conv - 1), hv = hp.ssm_dt_rango > 0 ? hp.ssm_interno / hp.ssm_dt_rango : 0;
-            if (l->abrir(m.archivos.at(0), ch_->contexto(), hilos, oc.lote > 0 ? oc.lote : 512, ventana, hv, reordenar, no_ik)) {
+            if (l->abrir(m.archivos.at(0), ch_->contexto(), hilos, oc.lote > 0 ? oc.lote : 512, ventana, hv, reordenar, ik_kv8(m), no_ik)) {
                 double dif = 0;
                 if (validar_ik(*l, m, no_ik, dif)) lector_ = std::move(l);
             }

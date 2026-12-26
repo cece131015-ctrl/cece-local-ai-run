@@ -128,7 +128,7 @@ inline int cpu_take(const CpuBusRates& r, double blob, int n, const std::vector<
 }  // namespace cece::prefill
 // ==================================================================================================================================================
 
-static const char * kVersion = "6.1.0";
+static const char * kVersion = "6.2.0";
 static bool g_verbose = false;
 
 // ------------------------------------------------------------------ argumentos
@@ -748,6 +748,7 @@ static OpcionesCece opciones_cece(const Args & a, const InfoModelo * m = nullptr
     OpcionesCece o;
     o.ram_expertos_gb = a.num("--ram-expertos", 0);
     o.adivino = !a.tiene("--sin-adivino");
+    o.kv = precision_estricta(a) || a.tiene("--kv-f16") ? "f16" : minus(a.str("--kv", "auto"));
     o.adivino_extra = std::clamp((int) a.num("--adivino-extra", 0), 0, 64);
     if (a.tiene("--cpu")) o.gpu = -2;
     else if (e && e->gpus_a_mano) {  // 🎮 las elegidas, con el número que les da Vulkan (no es el de la lista)
@@ -1807,7 +1808,7 @@ static Plan planificar_para(const Args & a, const InfoModelo & m, const Equipo &
     sin_medir = previsto_propio(a, m);
     g_sin_medir_llama = sin_medir;
     Opciones x = o;
-    x.kv_float = sin_medir;
+    x.kv_doble = sin_medir && o.kv == "f16";
     Plan p = planificar(m, e, x);
     g_sin_medir_llama = false;
     return p;
@@ -2161,11 +2162,11 @@ static int chat_remoto(const Args & a) {
 
 // 🔀 (orden escondida) Abre el modelo con ik_llama.cpp y lee unos tokens: la lanza el propio programa en otro proceso
 // para saber si ik_llama.cpp puede con un modelo sin arriesgarse a que se pare del todo.
-static int probar_ik_aqui(const std::string & ruta, bool reordenar) {
+static int probar_ik_aqui(const std::string & ruta, bool reordenar, bool kv8) {
     BibliotecaIk & b = BibliotecaIk::una();
     if (!b.ok) { std::printf("IK-NO %s\n", b.motivo.c_str()); return 1; }
     char e[512] = {0};
-    cece_ik * ik = b.abrir(ruta.c_str(), 512, 2, 64, reordenar ? CECE_IK_REORDENAR : 0, e, (int) sizeof e);
+    cece_ik * ik = b.abrir(ruta.c_str(), 512, 2, 64, (reordenar ? CECE_IK_REORDENAR : 0) | (kv8 ? CECE_IK_KV8 : 0), e, (int) sizeof e);
     if (!ik) { std::printf("IK-NO %s\n", e); return 1; }
     std::vector<int32_t> t;
     for (int i = 1; i <= 16; ++i) t.push_back(i);
@@ -4915,7 +4916,7 @@ int main(int argc, char ** argv) {
         std::printf("%s\n", kIkVersion);
         return 0;
     }
-    if (a.orden == "__probar-ik") return probar_ik_aqui(a.sueltos.empty() ? std::string() : a.sueltos[0], a.tiene("--reordenar"));
+    if (a.orden == "__probar-ik") return probar_ik_aqui(a.sueltos.empty() ? std::string() : a.sueltos[0], a.tiene("--reordenar"), a.tiene("--kv8"));
     if (a.orden == "__probar-equipo") return probar_equipo_aqui(a);
     if (a.orden == "__probar-navegador") return probar_navegador_aqui(a);
     if (a.orden == "__probar-internet") return probar_internet_aqui(a);

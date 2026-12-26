@@ -7,18 +7,23 @@
     android:versionName="4.10.0">
 
     <uses-permission android:name="android.permission.INTERNET" />
+    <!-- To talk to the AI: asked for the first time you press the microphone -->
+    <uses-permission android:name="android.permission.RECORD_AUDIO" />
+    <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
+    <uses-feature android:name="android.hardware.microphone" android:required="false" />
 
     <application
         android:label="@string/app_name"
-        android:icon="@drawable/icono"
+        android:icon="@mipmap/icono"
         android:usesCleartextTraffic="true"
         android:networkSecurityConfig="@xml/red"
         android:allowBackup="false"
-        android:theme="@android:style/Theme.Material">
+        android:theme="@style/Cece">
         <activity
             android:name=".MainActivity"
             android:exported="true"
             android:launchMode="singleTask"
+            android:windowSoftInputMode="adjustResize"
             android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboardHidden|uiMode">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />

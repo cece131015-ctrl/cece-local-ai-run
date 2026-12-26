@@ -592,12 +592,12 @@ class MotorIk : public MotorLocal {
                                (double) m.bytes_total * 1.15 + 1.5e9 + (double) cache_mb * 1048576.0 < (double) e.ram_libre;
         enum Adivino { NINGUNO = 0, MTP = 1, DFLASH = 2 };
         const int con_mtp = o.especulativa && m.capas_mtp > 0 ? MTP : NINGUNO, mejor_esp = dflash.empty() ? con_mtp : (int) DFLASH;
-        struct Intento { bool gpu; int esp; bool dicc, rapido; };
+        struct Intento { bool gpu; int esp; bool dicc, rapido, kv8 = true; };
         bool con_vision = o.vision && !m.mmproj.empty() && recordar(m, "ik", kIkVersion, "vision").empty();
         std::vector<Intento> intentos;
         auto anadir = [&](Intento x) {
             for (const auto & y : intentos)
-                if (y.gpu == x.gpu && y.esp == x.esp && y.dicc == x.dicc && y.rapido == x.rapido) return;
+                if (y.gpu == x.gpu && y.esp == x.esp && y.dicc == x.dicc && y.rapido == x.rapido && y.kv8 == x.kv8) return;
             intentos.push_back(x);
         };
         // 💾 Esos atajos copian los pesos en la RAM (ik_llama.cpp apaga el mmap).  Si el modelo no cabe, no van: con mmap,
@@ -627,6 +627,7 @@ class MotorIk : public MotorLocal {
         anadir({hay_gpu, con_mtp, false, false});
         anadir({hay_gpu, NINGUNO, false, false});
         anadir({false, NINGUNO, false, false});
+        if (m.kv_en_8 && !p.kv16) anadir({false, NINGUNO, false, false, false});  // (por si algún modelo no admite la memoria en 8 bits)
         fs::path programa = ruta_servidor_ik(), otro = ik_servidor_mas_nuevo();
         for (size_t intento = 0; intento < intentos.size(); ++intento) {
             const bool con_gpu = intentos[intento].gpu, con_dicc = intentos[intento].dicc;
@@ -661,6 +662,9 @@ class MotorIk : public MotorLocal {
                 if (m.engram) { args.push_back("-ot"); args.push_back("per_layer_token_embd=CPU"); }
             } else {  // (nada en la gráfica: el borrador tampoco)
                 args.insert(args.end(), {"-ngl", "0", "-ngld", "0"});
+                // 🧠 La conversación, en 8 bits: la mitad de RAM y, con textos largos, el doble de rápido leyendo (medido con
+                // 24.000 tokens).
+                if (m.kv_en_8 && !p.kv16 && intentos[intento].kv8) args.insert(args.end(), {"-ctk", "q8_0", "-ctv", "q8_0"});
             }
             vision_ = con_vision && intento + 1 < intentos.size();
             if (vision_) {
@@ -736,13 +740,13 @@ class MotorIk : public MotorLocal {
             size_t s = intento + 1;
             const auto repetido = [&](size_t k) {
                 for (size_t q = 0; q < k; ++q)
-                    if (intentos[q].gpu == intentos[k].gpu && intentos[q].esp == intentos[k].esp && intentos[q].dicc == intentos[k].dicc && intentos[q].rapido == intentos[k].rapido) return true;
+                    if (intentos[q].gpu == intentos[k].gpu && intentos[q].esp == intentos[k].esp && intentos[q].dicc == intentos[k].dicc && intentos[q].rapido == intentos[k].rapido && intentos[q].kv8 == intentos[k].kv8) return true;
                 return false;
             };
             while (s + 1 < intentos.size() && ((fue_el_borrador && intentos[s].esp == DFLASH) || repetido(s))) ++s;
             const Intento & sig = intentos[s];
             std::printf("%s   ⚠ ik_llama.cpp didn't start like that (%s): trying %s%s\n", AMARILLO, cortar(por_que, 200).c_str(),
-                        sig.esp != con_esp && con_esp == DFLASH ? (sig.esp == MTP ? "with its MTP head instead of DFlash" : "without DFlash") : sig.rapido != intentos[intento].rapido ? "without the shortcuts" : sig.dicc != con_dicc ? "without the dictionary" : sig.esp != con_esp ? "without speculative decoding" : "with the CPU only", RESET);
+                        sig.esp != con_esp && con_esp == DFLASH ? (sig.esp == MTP ? "with its MTP head instead of DFlash" : "without DFlash") : sig.rapido != intentos[intento].rapido ? "without the shortcuts" : sig.dicc != con_dicc ? "without the dictionary" : sig.esp != con_esp ? "without speculative decoding" : !sig.kv8 && !con_gpu ? "with the conversation in 16 bits" : "with the CPU only", RESET);
             intento = s - 1;
         }
         conectar(proveedor_ik());

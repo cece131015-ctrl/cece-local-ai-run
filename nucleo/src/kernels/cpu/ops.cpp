@@ -3,6 +3,10 @@
 #include "vecdot.hpp"
 #include "simd.hpp"
 
+#if defined(__aarch64__) && defined(__ARM_NEON)
+#include <arm_neon.h>
+#endif
+
 #include <cstdlib>
 
 #include <algorithm>
@@ -612,28 +616,65 @@ void Rope::aplicar(float * x, int64_t pos, int desplaza) const {
     aplicar_con(x, cs.data(), desplaza);
 }
 
-void atencion(const float * q, const float * K, int64_t ld_k, const float * V, int64_t ld_v, int64_t n_pos, int64_t d_k,
-              int64_t d_v, float escala, float * salida, float * p) {
-    for (int64_t j = 0; j < n_pos; ++j) p[j] = producto(q, K + j * ld_k, d_k) * escala;
-    softmax(p, n_pos);
-    std::fill(salida, salida + d_v, 0.0f);
-    for (int64_t j = 0; j < n_pos; ++j) {
-        const float pj = p[j];
-        if (pj == 0.0f) continue;
-        const float * vj = V + j * ld_v;
-        for (int64_t i = 0; i < d_v; ++i) salida[i] += pj * vj[i];
+namespace {
+// 16 filas de la memoria K/V en float (para las CPU sin AVX2: ARM y x86 antiguos).
+const float * filas_kv(const VistaKV & x, int64_t j0, int64_t cnt, float * buf) {
+    const uint8_t * b = x.bloques[j0 / kFilasKV] + x.ini;
+    const int64_t r = j0 % kFilasKV, d = x.d;
+    if (x.tipo == TipoKV::F32) return (const float *) b + r * d;
+    if (x.tipo == TipoKV::F16) {
+        const uint16_t * s = (const uint16_t *) b + r * d;
+        int64_t i = 0;
+#if defined(__aarch64__) && defined(__ARM_NEON)
+        for (; i + 4 <= cnt * d; i += 4) vst1q_f32(buf + i, vcvt_f32_f16(vreinterpret_f16_u16(vld1_u16(s + i))));
+#endif
+        for (; i < cnt * d; ++i) buf[i] = f16_a_f32(s[i]);
+        return buf;
     }
+    const int8_t * s = (const int8_t *) b + r * d;
+    const float * e = (const float *) (b + x.escalas) + r * x.grupos;
+    for (int64_t f = 0; f < cnt; ++f, s += d, e += x.grupos)
+        for (int64_t g = 0; g < x.grupos; ++g) {
+            const float ee = e[g];
+            float * o = buf + f * d;
+            for (int64_t i = g * kGrupoKV, fin = std::min(d, i + kGrupoKV); i < fin; ++i) o[i] = ee * (float) s[i];
+        }
+    return buf;
 }
+}  // namespace
 
-void atencion_grupo(const float * const * qs, const int64_t * npos, int nq, const float * K, int64_t ld_k, const float * V,
-                    int64_t ld_v, int64_t d_k, int64_t d_v, float escala, float * const * sal, float * p) {
+void atencion_kv(const float * const * qs, const int64_t * npos, int nq, const VistaKV & K, const VistaKV & V, int64_t d_k,
+                 int64_t d_v, float escala, float * const * sal, float * p) {
 #if defined(CECE_HAY_SIMD_AVX2)
 #if defined(CECE_HAY_SIMD_AVX512)
-    if (usar_avx512()) return avx512::atencion_grupo(qs, npos, nq, K, ld_k, V, ld_v, d_k, d_v, escala, sal, p);
+    if (usar_avx512()) return avx512::atencion_kv(qs, npos, nq, K, V, d_k, d_v, escala, sal, p);
 #endif
-    if (usar_avx2()) return avx2::atencion_grupo(qs, npos, nq, K, ld_k, V, ld_v, d_k, d_v, escala, sal, p);
+    if (usar_avx2()) return avx2::atencion_kv(qs, npos, nq, K, V, d_k, d_v, escala, sal, p);
 #endif
-    for (int i = 0; i < nq; ++i) atencion(qs[i], K, ld_k, V, ld_v, npos[i], d_k, d_v, escala, sal[i], p);
+    int64_t maxp = 0;
+    for (int i = 0; i < nq; ++i) maxp = std::max(maxp, npos[i]);
+    std::vector<float> buf((size_t) (16 * std::max(K.d, V.d)));
+    for (int64_t j0 = 0; j0 < maxp; j0 += 16) {
+        const float * f = filas_kv(K, j0, std::min<int64_t>(16, maxp - j0), buf.data());
+        for (int i = 0; i < nq; ++i)
+            for (int64_t j = j0; j < std::min(npos[i], j0 + 16); ++j) p[i * maxp + j] = producto(qs[i], f + (j - j0) * K.d, d_k) * escala;
+    }
+    for (int i = 0; i < nq; ++i) {
+        softmax(p + i * maxp, npos[i]);
+        std::fill(sal[i], sal[i] + d_v, 0.0f);
+    }
+    for (int64_t j0 = 0; j0 < maxp; j0 += 16) {
+        const float * f = filas_kv(V, j0, std::min<int64_t>(16, maxp - j0), buf.data());
+        for (int i = 0; i < nq; ++i) {
+            float * o = sal[i];
+            for (int64_t j = j0; j < std::min(npos[i], j0 + 16); ++j) {
+                const float pj = p[i * maxp + j];
+                if (pj == 0.0f) continue;
+                const float * v = f + (j - j0) * V.d;
+                for (int64_t d = 0; d < d_v; ++d) o[d] += pj * v[d];
+            }
+        }
+    }
 }
 
 }  // namespace cece::nucleo

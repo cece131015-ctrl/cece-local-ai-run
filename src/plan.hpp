@@ -26,7 +26,7 @@ struct Opciones {
     uint32_t contexto = 8192;
     bool contexto_auto = false;    // no se pidió ninguno: se puede bajar si no cabe con holgura
     uint32_t contexto_min = 8192;  // …pero no de aquí (el nivel de razonamiento puede necesitar más)
-    bool kv_float = false;         // el motor propio guarda la K/V en 32 bits
+    bool kv_doble = false;         // el motor propio con la K/V en 16 bits: la suya y la de quien le lee el prompt
     // KV: "auto" (8 bits con GPU, que ahorra VRAM; 16 bits si todo va en la CPU y sobra RAM, porque en la CPU
     // descuantizar el KV de 8 bits frena la lectura del prompt ~15%), "q8" o "f16".
     std::string kv = "auto";
@@ -49,6 +49,7 @@ struct Plan {
     std::vector<ggml_backend_dev_t> dispositivos;  // las GPUs elegidas, terminada en nullptr
     std::string modo;
     bool expertos_en_ram = false, mapeado = false, ok = false;
+    bool kv16 = false;             // la memoria K/V, en 16 bits porque se pidió (--kv f16 o --precision strict)
     // ⚡ Decodificación especulativa
     std::vector<common_speculative_type> tipos_esp;
     fs::path mtp_archivo;          // cabeza MTP aparte (vacío si va dentro del modelo o no hay)
@@ -149,7 +150,7 @@ inline uint32_t contexto_que_cabe(const InfoModelo & m, const Equipo & e, const 
     uint32_t ctx = m.contexto_entrenado > 0 ? (uint32_t) std::min<uint64_t>(o.contexto, m.contexto_entrenado) : o.contexto;
     const double vram = e.memoria_unificada ? 0.0 : (double) e.vram_libre(), libre = (double) e.ram_libre + vram;
     if (!o.contexto_auto || m.kv_token == 0 || libre <= 0) return ctx;
-    const double token = (double) m.kv_token * (o.kv_float ? 2 : 1), pesos = (double) (m.bytes_total - m.bytes_tablas);
+    const double token = (double) m.kv_token * (o.kv_doble ? 2 : 1), pesos = (double) (m.bytes_total - m.bytes_tablas);
     const uint32_t suelo = std::min(ctx, std::max(8192u, o.contexto_min));
     const auto vale = [&](uint32_t c) {
         const double kv = token * c;
@@ -173,6 +174,7 @@ inline Plan planificar(const InfoModelo & m, const Equipo & e, const Opciones & 
     p.cp.n_threads = o.hilos > 0 ? o.hilos : std::clamp(rapidos > 0 ? rapidos : e.nucleos, 1, std::max(1, e.nucleos));
     p.cp.n_threads_batch = o.hilos > 0 ? o.hilos : std::max(1, e.nucleos);
     const std::string kv = minus(o.kv);
+    p.kv16 = kv == "f16";
     if (kv != "f16") {
         p.cp.type_k = GGML_TYPE_Q8_0;
         p.cp.type_v = GGML_TYPE_Q8_0;

@@ -49,6 +49,7 @@ struct InfoModelo {
     int capas = 0, capas_mtp = 0, expertos = 0, expertos_usados = 0;
     uint64_t contexto_entrenado = 0;
     uint64_t kv_token = 0;      // bytes de memoria K/V por token de contexto, en 16 bits (0: no lleva o no se sabe)
+    bool kv_en_8 = false;       // esa memoria se puede guardar en 8 bits (Q8_0: cabezas de 32 en 32 números; sin MLA)
     bool recurrente = false;    // memoria recurrente o híbrida (Qwen3.5+, Mamba...): no se puede recortar a mitad
     bool solo_mtp = false;      // archivo que solo trae la cabeza MTP (se usa junto al modelo, no solo)
     fs::path mtp_aparte;        // cabeza MTP en un archivo aparte (mtp-….gguf en la misma carpeta)
@@ -159,8 +160,11 @@ inline InfoModelo leer_gguf(const fs::path & primero) {
     const uint64_t cabezas = (uint64_t) std::max<int64_t>(1, gguf_entero(g0, m.arch + ".attention.head_count", 1));
     const uint64_t cabezas_kv = (uint64_t) std::max<int64_t>(1, gguf_entero(g0, m.arch + ".attention.head_count_kv", (int64_t) cabezas));
     const uint64_t por_cabeza = (uint64_t) gguf_entero(g0, m.arch + ".embedding_length") / cabezas;
-    const uint64_t kv_capa = cabezas_kv * 2 * ((uint64_t) gguf_entero(g0, m.arch + ".attention.key_length", (int64_t) por_cabeza) +
-                                               (uint64_t) gguf_entero(g0, m.arch + ".attention.value_length", (int64_t) por_cabeza));
+    const uint64_t d_k = (uint64_t) gguf_entero(g0, m.arch + ".attention.key_length", (int64_t) por_cabeza),
+                   d_v = (uint64_t) gguf_entero(g0, m.arch + ".attention.value_length", (int64_t) por_cabeza);
+    const uint64_t kv_capa = cabezas_kv * 2 * (d_k + d_v);
+    m.kv_en_8 = d_k >= 32 && d_v >= 32 && d_k % 32 == 0 && d_v % 32 == 0 && gguf_entero(g0, m.arch + ".attention.kv_lora_rank") <= 0 &&
+                gguf_entero(g0, m.arch + ".attention.q_lora_rank") <= 0;
 
     // Las partes se llaman <prefijo>-0000N-of-0000M.gguf.
     std::vector<fs::path> rutas = {primero};

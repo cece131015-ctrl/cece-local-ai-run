@@ -2,6 +2,24 @@
 
 Newest first. Back to the [README](../README.md). (Entries before 4.10 are kept in Spanish, as they were written.)
 
+## 📱 6.2.0: a new phone app, a video player and long chats faster
+
+- **📱 The phone app, new from top to bottom** (the web page and the Android app): the same look as the computer's panel, with everything it has — sessions, projects, models,
+  voice, live — and a bar with **Chat, Videos, Files and Computer**. The Android app finds the computer by itself on the Wi-Fi, checks that it's really yours before
+  sending its key, uses the microphone, and has a real full screen.
+- **🎬 A video player,** on the phone and on the computer: **Videos** has all the movies and series of the computer with their picture, what you were watching and where you
+  left it, and the next episode by itself. Speed, quality, sound track, subtitles (also old ones that aren't UTF-8), double tap or arrows to jump, full screen. What
+  the browser can't play is converted while you watch.
+- **📂 Files:** the library and the whole computer — Desktop, Downloads, disks — from the phone and in the panel. Watch, listen, open, download; deleting is only in the
+  library, and goes to its trash. Never Cece's own data (keys, chats, phones). From the phone it needs a paired phone with control of the computer.
+- **🔌 No more «Failed to fetch»:** if the computer sleeps, the Wi-Fi changes or the engine closes, the page says so, waits and goes on by itself. What you had written
+  stays, and an order isn't done twice. If the engine closes by itself, the app opens it again (three times in ten minutes at most) and keeps why in `app-motor-anterior.log`.
+- **🧠 Long chats, up to twice as fast** (context of 64k): the memory of the conversation goes in 8 bits, as in the other engines, and in order in the RAM.
+  Measured on the test machine (2 cores, no graphics card), the same text word by word: with 24,000 tokens it reads at 400–415 tok/s (before, 250–270) and writes at 38
+  (20); with 60,000, it reads at 140–175 (95) and writes at 18.7 (9.6). It's for what runs on the processor: the own engine and ik_llama.cpp. And it takes 4 times
+  less RAM in the own engine, so the 64k context fits in more computers. `--kv f16` or `--precision strict` keep it in 16 bits.
+- **👁 `/live`:** the AI sees the screen; you don't get the picture of it in the chat any more.
+
 ## 🎤 6.1.0: talk to it
 
 - **🎤 Give orders with your voice:** the microphone next to the send button. Say it, and when you stop talking it goes by itself; the microphone stays on for the next one.

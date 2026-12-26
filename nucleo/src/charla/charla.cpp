@@ -105,18 +105,9 @@ Charla::Charla(const fs::path & ruta, const OpcionesCharla & o) {
     m_ = std::make_unique<Modelo>(ruta, o.hilos);
     tok_ = std::make_unique<Tokenizador>(m_->gguf());
     n_ctx_ = std::max(256, std::min(o.contexto, m_->hp().n_ctx_entreno > 0 ? m_->hp().n_ctx_entreno : o.contexto));
+    m_->usar_kv(o.kv);
     if (o.ram_kv_max > 0) {
-        // La caché K/V de este motor va en float: cada token de contexto cuesta esto en todas las capas.
-        const Hparams & hp = m_->hp();
-        uint64_t por_token = 0;
-        for (int il = 0; il < hp.n_capas; ++il) {
-            if (hp.recurrente[il]) continue;
-            const Capa & c = m_->capa(il);
-            if (c.mla && !c.wk_b.vacio()) por_token += (uint64_t) (hp.kv_lora + hp.n_rot);
-            else if (c.mla) por_token += (uint64_t) hp.n_cabezas[il] * (hp.hd_k_mla + hp.hd_v_mla);
-            else por_token += (uint64_t) hp.n_cabezas_kv[il] * (hp.hd_k + hp.hd_v);
-        }
-        por_token *= sizeof(float);
+        const uint64_t por_token = m_->bytes_kv_por_token();
         if (por_token > 0 && (uint64_t) n_ctx_ * por_token > o.ram_kv_max) {
             const int cabe = (int) std::max<uint64_t>(2048, o.ram_kv_max / por_token / 1024 * 1024);
             if (cabe < n_ctx_) {
@@ -138,7 +129,7 @@ Charla::Charla(const fs::path & ruta, const OpcionesCharla & o) {
     if (const char * v = std::getenv("CECE_SIN_BORRADOR_PROPIO"); v && *v && *v != '0') propio_ = false;
     {   // huella del estado guardable: archivo, tamaño, fecha y forma del modelo
         std::error_code ec;
-        std::string h = "cece-kv-2|" + ruta.string();
+        std::string h = "cece-kv-3|" + std::to_string((int) o.kv) + "|" + ruta.string();
         h += "|" + std::to_string(fs::file_size(ruta, ec)) + "|" + std::to_string((long long) fs::last_write_time(ruta, ec).time_since_epoch().count());
         const Hparams & hp = m_->hp();
         h += "|" + std::to_string(hp.n_capas) + "|" + std::to_string(n_ctx_);
@@ -352,7 +343,7 @@ void Charla::hacer_foto() {
 // El contexto (tokens, K/V y estado recurrente) se escribe igual en un archivo que en un bloque de la RAM: mientras el
 // programa está abierto los chats guardan su contexto en la RAM, y al cerrar ese mismo bloque va al disco.
 namespace {
-constexpr char kMagiaKV[8] = {'C', 'E', 'C', 'E', 'K', 'V', '0', '2'};
+constexpr char kMagiaKV[8] = {'C', 'E', 'C', 'E', 'K', 'V', '0', '3'};
 struct Escritor {
     FILE * f = nullptr;                 // a un archivo...
     std::vector<uint8_t> * b = nullptr; // ...o a la RAM (con los dos nulos solo cuenta los bytes)
@@ -412,9 +403,10 @@ template <class W> void Charla::escribir_estado(W & w, size_t n) const {
     w.template num<uint32_t>((uint32_t) st_.k.size());
     for (size_t il = 0; il < st_.k.size(); ++il) {
         // Solo las filas usadas.
-        const size_t fk = (size_t) st_.dk[il], fv = (size_t) st_.dv[il];
-        w.floats(st_.k[il].data(), fk * n);
-        w.floats(st_.v[il].data(), fv * n);
+        for (const LadoKV * x : {&st_.k[il], &st_.v[il]}) {
+            w.template num<uint64_t>((uint64_t) x->ancho());
+            x->trozos((int64_t) n, [&](const uint8_t * p, size_t k) { w.bytes(p, k); });
+        }
         const auto & cv = usa_foto ? foto_.conv[il] : st_.conv[il];
         const auto & ss = usa_foto ? foto_.ssm[il] : st_.ssm[il];
         w.floats(cv.data(), cv.size());
@@ -474,9 +466,10 @@ template <class R> size_t Charla::leer_estado(R & r) {
     Estado nuevo = m_->nuevo_estado(n_ctx_);   // si algo falla, el estado actual no se toca
     nuevo.reservar((int) n);
     for (uint32_t il = 0; il < capas && r.ok; ++il) {
-        const size_t fk = (size_t) nuevo.dk[il], fv = (size_t) nuevo.dv[il];
-        r.floats(nuevo.k[il].data(), fk * n);
-        r.floats(nuevo.v[il].data(), fv * n);
+        for (const LadoKV * x : {&nuevo.k[il], &nuevo.v[il]}) {
+            if (r.template num<uint64_t>() != (uint64_t) x->ancho()) return 0;  // (tamaños exactos, para no fiarse del archivo)
+            x->trozos((int64_t) n, [&](uint8_t * p, size_t k) { r.bytes(p, k); });
+        }
         r.floats(nuevo.conv[il].data(), nuevo.conv[il].size());
         r.floats(nuevo.ssm[il].data(), nuevo.ssm[il].size());
     }
@@ -1222,10 +1215,8 @@ bool LoteCharla::admitir(Hueco & h, Pedido * p) {
         if (mejor && largo >= comun + 32) {
             h.st.reservar((int) largo);
             for (size_t il = 0; il < h.st.k.size(); ++il) {
-                if (h.st.dk[il]) std::memcpy(h.st.k[il].data() + comun * (size_t) h.st.dk[il], mejor->st.k[il].data() + comun * (size_t) h.st.dk[il],
-                                             (largo - comun) * (size_t) h.st.dk[il] * sizeof(float));
-                if (h.st.dv[il]) std::memcpy(h.st.v[il].data() + comun * (size_t) h.st.dv[il], mejor->st.v[il].data() + comun * (size_t) h.st.dv[il],
-                                             (largo - comun) * (size_t) h.st.dv[il] * sizeof(float));
+                h.st.k[il].copiar(mejor->st.k[il], (int64_t) comun, (int64_t) largo);
+                h.st.v[il].copiar(mejor->st.v[il], (int64_t) comun, (int64_t) largo);
             }
             h.en_memoria.resize(comun);
             h.en_memoria.insert(h.en_memoria.end(), prompt.begin() + (long) comun, prompt.begin() + (long) largo);

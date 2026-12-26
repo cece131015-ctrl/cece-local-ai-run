@@ -1,476 +1,166 @@
-<!doctype html>
-<html lang="en">
-<head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<meta name="theme-color" content="#0f1115">
-<link rel="manifest" href="/movil/manifest.json">
-<link rel="icon" href="/movil/icono.svg">
-<title>Cece</title>
+<!-- 📱 What only the phone has: the pairing, the bar at the bottom, the apps and the console of the computer.  Everything else is the panel itself
+     (index.html), with the same look: src/movil.hpp puts this at its end. -->
 <style>
-:root{--fondo:#0f1115;--caja:#181b22;--borde:#2a2f3a;--texto:#e8eaf0;--tenue:#8a91a1;--acento:#5b8cff;--bien:#3ecf8e;--mal:#ff6b6b}
-*{box-sizing:border-box}html,body{margin:0;height:100%;background:var(--fondo);color:var(--texto);font:15px/1.45 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
-header{position:sticky;top:0;z-index:5;background:var(--fondo);border-bottom:1px solid var(--borde);padding:10px 14px;display:flex;align-items:center;gap:10px}
-header b{font-size:17px}header .tenue{margin-left:auto;font-size:12px}
-nav{position:fixed;bottom:0;left:0;right:0;z-index:5;display:flex;background:var(--caja);border-top:1px solid var(--borde);padding-bottom:env(safe-area-inset-bottom)}
-nav button{flex:1;background:none;border:0;color:var(--tenue);padding:8px 2px 7px;font-size:11px;display:flex;flex-direction:column;align-items:center;gap:2px}
-nav button span{font-size:20px}nav button.activo{color:var(--acento)}
-main{padding:12px 12px 84px}.vista{display:none}.vista.activa{display:block}
-.tenue{color:var(--tenue)}button,.boton{background:var(--acento);color:#fff;border:0;border-radius:10px;padding:10px 14px;font-size:15px}
-button.sec{background:var(--caja);color:var(--texto);border:1px solid var(--borde)}button:disabled{opacity:.5}
-input,textarea,select{width:100%;background:var(--caja);color:var(--texto);border:1px solid var(--borde);border-radius:10px;padding:10px;font:inherit}
-textarea{resize:vertical;min-height:44px}.fila{display:flex;gap:8px;align-items:flex-end}.fila>*{min-width:0}
-.caja{background:var(--caja);border:1px solid var(--borde);border-radius:12px;padding:12px;margin:8px 0}
-.msg{white-space:pre-wrap;word-wrap:break-word;margin:8px 0;padding:10px 12px;border-radius:12px;max-width:92%}
-.msg.yo{background:var(--acento);color:#fff;margin-left:auto}.msg.ia{background:var(--caja);border:1px solid var(--borde)}
-.msg .quien{display:block;font-size:11px;color:var(--tenue);margin-top:4px}.ev{font-size:12px;color:var(--tenue);border-left:3px solid var(--borde);padding:2px 8px;margin:4px 0;white-space:pre-wrap}
-.razon{font-size:12px;color:var(--tenue);white-space:pre-wrap;max-height:120px;overflow:auto}
-.lista>div{display:flex;align-items:center;gap:10px;padding:11px 6px;border-bottom:1px solid var(--borde)}.lista>div .n{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis}
-.chips{display:flex;gap:6px;overflow-x:auto;padding:4px 0}.chips button{white-space:nowrap;padding:7px 12px;border-radius:20px;font-size:13px}
-pre.salida{background:#000;color:#cfe3cf;border-radius:10px;padding:10px;white-space:pre-wrap;word-wrap:break-word;font:12px/1.4 ui-monospace,Consolas,monospace;max-height:60vh;overflow:auto}
-.rejilla{display:grid;grid-template-columns:repeat(3,1fr);gap:4px}.rejilla img{width:100%;aspect-ratio:1;object-fit:cover;border-radius:6px;background:var(--caja)}
-.reproductor{position:fixed;top:0;left:0;right:0;bottom:0;z-index:20;background:#000;display:none;flex-direction:column}.reproductor.ver{display:flex}
-.reproductor .barra{display:flex;align-items:center;gap:8px;padding:10px;color:#fff}.reproductor .barra .n{flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.reproductor .dentro{flex:1;display:flex;align-items:center;justify-content:center;overflow:hidden}.reproductor video,.reproductor img{max-width:100%;max-height:100%}
-.toast{position:fixed;left:12px;right:12px;bottom:78px;z-index:30;background:#222a;border:1px solid var(--borde);backdrop-filter:blur(6px);border-radius:12px;padding:10px 12px;display:none}
-.barra-prog{height:6px;background:var(--borde);border-radius:4px;overflow:hidden}.barra-prog>div{height:100%;background:var(--acento);width:0}
-#vincular{max-width:420px;margin:12vh auto 0;padding:0 18px;text-align:center}#vincular input{text-align:center;font-size:28px;letter-spacing:8px}
+.movil body{overscroll-behavior:none;-webkit-tap-highlight-color:transparent}
+.movil .app{height:100vh;height:100dvh}
+.movil nav [data-v=plugins],.movil nav [data-v=ajustes],.movil nav [data-v=claves],.movil nav [data-v=docs],.movil nav [data-v=memoria],.movil nav [data-v=agentes],.movil nav [data-v=integrar],.movil nav [data-v=movil],.movil nav [data-v=tuneles],.movil #nav-mas{display:none}
+.movil #c-mas .menu button small{display:none}
+.movil:not(.con-control) nav [data-v=apps],.movil:not(.con-control) nav [data-v=consola]{display:none}
+#vincular{position:fixed;inset:0;z-index:70;background:var(--bg);overflow:auto;display:grid;place-items:center;padding:24px}
+#vincular form{width:min(380px,100%);text-align:center}#vincular .marca{font-size:46px}#vincular h1{font-size:25px;margin:8px 0}
+#vincular input{width:100%;margin-top:12px}#vincular #codigo{font-size:30px;letter-spacing:12px;text-align:center;padding:14px 0 14px 12px;font-variant-numeric:tabular-nums}
+#vincular .btn{width:100%;justify-content:center;padding:12px;margin-top:14px;font-size:15.5px}
+#barra-movil{display:none}
+.consola{display:flex;flex-direction:column;height:calc(100dvh - 200px - var(--barra,0px) - env(safe-area-inset-bottom));min-height:300px}
+#con-salida{flex:1;margin:0;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere;background:var(--panel);border:1px solid var(--borde);border-radius:var(--radio);padding:12px;font:12.5px/1.5 ui-monospace,Consolas,monospace}
+.consola form{display:flex;gap:8px;margin-top:10px}.consola input{flex:1;min-width:0;font-family:ui-monospace,Consolas,monospace}
+.trozos{display:inline-flex;gap:3px;background:var(--panel);border:1px solid var(--borde);border-radius:12px;padding:3px;margin-bottom:16px;max-width:100%;overflow-x:auto}
+.trozos button{all:unset;cursor:pointer;padding:7px 14px;border-radius:9px;color:var(--tenue);white-space:nowrap}.trozos button[aria-pressed=true]{background:var(--panel3);color:var(--texto)}.trozos button:focus-visible{outline:2px solid var(--acento)}
+.ops-movil{display:none;border-top:1px solid var(--borde);margin-top:4px;padding-top:4px}.ops-movil label{justify-content:space-between}
+.ops-movil select,.ops-movil .pild{appearance:none;background:var(--panel3);border:0;border-radius:8px;padding:6px 10px;max-width:190px;color:var(--texto);width:auto;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;display:inline-flex;gap:6px;align-items:center}
+@media (max-width:860px){
+  .movil{--barra:58px}
+  .movil #barra-movil{display:flex;position:fixed;inset:auto 0 0 0;z-index:15;height:calc(var(--barra) + env(safe-area-inset-bottom));padding-bottom:env(safe-area-inset-bottom);background:color-mix(in srgb,var(--panel) 94%,transparent);backdrop-filter:blur(14px);border-top:1px solid var(--borde)}
+  #barra-movil button{all:unset;flex:1;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:3px;color:var(--tenue);font-size:11px;cursor:pointer}#barra-movil button .ico{width:21px;height:21px}
+  #barra-movil button.activo{color:var(--texto)}#barra-movil button.activo .ico{color:var(--acento2)}#barra-movil button:focus-visible{outline:2px solid var(--acento);outline-offset:-3px}
+  .movil main{padding:max(58px,calc(48px + env(safe-area-inset-top))) 16px calc(var(--barra) + 22px + env(safe-area-inset-bottom))}
+  .movil main:has(#v-chat.activa){padding:env(safe-area-inset-top) 0 calc(var(--barra) + env(safe-area-inset-bottom))}
+  .movil .chat{height:calc(100dvh - var(--barra) - env(safe-area-inset-bottom) - env(safe-area-inset-top))}
+  .movil.teclado #barra-movil{display:none}.movil.teclado{--barra:0px}
+  .movil h1{font-size:23px}.movil .sub{font-size:13.5px}
+  .movil #abre-nav{top:calc(9px + env(safe-area-inset-top));background:none;border:0}
+  .movil .cabecera{padding:12px 56px 0 56px}.movil .vacio{margin-top:14vh;font-size:25px}
+  #nueva-movil{position:fixed;top:calc(9px + env(safe-area-inset-top));right:10px;z-index:14}
+  .movil:not(.en-chat) #nueva-movil{display:none}
+  .movil .controles{flex-wrap:nowrap}.movil .controles .der{flex:1;margin-left:0;justify-content:flex-end}.movil .controles #c-modelo{margin-right:auto;max-width:46vw}
+  .movil .controles>.pild,.movil .controles>select,.movil .controles .der #c-nivel{display:none}.movil .ops-movil{display:block}
+  .movil .redondo{width:40px;height:40px}.movil .menu{min-width:min(310px,88vw)}.movil #c-mas .menu{position:fixed;left:8px;right:8px;bottom:calc(var(--barra) + env(safe-area-inset-bottom) + 8px);max-height:72dvh;overflow:auto;z-index:30;border-radius:18px}.movil .menu button,.movil .menu label{padding:10px 11px;font-size:14.5px}
+  .movil input,.movil textarea,.movil select{font-size:16px}.movil .controles select{font-size:13.5px}  /* (16 px: the phone doesn't zoom in when you type) */
+  .movil .compositor textarea{min-height:40px}.movil .abajo{padding:0 10px 8px}.movil .info{min-height:18px;padding-top:4px}
+  .movil .aviso-top{left:12px;right:12px;bottom:calc(var(--barra) + 14px);max-width:none}
+  .movil nav{padding-top:calc(14px + env(safe-area-inset-top))}
+}
+@media (min-width:861px){#nueva-movil{display:none}.movil .ops-movil{display:none}}
 </style>
-</head>
-<body>
-<div id="vincular" style="display:none">
-  <div style="font-size:52px">📱</div>
-  <h2>Connect to Cece</h2>
-  <p class="tenue">On your PC open Cece → <b>📱 Phone</b> and type the 6-digit code (or scan its QR code).</p>
-  <input id="codigo" inputmode="numeric" maxlength="6" placeholder="000000" autocomplete="one-time-code">
-  <input id="nombre-movil" placeholder="Name of this phone" style="margin-top:8px;text-align:left;font-size:15px;letter-spacing:0">
-  <p><button id="b-vincular" style="width:100%">Pair</button></p>
-  <p class="tenue" id="vincular-err"></p>
-  <p id="apk-enlace" style="display:none"><a class="boton" href="/movil/cece.apk" style="display:inline-block;text-decoration:none;background:var(--caja);border:1px solid var(--borde)">📲 Get the Cece app for Android</a></p>
-</div>
-
-<div id="app" style="display:none">
-<header><b>Cece</b><span class="tenue" id="cab">…</span></header>
-<main>
-<section class="vista activa" id="v-chat">
-  <div class="fila" style="margin-bottom:6px"><select id="chat-modelo"></select><button class="sec" id="b-nuevo" style="flex:0 0 auto">New</button></div>
-  <div id="mensajes"></div>
-  <div class="fila" style="position:sticky;bottom:72px;background:var(--fondo);padding-top:6px"><label class="boton sec" style="flex:0 0 auto" title="Photos and videos">📷<input type="file" id="foto" accept="image/*,video/*" multiple style="display:none"></label><textarea id="t-chat" rows="1" placeholder="Type…"></textarea><button id="b-enviar">➤</button></div>
-</section>
-
-<section class="vista" id="v-tareas">
-  <p class="tenue" style="margin-top:0">The AI does the task on the PC: it uses its apps, files, terminal, the browser… and asks you if it needs anything.</p>
-  <div id="tareas-msgs"></div>
-  <div class="fila" style="position:sticky;bottom:72px;background:var(--fondo);padding-top:6px"><textarea id="t-tarea" rows="2" placeholder="E.g.: sort my Downloads folder by type"></textarea><button id="b-tarea">➤</button></div>
-</section>
 
 <section class="vista" id="v-apps">
-  <input id="buscar-app" placeholder="🔍 Find an app on the PC">
-  <div class="caja fila"><input id="web" placeholder="or a website: https://…"><button id="b-web" style="flex:0 0 auto">Open</button></div>
-  <div class="lista" id="apps"></div>
+  <h1>Computer</h1>
+  <div class="trozos" data-trozos></div>
+  <div class="med-cab"><input type="text" id="app-busca" placeholder="Search the apps of the computer" aria-label="Search apps"></div>
+  <form class="med-cab" id="app-web"><input type="text" id="app-url" placeholder="Or open a website there" aria-label="Website" inputmode="url" autocapitalize="off"><button class="btn">Open</button></form>
+  <div class="archivos" id="app-lista"></div>
 </section>
-
-<section class="vista" id="v-modelos">
-  <div id="descargas"></div>
-  <h3>Installed</h3><div class="lista" id="instalados"></div>
-  <h3>To install</h3><div class="lista" id="catalogo"></div>
-</section>
-
 <section class="vista" id="v-consola">
-  <div class="fila"><select id="shell" style="flex:0 0 auto;width:auto"></select><span class="tenue" id="carpeta" style="font-size:12px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap"></span></div>
-  <pre class="salida" id="salida"></pre>
-  <div class="fila"><input id="orden" placeholder="Command (cd to change folder)" autocapitalize="off" autocorrect="off" spellcheck="false"><button id="b-orden" style="flex:0 0 auto">▶</button></div>
+  <h1>Computer</h1>
+  <div class="trozos" data-trozos></div>
+  <div class="consola"><pre id="con-salida" tabindex="0" aria-label="Output"></pre>
+    <form id="con-orden"><select id="con-shell" aria-label="Shell" style="width:auto"></select><input type="text" id="con-texto" placeholder="Command" aria-label="Command" autocapitalize="off" autocorrect="off" spellcheck="false" autocomplete="off"><button class="btn prim">Run</button></form></div>
 </section>
 
-<section class="vista" id="v-biblio">
-  <div class="chips" id="secciones"></div>
-  <div class="fila" style="margin:6px 0"><span class="tenue" id="ruta-biblio" style="flex:1;font-size:12px"></span>
-    <button class="sec" id="b-carpeta" style="flex:0 0 auto">+ Folder</button><label class="boton" style="flex:0 0 auto">⬆ Upload<input type="file" id="subir" multiple style="display:none"></label></div>
-  <div class="barra-prog" id="prog-subir" style="display:none"><div></div></div>
-  <div class="rejilla" id="fotos"></div>
-  <div class="lista" id="biblio"></div>
-</section>
-</main>
-<nav>
-  <button data-v="chat" class="activo"><span>💬</span>Chat</button>
-  <button data-v="tareas"><span>🤖</span>Tasks</button>
-  <button data-v="apps"><span>🖥️</span>Apps</button>
-  <button data-v="modelos"><span>🧠</span>Models</button>
-  <button data-v="consola"><span>⌨️</span>Console</button>
-  <button data-v="biblio"><span>🎞️</span>Library</button>
-</nav>
+<button class="redondo" id="nueva-movil" aria-label="New session" title="New session"><svg class="ico" aria-hidden="true"><use href="#i-mas"/></svg></button>
+<div id="barra-movil" role="navigation" aria-label="Sections">
+  <button data-b="chat"><svg class="ico" aria-hidden="true"><use href="#i-chat"/></svg>Chat</button>
+  <button data-b="videos"><svg class="ico" aria-hidden="true"><use href="#i-video"/></svg>Videos</button>
+  <button data-b="archivos"><svg class="ico" aria-hidden="true"><use href="#i-carpeta"/></svg>Files</button>
+  <button data-b="apps"><svg class="ico" aria-hidden="true"><use href="#i-pantalla"/></svg>Computer</button>
 </div>
 
-<div class="reproductor" id="repro"><div class="barra"><button class="sec" id="b-cerrar">✕</button><span class="n" id="repro-n"></span><a class="boton" id="repro-bajar" href="#">⬇</a></div><div class="dentro" id="repro-dentro"></div></div>
-<div class="toast" id="toast"></div>
+<div id="vincular" hidden><form id="v-forma">
+  <div class="marca">👨‍🍳</div><h1>Connect to your computer</h1>
+  <p class="tenue">On the computer open Cece, then <b>More</b> and <b>Phone</b>, and type its 6-digit code here. Or scan its QR code.</p>
+  <input type="text" id="codigo" inputmode="numeric" maxlength="6" placeholder="000000" autocomplete="one-time-code" aria-label="Code">
+  <input type="text" id="nombre-movil" placeholder="Name of this phone (optional)" aria-label="Name of this phone">
+  <button class="btn prim">Pair</button>
+  <p id="v-error" role="alert" style="color:var(--mal);min-height:22px"></p>
+  <p id="apk-enlace" hidden><a class="btn" href="/movil/cece.apk" style="display:flex">Get the Cece app for Android</a></p>
+</form></div>
 
 <script>
-"use strict";
-var $ = function (s) { return document.querySelector(s); };
-function esc(s) { return String(s == null ? "" : s).replace(/[&<>"']/g, function (c) { return {"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"}[c]; }); }
-function tam(b) { return b >= 1073741824 ? (b / 1073741824).toFixed(1) + " GB" : b >= 1048576 ? (b / 1048576).toFixed(0) + " MB" : Math.max(1, Math.round(b / 1024)) + " KB"; }
-function toast(t, mal) { var e = $("#toast"); e.textContent = t; e.style.borderColor = mal ? "var(--mal)" : "var(--borde)"; e.style.display = "block"; clearTimeout(toast.t); toast.t = setTimeout(function () { e.style.display = "none"; }, 3500); }
-async function api(ruta, cuerpo, metodo) {
-  var r = await fetch(ruta, {method: metodo || (cuerpo ? "POST" : "GET"), credentials: "same-origin", headers: {"Content-Type": "application/json"}, body: cuerpo ? JSON.stringify(cuerpo) : undefined});
-  var t = await r.text(), j;
-  try { j = JSON.parse(t); } catch (e) { j = {error: {message: t}}; }
-  if (r.status === 401) { pedirVinculo(); throw new Error("Pair this phone"); }
-  if (!r.ok) throw new Error((j.error && j.error.message) || ("HTTP " + r.status));
-  return j;
-}
-
-// ---------------------------------------------------------------- vincular
-function pedirVinculo() { $("#app").style.display = "none"; $("#vincular").style.display = "block"; }
+RED.hola = "/movil/hola"; RED.texto = "I can't reach your computer. Is Cece open there? Trying again…";
+RED.perdido = () => window.CeceApp?.buscar?.();  // (the app looks for it: the router may have given it another address)
+RED.cambio = () => toast("Cece was opened again on the computer");
+let YO = {};
+function pedirVinculo() { $("#vincular").hidden = false; }
 async function vincular(codigo) {
-  $("#vincular-err").textContent = "";
+  $("#v-error").textContent = "";
   try {
-    var r = await fetch("/movil/vincular", {method: "POST", credentials: "same-origin", headers: {"Content-Type": "application/json"},
-      body: JSON.stringify({codigo: codigo, nombre: $("#nombre-movil").value || (navigator.userAgent.match(/Android[^;)]*;\s*([^;)]+)/) || [0, "Phone"])[1]})});
-    var j = await r.json();
-    if (!r.ok) throw new Error(j.error && j.error.message);
-    history.replaceState(null, "", "/movil");
-    empezar();
-  } catch (e) { $("#vincular-err").textContent = "✗ " + (e.message || "couldn't pair"); }
+    const r = await fetch("/movil/vincular", {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify({codigo, nombre: $("#nombre-movil").value.trim() || (navigator.userAgent.match(/Android[^;)]*;\s*([^;)]+)/) || [0, "Phone"])[1]})}), j = await r.json();
+    if (!r.ok) throw new Error(j.error?.message || "couldn't pair");
+    history.replaceState(null, "", "/movil"); $("#vincular").hidden = true; empezarMovil();
+  } catch (e) { $("#v-error").textContent = /fetch/i.test(e.message) ? "I can't reach the computer: same Wi-Fi, and Cece open?" : e.message; pedirVinculo(); }
 }
-$("#b-vincular").onclick = function () { vincular($("#codigo").value.trim()); };
+$("#v-forma").onsubmit = e => { e.preventDefault(); vincular($("#codigo").value.trim()); };
+$("#codigo").oninput = e => { if (/^\d{6}$/.test(e.target.value.trim())) vincular(e.target.value.trim()); };
+const porEnlace = () => { const m = location.hash.match(/c=(\d{6})/); if (m) { $("#codigo").value = m[1]; vincular(m[1]); } return !!m; };
+addEventListener("hashchange", () => {  // (the Back button of the phone goes to the page before)
+  if (porEnlace()) return; const v = location.hash.slice(1); if (v && "v-" + v !== document.querySelector(".vista.activa")?.id) ver(v);
+});
 
-// ---------------------------------------------------------------- vistas
-var cargadas = {};
-document.querySelectorAll("nav button").forEach(function (b) { b.onclick = function () { ver(b.dataset.v); }; });
-function ver(v) {
-  document.querySelectorAll("nav button").forEach(function (b) { b.classList.toggle("activo", b.dataset.v === v); });
-  document.querySelectorAll(".vista").forEach(function (s) { s.classList.toggle("activa", s.id === "v-" + v); });
-  var f = {apps: cargarApps, modelos: cargarModelos, consola: prepararConsola, biblio: function () { abrirBiblio(rutaBiblio); }}[v];
-  if (f) f();
-}
-
-// ---------------------------------------------------------------- chat y tareas (la misma conversación por SSE)
-var chatId = "", tareaId = "", enMarcha = "", fotosChat = [], videosChat = [], subiendoVideo = 0;
-// 📡 The phone went to sleep or lost the Wi-Fi halfway: the answer goes on in the PC.  Wait for it and show it whole.
-async function esperarChat(id, d, alAcabar) {
-  var s = evento(d, "📡 Connection lost. The answer goes on in the PC: it will show up here when it finishes.");
-  for (var fallos = 0; fallos < 400;) {
-    await new Promise(function (r) { setTimeout(r, 2500); });
-    try {
-      var m = await api("/api/chats/" + encodeURIComponent(id) + "/marcha"); fallos = 0;
-      if (m.en_marcha) continue;
-      var c = await api("/api/chats/" + encodeURIComponent(id)), u = c.mensajes[c.mensajes.length - 1];
-      s.parentNode.removeChild(s);
-      if (!u || u.rol !== "assistant") return false;
-      d.querySelector(".t").textContent = u.texto; d.querySelector(".quien").textContent = c.modelo || "";
-      if (alAcabar) alAcabar(id);
-      return true;
-    } catch (e) { fallos++; }
-  }
-  return false;
-}
-// 📷 A photo, small enough to send (1600 px, JPEG).
-function reducir(f) {
-  return new Promise(function (bien, mal) {
-    var i = new Image(), u = URL.createObjectURL(f);
-    i.onload = function () {
-      var k = Math.min(1, 1600 / Math.max(i.width, i.height)), c = document.createElement("canvas");
-      c.width = Math.round(i.width * k); c.height = Math.round(i.height * k);
-      c.getContext("2d").drawImage(i, 0, 0, c.width, c.height); URL.revokeObjectURL(u); bien(c.toDataURL("image/jpeg", 0.88));
-    };
-    i.onerror = function () { URL.revokeObjectURL(u); mal(new Error("that image can't be read")); };
-    i.src = u;
+// The sections of the phone go with the others.
+$("main").append($("#v-apps"), $("#v-consola"));
+const TROZOS = [["apps", "Apps"], ["consola", "Console"], ["inicio", "Monitor"], ["modelos", "Models"]];
+$("#v-inicio h1").insertAdjacentHTML("afterend", '<div class="trozos" data-trozos></div>'); $("#v-modelos h1").insertAdjacentHTML("afterend", '<div class="trozos" data-trozos></div>');
+document.querySelectorAll("[data-trozos]").forEach(d => { d.innerHTML = TROZOS.map(([v, t]) => `<button data-b="${v}">${t}</button>`).join(""); });
+$("nav [data-v=archivos]").insertAdjacentHTML("afterend", `<button data-v="apps">${icono("apps")} Apps of the computer</button><button data-v="consola">${icono("consola")} Console</button><button data-v="inicio">${icono("pulso")} Monitor</button>`); $("#nav-mas").remove();
+document.querySelectorAll("nav button[data-v]").forEach(b => b.onclick = () => ver(b.dataset.v));
+const verDeSiempre = ver;
+ver = v => {
+  if ((v === "apps" || v === "consola") && !YO.control) v = "inicio";
+  verDeSiempre(v); document.documentElement.scrollTop = 0; $("main").scrollTop = 0;
+  document.documentElement.classList.toggle("en-chat", v === "chat"); const grupo = TROZOS.some(([x]) => x === v) ? "apps" : v;
+  document.querySelectorAll("#barra-movil button").forEach(b => { b.classList.toggle("activo", b.dataset.b === grupo); b.setAttribute("aria-current", b.dataset.b === grupo ? "page" : "false"); });
+  document.querySelectorAll("[data-trozos] button").forEach(b => { b.setAttribute("aria-pressed", b.dataset.b === v); b.hidden = !YO.control && (b.dataset.b === "apps" || b.dataset.b === "consola"); });
+  ({apps: cargarApps, consola: prepararConsola, inicio: estado})[v]?.();
+};
+document.addEventListener("click", e => { const b = e.target.closest("[data-b]"); if (b) ver(b.dataset.b); });
+$("#nueva-movil").onclick = () => { nuevoChat(); ver("chat"); };
+// On a narrow screen, how it works (folder, mode, access and effort) goes inside the + button.
+{ const caja = document.createElement("div"); caja.className = "ops-movil"; $("#c-mas .menu").append(caja); const casa = [["#c-carpeta", "Folder"], ["#c-modo", "Mode"], ["#c-acceso", "Access"], ["#c-nivel", "Effort"]].map(([s, t]) => ({e: $(s), t, madre: $(s).parentNode, tras: $(s).nextSibling}));
+  const estrecha = matchMedia("(max-width:860px)"), poner = () => casa.forEach(o => {
+    if (!estrecha.matches) return o.madre.insertBefore(o.e, o.tras?.parentNode === o.madre ? o.tras : null);
+    o.fila ||= Object.assign(document.createElement("label"), {textContent: o.t}); o.fila.append(o.e); caja.append(o.fila);
   });
-}
-// 🎬 A video goes up in pieces; the PC takes the frames out of it.
-async function subirVideo(f) {
-  for (var d = 0, id = "", T = 4 << 20; ; d += T) {
-    toast("🎬 " + (d + T >= f.size ? "Looking at the video…" : "Sending the video: " + Math.round(100 * d / f.size) + "%"));
-    var r = await fetch("/api/adjuntos/subir?" + new URLSearchParams({id: id, desde: d, total: f.size, nombre: f.name || "video"}), {method: "POST", credentials: "same-origin", headers: {"Content-Type": "application/octet-stream"}, body: f.slice(d, d + T)}), j;
-    try { j = await r.json(); } catch (e) { j = {}; }
-    if (!r.ok) throw new Error((j.error && j.error.message) || ("HTTP " + r.status));
-    id = j.id;
-    if (j.listo) return id;
-  }
-}
-$("#foto").onchange = async function () {
-  var fs = Array.prototype.slice.call(this.files); this.value = "";
-  for (var i = 0; i < fs.length; i++) try {
-    if (fs[i].type.indexOf("video/") === 0) { subiendoVideo++; try { videosChat.push(await subirVideo(fs[i])); toast("🎬 The video goes with your next message"); } finally { subiendoVideo--; } }
-    else fotosChat.push(await reducir(fs[i]));
-  } catch (e) { toast(e.message, true); }
-  if (fotosChat.length) { toast("📷 " + fotosChat.length + (fotosChat.length === 1 ? " photo" : " photos") + " with your next message"); $("#t-chat").focus(); }
-};
-async function conversar(caja, texto, opciones, alAcabar) {
-  var yo = document.createElement("div"); yo.className = "msg yo"; yo.textContent = texto; caja.appendChild(yo);
-  var d = document.createElement("div"); d.className = "msg ia"; d.innerHTML = '<div class="razon"></div><div class="t">…</div><span class="quien"></span>'; caja.appendChild(d);
-  (opciones.imagenes || []).forEach(function (f) { var i = document.createElement("img"); i.src = f; i.style.cssText = "max-width:100%;border-radius:10px;margin-top:6px;display:block"; yo.appendChild(i); });
-  d.scrollIntoView({block: "end"});
-  var cuerpo = {mensaje: texto}; enMarcha = "";
-  for (var k in opciones) cuerpo[k] = opciones[k];
-  var acumulado = "";
-  try {
-    var r = await fetch("/api/chat", {method: "POST", credentials: "same-origin", headers: {"Content-Type": "application/json"}, body: JSON.stringify(cuerpo)});
-    if (r.status === 401) { pedirVinculo(); return; }
-    if (!r.ok) throw new Error("HTTP " + r.status);
-    var lector = r.body.getReader(), dec = new TextDecoder(), buf = "";
-    for (;;) {
-      var x = await lector.read();
-      if (x.done) break;
-      buf += dec.decode(x.value, {stream: true});
-      var i;
-      while ((i = buf.indexOf("\n\n")) >= 0) {
-        var bloque = buf.slice(0, i); buf = buf.slice(i + 2);
-        bloque.split("\n").forEach(function (l) {
-          if (l.indexOf("data:") !== 0) return;
-          var ev; try { ev = JSON.parse(l.slice(5)); } catch (e) { return; }
-          if (ev.tipo === "inicio") enMarcha = ev.chat;
-          else if (ev.tipo === "texto") { acumulado += ev.texto; d.querySelector(".t").textContent = acumulado; }
-          else if (ev.tipo === "razon") d.querySelector(".razon").textContent += ev.texto;
-          else if (ev.tipo === "estado") { var s = d.querySelector(".estado-carga"); if (ev.texto) { if (!s) { s = evento(d, ""); s.className += " estado-carga"; } s.textContent = ev.texto; } else if (s) s.parentNode.removeChild(s); }
-          else if (ev.tipo === "herramienta") { evento(d, "🔧 " + ev.nombre + " " + JSON.stringify(ev.args).slice(0, 200)); acumulado = ""; }
-          else if (ev.tipo === "resultado") { var re = evento(d, "↩ " + String(ev.texto || "").slice(0, 400)); if (ev.imagen) { var im = document.createElement("img"); im.src = "/api/captura/" + ev.imagen; im.style.cssText = "max-width:100%;border-radius:10px;display:block"; re.appendChild(im); } }
-          else if (ev.tipo === "aviso") evento(d, ev.texto);
-          else if (ev.tipo === "pregunta") pregunta(d, ev);
-          else if (ev.tipo === "permiso") permiso(d, ev);
-          else if (ev.tipo === "error") evento(d, "✗ " + ev.texto).style.borderColor = "var(--mal)";
-          else if (ev.tipo === "fin") { if (alAcabar) alAcabar(ev.chat); d.querySelector(".quien").textContent = (ev.modelo || "") + (ev.tok_s ? " · " + ev.tok_s.toFixed(1) + " tok/s" : ""); }
-        });
-      }
-      d.scrollIntoView({block: "end"});
-    }
-  } catch (e) { if (!(enMarcha && !opciones.agente && await esperarChat(enMarcha, d, alAcabar))) evento(d, "✗ " + e.message).style.borderColor = "var(--mal)"; else return; }
-  enMarcha = "";
-  if (!d.querySelector(".t").textContent || d.querySelector(".t").textContent === "…") d.querySelector(".t").textContent = acumulado || "";
-}
-function evento(d, t) { var e = document.createElement("div"); e.className = "ev"; e.textContent = t; d.insertBefore(e, d.querySelector(".t")); return e; }
-function pregunta(d, ev) {
-  var p = evento(d, "❓ " + ev.pregunta); var i = document.createElement("input"); var b = document.createElement("button"); b.textContent = "Answer";
-  p.appendChild(i); p.appendChild(b);
-  b.onclick = async function () { b.disabled = i.disabled = true; try { await api("/api/respuesta", {id: ev.id, texto: i.value}); } catch (e) { toast(e.message, true); } };
-}
-function permiso(d, ev) {
-  var p = evento(d, (ev.admin ? "🛡️ ADMINISTRATOR (also accept it on the PC): " : "🔐 Allow ") + ev.nombre + "? ");
-  var q = document.createElement("pre"); q.textContent = JSON.stringify(ev.args, null, 2); q.style.whiteSpace = "pre-wrap"; q.style.overflowWrap = "anywhere"; p.appendChild(q);
-  [["Yes", true], ["No", false]].forEach(function (x) {
-    var b = document.createElement("button"); b.textContent = x[0]; b.className = x[1] ? "" : "sec"; b.style.margin = "4px";
-    b.onclick = async function () { p.querySelectorAll("button").forEach(function (y) { y.disabled = true; }); try { await api("/api/permiso", {id: ev.id, si: x[1], siempre: false}); } catch (e) { toast(e.message, true); } };
-    p.appendChild(b);
-  });
-}
-var respondiendo = false;
-$("#b-enviar").onclick = async function () {
-  if (respondiendo) { if (enMarcha) api("/api/chats/" + encodeURIComponent(enMarcha) + "/parar", {}).catch(function () {}); return; }  // ■
-  var t = $("#t-chat").value.trim(); if (subiendoVideo) { toast("The video is still going up: a moment"); return; } if (!t && !fotosChat.length && !videosChat.length) return; $("#t-chat").value = "";
-  var o = {chat: chatId}; if ($("#chat-modelo").value) o.modelo = $("#chat-modelo").value;
-  if (fotosChat.length) { o.imagenes = fotosChat; fotosChat = []; }
-  if (videosChat.length) { o.subidos = videosChat; videosChat = []; }
-  respondiendo = true; this.textContent = "■";
-  try { await conversar($("#mensajes"), t || "What do you see?", o, function (id) { chatId = id; }); } finally { respondiendo = false; $("#b-enviar").textContent = "➤"; }
-};
-$("#b-nuevo").onclick = function () { chatId = ""; $("#mensajes").innerHTML = ""; };
-$("#b-tarea").onclick = function () {
-  var t = $("#t-tarea").value.trim(); if (!t) return; $("#t-tarea").value = "";
-  conversar($("#tareas-msgs"), t, {chat: tareaId, agente: "operador"}, function (id) { tareaId = id; });
-};
-async function cargarModelosChat() {
-  try {
-    var m = await api("/api/modelos"), s = $("#chat-modelo");
-    var ops = ['<option value="">' + esc("Model: " + (m.defecto || "the default")) + "</option>"];
-    (m.catalogo || []).forEach(function (x) { if (x.instalado) ops.push('<option value="' + esc(x.id) + '">' + esc(x.nombre || x.id) + "</option>"); });
-    (m.sueltos || []).forEach(function (x) { ops.push('<option value="' + esc(x.id) + '">' + esc(x.id) + "</option>"); });
-    (m.api || []).forEach(function (x) {
-      if (!x.clave) return;
-      var l = [x.id]; (x.modelos || []).forEach(function (y) { y = x.prov + ":" + y; if (l.indexOf(y) < 0) l.push(y); });
-      ops.push('<optgroup label="' + esc(x.proveedor) + '">' + l.map(function (y) { return '<option value="' + esc(y) + '">☁ ' + esc(y) + "</option>"; }).join("") + "</optgroup>");
-    });
-    s.innerHTML = ops.join("");
-  } catch (e) {}
-}
+  poner(); estrecha.addEventListener("change", poner);
+  new MutationObserver(() => casa.forEach(o => { if (o.fila) o.fila.hidden = o.e.hidden; })).observe(caja, {subtree: true, attributes: true, attributeFilter: ["hidden"]}); pintarModo(); casa.forEach(o => { if (o.fila) o.fila.hidden = o.e.hidden; }); }
+// The bar at the bottom leaves room for the keyboard.
+{ const alto = () => document.documentElement.classList.toggle("teclado", !!window.visualViewport && innerHeight - visualViewport.height > 130 || (innerHeight < alto.max * .72 && /^(INPUT|TEXTAREA)$/.test(document.activeElement?.tagName))); alto.max = innerHeight;
+  addEventListener("resize", () => { alto.max = Math.max(alto.max, innerHeight); alto(); }); window.visualViewport?.addEventListener("resize", alto); document.addEventListener("focusin", alto); document.addEventListener("focusout", () => setTimeout(alto, 60)); }
 
-// ---------------------------------------------------------------- apps del PC
-var listaApps = [];
+// ---------- the apps of the computer
+let apps = null;
 async function cargarApps() {
-  if (!listaApps.length) { $("#apps").innerHTML = '<p class="tenue">Loading…</p>'; try { listaApps = await api("/api/movil/apps"); } catch (e) { toast(e.message, true); } }
-  pintarApps();
+  if (!apps) { $("#app-lista").innerHTML = ""; try { apps = await api("/api/movil/apps"); } catch (e) { return toast(e.message, true); } }
+  const q = $("#app-busca").value.trim().toLowerCase(), l = apps.map((a, i) => [a, i]).filter(([a]) => !q || a.nombre.toLowerCase().includes(q)).slice(0, 300);
+  $("#app-lista").innerHTML = l.map(([a, i]) => `<div class="a" role="button" tabindex="0" data-app="${i}">${icono("apps")}<span class="n">${esc(a.nombre)}</span><small>Open</small></div>`).join("");
 }
-function pintarApps() {
-  var q = $("#buscar-app").value.toLowerCase();
-  var v = listaApps.filter(function (a) { return !q || a.nombre.toLowerCase().indexOf(q) >= 0; }).slice(0, 300);
-  $("#apps").innerHTML = v.length ? "" : '<p class="tenue">No apps.</p>';
-  v.forEach(function (a) {
-    var f = document.createElement("div"); f.innerHTML = '<span>🖥️</span><span class="n">' + esc(a.nombre) + '</span><button class="sec">Open</button>';
-    f.querySelector("button").onclick = async function () { try { await api("/api/movil/abrir", {abrir: a.abrir}); toast("✓ Opening " + a.nombre + " on the PC"); } catch (e) { toast(e.message, true); } };
-    $("#apps").appendChild(f);
-  });
-}
-$("#buscar-app").oninput = pintarApps;
-$("#b-web").onclick = async function () {
-  var u = $("#web").value.trim(); if (!u) return; if (u.indexOf("://") < 0) u = "https://" + u;
-  try { await api("/api/movil/abrir", {abrir: u}); toast("✓ Opening on the PC"); } catch (e) { toast(e.message, true); }
+$("#app-busca").oninput = cargarApps;
+const abrirEnPc = async (abrir, nombre) => { try { await api("/api/movil/abrir", {abrir}); toast("✓ Opening " + nombre + " on the computer"); } catch (e) { toast(e.message, true); } };
+$("#app-lista").onclick = e => { const a = apps[e.target.closest("[data-app]")?.dataset.app]; if (a) abrirEnPc(a.abrir, a.nombre); };
+$("#app-web").onsubmit = e => { e.preventDefault(); let u = $("#app-url").value.trim(); if (!u) return; if (!u.includes("://")) u = "https://" + u; abrirEnPc(u, "it"); $("#app-url").value = ""; };
+// ---------- the console
+const ordenes = []; let enOrden = 0;
+function prepararConsola() { const s = $("#con-shell"); if (!s.options.length) s.innerHTML = YO.sistema === "windows" ? '<option value="powershell">PowerShell</option><option value="cmd">cmd</option>' : '<option value="bash">bash</option>'; }
+$("#con-orden").onsubmit = async e => {
+  e.preventDefault(); const t = $("#con-texto"), o = t.value.trim(), s = $("#con-salida"), b = e.target.querySelector("button"); if (!o || b.disabled) return;
+  t.value = ""; ordenes.push(o); enOrden = ordenes.length; s.textContent += "> " + o + "\n"; b.disabled = true; s.scrollTop = s.scrollHeight;
+  try { const r = await api("/api/movil/consola", {orden: o, shell: $("#con-shell").value}); s.textContent += r.salida + (r.salida && !r.salida.endsWith("\n") ? "\n" : "") + (r.codigo ? "[exit code " + r.codigo + "]\n" : ""); t.placeholder = r.carpeta || "Command"; }
+  catch (x) { s.textContent += "✗ " + x.message + "\n"; }
+  b.disabled = false; s.scrollTop = s.scrollHeight;
 };
+$("#con-texto").onkeydown = e => { if (e.key === "ArrowUp" && enOrden > 0) e.target.value = ordenes[--enOrden]; else if (e.key === "ArrowDown" && enOrden < ordenes.length) e.target.value = ordenes[++enOrden] || ""; };
 
-// ---------------------------------------------------------------- modelos
-async function cargarModelos() {
-  try {
-    var m = await api("/api/modelos");
-    $("#instalados").innerHTML = ""; $("#catalogo").innerHTML = "";
-    (m.catalogo || []).forEach(function (x) {
-      var f = document.createElement("div");
-      if (x.instalado) {
-        f.innerHTML = '<span class="n">' + esc(x.nombre || x.id) + ' <span class="tenue">' + esc(x.instalado.cuant) + " · " + tam(x.instalado.bytes) + (m.defecto === x.id ? " · default" : "") + '</span></span><button class="sec">Use</button>';
-      f.querySelector("button").onclick = async function () { try { await api("/api/modelos/defecto", {id: x.id}); toast("✓ " + x.id + " is now the default"); cargarModelos(); cargarModelosChat(); } catch (e) { toast(e.message, true); } };
-        $("#instalados").appendChild(f);
-      } else {
-        f.innerHTML = '<span class="n">' + esc(x.nombre || x.id) + ' <span class="tenue">' + esc(x.nota || "") + '</span></span><button>Install</button>';
-        f.querySelector("button").onclick = async function () { try { await api("/api/descargas", {modelo: x.id}); toast("⬇ Installing " + x.id + " on the PC"); vigilarDescargas(); } catch (e) { toast(e.message, true); } };
-        $("#catalogo").appendChild(f);
-      }
-    });
-    vigilarDescargas();
-  } catch (e) { toast(e.message, true); }
-}
-async function vigilarDescargas() {
-  clearTimeout(vigilarDescargas.t);
-  try {
-    var d = await api("/api/descargas"), activas = d.filter(function (x) { return x.estado === "en marcha"; });
-    $("#descargas").innerHTML = d.slice(0, 4).map(function (x) {
-      return '<div class="caja"><b>' + esc(x.modelo) + '</b> <span class="tenue">' + esc({"en marcha": "downloading", "hecha": "done", "error": "error"}[x.estado] || x.estado) + (x.progreso ? " · " + Math.round(x.progreso) + "%" : "") +
-        '</span><div class="barra-prog"><div style="width:' + Math.round(x.progreso || 0) + '%"></div></div></div>';
-    }).join("");
-    if (activas.length) vigilarDescargas.t = setTimeout(vigilarDescargas, 2000);
-    else if (vigilarDescargas.habia) { vigilarDescargas.habia = false; cargarModelos(); cargarModelosChat(); }
-    if (activas.length) vigilarDescargas.habia = true;
-  } catch (e) {}
-}
+if (window.CeceApp?.cambiar) { $("#pie").insertAdjacentHTML("beforebegin", '<button id="otro-pc"><svg class="ico" aria-hidden="true"><use href="#i-pantalla"/></svg> Another computer</button>'); $("#otro-pc").onclick = () => CeceApp.cambiar(); }
 
-// ---------------------------------------------------------------- consola
-var sistema = "";
-function prepararConsola() {
-  var s = $("#shell");
-  if (!s.options.length) s.innerHTML = sistema === "windows" ? '<option value="powershell">PowerShell 5.1</option><option value="cmd">cmd</option>' : '<option value="bash">bash</option>';
-  $("#orden").focus();
+// ---------- start
+async function empezarMovil() {
+  try { YO = await api("/api/movil/yo"); } catch (e) { return; }
+  $("#vincular").hidden = true; RED.bien = performance.now(); hola();
+  document.documentElement.classList.toggle("con-control", !!YO.control); $("#ver").textContent = YO.equipo + " · " + YO.version;
+  estado(); if (!YO.control) { for (const s of ["#c-modo", "#c-acceso", "#c-carpeta"]) $(s).disabled = true; $("#c-modo").value = "chat"; $("#c-directo").closest("label").hidden = $("#c-pantalla").hidden = true; pintarModo(); }
+  if (!navigator.mediaDevices?.getUserMedia && !window.CeceApp?.microfono) { $("#c-mic").hidden = $("#b-vivo").hidden = true; }  // (the browser only gives the microphone to https pages; the app has it)
+  ver((location.hash || "#chat").slice(1).replace(/^c=.*/, "chat"));
 }
-async function ejecutar() {
-  var o = $("#orden").value; if (!o.trim()) return; $("#orden").value = "";
-  var s = $("#salida"); s.textContent += "> " + o + "\n"; $("#b-orden").disabled = true;
-  try {
-    var r = await api("/api/movil/consola", {orden: o, shell: $("#shell").value});
-    s.textContent += r.salida + (r.salida && r.salida.slice(-1) !== "\n" ? "\n" : "") + (r.codigo ? "[exit code " + r.codigo + "]\n" : "");
-    $("#carpeta").textContent = r.carpeta;
-  } catch (e) { s.textContent += "✗ " + e.message + "\n"; }
-  $("#b-orden").disabled = false; s.scrollTop = s.scrollHeight;
-}
-$("#b-orden").onclick = ejecutar;
-$("#orden").onkeydown = function (e) { if (e.key === "Enter") ejecutar(); };
-
-// ---------------------------------------------------------------- biblioteca
-var rutaBiblio = "", NOMBRES = {peliculas: "🎬 Movies", series: "📺 Series", musica: "🎵 Music", videos: "📹 Videos", fotos: "🖼️ Photos", documentos: "📄 Documents",
-  Movies: "🎬 Movies", Music: "🎵 Music", DCIM: "📷 Camera", Pictures: "🖼️ Pictures", Documents: "📄 Documents", Download: "⬇️ Downloads", Podcasts: "🎙️ Podcasts"};
-// The chips: «All» and the library's own folders that are there (cece's, or the phone's when the PC is a phone in Termux).
-function pintarSecciones(cosas) {
-  var ks = (cosas || []).filter(function (x) { return x.tipo === "carpeta" && NOMBRES[x.nombre]; }).map(function (x) { return x.nombre; });
-  $("#secciones").innerHTML = '<button class="sec" data-r="">🏠 All</button>' + ks.map(function (k) { return '<button class="sec" data-r="' + esc(k) + '">' + NOMBRES[k] + "</button>"; }).join("");
-  document.querySelectorAll("#secciones button").forEach(function (b) { b.onclick = function () { abrirBiblio(b.dataset.r); }; });
-}
-function url(ruta, bajar) { return "/movil/archivo?ruta=" + encodeURIComponent(ruta) + (bajar ? "&descargar=1" : ""); }
-async function abrirBiblio(ruta) {
-  rutaBiblio = ruta;
-  $("#ruta-biblio").textContent = "📁 " + (ruta || "Library");
-  try {
-    var r = await api("/api/movil/biblioteca?ruta=" + encodeURIComponent(ruta));
-    var fotos = r.cosas.filter(function (x) { return x.tipo === "foto"; }), resto = r.cosas.filter(function (x) { return x.tipo !== "foto"; });
-    $("#fotos").innerHTML = ""; $("#biblio").innerHTML = "";
-    if (!ruta) pintarSecciones(r.cosas);
-    if (ruta) {
-      var arriba = document.createElement("div"); arriba.innerHTML = '<span>⬆️</span><span class="n">..</span>';
-      arriba.onclick = function () { abrirBiblio(ruta.split("/").slice(0, -1).join("/")); }; $("#biblio").appendChild(arriba);
-    }
-    fotos.forEach(function (x) { var i = document.createElement("img"); i.loading = "lazy"; i.src = url(x.ruta); i.onclick = function () { reproducir(x); }; $("#fotos").appendChild(i); });
-    resto.forEach(function (x) {
-      var ic = {carpeta: "📁", video: "🎬", audio: "🎵"}[x.tipo] || "📄";
-      var f = document.createElement("div"), seccion = !ruta && NOMBRES[x.nombre];
-      f.innerHTML = (seccion ? "" : "<span>" + ic + "</span>") + '<span class="n">' + esc(seccion || x.nombre) + (x.bytes != null ? ' <span class="tenue">' + tam(x.bytes) + "</span>" : "") + "</span>" +
-        (seccion ? "" : '<button class="sec">🗑</button>');
-      f.querySelector(".n").onclick = function () { if (x.tipo === "carpeta") abrirBiblio(x.ruta); else reproducir(x); };
-      var borrar = f.querySelector("button");
-      if (borrar) borrar.onclick = async function () {
-        if (!confirm("Delete «" + x.nombre + "»? (it goes to the library's trash)")) return;
-        try { await api("/api/movil/biblioteca/borrar", {ruta: x.ruta}); abrirBiblio(ruta); } catch (e) { toast(e.message, true); }
-      };
-      $("#biblio").appendChild(f);
-    });
-    if (!r.cosas.length) $("#biblio").innerHTML += '<p class="tenue">Empty. Upload things from the phone or copy them into this folder on the PC.</p>';
-  } catch (e) { toast(e.message, true); }
-}
-function urlVer(ruta, t) { return "/movil/ver?ruta=" + encodeURIComponent(ruta) + "&t=" + (t || 0).toFixed(2); }
-function hms(s) { s = Math.max(0, Math.floor(s || 0)); var h = Math.floor(s / 3600), m = Math.floor(s / 60) % 60, x = s % 60; return (h ? h + ":" + (m < 10 ? "0" : "") : "") + m + ":" + (x < 10 ? "0" : "") + x; }
-async function reproducir(x) {
-  var d = $("#repro-dentro"); d.innerHTML = "";
-  $("#repro-n").textContent = x.nombre; $("#repro-bajar").href = url(x.ruta, true); $("#repro").classList.add("ver");
-  if (x.tipo === "foto") { var im = document.createElement("img"); im.src = url(x.ruta); d.appendChild(im); return; }
-  if (x.tipo !== "video" && x.tipo !== "audio") { location.href = url(x.ruta, true); $("#repro").classList.remove("ver"); return; }
-  var info = {directo: true};
-  try { info = await api("/api/movil/info?ruta=" + encodeURIComponent(x.ruta)); } catch (e) {}
-  var caja = document.createElement("div"); caja.style.cssText = "width:100%;display:flex;flex-direction:column;align-items:center;gap:8px";
-  var e = document.createElement(x.tipo === "video" ? "video" : "audio");
-  e.controls = true; e.autoplay = true; e.setAttribute("playsinline", "");
-  if (x.tipo === "audio") e.style.width = "92%";
-  caja.appendChild(e); d.appendChild(caja);
-  // Convertido (Jellyfin): el vídeo empieza en «desde» y la barra propia salta pidiendo otro trozo.
-  var desde = 0, convertido = false, barra = null, aviso = null;
-  function pistas() {
-    Array.prototype.slice.call(e.querySelectorAll("track")).forEach(function (t) { e.removeChild(t); });
-    (info.subtitulos || []).forEach(function (s, i) {
-      var t = document.createElement("track"); t.kind = "subtitles"; t.label = s.nombre;
-      t.src = "/movil/subtitulos?ruta=" + encodeURIComponent(s.ruta) + (s.pista != null ? "&pista=" + s.pista : "") + "&t=" + (convertido ? desde : 0);
-      if (i === 0) t.default = true; e.appendChild(t);
-    });
-  }
-  function convertir(t) {
-    convertido = true; desde = t || 0; e.src = urlVer(x.ruta, desde); pistas(); e.play().catch(function () {});
-    if (!barra && info.duracion) {
-      barra = document.createElement("div"); barra.style.cssText = "width:92%;display:flex;gap:8px;align-items:center;color:#fff;font-size:12px";
-      barra.innerHTML = '<span class="a">0:00</span><input type="range" min="0" step="1" style="flex:1"><span>' + hms(info.duracion) + "</span>";
-      var r = barra.querySelector("input"); r.max = Math.floor(info.duracion);
-      r.onchange = function () { convertir(+r.value); };
-      e.ontimeupdate = function () { if (!convertido) return; var now = desde + (e.currentTime || 0); barra.querySelector(".a").textContent = hms(now); if (document.activeElement !== r) r.value = Math.floor(now); };
-      caja.appendChild(barra);
-    }
-    if (!aviso) { aviso = document.createElement("div"); aviso.className = "tenue"; aviso.style.fontSize = "12px"; caja.appendChild(aviso); }
-    aviso.textContent = "Converted on the fly on the PC" + (info.codificador ? " with " + info.codificador : "");
-  }
-  e.onerror = function () { if (!convertido && info.convertir) convertir(0); else if (!info.convertir) toast("The phone can't play this format and the PC has no ffmpeg to convert it", true); };
-  if (info.directo || !info.convertir) { e.src = url(x.ruta); pistas(); } else convertir(0);
-}
-$("#b-cerrar").onclick = function () { $("#repro").classList.remove("ver"); $("#repro-dentro").innerHTML = ""; };
-$("#b-carpeta").onclick = async function () {
-  var n = prompt("Folder name"); if (!n) return;
-  try { await api("/api/movil/biblioteca/carpeta", {ruta: (rutaBiblio ? rutaBiblio + "/" : "") + n}); abrirBiblio(rutaBiblio); } catch (e) { toast(e.message, true); }
-};
-$("#subir").onchange = function () {
-  var archivos = this.files; if (!archivos.length) return;
-  var fd = new FormData(); for (var i = 0; i < archivos.length; ++i) fd.append("archivo", archivos[i], archivos[i].name);
-  var x = new XMLHttpRequest(), p = $("#prog-subir");
-  p.style.display = "block";
-  x.upload.onprogress = function (e) { if (e.lengthComputable) p.firstChild.style.width = Math.round(e.loaded / e.total * 100) + "%"; };
-  x.onload = function () { p.style.display = "none"; p.firstChild.style.width = "0"; if (x.status === 200) { toast("✓ Uploaded"); abrirBiblio(rutaBiblio); } else toast("✗ Couldn't upload (" + x.status + ")", true); };
-  x.onerror = function () { p.style.display = "none"; toast("✗ Couldn't upload", true); };
-  x.open("POST", "/api/movil/biblioteca/subir?ruta=" + encodeURIComponent(rutaBiblio)); x.send(fd);
-  this.value = "";
-};
-
-// ---------------------------------------------------------------- arranque
-async function empezar() {
-  try {
-    var yo = await api("/api/movil/yo");
-    sistema = yo.sistema;
-    $("#vincular").style.display = "none"; $("#app").style.display = "block";
-    $("#cab").textContent = "🖥️ " + yo.equipo + " · " + yo.version;
-    cargarModelosChat();
-  } catch (e) {}
-}
-// 📲 The Android app (if the PC has it), offered when this page is open in a browser (not inside the app).
-if (/Android/.test(navigator.userAgent) && !/CeceAndroid/.test(navigator.userAgent))
-  fetch("/movil/cece.apk", {method: "HEAD"}).then(function (r) { if (r.ok) $("#apk-enlace").style.display = "block"; }).catch(function () {});
-function porEnlace() { var m = location.hash.match(/c=(\d{6})/); if (m) { $("#codigo").value = m[1]; vincular(m[1]); return true; } return false; }
-window.addEventListener("hashchange", porEnlace);
-if (!porEnlace()) empezar();
+// 📲 The Android app, offered when this page is open in the browser.
+if (/Android/.test(navigator.userAgent) && !/CeceAndroid/.test(navigator.userAgent)) fetch("/movil/cece.apk", {method: "HEAD"}).then(r => { $("#apk-enlace").hidden = !r.ok; }).catch(() => {});
+if (!porEnlace()) empezarMovil();
 </script>
-</body>
-</html>

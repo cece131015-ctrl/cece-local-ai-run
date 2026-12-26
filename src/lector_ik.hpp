@@ -10,6 +10,7 @@
 
 #include "../lector-ik/cece_ik.h"
 
+#include <atomic>
 #include <condition_variable>
 #include <mutex>
 
@@ -135,10 +136,10 @@ struct BibliotecaIk {
     cece_ik * (*abrir)(const char *, int, int, int, int, char *, int) = nullptr;
     void (*cerrar)(cece_ik *) = nullptr;
     int (*leer)(cece_ik *, const int32_t *, int, int, const volatile int *, int *) = nullptr;
-    int (*copiar)(cece_ik *, int, int, int, float * const *, const int64_t *, float * const *, const int64_t *, float * const *,
-                  const int64_t *, float * const *, const int64_t *, int, int) = nullptr;
-    int (*poner)(cece_ik *, const int32_t *, int, int, const float * const *, const int64_t *, const float * const *, const int64_t *,
-                 const float * const *, const int64_t *, const float * const *, const int64_t *, int, int) = nullptr;
+    decltype(&cece_ik_posiciones) posiciones = nullptr;
+    decltype(&cece_ik_filas) filas = nullptr;
+    decltype(&cece_ik_copiar_estado) copiar_estado = nullptr;
+    decltype(&cece_ik_poner) poner = nullptr;
     int (*recurrente)(const cece_ik *) = nullptr;
     void (*olvidar)(cece_ik *) = nullptr;
     const char * (*motivo_f)(const cece_ik *) = nullptr;
@@ -183,13 +184,15 @@ struct BibliotecaIk {
         b.abrir = (decltype(b.abrir)) sim("cece_ik_abrir");
         b.cerrar = (decltype(b.cerrar)) sim("cece_ik_cerrar");
         b.leer = (decltype(b.leer)) sim("cece_ik_leer");
-        b.copiar = (decltype(b.copiar)) sim("cece_ik_copiar");
+        b.posiciones = (decltype(b.posiciones)) sim("cece_ik_posiciones");
+        b.filas = (decltype(b.filas)) sim("cece_ik_filas");
+        b.copiar_estado = (decltype(b.copiar_estado)) sim("cece_ik_copiar_estado");
         b.poner = (decltype(b.poner)) sim("cece_ik_poner");
         b.olvidar = (decltype(b.olvidar)) sim("cece_ik_olvidar");
         b.recurrente = (decltype(b.recurrente)) sim("cece_ik_recurrente");
         b.motivo_f = (decltype(b.motivo_f)) sim("cece_ik_motivo");
         if (!b.version_api || b.version_api() != CECE_IK_VERSION_API) { b.motivo = "library from another version: rebuild with the installer"; return b; }
-        if (!b.abrir || !b.cerrar || !b.leer || !b.copiar || !b.poner || !b.olvidar || !b.motivo_f || !b.commit_f || !b.recurrente) {
+        if (!b.abrir || !b.cerrar || !b.leer || !b.posiciones || !b.filas || !b.copiar_estado || !b.poner || !b.olvidar || !b.motivo_f || !b.commit_f || !b.recurrente) {
             b.motivo = "the library is incomplete";
             return b;
         }
@@ -208,8 +211,8 @@ inline bool lector_ik_sabe(const std::string & arch) {
 // 🔀 Prueba en otro proceso que ik_llama.cpp abre este modelo y lee: con algunos modelos que no conoce, ik_llama.cpp
 // se para del todo (abort) y no se puede capturar; así no tira el programa.  (El otro proceso es este mismo programa con
 // la orden escondida «__probar-ik», que imprime IK-OK si fue bien.)
-inline bool probar_ik_aparte(const fs::path & modelo, std::string & motivo, bool reordenar = false) {
-    const std::string exe = ruta_txt(ruta_del_programa()), mod = ruta_txt(modelo), extra = reordenar ? " --reordenar" : "";
+inline bool probar_ik_aparte(const fs::path & modelo, std::string & motivo, bool reordenar = false, bool kv8 = false) {
+    const std::string exe = ruta_txt(ruta_del_programa()), mod = ruta_txt(modelo), extra = std::string(reordenar ? " --reordenar" : "") + (kv8 ? " --kv8" : "");
 #if defined(_WIN32)
     const std::string orden = "\"\"" + exe + "\" __probar-ik \"" + mod + "\"" + extra + " 2>&1\"";
 #else
@@ -244,15 +247,16 @@ class LectorIk : public Lector {
     // `ventana`: pasos de la ventana de convolución de las capas recurrentes (ssm_conv - 1; 0 si no tiene); `hv`: lado de
     // las matrices de su estado (ssm_interno / ssm_dt_rango).
     // `reordenar`: copia de los pesos reordenada para los núcleos de ik_llama.cpp (lee ~10 % más rápido; ocupa el
-    // tamaño del modelo en RAM).
-    bool abrir(const fs::path & archivo, int n_ctx, int hilos, int lote, int ventana, int hv, bool reordenar, std::string & err) {
+    // tamaño del modelo en RAM).  `kv8`: su memoria K/V en 8 bits (la mitad de RAM y mucho más rápido con prompts largos).
+    bool abrir(const fs::path & archivo, int n_ctx, int hilos, int lote, int ventana, int hv, bool reordenar, bool kv8, std::string & err) {
         ventana_ = ventana;
+        hilos_ = hilos;
         hv_ = hv;
         cerrar();
         BibliotecaIk & b = BibliotecaIk::una();
         if (!b.ok) { err = "ik_llama.cpp: " + b.motivo; return false; }
         char e[512] = {0};
-        ik_ = b.abrir(ruta_txt(archivo).c_str(), n_ctx, hilos, lote, reordenar ? CECE_IK_REORDENAR : 0, e, (int) sizeof e);
+        ik_ = b.abrir(ruta_txt(archivo).c_str(), n_ctx, hilos, lote, (reordenar ? CECE_IK_REORDENAR : 0) | (kv8 ? CECE_IK_KV8 : 0), e, (int) sizeof e);
         if (!ik_) { err = std::string("ik_llama.cpp: ") + e; return false; }
         recurrente_ = b.recurrente(ik_) != 0;
         return true;
@@ -304,12 +308,13 @@ class LectorIk : public Lector {
         vigia.join();
         if (rc != 0) { en_cache_.clear(); formato_ = false; return fallo(b.motivo_f(ik_)); }
         en_cache_.assign(prompt.begin(), prompt.begin() + hasta);
-        if (b.copiar(ik_, desde, hasta, (int) q.k.size(), q.k.data(), q.dk.data(), q.v.data(), q.dv.data(), q.conv.data(), q.nconv.data(),
-                     q.ssm.data(), q.nssm.data(), ventana_, hv_) != 0) {
+        if (b.copiar_estado(ik_, (int) q.dk.size(), q.dk.data(), q.dv.data(), q.conv.data(), q.nconv.data(), q.ssm.data(), q.nssm.data(),
+                            ventana_, hv_) != 0) {
             const std::string m = b.motivo_f(ik_);
             olvidar();
             return fallo(m.c_str());
         }
+        if (!copiar_filas(desde, hasta, st)) { olvidar(); return fallo("positions are missing"); }
         formato_ = true;
         const double s = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
         leidos_ = leidos;
@@ -325,16 +330,16 @@ class LectorIk : public Lector {
     bool recurrente_ = false;
     int ventana_ = 0, hv_ = 0;
 
-    // La caché del motor propio, capa a capa (0 donde la capa no tiene esa parte).
+    int hilos_ = 1;
+
+    // Cuánto mide la caché del motor propio, capa a capa (0 donde la capa no tiene esa parte), y sus estados recurrentes.
     struct Punteros {
-        std::vector<float *> k, v, conv, ssm;
+        std::vector<float *> conv, ssm;
         std::vector<int64_t> dk, dv, nconv, nssm;
         explicit Punteros(nucleo::Estado & st) {
             for (size_t il = 0; il < st.k.size(); ++il) {
-                k.push_back(st.k[il].data());
-                v.push_back(st.v[il].data());
-                dk.push_back(il < st.dk.size() ? st.dk[il] : 0);
-                dv.push_back(il < st.dv.size() ? st.dv[il] : 0);
+                dk.push_back(st.k[il].ancho());
+                dv.push_back(st.v[il].ancho());
                 const bool r = il < st.conv.size() && !st.conv[il].empty();
                 conv.push_back(r ? st.conv[il].data() : nullptr);
                 ssm.push_back(r ? st.ssm[il].data() : nullptr);
@@ -344,6 +349,38 @@ class LectorIk : public Lector {
         }
     };
 
+    // Un trabajo por lado y capa, repartidos entre los hilos (con pocos tokens, en este mismo).
+    template <class F> void por_capas(size_t capas, int tokens, F && f) const {
+        std::atomic<size_t> sig{0};
+        const auto faena = [&] { for (size_t i; (i = sig.fetch_add(1)) < capas * 2;) f((int) (i % 2), i / 2); };
+        std::vector<std::thread> hs;
+        for (int h = 1; h < (tokens >= 256 ? std::clamp(hilos_, 1, 8) : 1); ++h) hs.emplace_back(faena);
+        faena();
+        for (auto & h : hs) h.join();
+    }
+    bool copiar_filas(int desde, int hasta, nucleo::Estado & st) {
+        BibliotecaIk & b = BibliotecaIk::una();
+        const int32_t * pos = nullptr;
+        const int n = b.posiciones(ik_, &pos);
+        int hay = 0;
+        for (int i = 0; i < n; ++i) hay += pos[i] >= desde && pos[i] < hasta;
+        if (hay != hasta - desde) return false;
+        std::atomic<bool> ok{true};
+        por_capas(st.k.size(), hay, [&](int lado, size_t il) {
+            nucleo::LadoKV & x = lado == 0 ? st.k[il] : st.v[il];
+            if (x.vacio()) return;
+            int tipo = -1;
+            const uint8_t * datos = nullptr;
+            uint64_t fila = 0;
+            if (b.filas(ik_, lado, (int) il, &tipo, &datos, &fila) != 0 || !datos ||
+                fila != nucleo::LadoKV::bytes_fila_ggml(tipo, x.ancho())) { ok = false; return; }
+            std::vector<float> tmp;
+            for (int i = 0; i < n; ++i)
+                if (pos[i] >= desde && pos[i] < hasta) x.poner_ggml(pos[i], tipo, datos + (size_t) i * fila, tmp);
+        });
+        return ok;
+    }
+
     void olvidar() {
         BibliotecaIk::una().olvidar(ik_);
         en_cache_.clear();
@@ -351,9 +388,13 @@ class LectorIk : public Lector {
     // (con capas recurrentes, el estado del motor propio es el de la posición `hasta`: preparar_memoria lo deja así)
     void pasar_al_lector(const std::vector<int32_t> & prompt, int hasta, nucleo::Estado & st) {
         Punteros q(st);
-        std::vector<const float *> kc(q.k.begin(), q.k.end()), vc(q.v.begin(), q.v.end()), cc(q.conv.begin(), q.conv.end()),
-            sc(q.ssm.begin(), q.ssm.end());
-        if (hasta > 0 && BibliotecaIk::una().poner(ik_, prompt.data(), hasta, (int) q.k.size(), kc.data(), q.dk.data(), vc.data(), q.dv.data(),
+        std::vector<const float *> cc(q.conv.begin(), q.conv.end()), sc(q.ssm.begin(), q.ssm.end());
+        const auto llenar = [](void * quien, int lado, int capa, int n, int tipo, uint64_t fila, uint8_t * dst) {
+            const nucleo::Estado & e = *(const nucleo::Estado *) quien;
+            std::vector<float> tmp;
+            for (int p = 0; p < n; ++p) (lado == 0 ? e.k : e.v)[(size_t) capa].sacar_ggml(p, tipo, dst + (size_t) p * fila, tmp);
+        };
+        if (hasta > 0 && BibliotecaIk::una().poner(ik_, prompt.data(), hasta, (int) q.dk.size(), q.dk.data(), q.dv.data(), llenar, &st,
                                                    cc.data(), q.nconv.data(), sc.data(), q.nssm.data(), ventana_, hv_) == 0)
             en_cache_.assign(prompt.begin(), prompt.begin() + hasta);
         else

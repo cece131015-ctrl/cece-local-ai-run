@@ -40,9 +40,10 @@ app. From another device: open the phone's address (port 8090) and type the code
 
 `android/` is a small WebView app built **without Gradle** (`android/compilar.sh`: aapt2, javac, d8, zipalign,
 apksigner). The CI builds it on every change and publishes it as the
-[android-latest](https://github.com/cece131015-ctrl/cece-local-ai-run/releases/tag/android-latest) release. It asks for
-the PC's address (or opens a pairing link from the QR), handles uploads and downloads, full-screen video, and has a menu
-to reload or change PC. The phone page links to it when it isn't opened inside the app.
+[android-latest](https://github.com/cece131015-ctrl/cece-local-ai-run/releases/tag/android-latest) release. It looks
+for the PC on the Wi-Fi (or opens a pairing link from the QR, or asks for the address) and, if the PC changes its address,
+finds it again: the PC proves that it knows the key before the app sends it. It handles uploads and downloads, the microphone
+and full-screen video. The phone page links to it when it isn't opened inside the app.
 
 ## Any hardware
 
@@ -130,6 +131,8 @@ src/servidor.hpp            cece serve: API, panel, agents, RAG, API keys
 src/claves_api.hpp          local API keys (SHA-256, constant-time compare)
 src/integrar.hpp            Claude Code, Codex, OpenCode, Aider, Continue
 src/movil.hpp               the phone server (port 8090)
+src/medios.hpp              videos, music, photos and files (panel and phone)
+panel/                      the panel; movil.html is what the phone adds to it
 src/plan.hpp                the cook/helper/runner/pantry split
 src/util.hpp                console, processes, paths, loop guard
 android/                    the Android app

@@ -55,6 +55,7 @@ struct OpcionesCharla {
     bool borrador_forzado = false;
     // Bytes como mucho para la caché K/V (0 = sin límite): si el contexto pedido no cabe, se reduce y se avisa.
     uint64_t ram_kv_max = 0;
+    TipoKV kv = TipoKV::F32;     // en cuánto se guarda la memoria K/V (Cece usa Q8: ver kernels/cpu/vista_kv.hpp)
 };
 
 struct MuestreoCharla {

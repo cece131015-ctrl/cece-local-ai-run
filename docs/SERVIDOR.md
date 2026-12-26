@@ -186,9 +186,15 @@ Android app (`/movil/cece.apk`) and `POST /movil/vincular {"codigo", "nombre"}`.
 | `GET /api/movil/yo` · `POST /api/movil/salir` | who am I · unpair this phone |
 | `GET /api/movil/apps` · `POST /api/movil/abrir {"abrir"}` | PC apps · open one (or a site) |
 | `POST /api/movil/consola {"orden", "shell"}` | a command (`cd` changes that phone's folder) |
-| `GET /api/movil/biblioteca?ruta=` · `GET /movil/archivo?ruta=` (with Range) | list · view or play |
-| `POST /api/movil/biblioteca/subir?ruta=` (multipart) · `/carpeta` · `/borrar` | upload · new folder · to the trash |
-| `GET /movil/ver?ruta=&t=` · `GET /movil/subtitulos?ruta=` | converted on the fly from second `t` · WebVTT subtitles |
+| `GET /movil/hola?reto=` | is Cece there? With `reto`, one `sha256("cece-movil\|" + reto + "\|" + key)` per paired phone: the app knows it's its computer without sending the key |
+| `GET /api/movil/biblioteca?ruta=` · `GET /movil/archivo?ruta=` (with Range) | list · view or play. `ruta` is in the library, or `pc:/a/full/path` in the computer |
+| `GET /api/movil/sitios` · `GET /api/movil/videos` | the computer's places (Desktop, Downloads, disks…) · all its videos, with where you left them |
+| `GET /api/movil/info?ruta=` · `GET /movil/miniatura?ruta=` · `POST /api/movil/posicion {"ruta", "t", "dura"}` | length, tracks, subtitles · a picture · where you are |
+| `POST /api/movil/biblioteca/subir?ruta=` (multipart) · `/carpeta` · `/borrar` | upload · new folder · to the trash (only in the library) |
+| `GET /movil/ver?ruta=&t=&alto=&sonido=&copia=` · `GET /movil/subtitulos?ruta=` | converted on the fly from second `t` (`copia=1`: only the container) · WebVTT subtitles |
+
+`pc:` paths need control of the computer (not from the Internet tunnel without `--control`), and never show Cece's own data. The panel (port 8080) has
+the same media routes, only for its own page. A `POST` with the header `X-Cece-Vez: <any id>` is done once: if it's repeated, 409.
 
 On an Android phone's own storage (Termux) the library shows the phone's folders (DCIM, Download, Movies…) and never
 deletes them.

@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The colours of the panel (panel/index.html) -->
+<resources>
+    <color name="negro">#FF000000</color>
+    <color name="acento">#FF6B8DFF</color>
+</resources>

@@ -53,12 +53,13 @@ struct Cursor {
     }
 };
 
-bool a_float(int32_t tipo, const uint8_t * src, float * dst, int64_t n) {
-    if (tipo == GGML_TYPE_F32) { std::memcpy(dst, src, (size_t) n * 4); return true; }
-    if (tipo == GGML_TYPE_F16) { ggml_fp16_to_fp32_row((const ggml_fp16_t *) src, dst, n); return true; }
-    return false;
+// Números de una fila de `bytes` bytes (-1: un tipo que no se sabe pasar).
+int64_t numeros(int32_t tipo, uint64_t bytes) {
+    if (tipo == GGML_TYPE_F32) return (int64_t) bytes / 4;
+    if (tipo == GGML_TYPE_F16) return (int64_t) bytes / 2;
+    if (tipo == GGML_TYPE_Q8_0) return bytes % 34 == 0 ? (int64_t) bytes / 34 * 32 : -1;
+    return -1;
 }
-int64_t por_elemento(int32_t tipo) { return tipo == GGML_TYPE_F16 ? 2 : 4; }
 
 // El estado de la delta-net, cabeza a cabeza: ik lo guarda como S[v + k·hv] y el motor propio como M[v·hv + k].
 // (Trasponer dos veces deja lo mismo: vale para ir y para volver.)
@@ -123,7 +124,7 @@ struct cece_ik {
                 uint64_t & f = lado == 0 ? k_f[il] : v_f[il];
                 if (!c.leer(t) || !c.leer(f)) return fallo("tipo");
                 if (t < 0) { f = 0; continue; }  // capa sin K/V (recurrente)
-                if (t != GGML_TYPE_F16 && t != GGML_TYPE_F32) return fallo("cache type");
+                if (numeros(t, f) <= 0) return fallo("cache type");
                 const uint8_t * d = c.tomar((size_t) celdas * f);
                 if (!d) return fallo("datos");
                 (lado == 0 ? datos_k : datos_v)[il] = d;
@@ -181,7 +182,8 @@ cece_ik * cece_ik_abrir(const char * ruta, int n_ctx, int hilos, int lote, int o
         ik->n_lote = std::clamp(lote > 0 ? lote : 512, 32, 4096);
         cp.n_batch = cp.n_ubatch = (uint32_t) ik->n_lote;
         cp.n_seq_max = ik->recurrente ? 1 : 2;  // la 1 solo marca lo que se copia al motor propio
-        cp.type_k = cp.type_v = GGML_TYPE_F16;  // sin cuantizar, como la del motor propio
+        // En 8 bits sus núcleos multiplican enteros de 8 (VNNI): con 24.000 tokens lee el doble de rápido que en F16.
+        cp.type_k = cp.type_v = (opciones & CECE_IK_KV8) ? GGML_TYPE_Q8_0 : GGML_TYPE_F16;
         cp.flash_attn = true;                   // V sin trasponer (y, en MLA, sin V)
         cp.fused_moe_up_gate = true;
         cp.offload_kqv = false;
@@ -280,8 +282,8 @@ int cece_ik_leer(cece_ik * ik, const int32_t * prompt, int desde, int hasta, con
 static bool cuadra(cece_ik * ik, int n_capas, const int64_t * dk, const int64_t * dv, const int64_t * nconv, const int64_t * nssm) {
     if ((uint32_t) n_capas != ik->n_capas) return ik->fallo("different layers");
     for (int il = 0; il < n_capas; ++il) {
-        const int64_t ek = ik->tk[il] < 0 ? 0 : (int64_t) ik->fk[il] / por_elemento(ik->tk[il]);
-        const int64_t ev = ik->v_estado != 0 || ik->tv[il] < 0 ? 0 : (int64_t) ik->fv[il] / por_elemento(ik->tv[il]);
+        const int64_t ek = ik->tk[il] < 0 ? 0 : numeros(ik->tk[il], ik->fk[il]);
+        const int64_t ev = ik->v_estado != 0 || ik->tv[il] < 0 ? 0 : numeros(ik->tv[il], ik->fv[il]);
         if (ek != dk[il] || ev != dv[il]) return ik->fallo("different K/V size");
         const int64_t es = ik->ts[il] < 0 ? 0 : (int64_t) ik->fs[il] / 4;
         const int64_t ns = (nconv ? nconv[il] : 0) + (nssm ? nssm[il] : 0);
@@ -290,22 +292,24 @@ static bool cuadra(cece_ik * ik, int n_capas, const int64_t * dk, const int64_t 
     return true;
 }
 
-int cece_ik_copiar(cece_ik * ik, int desde, int hasta, int n_capas, float * const * k, const int64_t * dk, float * const * v,
-                   const int64_t * dv, float * const * conv, const int64_t * nconv, float * const * ssm, const int64_t * nssm,
-                   int ventana, int hv) {
+int cece_ik_posiciones(const cece_ik * ik, const int32_t ** pos) {
+    if (!ik || !ik->formato) return 0;
+    *pos = ik->pos.data();
+    return (int) ik->pos.size();
+}
+int cece_ik_filas(const cece_ik * ik, int lado, int capa, int * tipo, const uint8_t ** datos, uint64_t * bytes_fila) {
+    if (!ik || !ik->formato || capa < 0 || (uint32_t) capa >= ik->n_capas) return 1;
+    const bool k = lado == 0;
+    *tipo = !k && ik->v_estado != 0 ? -1 : (k ? ik->tk : ik->tv)[(size_t) capa];
+    *datos = *tipo < 0 ? nullptr : (k ? ik->datos_k : ik->datos_v)[(size_t) capa];
+    *bytes_fila = *tipo < 0 ? 0 : (k ? ik->fk : ik->fv)[(size_t) capa];
+    return 0;
+}
+
+int cece_ik_copiar_estado(cece_ik * ik, int n_capas, const int64_t * dk, const int64_t * dv, float * const * conv, const int64_t * nconv,
+                          float * const * ssm, const int64_t * nssm, int ventana, int hv) {
     if (!ik || !ik->formato) return 1;
     if (!cuadra(ik, n_capas, dk, dv, nconv, nssm)) return 2;
-    int copiadas = 0;
-    for (size_t i = 0; i < ik->pos.size(); ++i) {
-        const int32_t p = ik->pos[i];
-        if (p < desde || p >= hasta) continue;
-        ++copiadas;
-        for (int il = 0; il < n_capas; ++il) {
-            if (dk[il] && !a_float(ik->tk[il], ik->datos_k[il] + i * ik->fk[il], k[il] + (size_t) p * dk[il], dk[il])) return ik->fallo("tipo"), 3;
-            if (dv[il] && !a_float(ik->tv[il], ik->datos_v[il] + i * ik->fv[il], v[il] + (size_t) p * dv[il], dv[il])) return ik->fallo("tipo"), 3;
-        }
-    }
-    if (copiadas != hasta - desde) return ik->fallo("positions are missing"), 4;
     // El estado recurrente del final (el motor propio lo guarda con la ventana por pasos: [paso][canal]).
     for (int il = 0; il < n_capas; ++il) {
         if (!nconv || !nconv[il]) continue;
@@ -319,10 +323,10 @@ int cece_ik_copiar(cece_ik * ik, int desde, int hasta, int n_capas, float * cons
     return 0;
 }
 
-int cece_ik_poner(cece_ik * ik, const int32_t * prompt, int hasta, int n_capas, const float * const * k, const int64_t * dk,
-                  const float * const * v, const int64_t * dv, const float * const * conv, const int64_t * nconv,
+int cece_ik_poner(cece_ik * ik, const int32_t * prompt, int hasta, int n_capas, const int64_t * dk, const int64_t * dv,
+                  cece_ik_llenar llenar, void * quien, const float * const * conv, const int64_t * nconv,
                   const float * const * ssm, const int64_t * nssm, int ventana, int hv) {
-    if (!ik || !ik->formato || hasta <= 0) return 1;
+    if (!ik || !ik->formato || hasta <= 0 || !llenar) return 1;
     if (!cuadra(ik, n_capas, dk, dv, nconv, nssm)) return 2;
     try {
         std::vector<uint8_t> b;
@@ -340,16 +344,11 @@ int cece_ik_poner(cece_ik * ik, const int32_t * prompt, int hasta, int n_capas, 
                 const int64_t d = lado == 0 ? dk[il] : dv[il];
                 if (tipo < 0 || d == 0) { poner(&sin, 4); poner(&nada, 8); continue; }
                 const uint64_t fila = lado == 0 ? ik->fk[il] : ik->fv[il];
-                const float * src = lado == 0 ? k[il] : v[il];
                 poner(&tipo, 4);
                 poner(&fila, 8);
                 const size_t ini = b.size();
                 b.resize(ini + (size_t) celdas * fila);
-                for (int32_t p = 0; p < hasta; ++p) {
-                    uint8_t * dst = b.data() + ini + (size_t) p * fila;
-                    if (tipo == GGML_TYPE_F16) ggml_fp32_to_fp16_row(src + (size_t) p * d, (ggml_fp16_t *) dst, d);
-                    else std::memcpy(dst, src + (size_t) p * d, (size_t) d * 4);
-                }
+                llenar(quien, lado, (int) il, hasta, tipo, fila, b.data() + ini);
             }
         if (ik->recurrente) {
             poner(&uno, 4);  // qnext

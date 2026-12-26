@@ -213,7 +213,65 @@ static int lote_igual(const char * ruta) {
     return igual ? 0 : 2;
 }
 
+// 🧠 La memoria K/V comprimida (F16 y Q8) frente a la de float: con más de 256 tokens (pasa de bloque), leyendo a trozos y de
+// uno en uno, los logits salen casi iguales; copiar un trozo y pasar las filas al formato de ggml y volver no cambia ni un bit.
+static int kv_igual(const char * ruta) {
+    Modelo m(ruta, 2);
+    const int V = m.hp().n_vocab, N = 530;
+    std::vector<int32_t> t;
+    for (int i = 0; i < N; ++i) t.push_back((i * 7919 + 13) % V);
+    std::vector<std::vector<float>> ref;
+    bool bien = true;
+    uint64_t en_float = 0;
+    std::printf("%s memoria K/V:", nombre_arq(m.hp().arq));
+    for (const TipoKV tipo : {TipoKV::F32, TipoKV::F16, TipoKV::Q8}) {
+        m.usar_kv(tipo);
+        Estado st = m.nuevo_estado(N + 8);
+        std::vector<std::vector<float>> lgs;
+        for (int i = 0; i < N;) {
+            const int n = i < 500 ? std::min(100, 500 - i) : 1;
+            std::vector<float> lg;
+            m.evaluar(st, t.data() + i, n, lg, false);
+            lgs.push_back(std::move(lg));
+            i += n;
+        }
+        if (tipo == TipoKV::F32) { ref = lgs; en_float = st.bytes_kv(); std::printf(" F32 %.2f MB", en_float / 1048576.0); continue; }
+        double dif = 0, tot = 0;
+        for (size_t k = 0; k < ref.size(); ++k)
+            for (int j = 0; j < V; ++j) { const double d = ref[k][(size_t) j] - lgs[k][(size_t) j]; dif += d * d; tot += (double) ref[k][(size_t) j] * ref[k][(size_t) j]; }
+        dif = std::sqrt(dif / std::max(tot, 1e-30));
+        // copiar [40, 500) a otra y comparar las filas; y a ggml y vuelta
+        bool exacto = true;
+        for (size_t il = 0; il < st.k.size(); ++il)
+            for (const LadoKV * x : {&st.k[il], &st.v[il]}) {
+                if (x->vacio()) continue;
+                LadoKV c, g;
+                c.preparar(tipo, x->cabezas(), x->ancho() / x->cabezas());
+                g = c;
+                c.copiar(*x, 40, 500);
+                g.reservar(N);
+                const int tg = tipo == TipoKV::F16 ? 1 : x->cabe_en_q8_0() ? 8 : 0;
+                std::vector<uint8_t> fila(LadoKV::bytes_fila_ggml(tg, x->ancho()));
+                std::vector<float> a((size_t) x->ancho()), b = a, d = a, tmp;
+                for (int p = 40; p < 500; ++p) {
+                    x->leer(p, a.data());
+                    c.leer(p, b.data());
+                    x->sacar_ggml(p, tg, fila.data(), tmp);
+                    g.poner_ggml(p, tg, fila.data(), tmp);
+                    g.leer(p, d.data());
+                    exacto = exacto && a == b && (tg == 0 || a == d);
+                }
+            }
+        const double tope = tipo == TipoKV::F16 ? 2e-3 : 3e-2;  // (al azar, un cambio pequeño puede elegir otro experto)
+        bien = bien && dif < tope && exacto && (en_float == 0 || st.bytes_kv() < en_float * (tipo == TipoKV::F16 ? 6 : 4) / 10);
+        std::printf(" · %s %.2f MB (diferencia %.1e%s)", tipo == TipoKV::F16 ? "F16" : "Q8", st.bytes_kv() / 1048576.0, dif, exacto ? "" : ", copia DISTINTA");
+    }
+    std::printf(" %s\n", bien ? "BIEN" : "MAL");
+    return bien ? 0 : 2;
+}
+
 int main(int argc, char ** argv) {
+    if (argc >= 3 && !std::strcmp(argv[2], "--kv-igual")) return kv_igual(argv[1]);
     if (argc >= 3 && !std::strcmp(argv[2], "--borrador-igual")) return borrador_igual(argv[1]);
     if (argc >= 3 && !std::strcmp(argv[2], "--lote-igual")) return lote_igual(argv[1]);
     if (argc >= 2 && !std::strcmp(argv[1], "--turnos")) return comparar_turnos();

@@ -8,6 +8,7 @@
 #include "../../quant/tipos.hpp"
 #include "vecdot.hpp"
 #include "filas.hpp"
+#include "vista_kv.hpp"
 
 #include <cmath>
 #include <cstdint>
@@ -136,13 +137,10 @@ inline float sigmoide(float x) { return 1.0f / (1.0f + std::exp(-x)); }
 inline float softplus(float x) { return x > 20.0f ? x : std::log1p(std::exp(x)); }
 void softmax(float * x, int64_t n);
 
-// Varias consultas que comparten K/V (cabezas de un grupo y varios tokens): cada fila de K/V se lee una vez para
-// todas.  npos[i] = posiciones que ve la consulta i; p: nq * max(npos) floats de trabajo.
-void atencion_grupo(const float * const * qs, const int64_t * npos, int nq, const float * K, int64_t ld_k, const float * V,
-                    int64_t ld_v, int64_t d_k, int64_t d_v, float escala, float * const * sal, float * p);
-
-// Atención causal de una cabeza de consulta contra la caché: q[d_k], K[pos][d_k], V[pos][d_v] (filas con paso ld).
-void atencion(const float * q, const float * K, int64_t ld_k, const float * V, int64_t ld_v, int64_t n_pos, int64_t d_k,
-              int64_t d_v, float escala, float * salida, float * tmp_puntuaciones);
+// Atención causal de varias consultas que comparten K/V (cabezas de un grupo y varios tokens): cada fila de K/V se lee una vez
+// para todas.  npos[i] = posiciones que ve la consulta i; usa los d_k (d_v) primeros números de cada fila; p: nq * max(npos)
+// floats de trabajo.
+void atencion_kv(const float * const * qs, const int64_t * npos, int nq, const VistaKV & K, const VistaKV & V, int64_t d_k,
+                 int64_t d_v, float escala, float * const * sal, float * p);
 
 }  // namespace cece::nucleo

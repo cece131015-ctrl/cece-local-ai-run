@@ -9,7 +9,7 @@
 Own C++ engine · OpenAI- and Anthropic-compatible API · web panel · agent that drives the computer · Windows, macOS, Linux, ARM64 and Android
 
 [![Tests](https://github.com/cece131015-ctrl/cece-local-ai-run/actions/workflows/pruebas.yml/badge.svg)](https://github.com/cece131015-ctrl/cece-local-ai-run/actions/workflows/pruebas.yml)
-![Version](https://img.shields.io/badge/version-6.1.0-blue)
+![Version](https://img.shields.io/badge/version-6.2.0-blue)
 ![Systems](https://img.shields.io/badge/Windows%20%7C%20macOS%20%7C%20Linux%20%7C%20ARM64%20%7C%20Android-informational)
 [![License](https://img.shields.io/badge/license-MIT-green)](LICENSE)
 
@@ -157,6 +157,7 @@ They work with every engine, **Magnitude too**, and apply from your next message
 |---|---|
 | ⚡ **ik_llama.cpp fast paths** | merged Q/K/V and merged up/gate experts (lossless): on by default |
 | 🏎️ **Repacked weights** (`ik`, CPU) | when the model fits in RAM: **+25 % writing**, +10 % reading (measured: 38 → 48 tok/s) |
+| 🧠 **Long chats (64k context)** | the conversation's memory in 8 bits and in order: with 60,000 tokens, **writes 1.9 times faster** (9.6 → 18.7 tok/s) and reads 1.5–1.8 times faster, with a quarter of the RAM (measured, own engine; the text comes out the same) |
 | ⚡ **CPUs without AVX-512** | own AVX2 kernels (Ryzen up to Zen 3, Intel N100/N150…): **+18 % reading, +5 to +18 % writing** (measured) |
 | 🧹 **PC optimizer** (Windows) | at start and before loading a model, idle programs give back the RAM they don't need, and Cece leaves the power-saving mode. Nothing is closed unless you list it |
 | ⚡ **DFlash-2** | a small helper trained for each model guesses the next words and the model checks them: **same text, fewer steps**. Cece finds the one of your model and downloads it by itself |
@@ -306,10 +307,10 @@ flowchart LR
 
 | On the phone | What it does |
 |---|---|
-| 💬 Chat · 🤖 Tasks | chat with any model · send tasks the AI does on the PC |
-| 🖥️ Apps · 🧠 Models | open PC apps · install models |
-| ⌨️ Console | cmd / PowerShell (Windows) or bash |
-| 🎞️ Library | movies, music, photos and documents: play (converted on the fly with the GPU), upload, folders, subtitles |
+| 💬 Chat · 🎤 Live | the panel of the PC, made for the phone: any model, sessions, projects, tasks on the PC, orders by voice |
+| 🎬 Videos | every movie and series of the PC: where you left it, next episode, subtitles, quality; converted while you watch (with the GPU) if the phone can't play it |
+| 📂 Files | the library and the PC's folders and disks: watch, listen, download, upload |
+| 🖥️ Computer | its screen and mouse, open apps, console (cmd / PowerShell or bash), models |
 
 **📱 The phone as the server:** in [Termux](https://termux.dev), run the Linux install line: it builds natively, points
 the library at the phone's storage and starts by itself with Termux:Boot.

@@ -25,7 +25,8 @@ static NSString * NS(const std::string & s) { return [NSString stringWithUTF8Str
     std::thread _hilo;
     std::atomic<bool> _cancelar;
     int _puerto;
-    BOOL _listo, _saliendo;
+    BOOL _listo, _saliendo, _sigue;
+    Reabrir _reabrir;
     NSTimer * _vigilante;
     dispatch_source_t _senales[3];
 }
@@ -116,12 +117,17 @@ static NSString * NS(const std::string & s) { return [NSString stringWithUTF8Str
 
 // --- el motor, en otro hilo (la ventana sigue viva mientras arranca)
 - (void)arrancarMotor {
+    [self arrancarMotorCallado:NO];
+}
+// («callado»: el motor se cerró de golpe y se abre otra vez en el mismo sitio, sin quitar el panel: la página espera y sigue sola)
+- (void)arrancarMotorCallado:(BOOL)callado {
     if (_hilo.joinable()) _hilo.join();
     if (_motor.propio && _motor.vivo()) _motor.parar();
     _listo = NO;
     _cancelar = false;
-    [self ensenar:pagina_arranque()];
-    const int r = _motor.lanzar(_puerto);
+    if (!callado) [self ensenar:pagina_arranque()];
+    _sigue = callado;
+    const int r = _motor.lanzar(callado ? _motor.puerto : _puerto);
     __weak CeceApp * yo = self;
     Motor * m = &_motor;
     std::atomic<bool> * c = &_cancelar;
@@ -136,16 +142,20 @@ static NSString * NS(const std::string & s) { return [NSString stringWithUTF8Str
 - (void)motorListo:(BOOL)ok {
     if (_saliendo) return;
     _listo = ok;
-    if (ok) [self.web loadRequest:[NSURLRequest requestWithURL:[NSURL URLWithString:NS([self url])]]];
+    if (ok && _sigue) {}
+    else if (ok) [self.web loadRequest:[NSURLRequest requestWithURL:[NSURL URLWithString:NS([self url])]]];
     else [self ensenar:pagina_error(_motor)];
     std::printf("%s\n", ok ? ("Cece: the engine answers at " + [self url]).c_str() : ("Cece: " + _motor.error).c_str());
     std::fflush(stdout);
 }
 
-// Cada 3 s: si el motor que arrancó la app se cerró, lo dice (con su registro) y deja reintentar.
+// Cada 3 s: si el motor que arrancó la app se cerró de golpe, lo abre otra vez; si se cierra siempre, lo dice (con su registro).
 - (void)vigilar:(NSTimer *)t {
     if (_listo && _motor.propio && !_motor.vivo()) {
         _listo = NO;
+        const bool otra = _motor.de_golpe() && _reabrir.toca();
+        _motor.anotar_cierre(otra);
+        if (otra) { [self arrancarMotorCallado:YES]; return; }
         _motor.error = "the engine has closed";
         [self ensenar:pagina_error(_motor)];
     }

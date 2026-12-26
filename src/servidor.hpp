@@ -350,6 +350,8 @@ class Servidor {
             mo.token_panel = token_panel_;
             mo.biblioteca = a_.str("--biblioteca", "").empty() ? carpeta_usuario() / "biblioteca" : ruta(a_.str("--biblioteca"));
             mo.version = kVersion;
+            mo.vida = vida_;
+            mo.usar = [] { optimizar::despierto(); };
             auto m = std::make_unique<movil::ServidorMovil>();
             std::string err;
             if (m->arrancar(mo, err)) {
@@ -444,6 +446,9 @@ class Servidor {
 
     std::mutex mu_desc_;
     std::vector<std::shared_ptr<Descarga>> descargas_;
+    movil::Medios medios_;  // 🎬 los vídeos y los archivos, en el panel
+    movil::Veces veces_;
+    const std::string vida_ = id_aleatorio("", 12), token_medios_ = id_aleatorio("", 40);
     voz::Escucha oido_;  // 🎤
     voz::Habla habla_;   // 🔊
     std::mutex mu_mudanza_;
@@ -2450,9 +2455,14 @@ class Servidor {
             const bool api = empieza(q.path, "/api/");
             if (v1 && !clave_valida(q)) { error_openai(r, 401, "missing the API key (Authorization: Bearer …)", "authentication_error"); return httplib::Server::HandlerResponse::Handled; }
             if (api && !panel_valido(q)) { error_openai(r, 403, "only from the panel"); return httplib::Server::HandlerResponse::Handled; }
+            if (empieza(q.path, "/movil/") && !(es_loopback(q.remote_addr) && contiene("; " + q.get_header_value("Cookie") + ";", "; cece_medios=" + token_medios_ + ";"))) {
+                error_openai(r, 403, "only from the panel");
+                return httplib::Server::HandlerResponse::Handled;
+            }
+            if (api && !veces_.nueva(q)) { error_openai(r, 409, "already received"); return httplib::Server::HandlerResponse::Handled; }
             // Un POST desde otra web con «text/plain» no necesita permiso del navegador: se exige JSON.
             const bool trozo = (q.path == "/api/adjuntos/subir" || q.path == "/api/voz/escuchar") && q.get_header_value("Content-Type") == "application/octet-stream";  // (tampoco lo manda otra web sin permiso)
-            if ((v1 || api) && q.method == "POST" && !trozo && !contiene(minus(q.get_header_value("Content-Type")), "json")) {
+            if ((v1 || api) && q.method == "POST" && !trozo && q.path != "/api/movil/biblioteca/subir" && !contiene(minus(q.get_header_value("Content-Type")), "json")) {
                 error_openai(r, 415, "Content-Type has to be application/json");
                 return httplib::Server::HandlerResponse::Handled;
             }
@@ -2492,7 +2502,7 @@ class Servidor {
                     cola += mc->en_cola.load();
                 }
             }
-            responder_json(r, {{"status", parando_ ? "stopping" : "ok"}, {"version", kVersion}, {"modelos", m}, {"en_marcha", cola},
+            responder_json(r, {{"status", parando_ ? "stopping" : "ok"}, {"version", kVersion}, {"vida", vida_}, {"modelos", m}, {"en_marcha", cola},
                                {"capacidad", o_.max_cola}, {"error_al_cargar", error_carga_}});
         });
         srv_.Get("/metrics", [this](const httplib::Request & q, httplib::Response & r) {
@@ -2507,8 +2517,13 @@ class Servidor {
             if (i != std::string::npos) h.replace(i, 14, es_loopback(q.remote_addr) ? token_panel_ : std::string());
             r.set_header("Cache-Control", "no-store");
             r.set_header("X-Frame-Options", "DENY");
+            // (un <video> no puede mandar la llave del panel: para ver tus archivos, una galleta que solo vale para eso)
+            if (es_loopback(q.remote_addr)) r.set_header("Set-Cookie", "cece_medios=" + token_medios_ + "; Path=/movil; HttpOnly; SameSite=Strict");
             r.set_content(h, "text/html; charset=utf-8");
         });
+        medios_.biblioteca = ajustes().str("--biblioteca", "").empty() ? carpeta_usuario() / "biblioteca" : ruta(ajustes().str("--biblioteca"));
+        medios_.usar = [] { optimizar::despierto(); };
+        medios_.rutas(srv_);
         srv_.Get("/api/estado", [this](const httplib::Request &, httplib::Response & r) { responder_json(r, estado_json()); });
         srv_.Get("/api/modelos", [this](const httplib::Request &, httplib::Response & r) { responder_json(r, modelos_json()); });
         srv_.Get("/api/cuants", [this](const httplib::Request & q, httplib::Response & r) {

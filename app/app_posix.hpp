@@ -37,6 +37,8 @@
 #include <thread>
 #include <vector>
 
+#include "reabrir.hpp"
+
 #ifndef CECE_VERSION
 #define CECE_VERSION "?"
 #endif
@@ -225,8 +227,17 @@ struct Motor {
         if (pid <= 0) return false;
         int st = 0;
         const pid_t r = waitpid(pid, &st, WNOHANG);
-        if (r == pid) { pid = -1; return false; }
+        if (r == pid) { pid = -1; salida = st; return false; }
         return r == 0;
+    }
+    // Se cerró sin que nadie se lo pidiera: cómo salió, y su registro, guardado si se va a abrir otra vez.
+    int salida = 0;
+    bool de_golpe() const { return !(WIFEXITED(salida) && WEXITSTATUS(salida) == 0); }
+    void anotar_cierre(bool reabre) {
+        const std::string como = WIFSIGNALED(salida) ? std::string("signal ") + std::to_string(WTERMSIG(salida)) + ", " + strsignal(WTERMSIG(salida))
+                                                     : "code " + std::to_string(WEXITSTATUS(salida));
+        if (FILE * f = std::fopen(registro.c_str(), "ab")) { const std::string n = Reabrir::nota(como, reabre); std::fwrite(n.data(), 1, n.size(), f); std::fclose(f); }
+        if (reabre && registro.size() > 4) std::rename(registro.c_str(), (registro.substr(0, registro.size() - 4) + "-anterior.log").c_str());
     }
 
     // Arranca (o encuentra) el motor.  1: ya hay uno listo · 0: arrancado (falta esperar) · -1: no (ver error).

@@ -506,8 +506,6 @@ Estado Modelo::nuevo_estado(int n_ctx) const {
     st.n_ctx = n_ctx;
     st.k.resize((size_t) h.n_capas);
     st.v.resize((size_t) h.n_capas);
-    st.dk.assign((size_t) h.n_capas, 0);
-    st.dv.assign((size_t) h.n_capas, 0);
     st.conv.resize((size_t) h.n_capas);
     st.ssm.resize((size_t) h.n_capas);
     for (int il = 0; il < h.n_capas; ++il) {
@@ -518,13 +516,13 @@ Estado Modelo::nuevo_estado(int n_ctx) const {
             st.conv[il].assign((size_t) (h.ssm_conv - 1) * canales, 0.0f);
             st.ssm[il].assign((size_t) h.ssm_dt_rango * hv * hv, 0.0f);
         } else if (c.mla && !c.wk_b.vacio()) {
-            st.dk[il] = h.kv_lora + h.n_rot;  // V = los primeros kv_lora valores de K
+            st.k[il].preparar(tipo_kv_, 1, h.kv_lora + h.n_rot);  // V = los primeros kv_lora valores de K
         } else if (c.mla) {
-            st.dk[il] = (int64_t) h.n_cabezas[il] * h.hd_k_mla;
-            st.dv[il] = (int64_t) h.n_cabezas[il] * h.hd_v_mla;
+            st.k[il].preparar(tipo_kv_, h.n_cabezas[il], h.hd_k_mla);
+            st.v[il].preparar(tipo_kv_, h.n_cabezas[il], h.hd_v_mla);
         } else {
-            st.dk[il] = (int64_t) h.n_cabezas_kv[il] * h.hd_k;
-            st.dv[il] = (int64_t) h.n_cabezas_kv[il] * h.hd_v;
+            st.k[il].preparar(tipo_kv_, h.n_cabezas_kv[il], h.hd_k);
+            st.v[il].preparar(tipo_kv_, h.n_cabezas_kv[il], h.hd_v);
         }
     }
     // (k y v empiezan vacíos: crecen con reservar() al escribir)
@@ -713,14 +711,15 @@ void Modelo::evaluar_lote(const std::vector<Estado *> & sts, const int32_t * tok
 uint64_t Modelo::bytes_kv_por_token() const {
     const Hparams & h = hp_;
     uint64_t b = 0;
+    const auto lado = [&](int64_t cabezas, int64_t d) { b += (uint64_t) cabezas * FormaKV{tipo_kv_, d}.bytes_cabeza(); };
     for (int il = 0; il < h.n_capas; ++il) {
         const Capa & c = capas_[il];
         if (c.recurrente) continue;
-        if (c.mla && !c.wk_b.vacio()) b += (uint64_t) (h.kv_lora + h.n_rot) * 4;
-        else if (c.mla) b += (uint64_t) h.n_cabezas[il] * (h.hd_k_mla + h.hd_v_mla) * 4;
-        else b += (uint64_t) h.n_cabezas_kv[il] * (h.hd_k + h.hd_v) * 4;
+        if (c.mla && !c.wk_b.vacio()) lado(1, h.kv_lora + h.n_rot);
+        else if (c.mla) { lado(h.n_cabezas[il], h.hd_k_mla); lado(h.n_cabezas[il], h.hd_v_mla); }
+        else { lado(h.n_cabezas_kv[il], h.hd_k); lado(h.n_cabezas_kv[il], h.hd_v); }
     }
-    return b;
+    return b / (uint64_t) kFilasKV;
 }
 
 // Atención de Qwen2/3/3MoE y la de Qwen3.5 (con puerta por cabeza).
@@ -796,8 +795,8 @@ void Modelo::atencion_normal(int il, Estado & st, const float * hn, int n, float
                     }
                     rope.aplicar_con(kh, cs.data());
                 }
-                std::memcpy(s.k[il].data() + (size_t) pos * dk, k.data() + (size_t) t * dk, (size_t) dk * 4);
-                std::memcpy(s.v[il].data() + (size_t) pos * dv, v.data() + (size_t) t * dv, (size_t) dv * 4);
+                s.k[il].poner(pos, k.data() + (size_t) t * dk);
+                s.v[il].poner(pos, v.data() + (size_t) t * dv);
             }
         });
         hilos_.para((int64_t) n * nkv, [&](int64_t a, int64_t b, int) {
@@ -817,8 +816,7 @@ void Modelo::atencion_normal(int il, Estado & st, const float * hn, int n, float
                     np.push_back(s.n_pos + 1);
                 }
                 p.resize(qs.size() * (size_t) (s.n_pos + 1));
-                atencion_grupo(qs.data(), np.data(), (int) qs.size(), s.k[il].data() + (size_t) kvh * hd, dk, s.v[il].data() + (size_t) kvh * hdv,
-                               dv, hd, hdv, escala_l, os.data(), p.data());
+                atencion_kv(qs.data(), np.data(), (int) qs.size(), s.k[il].cabeza(kvh), s.v[il].cabeza(kvh), hd, hdv, escala_l, os.data(), p.data());
                 if (con_puerta)
                     for (size_t i = 0; i < qs.size(); ++i) {
                         const float * gate = qs[i] + hd;
@@ -830,8 +828,7 @@ void Modelo::atencion_normal(int il, Estado & st, const float * hn, int n, float
         suma(sal, c.bo, n, h.n_embd);
         return;
     }
-    float * K = st.k[il].data();
-    float * V = st.v[il].data();
+    LadoKV & K = st.k[il], & V = st.v[il];
     // Normas por cabeza, RoPE y guardar K/V en la caché.
     hilos_.para(n, [&](int64_t a, int64_t b, int) {
         std::vector<float> tmp((size_t) hd), cs((size_t) std::max(2, rope.n_dims));
@@ -858,8 +855,8 @@ void Modelo::atencion_normal(int il, Estado & st, const float * hn, int n, float
                 }
                 rope.aplicar_con(kh, cs.data());
             }
-            std::memcpy(K + (size_t) pos * dk, k.data() + (size_t) t * dk, (size_t) dk * 4);
-            std::memcpy(V + (size_t) pos * dv, v.data() + (size_t) t * dv, (size_t) dv * 4);
+            K.poner(pos, k.data() + (size_t) t * dk);
+            V.poner(pos, v.data() + (size_t) t * dv);
         }
     });
     const float escala = h.escala_atencion != 0.0f ? h.escala_atencion : 1.0f / std::sqrt((float) hd);
@@ -887,8 +884,7 @@ void Modelo::atencion_normal(int il, Estado & st, const float * hn, int n, float
                         np.push_back(st.n_pos + t + 1);
                     }
                 p.resize(qs.size() * (size_t) (st.n_pos + t1));
-                atencion_grupo(qs.data(), np.data(), (int) qs.size(), K + (size_t) kvh * hd, dk, V + (size_t) kvh * hdv, dv, hd, hdv,
-                               escala, os.data(), p.data());
+                atencion_kv(qs.data(), np.data(), (int) qs.size(), K.cabeza(kvh), V.cabeza(kvh), hd, hdv, escala, os.data(), p.data());
                 if (con_puerta)
                     for (size_t i = 0; i < qs.size(); ++i) {
                         const float * gate = qs[i] + hd;
@@ -920,8 +916,7 @@ void Modelo::atencion_normal(int il, Estado & st, const float * hn, int n, float
                     np.push_back(st.n_pos + 1);
                 }
                 p.resize(qs.size() * (size_t) (st.n_pos + 1));
-                atencion_grupo(qs.data(), np.data(), (int) qs.size(), K + (size_t) kvh * hd, dk, V + (size_t) kvh * hdv, dv, hd, hdv,
-                               escala, os.data(), p.data());
+                atencion_kv(qs.data(), np.data(), (int) qs.size(), K.cabeza(kvh), V.cabeza(kvh), hd, hdv, escala, os.data(), p.data());
                 if (con_puerta)
                     for (size_t i = 0; i < qs.size(); ++i) {
                         const float * gate = qs[i] + hd;
@@ -969,15 +964,16 @@ void Modelo::atencion_mla(int il, Estado & st, const float * hn, int n, float * 
 
     if (!c.wk_b.vacio()) {
         const int dK = lora + rot;
-        float * K = st.k[il].data();
+        LadoKV & K = st.k[il];
+        std::vector<float> dst((size_t) dK);
         // Caché: [kv_cmpr normalizado | k_pe con RoPE]
         for (int t = 0; t < n; ++t) {
             const int64_t pos = st.n_pos + t;
             float * f = kvpe.data() + (size_t) t * dK;
-            float * dst = K + (size_t) pos * dK;
-            rms_norm(f, c.kv_a_norm.data(), dst, lora, h.eps);
-            std::memcpy(dst + lora, f + lora, (size_t) rot * 4);
-            rope.aplicar(dst + lora, pos);
+            rms_norm(f, c.kv_a_norm.data(), dst.data(), lora, h.eps);
+            std::memcpy(dst.data() + lora, f + lora, (size_t) rot * 4);
+            rope.aplicar(dst.data() + lora, pos);
+            K.poner(pos, dst.data());
         }
         // q_abs = wk_b(h) · q_nope ; Q = [q_abs | q_pe]
         std::vector<float> Q((size_t) n * nh * dK), cs((size_t) n * std::max(2, rope.n_dims));
@@ -998,15 +994,28 @@ void Modelo::atencion_mla(int il, Estado & st, const float * hn, int n, float * 
         });
         // Atención (V = las primeras `lora` columnas de K) y descompresión con wv_b.
         hilos_.para((int64_t) n * nh, [&](int64_t a, int64_t b, int) {
-            std::vector<float> p((size_t) (st.n_pos + n)), lat((size_t) lora), fila((size_t) lora);
-            for (int64_t i = a; i < b; ++i) {
-                const int t = (int) (i / nh), hh = (int) (i % nh);
-                const float * Qh = Q.data() + ((size_t) t * nh + hh) * dK;
-                atencion(Qh, K, dK, K, dK, st.n_pos + t + 1, dK, lora, escala, lat.data(), p.data());
-                float * oh = o.data() + ((size_t) t * nh + hh) * hv;
-                for (int j = 0; j < hv; ++j) {
-                    fila_f32(c.wv_b, j, fila.data(), hh);
-                    oh[j] = producto(fila.data(), lat.data(), lora);
+            // (todas las cabezas miran la misma K: de 8 en 8, cada fila se trae de la RAM una vez para las 8)
+            constexpr int64_t JJ = 8;
+            std::vector<float> p((size_t) (st.n_pos + n) * (size_t) JJ), lat((size_t) lora * (size_t) JJ), fila((size_t) lora);
+            for (int64_t i0 = a; i0 < b; i0 += JJ) {
+                const float * qs[JJ];
+                float * sal_l[JJ];
+                int64_t np[JJ];
+                const int nq = (int) std::min(JJ, b - i0);
+                for (int q_ = 0; q_ < nq; ++q_) {
+                    qs[q_] = Q.data() + (size_t) (i0 + q_) * dK;
+                    sal_l[q_] = lat.data() + (size_t) q_ * lora;
+                    np[q_] = st.n_pos + (i0 + q_) / nh + 1;
+                }
+                const VistaKV todo = K.cabeza(0);
+                atencion_kv(qs, np, nq, todo, todo, dK, lora, escala, sal_l, p.data());
+                for (int q_ = 0; q_ < nq; ++q_) {
+                    const int64_t i = i0 + q_;
+                    float * oh = o.data() + (size_t) i * hv;
+                    for (int j = 0; j < hv; ++j) {
+                        fila_f32(c.wv_b, j, fila.data(), (int) (i % nh));
+                        oh[j] = producto(fila.data(), sal_l[q_], lora);
+                    }
                 }
             }
         });
@@ -1015,8 +1024,8 @@ void Modelo::atencion_mla(int il, Estado & st, const float * hn, int n, float * 
         std::vector<float> cmpr((size_t) n * lora), kv((size_t) n * nh * (nope + hv));
         for (int t = 0; t < n; ++t) rms_norm(kvpe.data() + (size_t) t * (lora + rot), c.kv_a_norm.data(), cmpr.data() + (size_t) t * lora, lora, h.eps);
         matmul(hilos_, c.wkv_b, cmpr.data(), lora, kv.data(), (int64_t) nh * (nope + hv), n);
-        float * K = st.k[il].data();
-        float * V = st.v[il].data();
+        LadoKV & K = st.k[il], & V = st.v[il];
+        std::vector<float> kd((size_t) hk);
         for (int t = 0; t < n; ++t) {
             const int64_t pos = st.n_pos + t;
             std::vector<float> kpe(kvpe.begin() + (size_t) t * (lora + rot) + lora, kvpe.begin() + (size_t) (t + 1) * (lora + rot));
@@ -1025,10 +1034,10 @@ void Modelo::atencion_mla(int il, Estado & st, const float * hn, int n, float * 
             rope.aplicar_con(kpe.data(), cs.data());
             for (int hh = 0; hh < nh; ++hh) {
                 const float * f = kv.data() + ((size_t) t * nh + hh) * (nope + hv);
-                float * kd = K + ((size_t) pos * nh + hh) * hk;
-                std::memcpy(kd, f, (size_t) nope * 4);
-                std::memcpy(kd + nope, kpe.data(), (size_t) rot * 4);
-                std::memcpy(V + ((size_t) pos * nh + hh) * hv, f + nope, (size_t) hv * 4);
+                std::memcpy(kd.data(), f, (size_t) nope * 4);
+                std::memcpy(kd.data() + nope, kpe.data(), (size_t) rot * 4);
+                K.poner_cabeza(pos, hh, kd.data());
+                V.poner_cabeza(pos, hh, f + nope);
                 rope.aplicar_con(q.data() + ((size_t) t * nh + hh) * hk, cs.data(), nope);
             }
         }
@@ -1036,8 +1045,10 @@ void Modelo::atencion_mla(int il, Estado & st, const float * hn, int n, float * 
             std::vector<float> p((size_t) (st.n_pos + n));
             for (int64_t i = a; i < b; ++i) {
                 const int t = (int) (i / nh), hh = (int) (i % nh);
-                atencion(q.data() + ((size_t) t * nh + hh) * hk, K + (size_t) hh * hk, (int64_t) nh * hk, V + (size_t) hh * hv,
-                         (int64_t) nh * hv, st.n_pos + t + 1, hk, hv, escala, o.data() + ((size_t) t * nh + hh) * hv, p.data());
+                const float * qh = q.data() + ((size_t) t * nh + hh) * hk;
+                float * oh = o.data() + ((size_t) t * nh + hh) * hv;
+                const int64_t np = st.n_pos + t + 1;
+                atencion_kv(&qh, &np, 1, K.cabeza(hh), V.cabeza(hh), hk, hv, escala, &oh, p.data());
             }
         });
     }

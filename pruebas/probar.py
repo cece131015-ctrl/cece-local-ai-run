@@ -314,7 +314,7 @@ def probar_movil(env, ia_clave):
             return
         codigo = est["codigo"]
         c, t, _ = pedir(mv + "/movil")
-        comprobar("móvil: la página del móvil", c, str(t), 200, ["Connect to Cece", "Library", "Console"])
+        comprobar("móvil: la página del móvil", c, str(t), 200, ["Connect to your computer", "Files", "Console", 'class="movil"', "What are we cooking", "reproducir(", "X-Cece-Vez"], ["__CECE_TOKEN__", "/*CECE:", "<!--CECE-"])
         c1, _, _ = pedir(mv + "/api/movil/yo")
         c2, _, _ = pedir(mv + "/api/estado")
         malo = "%06d" % ((int(codigo) + 1) % 1000000)
@@ -402,6 +402,52 @@ def probar_movil(env, ia_clave):
                       f"{c} {len(b) if isinstance(b, bytes) else b} {b[:12] if isinstance(b, bytes) else ''!r} codificador={j.get('codificador') if isinstance(j, dict) else ''}", 0)
         malos = [pedir(mv + "/movil/archivo?ruta=" + urllib.parse.quote(r), cab=yo)[0] for r in ("../movil/dispositivos.json", "/etc/passwd", "videos/../../claves.json")]
         comprobar("móvil: nada fuera de la biblioteca", 0 if all(x == 404 for x in malos) else 1, str(malos), 0)
+        # 🖥 Los archivos del ordenador, que no son de la biblioteca: se ven y se descargan; los datos de Cece, no; y borrar, tampoco.
+        fuera = pathlib.Path(tempfile.mkdtemp(prefix="cece-pc-")).resolve()
+        (fuera / "Vídeos").mkdir()
+        (fuera / "Vídeos" / "peli.mp4").write_bytes(contenido * 40)
+        (fuera / "pagina.html").write_text("<script>alert(1)</script>")
+        (fuera / "viejo.srt").write_bytes("1\n00:00:01,000 --> 00:00:02,000\nMañana\n".encode("latin-1"))
+        de = lambda p: urllib.parse.quote("pc:" + pathlib.Path(p).as_posix())
+        c, j, _ = pedir(mv + "/api/movil/biblioteca?ruta=" + de(fuera), cab=yo)
+        c2, b, h = pedir(mv + "/movil/archivo?ruta=" + de(fuera / "Vídeos" / "peli.mp4"), cab=dict(yo, Range="bytes=256-263"), crudo=True)
+        c3, _, h3 = pedir(mv + "/movil/archivo?ruta=" + de(fuera / "pagina.html"), cab=yo, crudo=True)
+        c4, t4, _ = pedir(mv + "/movil/subtitulos?ruta=" + de(fuera / "viejo.srt"), cab=yo)
+        c5, j5, _ = pedir(mv + "/api/movil/biblioteca/borrar", {"ruta": "pc:" + (fuera / "pagina.html").as_posix()}, cab=yo)
+        datos_cece = pathlib.Path(env["CECE_HOME"])
+        prohibido = [pedir(mv + "/movil/archivo?ruta=" + r, cab=yo)[0] for r in (de(datos_cece / "UserAndChats" / "movil" / "dispositivos.json"), de(datos_cece / "config.json"),
+                     de(fuera) + "/../" + urllib.parse.quote(fuera.name) + "/pagina.html", urllib.parse.quote("pc:pagina.html"))]
+        sin = [pedir(mv + r)[0] for r in ("/movil/archivo?ruta=" + de(fuera / "pagina.html"), "/api/movil/sitios", "/api/movil/videos")]
+        comprobar("móvil: los archivos del ordenador (y ni los datos de Cece, ni borrar, ni sin vincular)", 0,
+                  f"{c} {json.dumps(j, ensure_ascii=False)}\nvídeo {c2} {b == contenido[:8]} · página {c3} {h3.get('Content-Disposition')} · {t4!r}\nborrar {c5} {(fuera / 'pagina.html').exists()} · prohibido {prohibido} · sin vincular {sin}", 0,
+                  ['"Vídeos"', '"pagina.html"', "vídeo 206 True", "página 200 attachment", "Mañana", "borrar 403 True", "prohibido [404, 404, 404, 404]", "sin vincular [401, 401, 401]"])
+        shutil.rmtree(fuera, ignore_errors=True)
+        # 🎬 Todos los vídeos, y por dónde ibas.
+        if hecho:
+            c, _, _ = pedir(mv + "/api/movil/posicion", {"ruta": "series/capitulo.mkv", "t": 1.25, "dura": 2}, cab=yo)
+            (datos_cece / "UserAndChats" / "biblioteca" / "series" / "Mi serie S01E02.mkv").write_bytes(mkv.read_bytes() + b"\0" * 400000)
+            c1, j1, _ = pedir(mv + "/api/movil/videos?de_nuevo=1", cab=yo)
+            c2, _, _ = pedir(mv + "/api/movil/posicion", {"ruta": "series/Mi serie S01E02.mkv", "t": 1.25, "dura": 2}, cab=yo)
+            v = [x for x in pedir(mv + "/api/movil/videos", cab=yo)[1]["videos"] if x["sitio"] == "Library"]
+            c3, b3, _ = pedir(mv + "/movil/miniatura?ruta=" + urllib.parse.quote("series/capitulo.mkv"), cab=yo, crudo=True)
+            comprobar("móvil: los vídeos con su miniatura y por dónde ibas", 0, f"{c} {c1} {c2} {json.dumps(v, ensure_ascii=False)} mini {c3} {b3[:3] if isinstance(b3, bytes) else b3!r}", 0,
+                      ["200 200 200", "Mi serie S01E02", '"t": 1.25', "mini 200 b'\\xff\\xd8\\xff'"])
+        # 📡 Si la conexión se corta y se repite, no se hace dos veces; y el ordenador prueba que es el suyo sin enseñar la llave.
+        marca = pathlib.Path(tempfile.mkdtemp()) / "veces.txt"
+        orden_vez = {"orden": f"echo uno >> {marca.as_posix()}" if not WIN else f"Add-Content -Path '{marca}' -Value uno"}
+        dos = [pedir(mv + "/api/movil/consola", orden_vez, cab=dict(yo, **{"X-Cece-Vez": "prueba-1"})) for _ in range(2)]
+        reto = "a1b2c3d4e5f60718"
+        c, j, _ = pedir(mv + "/movil/hola?reto=" + reto)
+        import hashlib
+        prueba = hashlib.sha256(f"cece-movil|{reto}|{galleta.group(1)}".encode()).hexdigest()
+        c2, j2, _ = pedir(pc + "/health")
+        comprobar("móvil: repetir no hace dos veces, y se reconoce al ordenador vinculado sin enseñar la llave", 0,
+                  f"{dos[0][0]} {dos[1][0]} {dos[1][1]} veces {len(marca.read_text().split()) if marca.exists() else 0} · hola {c} {prueba in j.get('pruebas', [])} {galleta.group(1) in json.dumps(j)} · vida {j.get('vida') == j2.get('vida') != None}", 0,
+                  ["200 409", "already received", "veces 1", "hola 200 True False", "vida True"])
+        # 🖥 El panel usa lo mismo, con su galleta; sin ella, nada.
+        gm = re.search(r"cece_medios=([A-Za-z0-9]+)", str(pedir(pc + "/", crudo=True)[2].get("Set-Cookie")))
+        con = [pedir(pc + "/movil/archivo?ruta=" + urllib.parse.quote("series/capitulo.es.srt"), cab=x, crudo=True)[0] for x in ({}, {"Cookie": "cece_medios=mala"}, {"Cookie": "cece_medios=" + (gm.group(1) if gm else "")})]
+        comprobar("panel: los vídeos y los archivos, solo desde el panel", 0, f"{con} {pedir(pc + '/api/movil/sitios')[0]} {pedir(pc + '/api/movil/sitios', cab=tok)[0]}", 0, ["[403, 403, 200] 403 200"])
         c, j, _ = pedir(mv + "/api/movil/biblioteca/borrar", {"ruta": "videos/prueba móvil.mp4"}, cab=yo)
         c2, j2, _ = pedir(mv + "/api/movil/biblioteca?ruta=videos", cab=yo)
         comprobar("móvil: borrar (a la papelera de la biblioteca)", 0 if c == 200 and "prueba" not in json.dumps(j2) else 1, json.dumps([j, j2])[:400], 0)
@@ -1514,7 +1560,9 @@ def probar_voz():
         x.bind(("127.0.0.1", 0)); p_api = x.getsockname()[1]
     env = dict(ENV, CECE_HOME=str(casa / "d"), HF_ENDPOINT=f"http://127.0.0.1:{web.server_address[1]}", NO_PROXY="127.0.0.1", no_proxy="127.0.0.1", CECE_PRUEBA_SIN_ESPERA="1",
                OPENAI_API_KEY="clave-de-prueba", OPENAI_BASE_URL=ia.url)
-    orden = lambda *a: correr([PROGRAMA, "voice", *a, "--sin-color"], timeout=120, env=env)
+    def orden(*a):
+        c, x = correr([PROGRAMA, "voice", *a, "--sin-color"], timeout=120, env=env)
+        return c, x.replace("\r\n", "\n")  # (en Windows las líneas acaban en \r\n)
     srv = None
     try:
         # 🗣 Del español escrito a los sonidos (la referencia es espeak-ng, con el que aprendió la voz).
@@ -2950,6 +2998,29 @@ def main():
                     time.sleep(3)
                     rc2, s2 = correr([str(app), "--puerto", "18799"], env=env_app, timeout=60)
                     comprobar("app: solo una abierta (la segunda avisa a la primera y se cierra)", rc2, s2, 0, ["is already open"])
+                # 🔁 El motor se cierra de golpe (falta de memoria, un fallo): la app lo abre otra vez sola y guarda por qué fue.
+                if ok:
+                    vida = lambda: json.loads(urllib.request.urlopen("http://127.0.0.1:18799/health", timeout=3).read())["vida"]
+                    antes = vida()
+                    if WIN:
+                        subprocess.run(["powershell", "-NoProfile", "-Command", "Get-CimInstance Win32_Process -Filter \"Name='cece-local-ai-run.exe'\" | "
+                                        "Where-Object { $_.CommandLine -like '*servir --puerto 18799*' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force }"], capture_output=True, timeout=60)
+                    else:
+                        subprocess.run(["pkill", "-SEGV", "-f", "servir --puerto 18799"], capture_output=True)
+                    despues = antes
+                    for _ in range(180):
+                        time.sleep(0.5)
+                        try:
+                            despues = vida()
+                        except Exception:  # noqa: BLE001
+                            continue
+                        if despues != antes:
+                            break
+                    ant = dapp / "registros" / "app-motor-anterior.log"
+                    comprobar("app: si el motor se cierra de golpe, lo abre otra vez sola (y guarda por qué fue)", 0 if despues != antes else 1,
+                              f"{antes} → {despues}\n" + (ant.read_text(encoding="utf-8", errors="replace")[-400:] if ant.is_file() else "sin registro"), 0,
+                              ["the engine closed by itself (", "opened again"])
+                    time.sleep(2)
                 if WIN:
                     subprocess.run(["taskkill", "/PID", str(pa.pid)], capture_output=True)  # (como cerrar la ventana)
                 else:
@@ -3184,6 +3255,12 @@ def main():
                 if nucleo and (m / f"{nom}.gguf").is_file():
                     rc, s = correr([str(nucleo), str(m / f"{nom}.gguf"), "--lote-igual"], timeout=600)
                     comprobar(f"lote continuo = de una en una ({nom})", rc, s, 0, ["IGUAL"], no_espera=["DISTINTO"])
+            # 🧠 La memoria K/V comprimida (8 y 16 bits) da casi los mismos números que en float, también con cada juego de núcleos.
+            for nom in ("llama-dense", "prueba-moe-F16", "hibrido-prueba-F16", "qwen3next-moe"):
+                for sin in ({}, {"CECE_SIN_AVX512": "1"}, {"CECE_SIN_AVX512": "1", "CECE_SIN_AVX2": "1"}):
+                    if nucleo and (m / f"{nom}.gguf").is_file():
+                        rc, s = correr([str(nucleo), str(m / f"{nom}.gguf"), "--kv-igual"], env=dict(os.environ, **sin), timeout=600)
+                        comprobar(f"memoria K/V comprimida ({nom}{' '.join([''] + list(sin))})", rc, s, 0, ["BIEN"], no_espera=["DISTINTA"])
             # ⚡ El borrador propio no deja huella en la caché (MoE normal y MoE con MLA si está).
             for nom in ("prueba-moe-F16", "llama-moe"):
                 if nucleo and (m / f"{nom}.gguf").is_file():

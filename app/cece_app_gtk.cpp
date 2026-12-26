@@ -35,13 +35,15 @@ struct App {
     }
 
     // --- el motor, en otro hilo (la ventana sigue viva mientras arranca)
-    void arrancar_motor() {
+    // («callado»: el motor se cerró de golpe y se abre otra vez en el mismo sitio, sin quitar el panel: la página espera y sigue sola)
+    void arrancar_motor(bool callado = false) {
         if (hilo.joinable()) hilo.join();
         if (motor.propio && motor.vivo()) motor.parar();  // (reintentar: el que no respondió, fuera)
         listo = false;
         cancelar = false;
-        ensenar(pagina_arranque());
-        const int r = motor.lanzar(puerto_pedido);  // (aquí, en el hilo principal)
+        if (!callado) ensenar(pagina_arranque());
+        sigue = callado;
+        const int r = motor.lanzar(callado ? motor.puerto : puerto_pedido);  // (aquí, en el hilo principal)
         hilo = std::thread([this, r] {
             const bool ok = r == 1 || (r == 0 && motor.esperar(cancelar));
             g_idle_add(
@@ -57,16 +59,22 @@ struct App {
     void motor_listo(bool ok) {
         if (saliendo) return;
         listo = ok;
-        if (ok) webkit_web_view_load_uri(web, url().c_str());
+        if (ok && sigue) {}
+        else if (ok) webkit_web_view_load_uri(web, url().c_str());
         else ensenar(pagina_error(motor));
         std::printf("%s\n", ok ? ("Cece: the engine answers at " + url()).c_str() : ("Cece: " + motor.error).c_str());
         std::fflush(stdout);
     }
-    // Cada 3 s: si el motor que arrancó la app se cerró, lo dice (con su registro) y deja reintentar.
+    // Cada 3 s: si el motor que arrancó la app se cerró de golpe, lo abre otra vez; si se cierra siempre, lo dice (con su registro).
+    bool sigue = false;
+    Reabrir reabrir;
     static gboolean vigilar(gpointer p) {
         auto * a = static_cast<App *>(p);
         if (a->listo && a->motor.propio && !a->motor.vivo()) {
             a->listo = false;
+            const bool otra = a->motor.de_golpe() && a->reabrir.toca();
+            a->motor.anotar_cierre(otra);
+            if (otra) { a->arrancar_motor(true); return G_SOURCE_CONTINUE; }
             a->motor.error = "the engine has closed";
             a->ensenar(pagina_error(a->motor));
         }

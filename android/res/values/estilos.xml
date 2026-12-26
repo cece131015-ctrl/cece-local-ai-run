@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="Cece" parent="@android:style/Theme.Material.NoActionBar">
+        <item name="android:windowBackground">@drawable/arranque</item>
+        <item name="android:colorBackground">@color/negro</item>
+        <item name="android:colorAccent">@color/acento</item>
+        <item name="android:statusBarColor">@color/negro</item>
+        <item name="android:navigationBarColor">@color/negro</item>
+    </style>
+</resources>

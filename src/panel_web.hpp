@@ -19,8 +19,20 @@ inline std::string archivo_panel(const std::string & nombre) {
     return "";
 }
 
+// Lo que comparten las páginas (la del ordenador y la del móvil) va en su archivo: «/*CECE:medios.js*/» se cambia por él.
+inline std::string con_comun(std::string h) {
+    for (size_t i = 0; (i = h.find("/*CECE:", i)) != std::string::npos;) {
+        const size_t f = h.find("*/", i);
+        if (f == std::string::npos) break;
+        const std::string t = archivo_panel(h.substr(i + 7, f - i - 7));
+        h.replace(i, f + 2 - i, t);
+        i += t.size();
+    }
+    return h;
+}
+
 inline std::string panel_html() {
-    const std::string h = archivo_panel("index.html");
+    const std::string h = con_comun(archivo_panel("index.html"));
     return h.empty() ? "<!doctype html><title>cece</title><p>The panel is missing." : h;
 }
 

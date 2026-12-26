@@ -37,6 +37,8 @@
 #include <thread>
 #include <vector>
 
+#include "reabrir.hpp"
+
 #ifndef CECE_VERSION
 #define CECE_VERSION "?"
 #endif
@@ -246,6 +248,16 @@ struct Motor {
         return d + L"\\cece.exe";
     }
     bool vivo() const { return pi.hProcess && WaitForSingleObject(pi.hProcess, 0) == WAIT_TIMEOUT; }
+    // Se cerró sin que nadie se lo pidiera: con qué código salió, y su registro, guardado si se va a abrir otra vez.
+    DWORD codigo_salida() const { DWORD c = 0; return pi.hProcess && GetExitCodeProcess(pi.hProcess, &c) ? c : 0; }
+    void anotar_cierre(bool reabre) {
+        char c[32];
+        std::snprintf(c, sizeof c, "code 0x%08lX", codigo_salida());
+        if (FILE * f = _wfopen(registro.c_str(), L"ab")) { const std::string n = Reabrir::nota(c, reabre); std::fwrite(n.data(), 1, n.size(), f); std::fclose(f); }
+        if (reabre) MoveFileExW(registro.c_str(), (registro.substr(0, registro.size() - 4) + L"-anterior.log").c_str(), MOVEFILE_REPLACE_EXISTING);
+        if (pi.hProcess) CloseHandle(pi.hProcess);
+        pi = {};
+    }
 
     // Arranca (o encuentra) el motor; vuelve cuando responde o cuando ya no va a responder.
     bool arrancar(int puerto_pedido, const std::atomic<bool> & cancelar) {
@@ -339,6 +351,7 @@ struct App {
     std::atomic<bool> cancelar{false};
     int puerto_pedido = 0;
     bool listo = false, fallo = false, sin_webview = false;
+    Reabrir reabrir;
 
     std::wstring url() const { return L"http://127.0.0.1:" + std::to_wstring(motor.puerto) + L"/"; }
 
@@ -382,6 +395,16 @@ struct App {
         hilo = std::thread([this] {
             const bool ok = motor.arrancar(puerto_pedido, cancelar);
             PostMessageW(ventana, WM_MOTOR, ok ? 1 : 0, 0);
+        });
+    }
+    // 🔁 El motor se cerró de golpe: otra vez, en el mismo puerto y sin quitar el panel (la página espera y sigue sola).
+    void reabrir_motor() {
+        if (hilo.joinable()) hilo.join();
+        listo = fallo = false;
+        cancelar = false;
+        hilo = std::thread([this, antes = motor.puerto] {
+            const bool ok = motor.arrancar(antes, cancelar) || (!cancelar.load() && motor.arrancar(puerto_pedido, cancelar));
+            PostMessageW(ventana, WM_MOTOR, ok ? 1 : 0, ok && motor.puerto == antes ? 1 : 0);
         });
     }
     void reiniciar_motor() {
@@ -604,6 +627,7 @@ struct App {
             case WM_MOTOR:
                 if (w == 1) {
                     listo = true;
+                    if (l == 1) return 0;  // (abierto otra vez en el mismo sitio: el panel sigue donde estaba)
                     ir_al_panel();
                     if (sin_webview && entorno(L"CECE_APP_PRUEBA").empty()) abrir_externo(url());
                 } else {
@@ -629,6 +653,9 @@ struct App {
                 // ¿Se cerró el motor mientras tanto (falta de memoria, por ejemplo)?
                 if (listo && motor.propio && !motor.vivo()) {
                     listo = false;
+                    const bool otra = motor.codigo_salida() != 0 && reabrir.toca();
+                    motor.anotar_cierre(otra);
+                    if (otra) { reabrir_motor(); return 0; }
                     fallo = true;
                     motor.error = "the engine closed";
                     ensenar_error();
