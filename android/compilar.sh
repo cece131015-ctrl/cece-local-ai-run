@@ -20,11 +20,11 @@ codigo="${CECE_VERSION_CODIGO:-$(echo "$version" | awk -F. '{print $1 * 10000 + 
 
 out=build
 rm -rf "$out"
-mkdir -p "$out/clases" "$out/dex"
+mkdir -p "$out/clases" "$out/dex" "$out/gen"
 "$bt/aapt2" compile --dir res -o "$out/res.zip"
 "$bt/aapt2" link -o "$out/sin-codigo.apk" -I "$jar" --manifest AndroidManifest.xml --min-sdk-version 26 --target-sdk-version 35 \
-  --version-code "$codigo" --version-name "$version" "$out/res.zip"
-mapfile -t fuentes < <(find src -name '*.java')
+  --version-code "$codigo" --version-name "$version" --java "$out/gen" "$out/res.zip"
+mapfile -t fuentes < <(find src "$out/gen" -name '*.java')
 javac -encoding UTF-8 -source 8 -target 8 -nowarn -Xlint:-options -bootclasspath "$jar" -d "$out/clases" "${fuentes[@]}"
 mapfile -t clases < <(find "$out/clases" -name '*.class')
 "$bt/d8" --release --min-api 26 --lib "$jar" --output "$out/dex" "${clases[@]}"
