@@ -4238,6 +4238,14 @@ def main():
                     rc, s = correr([str(nucleo), str(f), "--comparar-nucleos"], timeout=600)
                     comprobar(f"núcleo de filas = ggml ({cuant})", rc, s, 0, ["núcleo de filas"], no_espera=["DISTINTO"])
 
+    # Windows PowerShell 5.1 lee un .ps1 sin BOM como Windows-1252: un «✓» o una «—» llevan dentro un byte que allí es una comilla doble.
+    malas = []
+    for f in sorted(repo.glob("*.ps1")):
+        b = f.read_bytes()
+        if b.startswith(b"\xef\xbb\xbf"): continue
+        malas += [f"{f.name}:{n}" for n, l in enumerate(b.split(b"\n"), 1) if not l.strip().startswith(b"#") and re.search(rb"[\x84\x93\x94]", l)]
+    comprobar("los .ps1 se leen bien en Windows PowerShell 5.1", 0, f"malas {malas}", 0, ["malas []"])
+
     # ------------------------------------------------------------------ sintaxis de todos los .ps1
     for nombre, cmd in ps:
         for f in sorted(list(repo.glob("*.ps1")) + list(repo.glob("plugins/*/*.ps1")) + list(repo.glob("plantillas/*.ps1"))):

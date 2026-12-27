@@ -199,7 +199,7 @@
                 $piezas = @()
                 $cuda = YaPuesto "cuda" $de.cuda.sha256 "ggml-cuda.dll"
                 if ($cuda) {
-                    Write-Host "✓ CUDA for your NVIDIA is already here: it isn't downloaded again." -ForegroundColor Green
+                    Write-Host "⚡ CUDA for your NVIDIA is already here: it isn't downloaded again." -ForegroundColor Green
                     $piezas += "cuda $($de.cuda.sha256) $((Get-Item (Join-Path $raiz "bin\ggml-cuda.dll")).Length)"
                 } else {
                     Write-Host "⬇  Downloading CUDA for your NVIDIA…"
@@ -244,7 +244,7 @@
                         } elseif (Bajar "$web/$ik.sha256" "$tmp\sha" "" -Callado) {
                             $sha = ((Get-Content "$tmp\sha" -Raw) -split "\s+")[0]
                             if (YaPuesto "ik" $sha "cece-ik-servidor-cuda.exe") {
-                                Write-Host "✓ ik_llama.cpp for your NVIDIA is already here too." -ForegroundColor Green
+                                Write-Host "⚡ ik_llama.cpp for your NVIDIA is already here too." -ForegroundColor Green
                                 $piezas += "ik $sha $((Get-Item (Join-Path $raiz "bin\cece-ik-servidor-cuda.exe")).Length)"
                             } elseif ((Bajar "$web/$ik" "$tmp\ik.zip" $sha) -and (Sacar "$tmp\ik.zip" $bin)) { $piezas += "ik $sha $((Get-Item "$bin\cece-ik-servidor-cuda.exe").Length)" }
                         }
