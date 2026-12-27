@@ -1031,8 +1031,7 @@ inline int bajar_multi(const std::vector<std::string> & a, const std::string & u
             bool bien = p >= ini(i) && tam_archivo(trozo(i)) == fin(i) - ini(i);
             if (bien && p == 0) {
                 fs::remove(parte, ec);
-                fs::rename(trozo(i), parte, ec);
-                bien = !ec;
+                bien = renombrar(trozo(i), parte);
             } else if (bien) bien = anadir_a(parte, trozo(i), p - ini(i), fin(i) - p);
             if (!bien || tam_archivo(parte) != fin(i)) { err = "the pieces couldn't be put together: is the disk full? They are saved; run it again to finish"; return -1; }
         }
@@ -1054,8 +1053,7 @@ inline bool descargar_de(std::vector<std::string> a, const std::string & url, co
     const int multi = esperado > 0 ? bajar_multi(a, url, parte, esperado, conexiones_descarga(), err) : 0;
     if (multi < 0 || (multi == 0 && !bajar_a_parte(std::move(a), url, parte, esperado, err))) return false;
     for (const auto & r : restos_de(parte)) fs::remove(r, ec);
-    fs::rename(parte, destino, ec);
-    if (ec) { err = "couldn't rename " + ruta_txt(parte); return false; }
+    if (!renombrar(parte, destino)) { err = "couldn't rename " + ruta_txt(parte); return false; }
     return true;
 }
 

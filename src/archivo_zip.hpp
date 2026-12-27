@@ -173,24 +173,17 @@ inline bool leer_por_trozos(const fs::path & p, const Sumidero & a, std::string 
 }
 
 // Se escribe en un .tmp y se renombra al acabar: si algo falla, no queda un archivo a medias ni se pierde el que hubiera.
-inline bool con_salida(const fs::path & salida, std::string & err, const std::function<bool(std::ofstream &)> & f) {
+inline bool con_salida(const fs::path & salida, std::string & err, const std::function<bool(Escritor &)> & f) {
     std::error_code ec;
     if (salida.has_parent_path()) fs::create_directories(salida.parent_path(), ec);
     if (fs::is_directory(salida, ec)) { err = "there's a folder with that name: " + ruta_txt(salida); return false; }
     fs::path tmp = salida;
     tmp += ".tmp";
-    bool bien;
-    {
-        std::ofstream o(tmp, std::ios::binary | std::ios::trunc);
-        if (!o) { err = "couldn't write " + ruta_txt(salida); return false; }
-        bien = f(o);
-        o.flush();
-        if (bien && !o) { bien = false; err = "couldn't write " + ruta_txt(salida) + ": is the disk full?"; }
-    }
-    if (bien) {
-        fs::rename(tmp, salida, ec);
-        if (ec) { bien = false; err = "couldn't write " + ruta_txt(salida) + " (is it open in another program?)"; }
-    }
+    Escritor o(tmp);
+    if (!o.abierto()) { err = "couldn't write " + ruta_txt(salida); return false; }
+    bool bien = f(o);
+    if (!o.cerrar() && bien) { bien = false; err = "couldn't write " + ruta_txt(salida) + ": is the disk full?"; }
+    if (bien && !renombrar(tmp, salida)) { bien = false; err = "couldn't write " + ruta_txt(salida) + " (is it open in another program?)"; }
     if (!bien) fs::remove(tmp, ec);
     return bien;
 }
@@ -199,10 +192,10 @@ inline bool con_salida(const fs::path & salida, std::string & err, const std::fu
 inline bool crear_zip(const fs::path & salida, const std::vector<Entrada> & entradas, std::string & err) {
     constexpr uint64_t kTope = 0xFFFFFFFEull;  // (el .zip de siempre, sin zip64: 4 GB)
     if (entradas.size() > 65534) { err = "too many files for a .zip (more than 65534): use .tar.gz"; return false; }
-    return con_salida(salida, err, [&](std::ofstream & o) {
+    return con_salida(salida, err, [&](Escritor & o) {
         std::string central;
         uint64_t pos = 0;
-        const auto pon = [&](const char * d, size_t n) { pos += n; return (bool) o.write(d, (std::streamsize) n); };
+        const auto pon = [&](const char * d, size_t n) { pos += n; return o.escribir(d, n); };
         for (const auto & e : entradas) {
             const uint64_t sitio = pos;
             std::tm tm{};
@@ -235,9 +228,9 @@ inline bool crear_zip(const fs::path & salida, const std::vector<Entrada> & entr
                 if (c.leidos >= kTope || pos >= kTope) { err = "it's too big for a .zip (more than 4 GB): use .tar.gz"; return false; }
                 cab.assign("PK\3\4", 4);  // ahora que se sabe cuánto ocupa
                 comun(cab, c.suma, (uint32_t) c.escritos, (uint32_t) c.leidos);
-                o.seekp((std::streamoff) sitio);
-                o.write(cab.data(), (std::streamsize) cab.size());
-                o.seekp((std::streamoff) pos);
+                o.ir_a(sitio);
+                o.escribir(cab.data(), cab.size());
+                o.ir_a(pos);
             }
             central.append("PK\1\2", 4);
             p16(central, 3 << 8 | 20);  // (hecho en Unix: así guarda los permisos)
@@ -298,13 +291,13 @@ inline bool hacer_tar(const std::vector<Entrada> & entradas, const Sumidero & a,
     return a(fin.data(), fin.size());
 }
 inline bool crear_tar(const fs::path & salida, const std::vector<Entrada> & entradas, std::string & err) {
-    return con_salida(salida, err, [&](std::ofstream & o) { return hacer_tar(entradas, [&](const char * d, size_t n) { return (bool) o.write(d, (std::streamsize) n); }, err); });
+    return con_salida(salida, err, [&](Escritor & o) { return hacer_tar(entradas, [&](const char * d, size_t n) { return o.escribir(d, n); }, err); });
 }
 
 // gzip = cabecera + deflate + crc + tamaño; `llenar` va dando los datos.
 inline bool con_gzip(const fs::path & salida, std::string & err, const std::function<bool(const Sumidero &)> & llenar) {
-    return con_salida(salida, err, [&](std::ofstream & o) {
-        const Sumidero pon = [&](const char * d, size_t n) { return (bool) o.write(d, (std::streamsize) n); };
+    return con_salida(salida, err, [&](Escritor & o) {
+        const Sumidero pon = [&](const char * d, size_t n) { return o.escribir(d, n); };
         pon("\x1f\x8b\x08\0\0\0\0\0\0\xff", 10);
         Compresor c(pon);
         if (!llenar([&](const char * d, size_t n) { return c.meter(d, n); })) return false;

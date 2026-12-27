@@ -134,24 +134,79 @@ inline bool leer_archivo(const fs::path & p, std::string & out) {
     return true;
 }
 
+// Un archivo que se escribe sin que lo hereden los programas que Cece lance mientras tanto (en Windows, un curl que se quedara con él
+// no dejaría renombrarlo ni borrarlo hasta acabar).
+class Escritor {
+  public:
+    explicit Escritor(const fs::path & p) {
+#if defined(_WIN32)
+        f_ = _wfopen(p.c_str(), L"wbN");
+        if (!f_) f_ = _wfopen(p.c_str(), L"wb");
+#else
+        f_ = std::fopen(p.c_str(), "wb");
+#endif
+    }
+    ~Escritor() { cerrar(); }
+    Escritor(const Escritor &) = delete;
+    Escritor & operator=(const Escritor &) = delete;
+    bool escribir(const char * d, size_t n) {
+        if (!f_ || std::fwrite(d, 1, n, f_) != n) mal_ = true;
+        return !mal_;
+    }
+    bool ir_a(uint64_t sitio) {
+#if defined(_WIN32)
+        if (!f_ || _fseeki64(f_, (long long) sitio, SEEK_SET) != 0) mal_ = true;
+#else
+        if (!f_ || fseeko(f_, (off_t) sitio, SEEK_SET) != 0) mal_ = true;
+#endif
+        return !mal_;
+    }
+    bool cerrar() {  // (false: algo no se pudo escribir)
+        if (f_ && std::fclose(f_) != 0) mal_ = true;
+        f_ = nullptr;
+        return !mal_;
+    }
+    bool abierto() const { return f_ != nullptr; }
+
+  private:
+    FILE * f_ = nullptr;
+    bool mal_ = false;
+};
+// Renombrar con paciencia: en Windows otro programa (el antivirus, el buscador…) puede tener cogido el archivo un momento.
+inline bool renombrar(const fs::path & de, const fs::path & a) {
+    std::error_code ec;
+#if defined(_WIN32)
+    for (int i = 0; i < 9; ++i) {
+        fs::rename(de, a, ec);
+        std::error_code no;
+        if (!ec || !fs::exists(de, no)) break;
+        Sleep(i < 5 ? 20u << i : 400u);
+    }
+#else
+    fs::rename(de, a, ec);
+#endif
+    return !ec;
+}
+// El .tmp pasa a ser el archivo.  Si no se deja renombrar, se copia; lo que había no se borra antes, para no perderlo.
+inline bool poner_en_su_sitio(const fs::path & tmp, const fs::path & p) {
+    if (renombrar(tmp, p)) return true;
+    std::error_code ec, ec2;
+    fs::copy_file(tmp, p, fs::copy_options::overwrite_existing, ec);
+    fs::remove(tmp, ec2);
+    return !ec;
+}
+
 // Escribe en un .tmp y lo renombra: un corte de luz no deja el archivo a medias.
 inline bool escribir_archivo(const fs::path & p, const std::string & datos) {
     std::error_code ec;
     fs::create_directories(p.parent_path(), ec);
     fs::path tmp = p;
     tmp += ".tmp";  // sin pasar por std::string: en Windows fallaría con nombres que no caben en la página de códigos
-    {
-        std::ofstream f(tmp, std::ios::binary | std::ios::trunc);
-        if (!f) return false;
-        f << datos;
-        if (!f) return false;
-    }
-    fs::rename(tmp, p, ec);
-    if (ec) {
-        fs::remove(p, ec);
-        fs::rename(tmp, p, ec);
-    }
-    return !ec;
+    Escritor f(tmp);
+    if (!f.abierto()) return false;
+    f.escribir(datos.data(), datos.size());
+    if (!f.cerrar()) { fs::remove(tmp, ec); return false; }
+    return poner_en_su_sitio(tmp, p);
 }
 
 // Bloques binarios (el contexto de un chat): mismo .tmp y renombrado que escribir_archivo.
@@ -160,18 +215,11 @@ inline bool escribir_binario(const fs::path & p, const std::vector<uint8_t> & da
     fs::create_directories(p.parent_path(), ec);
     fs::path tmp = p;
     tmp += ".tmp";
-    {
-        std::ofstream f(tmp, std::ios::binary | std::ios::trunc);
-        if (!f) return false;
-        f.write((const char *) datos.data(), (std::streamsize) datos.size());
-        if (!f) { f.close(); fs::remove(tmp, ec); return false; }
-    }
-    fs::rename(tmp, p, ec);
-    if (ec) {
-        fs::remove(p, ec);
-        fs::rename(tmp, p, ec);
-    }
-    return !ec;
+    Escritor f(tmp);
+    if (!f.abierto()) return false;
+    f.escribir((const char *) datos.data(), datos.size());
+    if (!f.cerrar()) { fs::remove(tmp, ec); return false; }
+    return poner_en_su_sitio(tmp, p);
 }
 inline bool leer_binario(const fs::path & p, std::vector<uint8_t> & out) {
     std::error_code ec;

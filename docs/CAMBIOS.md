@@ -13,6 +13,8 @@ Newest first. Back to the [README](../README.md). (Entries before 4.10 are kept 
   - Cut it, close Cece or lose the Internet: it goes on where it was, each part with its own.
   - The progress now says how much there is, the speed and the time left.
   - A small file, a server that can't send parts or a disk without room to join them: with one connection, as before.
+- **🪟 Windows: files don't get lost when several things are written at once.** With helpers working at the same time, a file could fail to be saved because another program held it for a moment. Cece now
+  waits and tries again, and never removes what you had before the new one is in place.
 
 ## 🐝 6.4.0: helpers, a memory that fills itself in, and private means private
 
