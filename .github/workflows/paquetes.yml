@@ -208,3 +208,8 @@ jobs:
           & "$b\cece.exe" --version
           if ($LASTEXITCODE -ne 0) { exit 1 }
           if ($m -gt 5) { throw "tardó más de 5 minutos" }
+          # Y al actualizar, CUDA (que no ha cambiado) no se baja otra vez.
+          $s = & { Invoke-RestMethod "https://raw.githubusercontent.com/$env:REPO/${{ github.sha }}/instalar-web.ps1" | Invoke-Expression } *>&1 | Out-String
+          Write-Host $s
+          if ($s -notmatch "is already here") { throw "volvió a bajar CUDA" }
+          if (-not (Test-Path "$b\ggml-cuda.dll")) { throw "falta ggml-cuda.dll" }

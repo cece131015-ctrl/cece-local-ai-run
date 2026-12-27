@@ -149,6 +149,14 @@
         try { Start-Process -FilePath $exe -ArgumentList "quiz", "--primera" -NoNewWindow -Wait } catch {}
     }
 
+    # 📦 Lo de CUDA pesa mucho (más de 500 MB) y casi nunca cambia: si lo que hay puesto salió de esta misma descarga, no se baja otra vez.
+    # (en bin\piezas.txt: qué es, la suma de su descarga y cuánto ocupa su archivo)
+    function YaPuesto($que, $sha, $archivo) {
+        $f = Get-Item (Join-Path $raiz "bin\$archivo") -ErrorAction SilentlyContinue
+        if (-not $f -or -not $sha) { return $false }
+        return @(Get-Content (Join-Path $raiz "bin\piezas.txt") -ErrorAction SilentlyContinue) -contains "$que $sha $($f.Length)"
+    }
+
     $estado = @{ instalado = $false }
     function InstalarHecho {
         $web = "https://github.com/cece131015-ctrl/cece-local-ai-run/releases/download/prebuilt"
@@ -188,8 +196,17 @@
                 Write-Host "  Your NVIDIA is off now (laptops do it on battery): I install CUDA anyway. Plug in the charger to use it." -ForegroundColor Yellow
             }
             if (($gpus -match "NVIDIA") -or $apagada -or $env:CECE_PRUEBA_NVIDIA) {
-                Write-Host "⬇  Downloading CUDA for your NVIDIA…"
-                if ((Bajar $de.cuda.url "$tmp\cuda.zip" $de.cuda.sha256) -and (Sacar "$tmp\cuda.zip" $bin "ggml-cuda.dll")) {
+                $piezas = @()
+                $cuda = YaPuesto "cuda" $de.cuda.sha256 "ggml-cuda.dll"
+                if ($cuda) {
+                    Write-Host "✓ CUDA for your NVIDIA is already here: it isn't downloaded again." -ForegroundColor Green
+                    $piezas += "cuda $($de.cuda.sha256) $((Get-Item (Join-Path $raiz "bin\ggml-cuda.dll")).Length)"
+                } else {
+                    Write-Host "⬇  Downloading CUDA for your NVIDIA…"
+                    $cuda = (Bajar $de.cuda.url "$tmp\cuda.zip" $de.cuda.sha256) -and (Sacar "$tmp\cuda.zip" $bin "ggml-cuda.dll")
+                    if ($cuda) { $piezas += "cuda $($de.cuda.sha256) $((Get-Item "$bin\ggml-cuda.dll").Length)" }
+                }
+                if ($cuda) {
                     # Sus bibliotecas: las del CUDA Toolkit o las de otra instalación de Cece, si están; si no, se bajan.
                     $dll = "cudart64_13.dll", "cublas64_13.dll", "cublasLt64_13.dll"
                     $sitios = @(Join-Path $raiz "bin")
@@ -226,10 +243,14 @@
                             Write-Host "  Meanwhile it uses the CPU, and Cece Gigant Model Motor uses your graphics card. Run this installer again later to add it."
                         } elseif (Bajar "$web/$ik.sha256" "$tmp\sha" "" -Callado) {
                             $sha = ((Get-Content "$tmp\sha" -Raw) -split "\s+")[0]
-                            if (Bajar "$web/$ik" "$tmp\ik.zip" $sha) { Sacar "$tmp\ik.zip" $bin | Out-Null }
+                            if (YaPuesto "ik" $sha "cece-ik-servidor-cuda.exe") {
+                                Write-Host "✓ ik_llama.cpp for your NVIDIA is already here too." -ForegroundColor Green
+                                $piezas += "ik $sha $((Get-Item (Join-Path $raiz "bin\cece-ik-servidor-cuda.exe")).Length)"
+                            } elseif ((Bajar "$web/$ik" "$tmp\ik.zip" $sha) -and (Sacar "$tmp\ik.zip" $bin)) { $piezas += "ik $sha $((Get-Item "$bin\cece-ik-servidor-cuda.exe").Length)" }
                         }
                     }
                 } else { Write-Host "⚠ Couldn't download CUDA: your NVIDIA goes with Vulkan." -ForegroundColor Yellow }
+                if ($piezas.Count) { Set-Content (Join-Path $bin "piezas.txt") $piezas -Encoding ASCII }
             }
             Write-Host "⚡ Downloaded in $([int]$reloj.Elapsed.TotalSeconds) s: installing…" -ForegroundColor Green
             Push-Location "$tmp\cece"

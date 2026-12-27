@@ -2,6 +2,16 @@
 
 Newest first. Back to the [README](../README.md). (Entries before 4.10 are kept in Spanish, as they were written.)
 
+## 🌍 6.6.1: the tunnels to the Internet work again
+
+- **🌍 The three free services of «Tunnels» had changed how they work,** and Cece couldn't open any of them:
+  - **Serveo** answered «Permission denied (publickey,keyboard-interactive)»: it lets you in without a password, but in a way that Cece had closed.
+  - **Pinggy** now wants a key. Cece makes one for each tunnel and throws it away when it closes: yours are never used.
+  - **localhost.run** did connect, but its addresses are different now, and Cece stayed «connecting» for ever.
+- They're no longer told the name of your user on this computer.
+- If a service doesn't let you in, or doesn't say its address, Cece says so and tells you to try another, instead of insisting.
+- **⚡ Updating on Windows with an NVIDIA downloads much less:** the CUDA parts (more than 500 MB) hardly ever change, and what's already in place isn't downloaded again. It starts to count from the next update.
+
 ## 🎯 6.6.0: tell Cece what you're going to use it for
 
 - **🎯 A short test the first time,** when the installer ends or, if you skip it there, the first time you open the panel or the app: programming, chatting, an agent that does things for you, making images,

@@ -238,13 +238,17 @@ const enlace=()=>{if(location.hash.startsWith('#k=')){c.value=decodeURIComponent
 
 // ------------------------------------------------------------------ 🔐 ssh
 
-struct Servicio { const char * id; const char * nombre; std::vector<std::string> antes; const char * destino; const char * url; const char * nota; };
+// How each one lets you in, without an account: NADA (it asks for nothing), CLAVE (any key does: one is made for that tunnel and thrown
+// away) or DIALOGO (it «talks», but asks nothing: ssh only does it if it may ask questions).
+enum class Entra { NADA, CLAVE, DIALOGO };
+struct Servicio { const char * id; const char * nombre; Entra entra; std::vector<std::string> antes; const char * destino; const char * url; const char * nota; };
 // Free, without an account.  Their HTTPS ends on their servers: they could read what goes through.
+// (always as «cece@»: without a name, ssh would send them the one of your user in this computer)
 inline const std::vector<Servicio> & servicios() {
     static const std::vector<Servicio> v = {
-        {"localhost.run", "localhost.run", {"-R", "80:127.0.0.1:PUERTO"}, "nokey@localhost.run", R"(https://[a-z0-9-]+\.(lhr\.life|lhr\.rocks|lhr\.pro|localhost\.run)\b)", "free, no account; the address changes from time to time"},
-        {"pinggy", "Pinggy", {"-p", "443", "-R0:127.0.0.1:PUERTO"}, "free.pinggy.io", R"(https://[a-z0-9.-]+\.(pinggy-free\.link|pinggy\.link|pinggy\.online|pinggy\.io)\b)", "free, 60 minutes each time; goes out by port 443, for networks that block SSH"},
-        {"serveo", "Serveo", {"-R", "80:127.0.0.1:PUERTO"}, "serveo.net", R"(https://[a-z0-9-]+\.(serveo\.net|serveousercontent\.com)\b)", "free, no account"},
+        {"localhost.run", "localhost.run", Entra::NADA, {"-R", "80:127.0.0.1:PUERTO"}, "nokey@localhost.run", R"(https://([a-z0-9-]+\.)+(lhr\.life|lhr\.rocks|lhr\.pro|localhost\.run)\b)", "free, no account; the address changes from time to time"},
+        {"pinggy", "Pinggy", Entra::CLAVE, {"-p", "443", "-R0:127.0.0.1:PUERTO"}, "cece@free.pinggy.io", R"(https://([a-z0-9-]+\.)+(pinggy-free\.link|pinggy\.link|pinggy\.online|pinggy\.net|pinggy\.io)\b)", "free, 60 minutes each time; goes out by port 443, for networks that block SSH"},
+        {"serveo", "Serveo", Entra::DIALOGO, {"-R", "80:127.0.0.1:PUERTO"}, "cece@serveo.net", R"(https://([a-z0-9-]+\.)+(serveo\.net|serveousercontent\.com)\b)", "free, no account; the browser shows a warning page of theirs first"},
     };
     return v;
 }
@@ -274,6 +278,44 @@ inline fs::path ruta_ssh() {
         if (!d.empty() && fs::is_regular_file(ruta(d) / nombre, ec)) return ruta(d) / nombre;
     return {};
 }
+
+// 🔑 A key for one tunnel: made when it opens and deleted when it closes.  It's nobody's, and yours are never used with those services.
+class ClaveDePaso {
+  public:
+    ClaveDePaso() = default;
+    ClaveDePaso(const ClaveDePaso &) = delete;
+    ClaveDePaso & operator=(const ClaveDePaso &) = delete;
+    ~ClaveDePaso() { borrar(); }
+    bool crear(const fs::path & ssh, std::string & err) {
+        borrar();
+        std::error_code ec;
+#if defined(_WIN32)
+        fs::path hacer = ssh.parent_path() / "ssh-keygen.exe";
+#else
+        fs::path hacer = ssh.parent_path() / "ssh-keygen";
+#endif
+        if (!fs::exists(hacer, ec)) hacer = "ssh-keygen";
+        dir_ = fs::temp_directory_path(ec) / ("cece-tunel-" + azar(12));  // (the temporary folder is only yours, and ssh demands that of a key)
+        if (ec || !fs::create_directories(dir_, ec)) { err = "couldn't make a key for the tunnel"; dir_.clear(); return false; }
+        fs::permissions(dir_, fs::perms::owner_all, ec);
+        std::string salida;
+        if (correr_con_tiempo({ruta_txt(hacer), "-q", "-t", "ed25519", "-N", "", "-C", "cece", "-f", ruta_txt(archivo())}, dir_, 30, salida) != 0 || !fs::exists(archivo(), ec)) {
+            err = "couldn't make a key for the tunnel (ssh-keygen)";
+            borrar();
+            return false;
+        }
+        return true;
+    }
+    fs::path archivo() const { return dir_ / "clave"; }
+    void borrar() {
+        std::error_code ec;
+        if (!dir_.empty()) fs::remove_all(dir_, ec);
+        dir_.clear();
+    }
+
+  private:
+    fs::path dir_;
+};
 
 struct Pedido {
     bool internet = false;
@@ -327,12 +369,19 @@ class Tunel {
         auto puerta = std::make_unique<Puerta>();
         if (!puerta->abrir(o, err)) return false;
         if (p.internet) {
-            args = {"-T", "-o", "ExitOnForwardFailure=yes", "-o", "ServerAliveInterval=30", "-o", "ServerAliveCountMax=3", "-o", "BatchMode=yes",
+            args = {"-T", "-o", "ExitOnForwardFailure=yes", "-o", "ServerAliveInterval=30", "-o", "ServerAliveCountMax=3",
                     "-o", "StrictHostKeyChecking=accept-new", "-o", "ConnectTimeout=20", "-o", "ForwardAgent=no", "-o", "ForwardX11=no", "-o", "ControlMaster=no", "-o", "ControlPath=none"};
             const std::string local = std::to_string(puerta->puerto());
             if (s) {
                 // (without your keys or your ssh settings: those services don't need to know who you are)
-                for (const char * x : {"-F", "none", "-o", "IdentitiesOnly=yes", "-o", "IdentityFile=none", "-o", "IdentityAgent=none"}) args.push_back(x);
+                for (const char * x : {"-F", "none", "-o", "IdentitiesOnly=yes", "-o", "IdentityAgent=none"}) args.push_back(x);
+                if (s->entra == Entra::CLAVE) {
+                    if (!clave_.crear(ssh, err)) return false;
+                    for (const std::string & x : {std::string("-o"), std::string("BatchMode=yes"), std::string("-i"), ruta_txt(clave_.archivo())}) args.push_back(x);
+                } else if (s->entra == Entra::DIALOGO)  // (ssh has no terminal here: if it did ask something, it would fail, not wait)
+                    for (const char * x : {"-o", "IdentityFile=none", "-o", "PreferredAuthentications=keyboard-interactive", "-o", "NumberOfPasswordPrompts=1"}) args.push_back(x);
+                else
+                    for (const char * x : {"-o", "IdentityFile=none", "-o", "BatchMode=yes"}) args.push_back(x);
                 for (std::string a : s->antes) {
                     if (const size_t i = a.find("PUERTO"); i != std::string::npos) a.replace(i, 6, local);
                     args.push_back(a);
@@ -341,7 +390,7 @@ class Tunel {
                 url_re = s->url;
             } else {
                 // Only inside that server: whoever is there reaches it with their own ssh, or through an HTTPS web server.
-                for (const std::string & x : {std::string("-N"), std::string("-v"), std::string("-p"), std::to_string(puerto_ssh), std::string("-R"),
+                for (const std::string & x : {std::string("-o"), std::string("BatchMode=yes"), std::string("-N"), std::string("-v"), std::string("-p"), std::to_string(puerto_ssh), std::string("-R"),
                                               "127.0.0.1:" + std::to_string(p.puerto) + ":127.0.0.1:" + local, quien}) args.push_back(x);
                 url = "http://127.0.0.1:" + std::to_string(p.puerto);
                 url_re = "remote forward success";
@@ -439,10 +488,14 @@ class Tunel {
         abierto_ = false;
         url_.clear();
         error_.clear();
+        clave_.borrar();
     }
     // Until it's closed: if ssh drops, it connects again (with the free services, the address may change).
     void vigilar(const fs::path & ssh, const std::vector<std::string> & args, const std::string & url_re, const std::string & url_fija, bool propio, bool internet) {
         int fallos = 0;
+        bool alguna_vez = false;  // (it did open)
+        const char * espera = std::getenv("CECE_PRUEBA_TUNEL_S");  // (tests)
+        const auto tope = std::chrono::seconds(espera ? std::atoi(espera) : 60);
         const fs::path registro = carpeta_datos() / "registros" / "tunel.log";
         const std::regex re(url_re.empty() ? "$^" : url_re, std::regex::icase);
         const auto seguir = [&] { return !fin_ && !g_parar.load() && reloj::now() < cierre_; };
@@ -452,7 +505,10 @@ class Tunel {
             ProcesoHijo p;
             bool listo = false;
             if (p.arrancar(ssh, args, registro, err)) {
+                const auto empezo = reloj::now();
                 while (seguir() && p.vivo()) {
+                    // (connected, but without saying where: better to say it than «connecting» for ever)
+                    if (!listo && reloj::now() - empezo > tope) { err = "it connected, but didn't say its address"; p.parar(); break; }
                     leer_archivo(registro, t);
                     // (the last one: they announce it when it changes)
                     std::string u;
@@ -465,7 +521,7 @@ class Tunel {
                         std::lock_guard<std::mutex> l(mu_);
                         url_ = u;
                         error_.clear();
-                        listo = true;
+                        listo = alguna_vez = true;
                         fallos = 0;
                     }
                     std::this_thread::sleep_for(std::chrono::milliseconds(listo ? 1000 : 200));
@@ -478,8 +534,12 @@ class Tunel {
                 std::lock_guard<std::mutex> l(mu_);
                 url_.clear();
                 error_ = "ssh: " + (err.empty() ? motivo(t) : err);
+                if (!propio && !alguna_vez) {
+                    while (!error_.empty() && error_.back() == '.') error_.pop_back();
+                    error_ += ". Try another of the services";
+                }
             }
-            if (fallos >= 5) break;
+            if (fallos >= 5 || (!alguna_vez && err.empty() && contiene(t, "Permission denied"))) break;  // (it doesn't let it in: insisting won't change that)
             const auto hasta = reloj::now() + std::chrono::seconds(std::getenv("CECE_PRUEBA_SIN_ESPERA") ? 0 : std::min(60, 3 << fallos));
             while (seguir() && reloj::now() < hasta) std::this_thread::sleep_for(std::chrono::milliseconds(200));
         }
@@ -488,6 +548,7 @@ class Tunel {
         url_.clear();
         if (!fin_ && reloj::now() >= cierre_) error_ = "closed: its time was up";
         puerta_.reset();
+        clave_.borrar();
     }
     // The last thing ssh said, without its debug lines.
     static std::string motivo(const std::string & t) {
@@ -503,6 +564,7 @@ class Tunel {
     std::mutex mu_orden_, mu_;
     Pedido pedido_;
     std::unique_ptr<Puerta> puerta_;
+    ClaveDePaso clave_;
     std::thread hilo_;
     std::atomic<bool> fin_{true};
     bool abierto_ = false;

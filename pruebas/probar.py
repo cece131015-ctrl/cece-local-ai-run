@@ -2135,9 +2135,19 @@ def probar_tuneles(modelo):
     # El ssh de mentira: apunta con qué lo llaman, dice una dirección como localhost.run y espera.
     falso = casa / ("ssh.cmd" if os.name == "nt" else "ssh")
     if os.name != "nt":
-        falso.write_text(f"#!/bin/sh\necho \"$@\" > '{casa}/ssh.txt'\necho 'https://admin.localhost.run/ to manage'\necho 'abc123.lhr.life tunneled with tls termination, https://abc123.lhr.life'\nexec sleep 600\n")
+        falso.write_text(f"""#!/bin/sh
+echo "$@" > '{casa}/ssh.txt'
+[ -f '{casa}/denegar' ] && {{ echo 'cece@x: Permission denied (publickey,keyboard-interactive).' >&2; exit 255; }}
+[ -f '{casa}/mudo' ] && {{ echo 'Welcome'; exec sleep 600; }}
+case "$*" in
+  *pinggy*) while [ "$1" != -i ]; do shift; done; head -1 "$2" > '{casa}/clave.txt'; echo 'Upgrade: https://dashboard.pinggy.io'; echo 'http://ab-1-2.run.pinggy-free.link'; echo 'https://ab-1-2.run.pinggy-free.link';;
+  *serveo*) printf 'Forwarding HTTP traffic from \\033[32mhttps://ab-1-2.serveousercontent.com\\033[0m\\nTip: https://console.serveo.net/settings\\n';;
+  *) echo 'https://admin.localhost.run/ to manage'; echo 'abc123.app.lhr.life tunneled with tls termination, https://abc123.app.lhr.life';;
+esac
+exec sleep 600
+""")
         falso.chmod(0o755)
-    env = dict(ENV, CECE_HOME=str(casa / "d"), CECE_PRUEBA_IP_LAN="127.0.0.2" if platform.system() == "Linux" else "", CECE_PRUEBA_SSH=str(falso), NO_PROXY="127.0.0.1", no_proxy="127.0.0.1", CECE_PRUEBA_SIN_ESPERA="1")
+    env = dict(ENV, CECE_HOME=str(casa / "d"), CECE_PRUEBA_IP_LAN="127.0.0.2" if platform.system() == "Linux" else "", CECE_PRUEBA_SSH=str(falso), NO_PROXY="127.0.0.1", no_proxy="127.0.0.1", CECE_PRUEBA_SIN_ESPERA="1", CECE_PRUEBA_TUNEL_S="3")
     correr([PROGRAMA, "settings", "servir-puerto", str(p_api)], timeout=60, env=env)
     c, s = correr([PROGRAMA, "tunnel", "internet", "--yes"], timeout=60, env=env)
     comprobar("túnel: si Cece no está abierto, lo dice", c, s, 1, ["cece isn't open"])
@@ -2176,7 +2186,7 @@ def probar_tuneles(modelo):
             time.sleep(0.2)
         orden = (casa / "ssh.txt").read_text()
         comprobar("túnel: ssh, sin tus claves ni tus ajustes, y da con la dirección", 0, orden + json.dumps({k: v for k, v in t.items() if k != "qr"}), 0,
-                  ["BatchMode=yes", "IdentityAgent=none", "-F none", "nokey@localhost.run", '"url": "https://abc123.lhr.life"', "https://abc123.lhr.life/#k="])
+                  ["BatchMode=yes", "IdentityAgent=none", "-F none", "nokey@localhost.run", '"url": "https://abc123.app.lhr.life"', "https://abc123.app.lhr.life/#k="])
         puerta = int(re.search(r"127\.0\.0\.1:(\d+)", orden).group(1))
         cerrado = {f"{m} {r}": pedir(puerta, m, r, *x)[0] for m, r, *x in (("GET", "/"), ("GET", "/movil"), ("GET", "/api/estado"), ("GET", "/api/estado", None, panel), ("GET", "/v1/models"),
                    ("GET", "/v1/../api/estado", None, {"x-api-key": clave_api}), ("GET", "/v1/models", None, {"x-api-key": "cece-" + "0" * 40}), ("GET", "/health"), ("GET", "/metrics"),
@@ -2206,6 +2216,31 @@ def probar_tuneles(modelo):
         for _ in range(12): pedir(puerta, "POST", "/puerta", {"clave": "mala"})
         f1, f2 = pedir(puerta, "POST", "/puerta", {"clave": t["clave"]})[0], pedir(puerta, "GET", "/api/estado", None, dentro)[0]
         comprobar("túnel: probar llaves a lo loco se frena, y quien ya estaba sigue", 0, f"{f1} {f2}", 0, ["429 200"])
+        # Los otros servicios: cada uno deja entrar a su manera, y a ninguno se le dice tu nombre.
+        def con(servicio, listo=True):
+            tun({"cual": "internet", "abrir": True, "servicio": servicio, "minutos": 60})
+            for _ in range(75):
+                t = json.loads(pedir(p_api, "GET", "/api/tuneles", None, panel)[1])["internet"]
+                if t.get("listo") if listo else t.get("error"): break
+                time.sleep(0.2)
+            return t, (casa / "ssh.txt").read_text()
+        t, o = con("pinggy")
+        clave = re.search(r"-i (\S+)", o).group(1)
+        t2, o2 = con("serveo")
+        import getpass
+        comprobar("túnel: Pinggy, con una clave de usar y tirar; Serveo, sin clave y con diálogo", 0,
+                  f"{t.get('url')} {(casa / 'clave.txt').read_text().strip()} BatchMode=yes {'BatchMode=yes' in o} · borrada {not os.path.exists(clave)}\n{t2.get('url')} {o2} BatchMode {'BatchMode' in o2} · nombre {getpass.getuser() + '@' in o + o2}", 0,
+                  ["https://ab-1-2.run.pinggy-free.link -----BEGIN OPENSSH PRIVATE KEY----- BatchMode=yes True · borrada True", "https://ab-1-2.serveousercontent.com", "PreferredAuthentications=keyboard-interactive", "cece@serveo.net", "BatchMode False · nombre False"])
+        (casa / "denegar").write_text("")
+        t, _ = con("serveo", listo=False)
+        for _ in range(20):
+            t = json.loads(pedir(p_api, "GET", "/api/tuneles", None, panel)[1])["internet"]
+            if not t["abierto"]: break
+            time.sleep(0.2)
+        (casa / "denegar").unlink(); (casa / "mudo").write_text("")
+        t2, _ = con("localhost.run", listo=False)
+        (casa / "mudo").unlink()
+        comprobar("túnel: si no deja entrar o no dice su dirección, se cuenta (y no se queda «conectando»)", 0, f"{t}\n{t2.get('error')}", 0, ["'abierto': False", "Permission denied", "Try another of the services", "it connected, but didn't say its address"])
         tun({"cual": "internet", "abrir": False})
         comprobar("túnel: cerrado, no queda nada", 0, f"{pedir(puerta, 'GET', '/')[0]} ssh vivo: {subprocess.run(['pgrep', '-f', str(casa) + '/ssh'], capture_output=True).returncode == 0}", 0, ["0 ssh vivo: False"])
 

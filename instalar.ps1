@@ -640,7 +640,7 @@ try {
         }
     } else {
         # Lo recién compilado es para esta CPU y esta gráfica: fuera las copias del instalador rápido, que irían antes.
-        Remove-Item -Recurse -Force "$destino\avx512", "$destino\cece-ik-servidor-cuda.*" -ErrorAction SilentlyContinue
+        Remove-Item -Recurse -Force "$destino\avx512", "$destino\cece-ik-servidor-cuda.*", "$destino\piezas.txt" -ErrorAction SilentlyContinue
     }
     Colocar $bin $destino
     if ($abiertos.Count -gt 0) {
