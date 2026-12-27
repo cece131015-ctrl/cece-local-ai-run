@@ -162,7 +162,7 @@ static int contar_usos(const std::vector<std::string> & v, const Args & a, const
     for (const auto & x : v) cuales += (cuales.empty() ? "" : " · ") + std::string(uso_de(x)->icono) + " " + uso_de(x)->nombre;
     std::printf("\n%s✓ %s%s\n", VERDE, cuales.c_str(), RESET);
     for (const auto & x : v) std::printf("   %s %s\n", uso_de(x)->icono, uso_de(x)->consejo);
-    if (tiene_uso(v, {"crear"}) && !equipo::hay_programa("ffmpeg")) std::printf("   %s⚠ %s%s\n", AMARILLO, generar::falta_ffmpeg().c_str(), RESET);
+    if (tiene_uso(v, {"crear"}) && !generar::hay("ffmpeg")) std::printf("   %s⚠ %s%s\n", AMARILLO, generar::falta_ffmpeg().c_str(), RESET);
     const Recomendado r = modelo_para(v, e);
     if (r.id.empty()) {
         std::printf("\n   This computer is very short of memory for a local model. With a key (some are free) you can use one by API: %scece keys%s\n", CIAN, RESET);
@@ -188,6 +188,6 @@ static json usos_json(const Equipo & e) {
     for (const Uso & u : kUsos) j["opciones"].push_back({{"id", u.id}, {"icono", u.icono}, {"nombre", u.nombre}, {"que", u.que}, {"consejo", u.consejo}});
     if (v.empty()) return j;
     if (const Recomendado r = modelo_para(v, e); !r.id.empty()) j["modelo"] = {{"id", r.id}, {"nombre", r.nombre}, {"porque", r.porque}, {"instalado", modelo_instalado(r.id)}};
-    if (tiene_uso(v, {"crear"}) && !equipo::hay_programa("ffmpeg")) j["aviso"] = generar::falta_ffmpeg();
+    if (tiene_uso(v, {"crear"}) && !generar::hay("ffmpeg")) j["aviso"] = generar::falta_ffmpeg();
     return j;
 }
