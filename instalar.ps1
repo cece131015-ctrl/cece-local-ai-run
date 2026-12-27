@@ -756,3 +756,7 @@ Write-Host "`n  Next:  open «Cece» from the Start menu (or: cece app)  ·  in 
 Write-Host "  Settings:    cece-local-ai-run config        ·  Tab completion:  cece-local-ai-run completion powershell | Out-String | Invoke-Expression"
 Write-Host "  Update everything later:  cece-local-ai-run update program   (or run this installer again)"
 if ($Hecho) { Set-Content (Join-Path $PSScriptRoot "instalado") "ok" }   # (instalar-web.ps1 lo mira: llegó hasta el final)
+# 🎯 Para qué lo vas a usar (tres cosas como mucho): solo la primera vez y con alguien delante (ya compilado, lo pregunta instalar-web.ps1).
+if (-not ($Hecho -or $env:CECE_SIN_PREGUNTAR -or $env:CECE_REABRIR_APP -or $env:CI)) {
+    try { Start-Process -FilePath "$destino\cece-local-ai-run.exe" -ArgumentList "quiz", "--primera" -NoNewWindow -Wait } catch {}
+}

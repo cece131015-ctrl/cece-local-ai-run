@@ -129,7 +129,7 @@ inline int cpu_take(const CpuBusRates& r, double blob, int n, const std::vector<
 }  // namespace cece::prefill
 // ==================================================================================================================================================
 
-static const char * kVersion = "6.5.0";
+static const char * kVersion = "6.6.0";
 static bool g_verbose = false;
 
 // ------------------------------------------------------------------ argumentos
@@ -172,7 +172,7 @@ static const std::map<std::string, std::string> & alias_ordenes() {
         {"hardware", "equipo"}, {"gpus", "graficas"}, {"drivers", "controladores"}, {"use", "usar"}, {"uninstall", "desinstalar"},
         {"remove", "desinstalar"}, {"profile", "perfil"}, {"profiles", "perfiles"}, {"settings", "config"}, {"complete", "completar"}, {"completion", "completar"},
         {"compress", "comprimir"}, {"quantize", "comprimir"}, {"update", "actualizar"}, {"analyze", "analizar"}, {"dictionary", "diccionario"},
-        {"help", "ayuda"}, {"agent", "agente"}, {"optimize", "optimizar"}, {"disk", "disco"}, {"disks", "disco"}, {"discos", "disco"}, {"drive", "disco"},
+        {"help", "ayuda"}, {"quiz", "cuestionario"}, {"test", "cuestionario"}, {"agent", "agente"}, {"optimize", "optimizar"}, {"disk", "disco"}, {"disks", "disco"}, {"discos", "disco"}, {"drive", "disco"},
         {"drives", "disco"}, {"grafica", "gpu"}, {"gráfica", "gpu"}, {"card", "gpu"}, {"cards", "gpu"}, {"graphics", "gpu"}};
     return m;
 }
@@ -218,7 +218,7 @@ static Args leer_args(const std::vector<std::string> & a) {
                                       "--ayuda", "-h", "--help", "--version", "--medir", "--sin-especulativa",
                                       "--repetitivo", "--sin-mtp", "--sin-dflash", "--sin-adivino", "--sin-revisar", "--sin-perfil", "--sin-memoria", "--sin-plugins", "--todos",
                                       "--reordenar", "--abrir", "--escribir", "--accion", "--sin-vision", "--sin-engram", "--sin-movil",
-                                      "--auto", "--control", "--rehacer", "--conservar", "--sin-optimizar", "--sin-manos", "--sin-notas", "--progreso", "--sonidos"};
+                                      "--auto", "--control", "--rehacer", "--conservar", "--sin-optimizar", "--sin-manos", "--sin-notas", "--progreso", "--sonidos", "--primera"};
     Args r;
     for (size_t i = 1; i < a.size(); ++i) {
         std::string x = a[i];
@@ -287,6 +287,7 @@ static void ayuda() {
         "  dflash [model]                ⚡ downloads the DFlash-2 drafter of an installed model: same text, written faster\n"
         "  %supdate%s [--all]               updates the catalog; --all adds every DeepSeek, Qwen and Kimi with GGUF\n"
         "  update program                updates cece-local-ai-run (engine, app and panel) and its tools (Git, CMake, Vulkan…)\n"
+        "  quiz [1 3 4]                  🎯 what you'll use Cece for (3 at most): it recommends a model and leaves it ready\n"
         "  settings [key value]          default settings (context, engine, reader, think…) · also: config\n"
         "  complete powershell|bash      Tab completion\n"
         "  %suse%s <model>                  default model · %suninstall%s <model>\n"
@@ -619,7 +620,7 @@ static int cmd_config(const Args & a) {
 static int cmd_completar(const Args & a) {
     const std::string sh = a.sueltos.empty() ? "powershell" : minus(a.sueltos[0]);
     static const char * kOrdenesTab[] = {"chat", "chats", "bench", "analyze", "install", "search", "models", "computer", "gpu", "disk", "gpus", "keys", "api-keys", "integrate", "tunnel", "voice", "mcp",
-                                         "update", "use", "uninstall", "compress", "profile", "plugins", "settings", "completion", "help", "agent", "serve", "app", "engram", "optimize", "dflash"};
+                                         "update", "use", "uninstall", "compress", "profile", "plugins", "settings", "completion", "help", "agent", "serve", "app", "engram", "optimize", "dflash", "quiz"};
     static const char * kOtras[] = {"--continuar", "--verbose", "--si", "--prompt", "--gen", "--rep", "--cuant", "--elegir", "--medir",
                                     "--todos", "--proveedor", "--url", "--externo-dir", "--externo-config", "--margen-vram", "--repetitivo", "--sin-mtp", "--sin-dflash",
                                     "--a-la-vez", "--cola", "--paralelo", "--carpeta", "--accion", "--kv-f16", "--sin-especulativa", "--version", "--borrar-original", "--sin-vision", "--vision", "--sin-engram", "--magnitude"};
@@ -4602,6 +4603,7 @@ static int cmd_desinstalar(const Args & a) {
 }
 
 // ------------------------------------------------------------------ 🌐 servir: API local, panel web y agentes
+#include "usos.hpp"
 #include "servidor.hpp"
 
 static OpcionesServidor opciones_servidor(const Args & a) {
@@ -4990,7 +4992,7 @@ int main(int argc, char ** argv) {
                                           "graficas", "gráficas", "controladores", "actualizar", "update", "usar", "desinstalar",
                                           "perfil", "perfiles", "plugins", "plugin", "config", "configurar", "ajustes",
                                           "completar", "comprimir", "cuantizar", "claves", "api", "apikeys", "voz", "__probar-ik", "__cpu-ik", "__ik", "servir", "serve",
-                                          "servidor", "integrar", "integraciones", "claves-api", "tunel", "mcp", "agente", "agent", "__probar-vision", "__probar-internet", "__probar-vivo", "__probar-equipo", "__probar-cuant", "__probar-navegador", "__probar-ocr", "__probar-bucles", "__probar-bajar", "__probar-generar", "__probar-comprimir", "__probar-permisos", "app", "engram", "diccionario", "optimizar", "dflash", "gpu", "disco"};
+                                          "servidor", "integrar", "integraciones", "claves-api", "tunel", "mcp", "agente", "agent", "__probar-vision", "__probar-internet", "__probar-vivo", "__probar-equipo", "__probar-cuant", "__probar-navegador", "__probar-ocr", "__probar-bucles", "__probar-bajar", "__probar-generar", "__probar-comprimir", "__probar-permisos", "app", "engram", "diccionario", "optimizar", "dflash", "gpu", "disco", "cuestionario"};
         bool conocida = false;
         for (const char * o : kOrdenes) conocida |= a.orden == o;
         if (!conocida) {
@@ -5029,6 +5031,8 @@ int main(int argc, char ** argv) {
     if (a.orden == "perfil" || a.orden == "perfiles") return cmd_perfil(a);
     if (a.orden == "claves" || a.orden == "api" || a.orden == "apikeys") return cmd_claves(a);
     if (a.orden == "voz") return cmd_voz(a);
+    std::vector<std::string> usos;
+    if (a.orden == "cuestionario" && !preguntar_usos(a, usos)) return a.sueltos.empty() ? 0 : 1;  // 🎯 (lo demás, con el equipo ya mirado)
     if (a.orden == "__cpu-ik") {  // (el instalador rápido: qué copia de ik_llama.cpp con CUDA va mejor en esta CPU)
         const char * const de512[] = {"AVX512F", "AVX512BW", "AVX512DQ", "AVX512VL", "AVX512VNNI", "AVX512VBMI"};
         const bool si512 = std::all_of(std::begin(de512), std::end(de512), [](const char * m) { return cpu_tiene(m); });
@@ -5171,7 +5175,7 @@ int main(int argc, char ** argv) {
     }
     // Medir la RAM y la conexión con la gráfica (una vez; se guarda en equipo.json).
     const bool servir = a.orden == "servir" || a.orden == "serve" || a.orden == "servidor" || a.orden == "app";
-    if (a.orden == "chat" || a.orden == "analizar" || a.orden == "instalar" || a.orden == "install" || a.orden == "equipo" ||
+    if (a.orden == "chat" || a.orden == "analizar" || a.orden == "instalar" || a.orden == "install" || a.orden == "equipo" || a.orden == "cuestionario" ||
         a.orden == "bench" || servir)
         medir_equipo(e, a.tiene("--medir"), true);
     if ((a.orden == "chat" || a.orden == "bench") && !a.tiene("--sin-revisar") && !a.tiene("--cpu")) revisar_al_arrancar();
@@ -5180,6 +5184,7 @@ int main(int argc, char ** argv) {
     else if (a.orden == "chat") rc = cmd_chat(a, e);
     else if (a.orden == "bench") rc = cmd_bench(a, e);
     else if (a.orden == "__probar-vision") rc = probar_vision_aqui(a, e);
+    else if (a.orden == "cuestionario") rc = contar_usos(usos, a, e);
     else if (a.orden == "modelos") rc = cmd_modelos();
     else if (a.orden == "instalar" || a.orden == "install") {
         if (a.tiene("--conexiones")) g_conexiones_orden = (int) a.num("--conexiones", 0);

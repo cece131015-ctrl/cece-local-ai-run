@@ -9,7 +9,7 @@
 Own C++ engine · OpenAI- and Anthropic-compatible API · web panel · agent that drives the computer · Windows, macOS, Linux, ARM64 and Android
 
 [![Tests](https://github.com/cece131015-ctrl/cece-local-ai-run/actions/workflows/pruebas.yml/badge.svg)](https://github.com/cece131015-ctrl/cece-local-ai-run/actions/workflows/pruebas.yml)
-![Version](https://img.shields.io/badge/version-6.5.0-blue)
+![Version](https://img.shields.io/badge/version-6.6.0-blue)
 ![Systems](https://img.shields.io/badge/Windows%20%7C%20macOS%20%7C%20Linux%20%7C%20ARM64%20%7C%20Android-informational)
 [![License](https://img.shields.io/badge/license-MIT-green)](LICENSE)
 
@@ -60,6 +60,9 @@ cleanly when you close it (the context is saved) and only one can be open.
 > explains what to do (it never changes it for you).
 
 ## 🚀 Get started
+
+**🎯 The first time, Cece asks you what you're going to use it for** (programming, chatting, an agent that does things for you, making images and files…), three things at most. With that it recommends
+you a model that fits your computer, leaves the chat ready and gives you ideas to start. Your answer stays on your computer, and you can change it whenever you want: `cece quiz`, or in Settings.
 
 ```bash
 cece install qwen3.6-35b-a3b   # downloads the quantization that fits your computer

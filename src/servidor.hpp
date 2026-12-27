@@ -3116,6 +3116,20 @@ class Servidor {
             if (it != corridas_.end()) it->second->parar = true;
             responder_json(r, {{"ok", it != corridas_.end()}});
         });
+        // 🎯 Para qué usas Cece: el test de la primera vez (tres cosas como mucho).
+        srv_.Get("/api/uso", [this](const httplib::Request &, httplib::Response & r) { responder_json(r, usos_json(equipo_de_ahora())); });
+        srv_.Post("/api/uso", [this](const httplib::Request & q, httplib::Response & r) {
+            jsonv j;
+            if (!leer_cuerpo(q, j)) return error_openai(r, 400, "JSON");
+            std::vector<std::string> v;
+            if (!j.value("saltar", false)) {
+                if (!j.contains("elegidas") || !j["elegidas"].is_array() || j["elegidas"].empty()) return error_openai(r, 400, "choose at least one");
+                for (const auto & x : j["elegidas"]) v.push_back(x.is_string() ? x.get<std::string>() : std::string());
+            } else v = usos_guardados();  // (saltarlo no borra lo que ya hubiera)
+            std::string err;
+            if (!guardar_usos(v, err)) return error_openai(r, 400, err);
+            responder_json(r, usos_json(equipo_de_ahora()));
+        });
         srv_.Get("/api/config", [this](const httplib::Request &, httplib::Response & r) { responder_json(r, config_json()); });
         srv_.Post("/api/config", [this](const httplib::Request & q, httplib::Response & r) {
             jsonv j;

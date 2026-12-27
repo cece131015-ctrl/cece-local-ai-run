@@ -141,6 +141,15 @@
         Remove-Item $zip -ErrorAction SilentlyContinue
         return $bien
     }
+    # 🎯 Para qué lo vas a usar (tres cosas como mucho): solo la primera vez y con alguien delante.  Con Start-Process habla con esta misma
+    # ventana, aunque el instalador se haya lanzado con «irm … | iex».
+    function PreguntarUso {
+        $exe = Join-Path $raiz "bin\cece-local-ai-run.exe"
+        if ($env:CECE_SIN_PREGUNTAR -or $env:CECE_REABRIR_APP -or $env:CI -or -not (Test-Path $exe)) { return }
+        try { Start-Process -FilePath $exe -ArgumentList "quiz", "--primera" -NoNewWindow -Wait } catch {}
+    }
+
+    $estado = @{ instalado = $false }
     function InstalarHecho {
         $web = "https://github.com/cece131015-ctrl/cece-local-ai-run/releases/download/prebuilt"
         if (-not (Existe curl.exe) -or -not (Test-Path "$env:SystemRoot\System32\tar.exe")) { return $false }
@@ -230,6 +239,7 @@
                 return $true   # (compilarlo aquí no lo arreglaría)
             }
             $bien = $true
+            $estado.instalado = $true
             Write-Host "⏱  Installed in $([math]::Round($reloj.Elapsed.TotalMinutes, 1)) minutes" -ForegroundColor Green
             return $true
         } finally {
@@ -257,7 +267,7 @@
         # 0) ⚡ Ya compilado: lo publica GitHub Actions en la versión «prebuilt», después de pasar por las pruebas.
         $x64 = ($env:PROCESSOR_ARCHITECTURE -eq "AMD64") -and ($env:PROCESSOR_ARCHITEW6432 -ne "ARM64")
         if ($x64 -and -not ($env:CECE_COMPILAR -or $env:CECE_BACKENDS -or $env:CECE_NATIVO -or $env:CECE_RAMA)) {
-            if (InstalarHecho) { return }
+            if (InstalarHecho) { if ($estado.instalado) { PreguntarUso }; return }
             Write-Host "⚠ Couldn't use the ready-made version: building it here instead (this takes much longer)." -ForegroundColor Yellow
         }
 

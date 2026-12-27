@@ -626,3 +626,8 @@ echo
 echo "  Next:  cece-local-ai-run install qwen3.6-35b-a3b   and then   cece-local-ai-run chat"
 echo "  Settings:    cece-local-ai-run config   ·   Tab completion:  source <(cece-local-ai-run completion bash)"
 echo "  Update everything later:  cece-local-ai-run update program   (or run this installer again)"
+# 🎯 Para qué lo vas a usar (tres cosas como mucho): solo la primera vez y con alguien delante.  Con «curl | bash» la entrada es el
+# propio instalador: se pregunta por la terminal.
+if [[ -z "${CECE_SIN_PREGUNTAR:-}${CI:-}" && $app_abierta != 1 && -t 1 ]] && { : < /dev/tty; } 2>/dev/null; then
+  "$destino/cece-local-ai-run" quiz --primera < /dev/tty || true
+fi

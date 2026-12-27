@@ -2,6 +2,16 @@
 
 Newest first. Back to the [README](../README.md). (Entries before 4.10 are kept in Spanish, as they were written.)
 
+## 🎯 6.6.0: tell Cece what you're going to use it for
+
+- **🎯 A short test the first time,** when the installer ends or, if you skip it there, the first time you open the panel or the app: programming, chatting, an agent that does things for you, making images,
+  videos and files, writing and studying, understanding images and documents, talking out loud, or using it in other programs. **Three at most.** With that, Cece:
+  - recommends you a model that fits your computer and offers to install it (or, if the computer is very short of memory, to use one by API);
+  - starts your new sessions in the right mode: with tools, or only chat;
+  - shows you an idea of each thing under the message box, to start with one click.
+- It asks only once, and you can skip it. To change it: `cece quiz` (or `cece quiz 1 3 4`), «Change» in **Settings** or `/quiz` in the chat. The answer stays on your computer.
+- Updates from the app, or installs with nobody in front, don't stop to ask. To install without the question: `CECE_SIN_PREGUNTAR=1`.
+
 ## 🎁 6.5.0: the AI makes files, you see them in the chat, and models download faster
 
 - **🎁 What the AI makes comes out in the chat.** Ask a **Standard** session for a picture, a video, a sound, a PDF, a web page or a `.zip`: you see it (or play it) under the answer and can download it,

@@ -111,6 +111,11 @@ pre{background:var(--panel2);border:1px solid var(--borde);border-radius:10px;pa
 .chat.vacia .mensajes{flex:0 1 32vh}
 .chat.vacia .vacio{display:block}
 .vacio{text-align:center;margin-top:18vh;font-size:27px;font-weight:600;letter-spacing:-.02em}
+.ideas{display:flex;flex-wrap:wrap;gap:8px;justify-content:center;max-width:680px;margin:16px auto 0;font-size:13.5px}.chat:not(.vacia) .ideas,.ideas:empty{display:none}
+.ideas button{appearance:none;font:inherit;color:var(--texto);background:var(--panel);border:1px solid var(--borde);border-radius:99px;padding:8px 14px;cursor:pointer;text-align:left}
+.ideas button:hover{background:var(--panel3)}.ideas button:focus-visible{outline:2px solid var(--acento);outline-offset:2px}
+#d-uso{width:min(640px,94vw)}#d-uso .opcion.no{opacity:.45;cursor:not-allowed}#d-uso .opcion.no:hover{transform:none;border-color:var(--borde)}#d-uso .opcion:has(:focus-visible){outline:2px solid var(--acento);outline-offset:2px}
+#d-uso .pie{justify-content:flex-end;margin-top:4px;padding:10px 0 0}#uso-elige .pie{position:sticky;bottom:-18px;padding-bottom:18px;margin-bottom:-18px;background:var(--panel)}#d-uso .pie span{margin-right:auto}#uso-fin ul{list-style:none;padding:0;margin:0 0 14px;display:grid;gap:8px}
 .vacio small{display:block;font-size:14px;font-weight:400;color:var(--tenue);letter-spacing:0;margin-top:6px}
 .mensajes{flex:1;overflow:auto;padding:22px 24px}
 .m{max-width:780px;margin:0 auto 22px}
@@ -209,6 +214,11 @@ a.btn{text-decoration:none;color:inherit}a.btn.prim{color:#000}
 <!--CECE-CABEZA-->
 </head>
 <body>
+<dialog id="d-uso" aria-labelledby="uso-t"><h2 id="uso-t">What are you going to use Cece for?</h2>
+  <div id="uso-elige"><p class="tenue" style="margin-top:0">Choose up to 3. With that it recommends you a model and leaves everything ready. It stays on this computer.</p>
+    <div class="opciones" id="uso-ops"></div>
+    <div class="fila pie"><span class="tenue" id="uso-n" role="status"></span><button class="btn" id="uso-no">Skip</button><button class="btn prim" id="uso-si">Continue</button></div></div>
+  <div id="uso-fin" hidden></div></dialog>
 <svg width="0" height="0" style="position:absolute" aria-hidden="true"><symbol id="i-mas" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol><symbol id="i-plug" viewBox="0 0 24 24"><path d="M9 3v5M15 3v5M6 8h12v3a6 6 0 0 1-12 0zM12 17v4"/></symbol><symbol id="i-caja" viewBox="0 0 24 24"><path d="M12 3l8 4.5v9L12 21l-8-4.5v-9zM4 7.5l8 4.5 8-4.5M12 12v9"/></symbol><symbol id="i-puntos" viewBox="0 0 24 24"><circle cx="5" cy="12" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/></symbol><symbol id="i-pulso" viewBox="0 0 24 24"><path d="M3 12h4l3-8 4 16 3-8h4"/></symbol><symbol id="i-bot" viewBox="0 0 24 24"><rect x="4" y="8" width="16" height="11" rx="3"/><path d="M12 8V4M9 13v1M15 13v1"/></symbol><symbol id="i-libro" viewBox="0 0 24 24"><path d="M5 4h11a3 3 0 0 1 3 3v13H8a3 3 0 0 1-3-3zM5 17a3 3 0 0 1 3-3h11"/></symbol><symbol id="i-marca" viewBox="0 0 24 24"><path d="M6 4h12v16l-6-4-6 4z"/></symbol><symbol id="i-ajuste" viewBox="0 0 24 24"><path d="M4 7h10M18 7h2M4 17h2M10 17h10"/><circle cx="16" cy="7" r="2"/><circle cx="8" cy="17" r="2"/></symbol><symbol id="i-lazo" viewBox="0 0 24 24"><path d="M10 14a4 4 0 0 0 6 0l3-3a4 4 0 0 0-6-6l-1 1M14 10a4 4 0 0 0-6 0l-3 3a4 4 0 0 0 6 6l1-1"/></symbol><symbol id="i-movil" viewBox="0 0 24 24"><rect x="7" y="3" width="10" height="18" rx="2"/><path d="M11 18h2"/></symbol><symbol id="i-globo" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c3 3 3 15 0 18M12 3c-3 3-3 15 0 18"/></symbol><symbol id="i-carpeta" viewBox="0 0 24 24"><path d="M3 6h6l2 2h10v11H3z"/></symbol><symbol id="i-lupa" viewBox="0 0 24 24"><circle cx="11" cy="11" r="6"/><path d="M20 20l-4.5-4.5"/></symbol><symbol id="i-subir" viewBox="0 0 24 24"><path d="M12 19V5M6 11l6-6 6 6"/></symbol><symbol id="i-parar" viewBox="0 0 24 24"><rect x="7" y="7" width="10" height="10" rx="1.5" fill="currentColor"/></symbol><symbol id="i-menu" viewBox="0 0 24 24"><path d="M4 7h16M4 12h16M4 17h16"/></symbol><symbol id="i-candado" viewBox="0 0 24 24"><rect x="5" y="11" width="14" height="9" rx="2"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/></symbol><symbol id="i-mic" viewBox="0 0 24 24"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5.5 11.5a6.5 6.5 0 0 0 13 0M12 18v3"/></symbol><symbol id="i-onda" viewBox="0 0 24 24"><path d="M4 10v4M8 7v10M12 4v16M16 7v10M20 10v4"/></symbol><symbol id="i-video" viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="14" rx="3"/><path d="M10 9.2l5 2.8-5 2.8z" fill="currentColor"/></symbol><symbol id="i-foto" viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="14" rx="3"/><circle cx="8.5" cy="10" r="1.5"/><path d="M4 17l5-4 3 2.500 4-4 4.500 4"/></symbol><symbol id="i-musica" viewBox="0 0 24 24"><path d="M9 17.500V6l10-2v11.500"/><circle cx="6.500" cy="17.500" r="2.500"/><circle cx="16.500" cy="15.500" r="2.500"/></symbol><symbol id="i-doc" viewBox="0 0 24 24"><path d="M6 3h8l4 4v14H6zM14 3v4h4M9 12h6M9 16h6"/></symbol><symbol id="i-disco" viewBox="0 0 24 24"><rect x="3" y="13" width="18" height="7" rx="2"/><path d="M5 13l2-8h10l2 8M7 16.500h.01"/></symbol><symbol id="i-bajar" viewBox="0 0 24 24"><path d="M12 4v11M7 11l5 5 5-5M5 20h14"/></symbol><symbol id="i-pantalla" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="12" rx="2"/><path d="M9 20h6M12 16v4"/></symbol><symbol id="i-casa" viewBox="0 0 24 24"><path d="M4 11l8-7 8 7M6 10v10h12V10"/></symbol><symbol id="i-biblioteca" viewBox="0 0 24 24"><path d="M5 4v16M9 4v16M13 5l5 15"/></symbol><symbol id="i-atras" viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7"/></symbol><symbol id="i-izq" viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7"/></symbol><symbol id="i-der" viewBox="0 0 24 24"><path d="M9 5l7 7-7 7"/></symbol><symbol id="i-play" viewBox="0 0 24 24"><path d="M8 5l11 7-11 7z" fill="currentColor"/></symbol><symbol id="i-pausa" viewBox="0 0 24 24"><path d="M8 5v14M16 5v14" stroke-width="4"/></symbol><symbol id="i-sigue" viewBox="0 0 24 24"><path d="M6 5l9 7-9 7z" fill="currentColor"/><path d="M18 5v14"/></symbol><symbol id="i-ante" viewBox="0 0 24 24"><path d="M18 5l-9 7 9 7z" fill="currentColor"/><path d="M6 5v14"/></symbol><symbol id="i-menos10" viewBox="0 0 24 24"><path d="M4 5v5h5M4.600 14a8 8 0 1 0 1.500-7.500L4 10"/><path d="M9.500 10.500v5M13 10.500h2.500v5H13z" stroke-width="1.500"/></symbol><symbol id="i-mas10" viewBox="0 0 24 24"><path d="M20 5v5h-5M19.400 14a8 8 0 1 1-1.500-7.500L20 10"/><path d="M9 10.500v5M12.500 10.500H15v5h-2.500z" stroke-width="1.500"/></symbol><symbol id="i-altavoz" viewBox="0 0 24 24"><path d="M4 9.500h3.500L12 6v12l-4.500-3.500H4zM15.500 9a4 4 0 0 1 0 6M18 6.500a8 8 0 0 1 0 11"/></symbol><symbol id="i-mudo" viewBox="0 0 24 24"><path d="M4 9.500h3.500L12 6v12l-4.500-3.500H4zM16 10l5 5M21 10l-5 5"/></symbol><symbol id="i-sub" viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="14" rx="3"/><path d="M7 15h5M15 15h2M7 11.500h2M12 11.500h5"/></symbol><symbol id="i-pip" viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="14" rx="2"/><rect x="12" y="11.500" width="6.500" height="5" rx="1" fill="currentColor"/></symbol><symbol id="i-todo" viewBox="0 0 24 24"><path d="M4 9V5h4M20 9V5h-4M4 15v4h4M20 15v4h-4"/></symbol><symbol id="i-chat" viewBox="0 0 24 24"><path d="M4 5h16v11H9l-5 4z"/></symbol><symbol id="i-consola" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M7 9l3 3-3 3M13 15h4"/></symbol><symbol id="i-apps" viewBox="0 0 24 24"><rect x="4" y="4" width="6.500" height="6.500" rx="1.500"/><rect x="13.500" y="4" width="6.500" height="6.500" rx="1.500"/><rect x="4" y="13.500" width="6.500" height="6.500" rx="1.500"/><rect x="13.500" y="13.500" width="6.500" height="6.500" rx="1.500"/></symbol><symbol id="i-llave" viewBox="0 0 24 24"><circle cx="8" cy="15" r="4"/><path d="M11 12l8-8M16 7l3 3M14 9l2 2"/></symbol></svg>
 <button class="redondo" id="abre-nav" aria-label="Menu"><svg class="ico" aria-hidden="true"><use href="#i-menu"/></svg></button>
 <div class="app">
@@ -294,6 +304,7 @@ a.btn{text-decoration:none;color:inherit}a.btn.prim{color:#000}
           <button class="btn" id="vv-mudo" aria-pressed="false">Mute</button><button class="btn" id="vv-fin">End</button>
         </div>
       </div>
+      <div class="ideas" id="c-ideas"></div>
       <div class="info" id="c-info"></div>
     </div>
   </div>
@@ -392,6 +403,8 @@ a.btn{text-decoration:none;color:inherit}a.btn.prim{color:#000}
   <p class="sub">The same as <code>cece-local-ai-run config</code>. They apply from your next message: if a model is open and the change is about the engine, it opens again by itself.</p>
   <div class="tarjeta fila" style="justify-content:space-between"><div><b>🔄 Update cece</b><div class="tenue">Brings the latest engine, app and panel (and your coding tools stay connected). Your models, chats and settings aren't touched.</div></div>
     <button class="btn prim" id="b-actualizar" onclick="actualizar()">Update now</button></div>
+  <div class="tarjeta fila" style="justify-content:space-between;margin-top:12px"><div><b>🎯 What you use Cece for</b><div class="tenue" id="aj-uso"></div></div>
+    <button class="btn" onclick="abrirUso()">Change</button></div>
   <h2>🧠 Engine</h2>
   <div class="opciones" id="aj-motor"></div>
   <h2>🔀 Who reads the prompt (mixed engine)</h2>
@@ -604,6 +617,50 @@ function nuevoChat() {
   if (controlador) { toast("It's still working: stop it first, or wait"); return; }
   chatId = ""; $("#mensajes").innerHTML = '<div class="vacio">What are we cooking today?<small>Pick a folder and tell me what to do in it, or just talk.</small></div>';
   $("#chat").classList.add("vacia"); $("#c-titulo").textContent = "New session"; $("#c-info").textContent = ""; pintarTareas([]); ponerCarpeta(guardado("carpeta")); ponerModelo(modeloNuevas); cargarChat();
+}
+// 🎯 What you're going to use Cece for: a short test the first time (3 things at most).  It recommends a model and gives you ideas to start.
+let USO = null;
+async function cargarUso() {
+  try { USO = await api("/api/uso"); } catch { return; }
+  if (USO.elegidas.length && !guardado("modo")) modoA(USO.modo)();  // (answered in the terminal, when installing)
+  pintarIdeas(); if (USO.preguntar) abrirUso();
+}
+const usosElegidos = () => (USO?.elegidas || []).map(id => USO.opciones.find(o => o.id === id)).filter(Boolean);
+function pintarIdeas() {
+  const u = usosElegidos(), d = $("#c-ideas"); d.textContent = ""; $("#aj-uso").textContent = u.length ? u.map(o => o.icono + " " + o.nombre).join(" · ") : "You haven't chosen anything yet.";
+  for (const o of u) { const b = document.createElement("button"); b.textContent = o.icono + " " + o.idea; d.appendChild(b);
+    b.onclick = () => { if (o.hace === "voz") return $("#c-mic").click(); if (o.hace === "integrar") return ver("integrar"); const t = $("#c-texto"); t.value = o.idea; t.dispatchEvent(new Event("input", {bubbles: true})); t.focus(); }; }
+}
+async function abrirUso() {
+  if (!USO) { try { USO = await api("/api/uso"); } catch (e) { return toast(e.message, true); } }
+  const z = $("#uso-ops"), d = $("#d-uso"), van = new Set(USO.elegidas);
+  z.innerHTML = USO.opciones.map(o => `<label class="opcion"><input type="checkbox" value="${esc(o.id)}"${van.has(o.id) ? " checked" : ""}><b>${o.icono} ${esc(o.nombre)}</b><span>${esc(o.que)}</span></label>`).join("");
+  const mirar = () => {
+    const n = z.querySelectorAll(":checked").length, lleno = n >= USO.max;
+    z.querySelectorAll("input").forEach(i => { i.disabled = lleno && !i.checked; i.parentNode.classList.toggle("sel", i.checked); i.parentNode.classList.toggle("no", i.disabled); });
+    $("#uso-n").textContent = lleno ? `${n} of ${USO.max}: to change one, untick it first` : `${n} of ${USO.max}`; $("#uso-si").disabled = !n;
+  };
+  z.onchange = mirar; mirar(); $("#uso-elige").hidden = false; $("#uso-fin").hidden = true; $("#uso-t").textContent = "What are you going to use Cece for?";
+  $("#uso-no").textContent = USO.preguntar ? "Skip" : "Cancel";
+  const saltar = async () => { d.close(); if (USO.preguntar) { USO.preguntar = false; await api("/api/uso", {saltar: true}).catch(() => {}); } };
+  $("#uso-no").onclick = saltar; d.oncancel = e => { e.preventDefault(); if ($("#uso-fin").hidden) saltar(); else d.close(); };
+  $("#uso-si").onclick = async () => {
+    $("#uso-si").disabled = true;
+    try { USO = await api("/api/uso", {elegidas: [...z.querySelectorAll(":checked")].map(i => i.value)}); } catch (e) { mirar(); return toast(e.message, true); }
+    modoA(USO.modo)(); pintarIdeas(); finUso();
+  };
+  if (!d.open) d.showModal();
+}
+function finUso() {
+  const m = USO.modelo, f = $("#uso-fin"), d = $("#d-uso");
+  $("#uso-t").textContent = "Ready"; $("#uso-elige").hidden = true; f.hidden = false;
+  f.innerHTML = `<ul>${usosElegidos().map(o => `<li>${o.icono} <b>${esc(o.nombre)}</b><div class="tenue">${esc(o.consejo)}</div></li>`).join("")}${USO.aviso ? `<li>⚠ ${esc(USO.aviso)}</li>` : ""}</ul>
+    <div class="tarjeta">${m ? `<b>🧠 For you: ${esc(m.nombre)}</b><div class="tenue">${esc(m.porque[0].toUpperCase() + m.porque.slice(1))}.${m.instalado ? " You already have it." : ""}</div>`
+      : `<b>This computer is very short of memory for a local model</b><div class="tenue">With a key (some are free) you can use one by API.</div>`}</div>
+    <div class="fila pie">${m && m.instalado ? "" : `<button class="btn" id="uso-ya">Not now</button>`}<button class="btn prim" id="uso-pon">${!m ? "Add a key" : m.instalado ? "Start" : "Install it"}</button></div>`;
+  if ($("#uso-ya")) $("#uso-ya").onclick = () => d.close();
+  $("#uso-pon").onclick = () => { d.close(); if (!m) ver("claves"); else if (!m.instalado) { ver("modelos"); descargar(m.id, ""); } else $("#c-texto").focus(); };
+  $("#uso-pon").focus();
 }
 async function abrirChat(id) {
   if (controlador && enMarcha !== id) { toast("It's still working in the other session: stop it first, or wait"); return; }
@@ -885,7 +942,7 @@ function permiso(d, ev) {
 const modoA = m => () => { if (esAgente()) $("#c-modelo").value = ""; $("#c-modo").value = m; guardado("modo", m); pintarModo(); };
 const ORDENES = [["new", "New session", () => nuevoChat()], ["plan", "Plan first, without changing anything", modoA("plan")], ["standard", "Work in the folder with tools", modoA("estandar")], ["chat", "Only talk", modoA("chat")],
   ["folder", "Choose the work folder", () => elegirCarpeta()], ["plugins", "Switch plugins on and off", () => ver("plugins")], ["models", "Models", () => ver("modelos")], ["keys", "Keys for other AIs", () => ver("claves")], ["file", "Attach a file", () => $("#c-archivo").click()],
-  ["live", "See and control this PC", () => { $("#c-directo").checked = true; $("#c-directo").onchange(); }], ["search", "Search in your sessions", () => { $("#nav").classList.add("abierta"); $("#ses-busca").hidden = false; $("#ses-busca").focus(); }]];
+  ["live", "See and control this PC", () => { $("#c-directo").checked = true; $("#c-directo").onchange(); }], ["quiz", "What you use Cece for (3 things at most)", () => abrirUso()], ["search", "Search in your sessions", () => { $("#nav").classList.add("abierta"); $("#ses-busca").hidden = false; $("#ses-busca").focus(); }]];
 let sugeridos = [], elegido = 0;
 function pintarSugeridos() {
   const c = $("#c-sugiere"); c.hidden = !sugeridos.length;
@@ -1383,7 +1440,7 @@ function copiar(i) { navigator.clipboard.writeText($("#int-" + i).textContent).t
 /*CECE:medios.js*/
 $("#vid-busca").oninput = () => { MED.mas = false; if (MED.videos) pintarVideos(); }; $("#vid-otra").onclick = () => cargarVideos(true);
 if (guardado("borrador")) { $("#c-texto").value = guardado("borrador"); guardado("borrador", ""); }
-if (!MOVIL) { hola(); estado(); ver((location.hash || "#chat").slice(1)); }
+if (!MOVIL) { hola(); estado(); ver((location.hash || "#chat").slice(1)); cargarUso(); }
 </script>
 <!--CECE-MOVIL-->
 </body>

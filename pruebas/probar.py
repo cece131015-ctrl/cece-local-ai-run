@@ -1136,6 +1136,78 @@ def probar_comprimir():
         shutil.rmtree(casa, ignore_errors=True)
 
 
+def probar_usos():
+    """🎯 Para qué vas a usar Cece: el test de la primera vez, tres cosas como mucho (en la terminal, como lo lanza el instalador, y en el panel)."""
+    import http.client
+    casa = pathlib.Path(tempfile.mkdtemp(prefix="cece-usos-"))
+    def env_de(n, ram="16|12", gpu="", **mas): return dict(ENV, CECE_HOME=str(casa / n), CECE_PRUEBA_RAM=ram, CECE_PRUEBA_GPUS=gpu or "Radeon 780M|Vulkan|1|1", NO_PROXY="127.0.0.1", no_proxy="127.0.0.1", **mas)
+    def guardado(n):
+        try: return json.loads((casa / n / "UserAndChats" / "config.json").read_text(encoding="utf-8")).get("uso", "sin preguntar")
+        except OSError: return "sin preguntar"
+    srv = None
+    try:
+        c, s = prog(["quiz"], env=env_de("a"), entrada="1 2 3 4\n9\n\n")
+        comprobar("test de uso: cuatro no se puede, un número que no hay tampoco; con Intro se salta", c, s + str(guardado("a")), 0, ["You chose 4: 3 at most", "I don't understand «9»", "Whenever you want: cece quiz", "[]"], no_espera=["For you"])
+        c, s = prog(["quiz"], env=env_de("b"), entrada="1, 3 4\n")
+        comprobar("test de uso: tres cosas, y recomienda un modelo que quepa", c, s + str(guardado("b")), 0, ["✓ 💻 Programming · 🤖 An agent", "For you: Qwen3.5 9B", "cece install qwen3.5-9b", "['programar', 'agente', 'crear']"])
+        c, s = prog(["test", "estudiar", "voz"], env=env_de("b", "64|50", "NVIDIA GeForce RTX 5090|CUDA|32|0"))
+        c2, s2 = prog(["quiz", "chat", "code", "agent", "api"], env=env_de("b"))
+        c3, s3 = prog(["quiz", "1"], env=env_de("c", "4|3"))
+        comprobar("test de uso: dicho en la orden, en español o en inglés; y un equipo muy justo", c or c3 or c2 - 1, s + s2 + str(guardado("b")) + s3, 0,
+                  ["📝 Writing and studying · 🎤 Talking out loud", "Qwen3.6 35B-A3B", "You chose 4: 3 at most", "['escribir', 'voz']", "very short of memory"])
+        c, s = prog(["quiz", "--primera"], env=env_de("d"), entrada="1\n")
+        comprobar("test de uso: el instalador no pregunta si no hay nadie delante", c, f"«{s.strip()}» {guardado('d')}", 0, ["«» sin preguntar"])
+        if os.name != "nt":  # con una terminal de verdad, como en la instalación
+            import pty
+            def en_terminal(n, teclas):
+                pid, fd = pty.fork()
+                if pid == 0: os.execve(PROGRAMA, [PROGRAMA, "quiz", "--primera", "--sin-color"], env_de(n, "4|3"))
+                out, fin, pend = b"", time.time() + 60, teclas
+                while time.time() < fin:
+                    try: x = os.read(fd, 4096)
+                    except OSError: break
+                    if not x: break
+                    out += x
+                    if pend and b"Your numbers" in out: os.write(fd, pend); pend = b""
+                os.close(fd)
+                return os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1]) if hasattr(os, "waitstatus_to_exitcode") else os.waitpid(pid, 0)[1], out.decode("utf-8", "replace")
+            c, s = en_terminal("e", b"2 7\n")
+            c2, s2 = en_terminal("e", b"")
+            comprobar("test de uso: al instalar pregunta una vez, y ya no más", c or c2, f"{s}\n{guardado('e')}\notra vez «{s2.strip()}»", 0, ["Choose up to 3", "💬 Chatting · 🎤 Talking out loud", "['chatear', 'voz']", "otra vez «»"])
+        with socket.socket() as x:
+            x.bind(("127.0.0.1", 0)); puerto = x.getsockname()[1]
+        srv = subprocess.Popen([PROGRAMA, "serve", "--port", str(puerto), "--sin-movil", "--sin-color"], env=env_de("p"), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        token = ""
+        def pedir(metodo, ruta, cuerpo=None):
+            h = http.client.HTTPConnection("127.0.0.1", puerto, timeout=60)
+            try:
+                h.request(metodo, ruta, json.dumps(cuerpo) if cuerpo is not None else None, {"Content-Type": "application/json", "X-Cece-Token": token})
+                r = h.getresponse()
+                return r.status, r.read().decode("utf-8", "replace")
+            except OSError as e: return 0, str(e)
+            finally: h.close()
+        for _ in range(120):
+            if pedir("GET", "/health")[0] == 200: break
+            time.sleep(0.5)
+        sin = pedir("GET", "/api/uso")[0]
+        token = re.search(r'const TOKEN = "([^"]+)"', pedir("GET", "/")[1]).group(1)
+        u0 = json.loads(pedir("GET", "/api/uso")[1])
+        malos = [pedir("POST", "/api/uso", x)[0] for x in ({"elegidas": ["programar", "chatear", "agente", "crear"]}, {"elegidas": []}, {"elegidas": ["volar"]}, {"elegidas": ["ver", "ver"]}, {"elegidas": [3]}, {})]
+        nada = guardado("p")
+        u1 = json.loads(pedir("POST", "/api/uso", {"elegidas": ["chatear", "escribir"]})[1])
+        u2 = json.loads(pedir("POST", "/api/uso", {"saltar": True})[1])
+        u3 = json.loads(pedir("POST", "/api/uso", {"elegidas": ["programar", "ver", "crear"]})[1])
+        comprobar("test de uso: en el panel, tres como mucho (y lo comprueba el servidor)", 0,
+                  f"sin llave {sin} · {u0['preguntar']} {u0['max']} {len(u0['opciones'])} {u0['elegidas']} · malos {malos} {nada}\n{u1['preguntar']} {u1['elegidas']} {u1['modo']} {u1['modelo']}\nsaltar {u2['elegidas']} · {u3['elegidas']} {u3['modo']} {guardado('p')}", 0,
+                  ["sin llave 403 · True 3 8 [] · malos [400, 400, 400, 400, 400, 400] sin preguntar", "False ['chatear', 'escribir'] chat {'id': 'qwen3.5-9b'", "saltar ['chatear', 'escribir'] · ['programar', 'ver', 'crear'] estandar ['programar', 'ver', 'crear']"])
+    finally:
+        if srv:
+            srv.terminate()
+            try: srv.wait(20)
+            except subprocess.TimeoutExpired: srv.kill()
+        shutil.rmtree(casa, ignore_errors=True)
+
+
 def probar_descarga(modelo):
     """🔁 Una descarga a la que se le corta la conexión varias veces acaba sola y entera, y un 404 no la deja esperando."""
     datos = pathlib.Path(modelo).read_bytes()
@@ -3484,6 +3556,7 @@ def main():
     api("Groq: --max llega como max_completion_tokens", ["chat", g, "--max", "900"], ["tope=900"])
     api("Groq: no cabe en el minuto con tanta respuesta → pide menos", ["chat", g + "-prueba-minuto"], ["Groq allows 8000 tokens per minute", "eco: groq", "tope="])
     api("Groq: hay que esperar un poco → espera y sigue sola", ["chat", g + "-prueba-espera"], ["waiting 2 s", "eco: groq"], no_espera=["✗"])
+    probar_usos()
     probar_descarga_multi()
     probar_comprimir()
     # (sin relevo, para ver lo que dice cada empresa: con él contestaría otra)
