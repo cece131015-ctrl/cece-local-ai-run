@@ -142,6 +142,8 @@ details.herr pre{max-height:320px;margin:4px 0;color:var(--tenue)}
 .adjunto img{height:34px;border-radius:4px}.adjunto button{background:none;border:0;color:inherit;cursor:pointer}
 .captura{display:block;max-width:100%;max-height:340px;margin-top:6px;border-radius:8px;border:1px solid var(--borde);cursor:zoom-in}
 .fotos{display:flex;flex-wrap:wrap;gap:8px;justify-content:flex-end}.m.user .captura{max-height:150px;margin:0}
+.hecho-ia{margin:8px 0;padding:8px 12px;border:1px solid var(--borde);border-radius:12px;max-width:520px}.hecho-ia .captura{margin:4px 0 8px}.hecho-ia audio{width:100%;margin-bottom:6px}
+.hecho-ia .fila{display:flex;gap:10px;align-items:center}.hecho-ia .fila b{font-weight:550;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.hecho-ia .fila a{margin-left:auto;flex:none;text-decoration:none}
 .traia{text-align:right;font-size:12.5px;color:var(--tenue)}.traia summary{cursor:pointer}.traia pre{text-align:left;white-space:pre-wrap;max-height:260px;overflow:auto;background:var(--panel);border:1px solid var(--borde);border-radius:8px;padding:8px 10px}
 .minis{display:grid;gap:6px;margin:8px 0;padding:10px 12px;border:1px solid var(--borde);border-radius:12px;font-size:13.5px}.minis>b{font-weight:550}
 .minis details>summary{cursor:pointer;display:grid;grid-template-columns:18px minmax(90px,auto) 1fr;gap:8px;list-style:none;align-items:baseline}.minis details>summary::-webkit-details-marker{display:none}
@@ -611,10 +613,11 @@ async function abrirChat(id) {
   if (!$("#v-chat").classList.contains("activa")) ver("chat");
   chatId = id; const z = $("#mensajes"); z.innerHTML = ""; $("#chat").classList.remove("vacia");
   $("#c-titulo").textContent = c.titulo || "(untitled)"; $("#c-info").textContent = "";
-  let d = null, sinResultado = [];
+  let d = null, sinResultado = [], hechos = c.hechos || [];
+  const suyos = t => { hechos = hechos.filter(h => { if (!t.includes(h.ruta) && !t.includes(h.nombre)) return true; if (d) hechoIA(d, h); return !d; }); };
   for (const m of c.mensajes) {
     const res = [...m.texto.matchAll(/<tool_response>\s*([\s\S]*?)\s*<\/tool_response>/g)].map(x => x[1]);
-    if (m.rol === "user" && res.length) { res.forEach(t => { const f = sinResultado.shift(); if (f) resultado(f, t); }); sinResultado = []; for (const f of m.imagenes || []) if (d) captura(evento(d, ""), nombreDe(f)); continue; }
+    if (m.rol === "user" && res.length) { res.forEach(t => { const f = sinResultado.shift(); if (f) resultado(f, t); if (!/^ERROR/.test(t)) suyos(t); }); sinResultado = []; for (const f of m.imagenes || []) if (d) captura(evento(d, ""), nombreDe(f)); continue; }
     if (m.rol === "user") { if (d) acabarPasos(d); d = null; const u = burbuja("user", "you"), [adjunto, dicho] = separarAdjunto(m); pintar(u, dicho);
       if (adjunto) fuera(u, `<details class="traia"><summary>${esc(adjunto.split("\n")[0].slice(0, 120))}</summary><pre>${esc(adjunto)}</pre></details>`);
       if (m.imagenes?.length) { const z2 = fuera(u, ""); z2.classList.add("fotos"); for (const f of m.imagenes) captura(z2, nombreDe(f)); } continue; }
@@ -624,7 +627,7 @@ async function abrirChat(id) {
     const t = m.texto.replace(/<tool_call>[\s\S]*?<\/tool_call>/g, "").trim();
     if (ll.length) { if (t) paso(d, t); sinResultado = ll.filter(x => x.name).map(x => herramienta(d, x.name, x.arguments)); } else pintar(d, t);
   }
-  if (d) acabarPasos(d);
+  if (d) { acabarPasos(d); hechos.forEach(h => hechoIA(d, h)); }
   ponerModelo(c.modelo);
   if (!esAgente()) { $("#c-modo").value = c.modo || "chat"; if (c.acceso) $("#c-acceso").value = c.acceso; }
   ponerCarpeta(c.carpeta); pintarTareas(c.tareas); pintarModo(); cargarSesiones(); z.scrollTop = z.scrollHeight;
@@ -659,7 +662,7 @@ function evento(d, html, clase) { const e = document.createElement("div"); e.cla
 function fuera(d, html) { const e = document.createElement("div"); e.className = "evento"; e.innerHTML = html; d.querySelector(".fuera").appendChild(e); return e; }
 function paso(d, texto) { const e = document.createElement("div"); e.className = "dicho-paso"; e.textContent = texto; dentro(d).appendChild(e); d.razon = null; }
 const HACE = {ejecutar_codigo: "Run code", leer_archivo: "Read", escribir_archivo: "Write", editar_archivo: "Edit", listar_archivos: "List", buscar_en_archivos: "Search files", buscar_documentos: "Search documents", buscar_chats: "Search sessions",
-  recordar: "Remember", buscar_web: "Search the web", leer_web: "Open page", ver_imagen: "Look at image", ver_archivo: "Look at", delegar: "Delegate", mini_agentes: "Helpers", tareas: "To-do", mas_herramientas: "More tools"};
+  recordar: "Remember", buscar_web: "Search the web", leer_web: "Open page", ver_imagen: "Look at image", ver_archivo: "Look at", delegar: "Delegate", mini_agentes: "Helpers", tareas: "To-do", mas_herramientas: "More tools", generar: "Make", comprimir: "Zip", navegador: "Browser", terminal: "Terminal"};
 function herramienta(d, nombre, args) {
   const e = document.createElement("details"); e.className = "herr"; d.razon = null;
   const n = HACE[nombre] || nombre.replace(/^plugin_(mcp_)?/, "").replace(/_/g, " "), a = args && typeof args === "object" ? args : {"": args};
@@ -670,6 +673,16 @@ function herramienta(d, nombre, args) {
   return e;
 }
 function resultado(e, texto) { const p = document.createElement("pre"); p.textContent = texto; e.appendChild(p); if (/^ERROR|^The user didn't allow/.test(texto)) e.classList.add("mal"); }
+// 🎁 What the AI has made (a picture, a video, a .zip, a page): you see it here and can download it.
+function hechoIA(d, h) {
+  d.querySelector(`[data-hecho="${CSS.escape(h.id)}"]`)?.remove();  // (made again: the new one)
+  const u = "/movil/hecho/" + encodeURIComponent(h.id), v = u + "?v=" + (h.bytes || 0) + "-" + Date.now().toString(36);
+  const e = fuera(d, (h.clase === "foto" ? `<img class="captura" alt="${esc(h.nombre)}" src="${v}">` : h.clase === "video" && !/\.gif$/i.test(h.nombre) ? `<video class="captura" controls playsinline preload="metadata" src="${v}"></video>` : h.clase === "audio" ? `<audio controls preload="metadata" src="${v}"></audio>` : "") +
+    `<div class="fila"><b title="${esc(h.ruta)}">${esc(h.nombre)}</b><small class="tenue">${tamano(h.bytes)}</small><a class="btn peq" href="${u}?descargar=1">Download</a></div>`);
+  e.className = "hecho-ia"; e.dataset.hecho = h.id;
+  const m = e.querySelector("img,video,audio"); if (m) m.onerror = () => m.remove();
+  if (h.clase === "foto") m.onclick = () => window.open(v);
+}
 function acabarPasos(d, segundos) {
   const p = d.querySelector(".pasos"); if (!p || p.classList.contains("nada")) return;
   p.querySelector("summary").textContent = (segundos ? `Worked for ${segundos < 60 ? Math.round(segundos) + " s" : Math.floor(segundos / 60) + " min " + Math.round(segundos % 60) + " s"} · ` : "") + p.dataset.n + (p.dataset.n === "1" ? " step" : " steps");
@@ -752,6 +765,7 @@ async function enviar() {
           else if (ev.tipo === "herramienta") { decirTexto(acumulado, true); VOZ.dicho = 0; if (acumulado.trim()) paso(d, acumulado.trim()); acumulado = ""; pintar(d, ""); fila = herramienta(d, ev.nombre, ev.args); }
           else if (ev.tipo === "tareas") pintarTareas(ev.lista);
           else if (ev.tipo === "resultado") { if (!fila) fila = herramienta(d, ev.nombre, {}); resultado(fila, ev.texto); if (ev.imagen) { captura(evento(d, ""), ev.imagen); } }
+          else if (ev.tipo === "hecho") hechoIA(d, ev);
           else if (ev.tipo === "pregunta") { decirMira(); pregunta(d, ev); }
           else if (ev.tipo === "sub") { let s = d.querySelector(".sub-" + CSS.escape(ev.agente)); if (!s) { s = evento(d, "🤝 <b>" + esc(ev.agente) + "</b>: <span></span>"); s.classList.add("sub-" + ev.agente); } s.querySelector("span").textContent += ev.texto; }
           else if (ev.tipo === "mini") minis(d, ev);

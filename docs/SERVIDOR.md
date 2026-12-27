@@ -130,6 +130,7 @@ Before changing a file it keeps a copy (`….before-cece`). Running it twice cha
 | `mini_agentes` | up to six helpers, each with one part of the work and a clean conversation (Standard and Plan sessions) | |
 | `delegar` | hands part of the work to another agent | |
 | `plugins` | all your plugins | 🔐 |
+| `generar` · `comprimir` | pictures, audio, videos and PDFs · makes and opens `.zip`, `.gz`, `.tar` and `.tar.gz` (Standard sessions) | 🔐 |
 | `equipo` | 🤖 drives the whole computer (screen, mouse, keyboard, apps, browser, terminal, files) and creates images, audio, videos and PDFs | — |
 
 **🤖 The `operador` agent** (built in, with `equipo`) is agent mode in the panel. By default it doesn't ask for permission;
@@ -191,6 +192,7 @@ Android app — `/app` (the page to install it), `/movil/app.json` (`{hay, versi
 | `POST /api/movil/consola {"orden", "shell"}` | a command (`cd` changes that phone's folder) |
 | `GET /movil/hola?reto=` | is Cece there? With `reto`, one `sha256("cece-movil\|" + reto + "\|" + key)` per paired phone: the app knows it's its computer without sending the key |
 | `GET /api/movil/biblioteca?ruta=` · `GET /movil/archivo?ruta=` (with Range) | list · view or play. `ruta` is in the library, or `pc:/a/full/path` in the computer |
+| `GET /movil/hecho/ID` (with Range; `?descargar=1`) | something the AI made in a session. The IDs come in the `hecho` events of `/api/chat` and in `hechos` of `GET /api/chats/ID`; only what is noted there can be read |
 | `GET /api/movil/sitios` · `GET /api/movil/videos` | the computer's places (Desktop, Downloads, disks…) · all its videos, with where you left them |
 | `GET /api/movil/info?ruta=` · `GET /movil/miniatura?ruta=` · `POST /api/movil/posicion {"ruta", "t", "dura"}` | length, tracks, subtitles · a picture · where you are |
 | `POST /api/movil/biblioteca/subir?ruta=` (multipart) · `/carpeta` · `/borrar` | upload · new folder · to the trash (only in the library) |

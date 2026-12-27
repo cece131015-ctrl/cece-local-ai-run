@@ -22,6 +22,7 @@
 #include "integrar.hpp"
 #include "internet.hpp"
 #include "monitor.hpp"
+#include "hechos.hpp"
 #include "movil.hpp"
 #include "notas.hpp"
 #include "optimizar.hpp"
@@ -504,6 +505,16 @@ class Servidor {
         const auto r = preguntas_[id];
         preguntas_.erase(id);
         return r.first ? r.second : "(the user didn't answer: decide what's most reasonable)";
+    }
+
+    // 🎁 Lo que ha creado (una imagen, un vídeo, un .zip, una página) sale en el chat, para verlo y descargarlo.
+    static void contar_hecho(const fs::path & p, const ConversacionAgente & conv, EmisorSSE & em) {
+        const nlohmann::json h = hechos::apuntar(p, conv.chat);
+        if (!h.is_object()) return;
+        jsonv ev = jsonv::parse(h.dump(-1, ' ', false, nlohmann::json::error_handler_t::replace));
+        ev["tipo"] = "hecho";
+        ev["clase"] = movil::tipo_de(p);
+        em.dato(ev);
     }
 
     bool pedir_permiso(const std::string & nombre, const jsonv & args, ConversacionAgente & conv, bool admin = false) {
@@ -2361,9 +2372,9 @@ class Servidor {
                 const bool pantalla = equipo::disponible(pq);
                 if (pantalla) equipo::escala_por_defecto(mano->lado);
                 for (const auto & h : herramientas_equipo())
-                    if (es_de_manos(h.nombre) && (pantalla || h.nombre == "navegador" || h.nombre == "terminal" || h.nombre == "esperar") &&
+                    if (((es_de_manos(h.nombre) && (pantalla || h.nombre == "navegador" || h.nombre == "terminal" || h.nombre == "esperar")) || (estandar && es_de_crear(h.nombre))) &&
                         std::none_of(p.herramientas.begin(), p.herramientas.end(), [&](const HerramientaAPI & x) { return x.nombre == h.nombre; })) p.herramientas.push_back(h);
-                p.sistema += (p.sistema.empty() ? "" : "\n\n") + AgenteEquipo::instrucciones_manos(pantalla, mano->ve_imagenes);
+                p.sistema += (p.sistema.empty() ? "" : "\n\n") + AgenteEquipo::instrucciones_manos(pantalla, mano->ve_imagenes, estandar);
             }
         }
         AgenteEquipo * const manos = eq ? eq.get() : mano.get();
@@ -2478,14 +2489,15 @@ class Servidor {
                     for (std::string n : partir(cuales, ',')) if (!(n = recortar(n)).empty()) p.pedidas.insert({n, "plugin_" + n});
                     r = explicar_herramientas(p.herramientas, cuales);
                     em.dato({{"tipo", "resultado"}, {"nombre", ll.nombre}, {"texto", cortar(r, 700)}});
-                } else if (manos && es_herramienta_equipo(ll.nombre) && (eq || es_de_manos(ll.nombre))) {
+                } else if (manos && es_herramienta_equipo(ll.nombre) && (eq || es_de_manos(ll.nombre) || es_de_crear(ll.nombre))) {
                     const ResultadoEquipo re = manos->ejecutar(ll.nombre, ll.args);
                     r = re.texto;
                     if (!re.imagen.empty()) imagen = re.imagen;
                     parar = parar || re.parar;
                     jsonv ev = {{"tipo", "resultado"}, {"nombre", ll.nombre}, {"texto", cortar(r, 2000)}};
-                    if (!re.imagen.empty() && !adjuntos::es_memoria(re.imagen)) ev["imagen"] = ruta_txt(ruta(re.imagen).filename());
+                    if (re.hecho.empty() && !re.imagen.empty() && !adjuntos::es_memoria(re.imagen)) ev["imagen"] = ruta_txt(ruta(re.imagen).filename());
                     em.dato(ev);
+                    if (!re.hecho.empty()) contar_hecho(re.hecho, conv, em);
                 } else if (con_web && internet::es_mia(ll.nombre)) {
                     // (como mucho una quinta parte del contexto: ≈ 3 letras por token)
                     const internet::Salida x2 = internet::ejecutar(ll.nombre, ll.args, ve || tiene_ojos(modelo), buscador, std::clamp<size_t>((size_t) ctx * 3 / 5, 2000, 24000));
@@ -2526,6 +2538,9 @@ class Servidor {
                 } else {
                     r = herramientas_ejecutar(ll.nombre, ll.args, conv, permitidas);
                     em.dato({{"tipo", "resultado"}, {"nombre", ll.nombre}, {"texto", cortar(r, 2000)}});
+                    fs::path pagina;
+                    if (ll.nombre == "escribir_archivo" && !empieza(r, "ERROR") && ll.args.is_object() && ll.args.contains("ruta") && ll.args["ruta"].is_string() && es_pagina(ruta(ll.args["ruta"].get<std::string>())) &&
+                        ruta_en_espacio(ll.args["ruta"].get<std::string>(), pagina)) contar_hecho(pagina, conv, em);
                 }
                 resultados += (resultados.empty() ? "" : "\n") + texto_resultado(r);
                 if (parar || hay_dicho()) break;
@@ -2729,7 +2744,8 @@ class Servidor {
                         for (const char * k : {"ruta", "consulta", "url", "texto", "orden", "codigo", "accion"})
                             if (que.empty() && d["args"].contains(k) && d["args"][k].is_string()) que = d["args"][k].get<std::string>();
                     padre->dato({{"tipo", "mini"}, {"n", n}, {"estado", "trabaja"}, {"herramienta", d.value("nombre", std::string())}, {"que", cortar(que.substr(0, que.find('\n')), 120)}});
-                } else if (t == "permiso" || t == "pregunta") {
+                } else if (t == "hecho") padre->dato(d);
+                else if (t == "permiso" || t == "pregunta") {
                     jsonv x = d;
                     x["ayudante"] = nombre;
                     padre->dato(x);
@@ -2753,6 +2769,7 @@ class Servidor {
                 sub.agente = conv.agente.empty() ? "estandar" : conv.agente;
                 sub.profundidad = conv.profundidad + 1;
                 sub.permisos = conv.permisos;
+                sub.chat = conv.chat;
                 sub.modelo = conv.modelo;
                 sub.nivel = conv.nivel;
                 sub.acceso = conv.acceso;
@@ -3054,7 +3071,14 @@ class Servidor {
         srv_.Get(R"(/api/chats/([A-Za-z0-9._-]{1,120}))", [](const httplib::Request & q, httplib::Response & r) {
             Chat c;
             if (!cargar_chat(q.matches[1], c)) return error_openai(r, 404, "not found");
-            responder_json(r, jsonv::parse(chat_a_json(c).dump()));
+            jsonv j = jsonv::parse(chat_a_json(c).dump());
+            j["hechos"] = jsonv::array();
+            for (const auto & h : hechos::de_chat(q.matches[1])) {
+                jsonv x = jsonv::parse(h.dump(-1, ' ', false, nlohmann::json::error_handler_t::replace));
+                x["clase"] = movil::tipo_de(ruta(h.value("ruta", "")));
+                j["hechos"].push_back(x);
+            }
+            responder_json(r, j);
         });
         srv_.Delete(R"(/api/chats/([A-Za-z0-9._-]{1,120}))", [](const httplib::Request & q, httplib::Response & r) {
             responder_json(r, {{"ok", borrar_chat(q.matches[1])}});

@@ -2,6 +2,18 @@
 
 Newest first. Back to the [README](../README.md). (Entries before 4.10 are kept in Spanish, as they were written.)
 
+## 🎁 6.5.0: the AI makes files, you see them in the chat, and models download faster
+
+- **🎁 What the AI makes comes out in the chat.** Ask a **Standard** session for a picture, a video, a sound, a PDF, a web page or a `.zip`: you see it (or play it) under the answer and can download it,
+  on the computer and on the phone, also when you open the session again. Until now only the agent that drives the whole computer could make them, and the chat didn't show them.
+- **🗜 `comprimir`, a new tool:** makes and opens `.zip`, `.gz`, `.tar` and `.tar.gz` without any other program (up to 4 GB in a `.zip`; more, in a `.tar.gz`). When it opens one, nothing can get out of the folder it
+  goes to, what you already had there isn't replaced unless you ask for it, and a damaged archive is reported instead of being taken as good.
+- **⚡ Big models download in several connections at once** (6; `cece settings connections 8`, from 1 to 16, or `--connections` with `install`). Most servers limit each connection, so together they go
+  faster: in our test, three connections took a third of the time. If your line was already full with one, it won't change. It's the same for every model.
+  - Cut it, close Cece or lose the Internet: it goes on where it was, each part with its own.
+  - The progress now says how much there is, the speed and the time left.
+  - A small file, a server that can't send parts or a disk without room to join them: with one connection, as before.
+
 ## 🐝 6.4.0: helpers, a memory that fills itself in, and private means private
 
 - **☁️ Models by API work better and answer sooner:**

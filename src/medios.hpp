@@ -10,6 +10,7 @@
 #pragma once
 
 #include "equipo.hpp"
+#include "hechos.hpp"
 #include "util.hpp"
 
 #include <cpp-httplib/httplib.h>
@@ -456,6 +457,16 @@ class Medios {
                 r.set_header("Content-Disposition", "attachment; filename*=UTF-8''" + httplib::encode_uri_component(ruta_txt(f.filename())));
             r.set_header("X-Content-Type-Options", "nosniff");
             r.set_file_content(ruta_txt(f), m);  // (con Range: se puede saltar en los vídeos)
+        });
+        // 🎁 Lo que la IA ha creado en un chat (hechos.hpp), por su número: se ve en el chat (fotos, vídeos y sonidos) o se descarga.
+        srv.Get(R"(/movil/hecho/([A-Za-z0-9]{20}))", [](const httplib::Request & q, httplib::Response & r) {
+            const fs::path f = hechos::buscar(q.matches[1]);
+            std::error_code ec;
+            if (f.empty() || !fs::is_regular_file(f, ec)) return mal(r, 404, "that file isn't there any more");
+            if (q.has_param("descargar") || tipo_de(f) == "archivo") r.set_header("Content-Disposition", "attachment; filename*=UTF-8''" + httplib::encode_uri_component(ruta_txt(f.filename())));
+            r.set_header("X-Content-Type-Options", "nosniff");
+            r.set_header("Cache-Control", "no-cache");
+            r.set_file_content(ruta_txt(f), mime_de(f));
         });
         // 🖼 Una foto pequeña de una foto o de un vídeo; se guarda para la próxima.
         srv.Get("/movil/miniatura", [this](const httplib::Request & q, httplib::Response & r) {

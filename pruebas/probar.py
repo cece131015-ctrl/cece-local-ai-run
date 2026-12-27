@@ -937,6 +937,205 @@ class Servidor:
         threading.Thread(target=self.srv.serve_forever, daemon=True).start()
 
 
+def probar_descarga_multi():
+    """⚡ Varias conexiones a la vez: el archivo se parte, cada una pide su trozo, y sale entero.  También si se corta, si se mata el programa a medias,
+    si se cambia el ajuste, si se corta al juntar los trozos, y con servidores que no saben de trozos."""
+    datos = os.urandom(6_000_000)
+    cerrojo = threading.Lock()
+
+    class Servidor:
+        def __init__(self, modo="bien", velocidad=0):
+            yo = self
+            self.rangos, self.enviado, self.a_la_vez, self.maximo, self.cortados = [], 0, 0, 0, set()
+
+            class H(http.server.BaseHTTPRequestHandler):
+                protocol_version = "HTTP/1.1"
+                def log_message(self, *a): pass
+                def do_GET(self):
+                    m = re.match(r"bytes=(\d+)-(\d+)?", self.headers.get("Range") or "")
+                    if modo == "403":
+                        self.send_response(403); self.send_header("Content-Length", "0"); self.end_headers(); return
+                    entero = not m or modo == "sin" or (modo == "miente" and self.headers["Range"] != "bytes=0-0")
+                    desde, hasta = (0, len(datos) - 1) if entero else (int(m.group(1)), min(int(m.group(2) or len(datos) - 1), len(datos) - 1))
+                    trozo = datos[desde:hasta + 1]
+                    self.send_response(200 if entero else 206)
+                    if not entero: self.send_header("Content-Range", f"bytes {desde}-{hasta}/{len(datos)}")
+                    self.send_header("Content-Length", str(len(trozo)))
+                    self.end_headers()
+                    with cerrojo:
+                        yo.rangos.append(None if entero else (desde, hasta))
+                        yo.a_la_vez += 1
+                        yo.maximo = max(yo.maximo, yo.a_la_vez)
+                        corta = modo == "corta" and hasta > desde and hasta not in yo.cortados
+                        yo.cortados.add(hasta)
+                    if corta: trozo = trozo[:len(trozo) // 2]
+                    try:
+                        for i in range(0, len(trozo), 50_000):
+                            self.wfile.write(trozo[i:i + 50_000]); self.wfile.flush()
+                            with cerrojo: yo.enviado += len(trozo[i:i + 50_000])
+                            if velocidad: time.sleep(50_000 / velocidad)
+                        if corta: self.connection.shutdown(socket.SHUT_RDWR); self.close_connection = True
+                    except OSError: self.close_connection = True
+                    finally:
+                        with cerrojo: yo.a_la_vez -= 1
+            self.s = http.server.ThreadingHTTPServer(("127.0.0.1", 0), H)
+            self.s.daemon_threads = True
+            self.s.handle_error = lambda *a: None
+            threading.Thread(target=self.s.serve_forever, daemon=True).start()
+        def url(self, n): return f"http://127.0.0.1:{self.s.server_address[1]}/{n}"
+
+    casa = pathlib.Path(tempfile.mkdtemp(prefix="cece-multi-"))
+    env = dict(ENV, CECE_HOME=str(casa / "casa"), CECE_PRUEBA_SIN_ESPERA="1", CECE_CONEXIONES="4", CECE_MULTI_MIN="1000000", NO_PROXY="127.0.0.1", no_proxy="127.0.0.1")
+    orden = lambda n, s: ["__probar-bajar", s.url(n), str(casa / n), str(len(datos))]
+    bajar = lambda n, s, **mas: prog(orden(n, s), env=dict(env, **mas), timeout=120)
+    igual = lambda n: (casa / n).is_file() and (casa / n).read_bytes() == datos
+    restos = lambda: sorted(p.name for p in casa.iterdir() if p.is_file() and p.suffix != ".bin")
+    servidores = []
+    def nuevo(*a, **k): servidores.append(Servidor(*a, **k)); return servidores[-1]
+    try:
+        s = nuevo()
+        c, t = bajar("a.bin", s)
+        comprobar("descarga: en cuatro conexiones a la vez, y sale entera", c, f"{t}\nigual {igual('a.bin')} trozos {len({r[0] for r in s.rangos if r and r[1] > 0})} restos {restos()}", 0,
+                  ["4 connections at once", "BAJAR BIEN", "igual True trozos 4 restos []"])
+        s = nuevo("corta")
+        c, t = bajar("b.bin", s)
+        comprobar("descarga: cada conexión se corta una vez, y sigue por donde iba", c, f"{t}\nigual {igual('b.bin')} de más {s.enviado > len(datos) * 1.1} restos {restos()}", 0, ["BAJAR BIEN", "igual True de más False restos []"])
+        for modo, que in (("sin", "no sabe de trozos"), ("miente", "dice que sabe de trozos y manda el archivo entero")):
+            s = nuevo(modo)
+            c, t = bajar(modo + ".bin", s)
+            comprobar(f"descarga: un servidor que {que}: de una sola, y entera", c, f"{t}\nigual {igual(modo + '.bin')} restos {restos()}", 0, ["BAJAR BIEN", "igual True restos []"])
+        s = nuevo("403")
+        c, t = bajar("p.bin", s)
+        comprobar("descarga: sin permiso, se dice por qué", c, t, 1, ["BAJAR MAL", "HTTP 403", "accept its license"])
+        # 💥 Se mata el programa a medias (y sus curl): lo bajado se aprovecha, aunque se haya cambiado el número de conexiones.
+        s = nuevo(velocidad=400_000)
+        con = {"start_new_session": True} if os.name != "nt" else {}
+        p = subprocess.Popen([PROGRAMA, *orden("m.bin", s)], env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, **con)
+        fin = time.time() + 60
+        while s.enviado < 2_500_000 and time.time() < fin: time.sleep(0.05)
+        if os.name == "nt": subprocess.run(["taskkill", "/T", "/F", "/PID", str(p.pid)], capture_output=True)
+        else: os.killpg(p.pid, signal.SIGKILL)
+        p.wait()
+        time.sleep(0.5)
+        habia = sum(f.stat().st_size for f in casa.glob("m.bin.part.c*") if f.suffix != ".h")
+        s2 = nuevo()
+        c, t = bajar("m.bin", s2, CECE_CONEXIONES="2")
+        comprobar("descarga: se mata a medias y la siguiente vez sigue por donde iba", c, f"{t}\nigual {igual('m.bin')} había {habia > 1_500_000} menos {s2.enviado < len(datos) - 1_000_000} restos {restos()}\n{habia} {s2.enviado}", 0,
+                  ["4 connections at once (it goes on where it was)", "BAJAR BIEN", "igual True había True menos True restos []"])
+        # Se cortó al juntar los trozos: se acaba de juntar, sin volver a bajar nada.
+        t4 = len(datos) // 4
+        (casa / "j.bin.part").write_bytes(datos[:t4 + 1234])
+        for i in (1, 2, 3): (casa / f"j.bin.part.c{i}of4-{len(datos)}").write_bytes(datos[i * t4:(i + 1) * t4])
+        (casa / "j.bin.part.c0of3-999").write_bytes(b"de otro archivo")
+        s = nuevo()
+        c, t = bajar("j.bin", s)
+        comprobar("descarga: cortada al juntar los trozos, se acaba sin bajar nada otra vez", c, f"{t}\nigual {igual('j.bin')} pedido {s.rangos} restos {restos()}", 0, ["BAJAR BIEN", "igual True pedido [(0, 0)] restos []"])
+        # El ajuste.
+        c1, t1 = prog(["settings", "connections", "3"], env=env)
+        s = nuevo()
+        c2, t2 = bajar("e.bin", s, CECE_CONEXIONES="")
+        c3, t3 = prog(["settings", "connections", "40"], env=env)
+        comprobar("descarga: «cece settings connections 3»", c1 or c2, t1 + t2 + t3 + f"\nigual {igual('e.bin')}", 0, ["3 connections at once", "igual True", "from 1 to 16"])
+    finally:
+        for s in servidores: s.s.shutdown()
+        shutil.rmtree(casa, ignore_errors=True)
+
+
+def probar_comprimir():
+    """🗜 «comprimir»: lo que crea lo entienden zipfile, tarfile y gzip de Python, abre lo que hacen ellos, y nada sale de la carpeta."""
+    import gzip, io, tarfile, zipfile
+    casa = pathlib.Path(tempfile.mkdtemp(prefix="cece-comp-"))
+    env = dict(ENV, CECE_HOME=str(casa / "casa"))
+    d = casa / "trabajo"
+    d.mkdir()
+    def usar(**a):
+        (casa / "p.json").write_text(json.dumps(a, ensure_ascii=False), encoding="utf-8")
+        return prog(["__probar-comprimir", str(d), str(casa / "p.json")], env=env, timeout=240)
+    largo = "carpeta con un nombre bastante largo/" * 4 + "y un archivo con su ñandú dentro.txt"
+    que = {"uno.txt": b"a" * 5000, "src/dos ñ €.txt": "segunda línea — ñ\n".encode() * 300, "src/vacio.txt": b"", "src/" + largo: b"hondo",
+           "src/azar.bin": os.urandom(9_000_000), "src/grande.txt": b"".join(b"linea %d de un registro\n" % i for i in range(400_000))}
+    if os.name == "nt": que.pop("src/" + largo)  # (más de 260 letras con la carpeta temporal)
+    for n, x in que.items():
+        (d / n).parent.mkdir(parents=True, exist_ok=True)
+        (d / n).write_bytes(x)
+    (d / "src" / "hueca").mkdir()
+    if os.name != "nt": (d / "uno.txt").chmod(0o755)
+    arbol = lambda r: {p.relative_to(r).as_posix(): p.read_bytes() for p in r.rglob("*") if p.is_file()}
+    try:
+        for ext in ("zip", "tar", "tar.gz", "tgz"):
+            c, t = usar(accion="crear", salida="src/paquete." + ext, rutas=["uno.txt", "src"])  # (dentro de lo que se comprime: no se mete a sí mismo)
+            f = d / "src" / ("paquete." + ext)
+            if ext == "zip":
+                with zipfile.ZipFile(f) as z: malo, py = z.testzip(), {i.filename: z.read(i) for i in z.infolist() if not i.is_dir()}; hueca = "src/hueca/" in z.namelist(); anio = z.infolist()[0].date_time[0]
+            else:
+                with tarfile.open(f) as z: malo, py = None, {i.name: z.extractfile(i).read() for i in z.getmembers() if i.isfile()}; hueca = "src/hueca" in z.getnames(); anio = time.localtime(z.getmembers()[0].mtime).tm_year
+            c2, t2 = usar(accion="abrir", ruta="src/paquete." + ext, destino="sale-" + ext)
+            sale = d / ("sale-" + ext)
+            comprobar(f"comprimir: .{ext}, lo entiende Python y vuelve igual", c or c2, f"{t}{t2}\npython {malo is None and py == que} vuelve {arbol(sale) == que} hueca {hueca and (sale / 'src' / 'hueca').is_dir()} "
+                      f"fecha {anio == time.localtime().tm_year} ejecutable {os.name == 'nt' or os.access(sale / 'uno.txt', os.X_OK)} encoge {f.stat().st_size < sum(map(len, que.values())) * 0.75}", 0,
+                      ["Created", f"({len(que)} files", "HECHO paquete." + ext, "Opened", "python True vuelve True hueca True fecha True ejecutable True"] + ([] if ext == "tar" else ["encoge True"]))
+            f.unlink()
+        c, t = usar(accion="crear", salida="g.txt.gz", rutas=["src/grande.txt"])
+        c2, t2 = usar(accion="abrir", ruta="g.txt.gz")
+        comprobar("comprimir: .gz de un archivo", c or c2, f"{t}{t2}\npython {gzip.decompress((d / 'g.txt.gz').read_bytes()) == que['src/grande.txt']} vuelve {(d / 'g.txt').read_bytes() == que['src/grande.txt']}", 0, ["python True vuelve True"])
+        # Lo que hacen otros programas.
+        with zipfile.ZipFile(d / "py.zip", "w", zipfile.ZIP_DEFLATED) as z:
+            for n, x in que.items(): z.writestr(n, x)
+        with tarfile.open(d / "py.tar.gz", "w:gz", format=tarfile.PAX_FORMAT) as z:
+            for n in que: z.add(d / n, n)
+        with tarfile.open(d / "gnu.tar", "w", format=tarfile.GNU_FORMAT) as z:
+            for n in que: z.add(d / n, n)
+        r = {n: (usar(accion="abrir", ruta=n), arbol(d / n.split(".")[0]) == que) for n in ("py.zip", "gnu.tar")}
+        shutil.rmtree(d / "py")
+        r["py.tar.gz"] = (usar(accion="abrir", ruta="py.tar.gz"), arbol(d / "py") == que)
+        comprobar("comprimir: abre los .zip y .tar de otros, en una carpeta con su nombre", sum(x[0][0] for x in r.values()), "\n".join(x[0][1] for x in r.values()) + f"\nbien {[x[1] for x in r.values()]}", 0, ["bien [True, True, True]"])
+        # Lo que ya hay no se pisa, si no se pide.
+        (d / "py" / "uno.txt").write_bytes(b"lo mio")
+        c, t = usar(accion="abrir", ruta="py.tar.gz")
+        mio = (d / "py" / "uno.txt").read_bytes()
+        c2, t2 = usar(accion="abrir", ruta="py.tar.gz", reemplazar=True)
+        comprobar("comprimir: no pisa lo que ya hay, salvo que se pida", c or c2, f"{t}{t2}\nmio {mio} luego {(d / 'py' / 'uno.txt').read_bytes() == que['uno.txt']}", 0, [f"{len(que)} files were already in", "stayed as they were", "mio b'lo mio' luego True"])
+        # 🛡 Nombres que apuntan fuera, y archivos rotos.
+        with zipfile.ZipFile(d / "malo.zip", "w") as z:
+            for n in ("../fuera1.txt", "a/../../fuera2.txt", "/fuera3.txt", "C:/fuera4.txt", ".. /fuera6.txt", "bien.txt"): z.writestr(n, b"x")
+            z.writestr("..?fuera5.txt", b"x")
+        b = (d / "malo.zip").read_bytes().replace(b"..?fuera5.txt", b"..\\fuera5.txt")
+        (d / "malo.zip").write_bytes(b)
+        with tarfile.open(d / "malo.tar", "w") as z:
+            for n in ("../fuera7.txt", "bien.txt"):
+                i = tarfile.TarInfo(n); i.size = 1; z.addfile(i, io.BytesIO(b"x"))
+            i = tarfile.TarInfo("enlace"); i.type = tarfile.SYMTYPE; i.linkname = str(casa); z.addfile(i)
+            i = tarfile.TarInfo("enlace/fuera8.txt"); i.size = 1; z.addfile(i, io.BytesIO(b"x"))
+        c, t = usar(accion="abrir", ruta="malo.zip")
+        c2, t2 = usar(accion="abrir", ruta="malo.tar", destino="malotar")
+        dentro = sorted(arbol(d / "malo")) + sorted(arbol(d / "malotar"))
+        fuera = [p.name for p in casa.rglob("*fuera*") if not (p.is_relative_to(d / "malotar") if hasattr(p, "is_relative_to") else str(p).startswith(str(d / "malotar")))]
+        comprobar("comprimir: 🛡 nada sale de la carpeta («..», rutas enteras, unidades, enlaces)", c or c2, f"{t}{t2}\ndentro {dentro} fuera {fuera}", 0,
+                  ["6 things couldn't be taken out", "points outside the folder", "dentro ['bien.txt', 'bien.txt', 'enlace/fuera8.txt'] fuera []"])
+        b = bytearray((d / "py.zip").read_bytes())
+        (d / "corto.zip").write_bytes(b[:len(b) // 2])
+        b[60] ^= 0xFF
+        (d / "roto.zip").write_bytes(b)
+        g = (d / "g.txt.gz").read_bytes()
+        (d / "corto.gz").write_bytes(g[:len(g) // 2])
+        (d / "corto.tar").write_bytes((d / "gnu.tar").read_bytes()[:3_000_000])
+        (d / "nada.zip").write_bytes(b"PK")
+        (d / "texto.rar").write_bytes(b"Rar!")
+        res = {n: usar(accion="abrir", ruta=n) for n in ("corto.zip", "roto.zip", "corto.gz", "corto.tar", "nada.zip", "texto.rar", "noesta.zip")}
+        comprobar("comprimir: un archivo roto se dice (y no se da por bueno)", 0, "\n".join(f"{n}: {c} {t}" for n, (c, t) in res.items()), 0,
+                  ["corto.zip: 1 ERROR: the zip is cut", "roto.zip: 0 Opened", "1 thing couldn't be taken out (", ": damaged)", "corto.gz: 1 ERROR: the gzip is cut", "corto.tar: 1 ERROR: the tar is cut", "nada.zip: 1 ERROR", "I don't know this format", "it doesn't exist"])
+        # Un .zip viejo de Windows (página 850), y con contraseña.
+        with zipfile.ZipFile(d / "viejo.zip", "w") as z: z.writestr("a?o.txt", b"x")
+        (d / "viejo.zip").write_bytes((d / "viejo.zip").read_bytes().replace(b"a?o.txt", b"a\xa4o.txt"))
+        c, t = usar(accion="abrir", ruta="viejo.zip")
+        comprobar("comprimir: la ñ de un .zip viejo de Windows", c, f"{t}\n{sorted(arbol(d / 'viejo'))}", 0, ["['año.txt']"])
+        malas = [usar(accion="crear", salida="x.7z", rutas=["uno.txt"]), usar(accion="crear", salida="x.gz", rutas=["src"]), usar(accion="crear", salida="x.zip", rutas=["noesta"]), usar(accion="crear", salida="x.zip"), usar(accion="otra")]
+        comprobar("comprimir: lo que no se puede, se explica (y no deja nada a medias)", 0, "\n".join(f"{c} {t}" for c, t in malas) + f"\n{[p.name for p in d.iterdir() if p.name.startswith('x.') or p.suffix == '.tmp']}", 0,
+                  ["unknown format", "holds one file", "it doesn't exist", "«rutas» is missing", "must be crear", "\n[]"])
+    finally:
+        shutil.rmtree(casa, ignore_errors=True)
+
+
 def probar_descarga(modelo):
     """🔁 Una descarga a la que se le corta la conexión varias veces acaba sola y entera, y un 404 no la deja esperando."""
     datos = pathlib.Path(modelo).read_bytes()
@@ -2682,7 +2881,7 @@ def probar_manos():
         env.pop("WAYLAND_DISPLAY", None)
     registro = open(casa / "salida.txt", "wb")
     srv = subprocess.Popen([PROGRAMA, "serve", "--port", str(puerto), "--sin-movil", "--sin-color"], env=env, stdout=registro, stderr=subprocess.STDOUT)
-    token = [""]
+    token, creados, ultimo = [""], [], [""]
 
     def pedir(metodo, ruta, cuerpo=None):
         h = http.client.HTTPConnection("127.0.0.1", puerto, timeout=180)
@@ -2709,6 +2908,8 @@ def probar_manos():
                 permisos.append(f"{e['nombre']}:{e['args'].get('accion', '')}")
                 pedir("POST", "/api/permiso", {"id": e["id"], "si": deja})
             elif e["tipo"] == "resultado": hechos.append(e["texto"])
+            elif e["tipo"] == "hecho": creados.append(e)
+            elif e["tipo"] == "fin": ultimo[0] = e["chat"]
             elif e["tipo"] == "texto": dicho += e["texto"]
             elif e["tipo"] == "error": dicho += "✗ " + e["texto"]
         h.close()
@@ -2749,6 +2950,36 @@ def probar_manos():
         comprobar("🖐 en una charla, solo si lo pides; si no lo permites, no lo hace; y «solo mirar» no tiene manos", 0,
                   f"{p2} {d2} · no permitido {'didn' in str(visto['buena'][-1]) or any('allow' in str(c) for c in visto['buena'])} · sin pedirlo {'opens a real browser window' in s3} · leer {'opens a real browser window' in s4} · fuera {'opens a real browser window' in s5} {p5} {any('cartera' in v for v in visitas)}", 0,
                   ["['navegador:pulsar'] No lo has permitido.", "no permitido True · sin pedirlo False · leer False · fuera False [] False"])
+        # 🎁 Crear cosas: una imagen, una página y un .zip con las dos.  Salen en el chat (también al volver a abrirlo) y se descargan; sin la galleta del panel, no.
+        guion(llamar("generar", tipo="imagen", svg='<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"><rect width="10" height="10" fill="#f00"/></svg>', ancho=64, alto=64, archivo="sol.png"),
+              llamar("escribir_archivo", ruta="web/index.html", contenido="<h1>Hola</h1>"), llamar("comprimir", accion="crear", salida="todo.zip", rutas=["sol.png", "web"]), "Listo.")
+        hechos, permisos, dicho = charlar(mensaje="hazme un dibujo de un sol, una web y mételo en un zip", modo="estandar", acceso="preguntar")
+        def archivo(id_, galleta=True, mas=""):
+            h = http.client.HTTPConnection("127.0.0.1", puerto, timeout=30)
+            h.request("GET", "/movil/hecho/" + id_ + mas, headers={"Cookie": cookie} if galleta else {})
+            r = h.getresponse()
+            return r.status, r.read(), r.getheader("Content-Disposition") or "", r.getheader("Content-Type") or ""
+        h = http.client.HTTPConnection("127.0.0.1", puerto, timeout=30)
+        h.request("GET", "/")
+        r = h.getresponse(); r.read()
+        cookie = (r.getheader("Set-Cookie") or "").split(";")[0]
+        bajados = {x["nombre"]: archivo(x["id"]) for x in creados}
+        import io, zipfile
+        try: dentro = sorted(zipfile.ZipFile(io.BytesIO(bajados["todo.zip"][1])).namelist())
+        except Exception as e: dentro = repr(e)
+        vuelto = json.loads(pedir("GET", "/api/chats/" + ultimo[0])[1]).get("hechos", [])
+        comprobar("🎁 crea una imagen, una página y un .zip: salen en el chat, se ven y se descargan", 0,
+                  "\n".join(cortar_t(x, 300) for x in hechos) + f"\npermisos {permisos} {dicho}\ncreados {[(x['nombre'], x['clase']) for x in creados]}\n"
+                  f"png {bajados.get('sol.png', (0, b''))[1][:4]} {bajados.get('sol.png', (0, 0, 0, ''))[2:]} zip {dentro} página {bajados.get('index.html', (0, 0, ''))[2]}\n"
+                  f"sin galleta {[archivo(x['id'], False)[0] for x in creados]} otro {archivo('a' * 20)[0]} al volver {[x['nombre'] for x in vuelto] == [x['nombre'] for x in creados]}", 0,
+                  ["permisos ['generar:', 'escribir_archivo:', 'comprimir:crear'] Listo.", "creados [('sol.png', 'foto'), ('index.html', 'archivo'), ('todo.zip', 'archivo')]", "png b'\\x89PNG' ('', 'image/png')",
+                   "zip ['sol.png', 'web/', 'web/index.html'] página attachment", "sin galleta [403, 403, 403] otro 404 al volver True"])
+        creados.clear()
+        guion(llamar("comprimir", accion="crear", salida="no.zip", rutas=["sol.png"]), "Vale.")
+        hechos, _, _ = charlar(deja=False, mensaje="haz un zip", modo="estandar", acceso="preguntar")
+        guion(llamar("comprimir", accion="crear", salida="no2.zip", rutas=["sol.png"]), "Vale.")
+        charlar(mensaje="haz un zip", modo="estandar", acceso="leer")
+        comprobar("🎁 …y si no lo permites, o la sesión solo mira, no crea nada", 0, f"{hechos}\n{creados} {(obra / 'no.zip').exists()} {(obra / 'no2.zip').exists()}", 0, ["didn't allow", "[] False False"])
         if xvfb:
             sitio = {}
             def boton(u):
@@ -3253,6 +3484,8 @@ def main():
     api("Groq: --max llega como max_completion_tokens", ["chat", g, "--max", "900"], ["tope=900"])
     api("Groq: no cabe en el minuto con tanta respuesta → pide menos", ["chat", g + "-prueba-minuto"], ["Groq allows 8000 tokens per minute", "eco: groq", "tope="])
     api("Groq: hay que esperar un poco → espera y sigue sola", ["chat", g + "-prueba-espera"], ["waiting 2 s", "eco: groq"], no_espera=["✗"])
+    probar_descarga_multi()
+    probar_comprimir()
     # (sin relevo, para ver lo que dice cada empresa: con él contestaría otra)
     p("nube: quitar el relevo", ["keys", "auto", "failover", "off"], ["failover"])
     api("Groq: la conversación no cabe en el plan → lo explica", ["chat", g + "-prueba-enorme"], ["too big for your plan (8000 tokens per minute)"])

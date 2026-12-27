@@ -9,7 +9,7 @@
 Own C++ engine · OpenAI- and Anthropic-compatible API · web panel · agent that drives the computer · Windows, macOS, Linux, ARM64 and Android
 
 [![Tests](https://github.com/cece131015-ctrl/cece-local-ai-run/actions/workflows/pruebas.yml/badge.svg)](https://github.com/cece131015-ctrl/cece-local-ai-run/actions/workflows/pruebas.yml)
-![Version](https://img.shields.io/badge/version-6.4.0-blue)
+![Version](https://img.shields.io/badge/version-6.5.0-blue)
 ![Systems](https://img.shields.io/badge/Windows%20%7C%20macOS%20%7C%20Linux%20%7C%20ARM64%20%7C%20Android-informational)
 [![License](https://img.shields.io/badge/license-MIT-green)](LICENSE)
 
@@ -64,6 +64,7 @@ cleanly when you close it (the context is saved) and only one can be open.
 ```bash
 cece install qwen3.6-35b-a3b   # downloads the quantization that fits your computer
 cece install https://huggingface.co/Qwen/Qwen3-4B   # 🔗 or paste the page of any model: it finds its GGUF and the version for your computer
+cece settings connections 8    # ⚡ connections at once when downloading a model (6 if you say nothing)
 cece plugins                   # 🔌 what the AI can use: switch each one on or off, add others
 cece voice install             # 🎤 talk to the AI out loud, without Internet (1.3 GB, once)
 cece tunnel internet           # 🌍 Cece from anywhere by SSH, with a key («cece tunnel home»: only your network)
@@ -121,6 +122,9 @@ only a backup** for a model nobody else can open.
 In a **Standard** session (and in a chat, if you ask it to), the AI opens a real browser window, searches, reads the results, clicks, types and chooses, and also opens
 the apps of your computer, reads what's on their screen and uses them with the mouse and the keyboard. That's how it tries what it makes. With «Asks before
 changing» it looks by itself but asks before each click; «Read only» leaves it without hands. `cece settings hands no` turns it off.
+
+**🎁 It also makes things:** pictures, videos, sounds, PDFs, web pages, `.zip`… They come out under the answer, on the computer and on the phone, to see them and download them. A drawing it makes by
+itself; for a picture «like a photo» it needs Stable Diffusion on your computer or the key of OpenAI or Google, and for videos, `ffmpeg`.
 
 ## ⚙️ Settings: everything in one place
 
@@ -257,6 +261,7 @@ cece agent --carpeta ~/project    # where it works
 | 🌐 `navegador` | drives web pages from the inside (Chrome, Edge, Chromium, Brave) |
 | 💻 `terminal` · 📄 files · 📁 `archivos` | any command, any folder · read/write/edit · copy, move, delete (to Cece's trash) |
 | 🎨 `generar` | **creates images, audio, videos and PDFs** |
+| 🗜 `comprimir` | makes and opens `.zip`, `.gz`, `.tar` and `.tar.gz`, with no other program |
 | 📷 `camara` · 🪟 `ventanas` · 🚀 `abrir` | webcam photo · windows · open apps, files and sites |
 
 ### 🎥 Live

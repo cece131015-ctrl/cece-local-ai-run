@@ -269,13 +269,14 @@ inline void literal(Bits & b, int v) {
     else b.huffman(0xC0 + v - 280, 8);
 }
 
-inline void deflate(const uint8_t * d, size_t n, std::vector<uint8_t> & o) {
+// (`ultimo`=false: detrás van más trozos; termina en un byte entero, con un bloque vacío, para poder poner el siguiente a continuación)
+inline void deflate(const uint8_t * d, size_t n, std::vector<uint8_t> & o, bool ultimo = true) {
     static const uint16_t lbase[29] = {3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 15, 17, 19, 23, 27, 31, 35, 43, 51, 59, 67, 83, 99, 115, 131, 163, 195, 227, 258};
     static const uint8_t lext[29] = {0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3, 3, 4, 4, 4, 4, 5, 5, 5, 5, 0};
     static const uint16_t dbase[30] = {1, 2, 3, 4, 5, 7, 9, 13, 17, 25, 33, 49, 65, 97, 129, 193, 257, 385, 513, 769, 1025, 1537, 2049, 3073, 4097, 6145, 8193, 12289, 16385, 24577};
     static const uint8_t dext[30] = {0, 0, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6, 7, 7, 8, 8, 9, 9, 10, 10, 11, 11, 12, 12, 13, 13};
     Bits b(o);
-    b.poner(1, 1);  // último bloque
+    b.poner(ultimo ? 1 : 0, 1);  // ¿último bloque?
     b.poner(1, 2);  // Huffman fijo
     const int kHash = 1 << 15, kVentana = 32768, kCadena = 24;
     std::vector<int32_t> cabeza((size_t) kHash, -1), previo(n, -1);
@@ -317,7 +318,9 @@ inline void deflate(const uint8_t * d, size_t n, std::vector<uint8_t> & o) {
         }
     }
     literal(b, 256);
+    if (!ultimo) b.poner(0, 3);
     b.cerrar();
+    if (!ultimo) o.insert(o.end(), {0, 0, 0xFF, 0xFF});
 }
 
 inline void be32(std::vector<uint8_t> & o, uint32_t v) {

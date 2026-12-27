@@ -32,6 +32,7 @@ using json = nlohmann::json;
 struct Hecho {
     std::string texto;   // lo que se hizo, o «ERROR: …»
     std::string imagen;  // una imagen para que el modelo vea el resultado (si ve)
+    std::string archivo{};  // lo que se ha creado
 };
 
 inline Hecho mal(const std::string & e) { return {"ERROR: " + e, ""}; }
@@ -150,7 +151,7 @@ inline Hecho dibujar(const std::string & svg, const std::string & html_in, int a
         return guardar_base64(pg.llamar("Page.captureScreenshot", o, er, 30000), out, er);
     }, err);
     if (!ok) return mal("couldn't draw the image: " + err);
-    return {"Picture drawn: " + ruta_txt(out) + " (" + std::to_string(ancho) + "x" + std::to_string(alto) + ", " + tam(out) + ").", ruta_txt(out)};
+    return {"Picture drawn: " + ruta_txt(out) + " (" + std::to_string(ancho) + "x" + std::to_string(alto) + ", " + tam(out) + ").", ruta_txt(out), ruta_txt(out)};
 }
 
 // 📄 PDF de un HTML.
@@ -167,7 +168,7 @@ inline Hecho pdf(const std::string & html_in, const fs::path & pedido) {
                               out, er);
     }, err);
     if (!ok) return mal("couldn't make the PDF: " + err);
-    return {"PDF made: " + ruta_txt(out) + " (" + tam(out) + ").", ""};
+    return {"PDF made: " + ruta_txt(out) + " (" + tam(out) + ").", "", ruta_txt(out)};
 }
 
 // ------------------------------------------------------------------ vídeo
@@ -288,9 +289,9 @@ inline Hecho animacion(const std::string & html_in, double segundos, int fps, in
     }
     if (!montar({"-framerate", std::to_string(fps), "-i", ruta_txt(dir / "f%06d.jpg")}, audio, out, err)) return mal(err);
     return {"Video recorded: " + ruta_txt(out) + " (" + std::to_string(ancho) + "x" + std::to_string(alto) + ", " + fmt("%.1f", segundos) +
-                " s a " + std::to_string(fps) + " fps, " + std::to_string(n) + " fotogramas" + (audio.empty() ? "" : ", with audio") + ", " +
+                " s at " + std::to_string(fps) + " fps, " + std::to_string(n) + " frames" + (audio.empty() ? "" : ", with audio") + ", " +
                 tam(out) + ")." + (vista.empty() ? "" : " Here's the middle frame."),
-            ruta_txt(vista)};
+            ruta_txt(vista), ruta_txt(out)};
 }
 
 // 🖼 Pase de imágenes (cada una `segundos` segundos), centradas en ancho×alto.
@@ -326,7 +327,7 @@ inline Hecho pase(const std::vector<fs::path> & imagenes, double segundos, int a
     if (!ok) return mal(err);
     return {"Video made: " + ruta_txt(out) + " (" + std::to_string(imagenes.size()) + " images, " + fmt("%.1f", segundos) + " s each" +
                 (audio.empty() ? "" : ", with audio") + ", " + tam(out) + ").",
-            ""};
+            "", ruta_txt(out)};
 }
 
 // ------------------------------------------------------------------ por API (OpenAI, Google)
@@ -448,7 +449,7 @@ inline Hecho imagen_api(const std::string & prompt, int ancho, int alto, const s
     const std::string datos = adjuntos::desde_base64(b64);
     const fs::path out = con_su_extension(destino(pedido, "imagen", ".png"), datos);
     if (!escribir_archivo(out, datos)) return mal("couldn't write " + ruta_txt(out));
-    return {"Image created with " + std::string(p->nombre) + " (" + mod + "): " + ruta_txt(out) + " (" + tam(out) + ").", ruta_txt(out)};
+    return {"Image created with " + std::string(p->nombre) + " (" + mod + "): " + ruta_txt(out) + " (" + tam(out) + ").", ruta_txt(out), ruta_txt(out)};
 }
 
 // ------------------------------------------------------------------ Stable Diffusion local (stable-diffusion.cpp)
@@ -485,7 +486,7 @@ inline Hecho imagen_sd(const std::string & prog, const fs::path & modelo, const 
     std::error_code ec;
     if (rc != 0 || !fs::exists(out, ec)) return mal("Stable Diffusion failed: " + cortar(recortar(salida), 300));
     return {"Image created on your computer with Stable Diffusion (" + ruta_txt(modelo.filename()) + "): " + ruta_txt(out) + " (" + tam(out) + ").",
-            ruta_txt(out)};
+            ruta_txt(out), ruta_txt(out)};
 }
 
 // ------------------------------------------------------------------ voz
@@ -507,7 +508,7 @@ inline Hecho voz_api(const std::string & texto, const std::string & voz, const s
         fs::remove(out, ec);
         return mal(m);
     }
-    return {"Audio created with OpenAI: " + ruta_txt(out) + " (" + tam(out) + ").", ""};
+    return {"Audio created with OpenAI: " + ruta_txt(out) + " (" + tam(out) + ").", "", ruta_txt(out)};
 }
 
 // La voz del sistema a un WAV.  "" si fue bien; si no, por qué.
@@ -622,11 +623,11 @@ inline Hecho audio(const std::string & texto, const std::string & voz, const std
                 fs::copy_file(w, out, fs::copy_options::overwrite_existing, ec);
                 fs::remove(w, ec);
             }
-            return {"Audio created with the system voice: " + ruta_txt(out) + " (" + tam(out) + "; in WAV: for " + e + " ffmpeg is needed).", ""};
+            return {"Audio created with the system voice: " + ruta_txt(out) + " (" + tam(out) + "; in WAV: for " + e + " ffmpeg is needed).", "", ruta_txt(out)};
         }
         fs::remove(w, ec);
     }
-    return {"Audio created with the system voice: " + ruta_txt(out) + " (" + tam(out) + ").", ""};
+    return {"Audio created with the system voice: " + ruta_txt(out) + " (" + tam(out) + ").", "", ruta_txt(out)};
 }
 
 // ------------------------------------------------------------------ la herramienta

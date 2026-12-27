@@ -129,7 +129,7 @@ inline int cpu_take(const CpuBusRates& r, double blob, int n, const std::vector<
 }  // namespace cece::prefill
 // ==================================================================================================================================================
 
-static const char * kVersion = "6.4.0";
+static const char * kVersion = "6.5.0";
 static bool g_verbose = false;
 
 // ------------------------------------------------------------------ argumentos
@@ -182,7 +182,7 @@ static const std::map<std::string, std::string> & alias_opciones() {
         {"--open", "--abrir"}, {"--sounds", "--sonidos"}, {"--write", "--escribir"}, {"--yes", "--si"}, {"-y", "--si"}, {"--continue", "--continuar"},
         {"--context", "--contexto"}, {"--system", "--sistema"}, {"--think", "--pensar"}, {"--no-think", "--sin-pensar"},
         {"--no-thinking", "--sin-pensar"}, {"--quant", "--cuant"}, {"--choose", "--elegir"}, {"--no-color", "--sin-color"},
-        {"--threads", "--hilos"}, {"--think-cloud", "--pensar-nube"}, {"--mode", "--modo"}, {"--no-check", "--sin-revisar"}, {"--no-memory", "--sin-memoria"},
+        {"--threads", "--hilos"}, {"--think-cloud", "--pensar-nube"}, {"--connections", "--conexiones"}, {"--mode", "--modo"}, {"--no-check", "--sin-revisar"}, {"--no-memory", "--sin-memoria"},
         {"--no-plugins", "--sin-plugins"}, {"--no-speculative", "--sin-especulativa"}, {"--speculative", "--especulativa"},
         {"--draft", "--borrador"}, {"--no-vision", "--sin-vision"}, {"--no-engram", "--sin-engram"}, {"--no-phone", "--sin-movil"},
         {"--phone-port", "--movil-puerto"}, {"--library", "--biblioteca"}, {"--no-predictor", "--sin-adivino"},
@@ -383,6 +383,7 @@ static const Ajuste kAjustes[] = {
     {"permissions", "--permissions", "ask|free|admin", "🔐 what the agent may do on the computer: ask = it asks you before each action; free = it acts without asking, without administrator (default); admin = it acts without asking, as administrator (the system asks you once, at start)"},
     {"manos", "--sin-manos", "si/no", "🖐 normal sessions can use the browser and the apps of this computer (asking first, unless you give them full access)"},
     {"notas", "--sin-notas", "si/no", "🧠 the AI notes down by itself what's worth remembering about you (you see and delete it in Memory)"},
+    {"conexiones", "--conexiones", "num", "⚡ connections at once when downloading a model (1-16; default 6: big files download much faster)"},
     {"optimizar", "--sin-optimizar", "si/no", "🧹 at start, idle programs give back the RAM they don't need (Windows; nothing is closed)"},
     {"cerrar", "--cerrar", "texto", "🧹 programs to close when Cece starts, as with the X: discord,chrome (none by default)"},
     {"vision", "--vision", "auto|si|siempre|no", "👁 auto: the own engine writes (it can't see yet) and the other engines see; si: models with mmproj always see (another engine runs them, slower)"},
@@ -443,6 +444,7 @@ static const Ajuste * buscar_ajuste(const std::string & c_in) {
     if (c == "optimize") c = "optimizar";
     if (c == "hands") c = "manos";
     if (c == "notes") c = "notas";
+    if (c == "connections" || c == "connection") c = "conexiones";
     if (c == "think-cloud" || c == "think-api") c = "pensar-nube";
     if (c == "think") c = "pensar";
     if (c == "gigant" || c == "cece-gigant") c = "magnitude";
@@ -463,8 +465,9 @@ static std::string valor_ajuste(const Ajuste & x, const std::string & v_in, std:
     if (v.empty()) { err = "the value is missing"; return ""; }
     if (tipo == "num") {
         char * fin = nullptr;
-        std::strtod(v.c_str(), &fin);
+        const double n = std::strtod(v.c_str(), &fin);
         if (!fin || *fin) { err = "has to be a number"; return ""; }
+        if (x.clave == std::string("conexiones") && (n < 1 || n > 16)) { err = "has to be from 1 to 16"; return ""; }
         return v;
     }
     if (tipo == "si/no") {
@@ -3599,7 +3602,7 @@ static int probar_generar_aqui(bool conservar) {
                                      "<canvas id=c width=320 height=40></canvas><script>const x=document.getElementById('c').getContext('2d');"
                                      "function f(t){x.fillStyle='#fff';x.fillRect(0,0,t/1000*320,40);requestAnimationFrame(f)}requestAnimationFrame(f)</script>";
             r = usar("generar", {{"tipo", "video"}, {"html", anim}, {"segundos", 1}, {"fps", 10}, {"ancho", 320}, {"alto", 200}, {"archivo", "anim.mp4"}});
-            ver("generar: vídeo de una animación HTML (MP4, 10 fotogramas)", fs::file_size(dir / "anim.mp4", ec) > 1000 && contiene(r, "10 fotogramas"), r);
+            ver("generar: vídeo de una animación HTML (MP4, 10 fotogramas)", fs::file_size(dir / "anim.mp4", ec) > 1000 && contiene(r, "10 frames"), r);
             r = usar("generar", {{"tipo", "video"}, {"imagenes", {"dibujo.png", "cartel.jpg"}}, {"segundos", 0.5}, {"ancho", 320}, {"alto", 200},
                                  {"archivo", "pase.gif"}});
             ver("generar: pase de imágenes (GIF)", empieza_con(dir / "pase.gif", "GIF8"), r);
@@ -3624,6 +3627,17 @@ static int probar_generar_aqui(bool conservar) {
     else fs::remove_all(dir, ec);  // (su carpeta temporal)
     std::printf("%s\n", fallos ? "GENERAR MAL" : "GENERAR BIEN");
     return fallos ? 1 : 0;
+}
+
+// 🗜 (para las pruebas) Usa «comprimir» una vez: __probar-comprimir CARPETA PEDIDO.json
+static int probar_comprimir_aqui(const Args & a) {
+    std::string t;
+    if (a.sueltos.size() < 2 || !leer_archivo(ruta(a.sueltos[1]), t)) { std::printf("Uso: __probar-comprimir CARPETA PEDIDO.json\n"); return 1; }
+    AgenteEquipo ag;
+    ag.carpeta = ruta(a.sueltos[0]);
+    const ResultadoEquipo r = ag.ejecutar("comprimir", jsonv::parse(t));
+    std::printf("%s\n%s", r.texto.c_str(), r.hecho.empty() ? "" : ("HECHO " + ruta_txt(r.hecho.filename()) + "\n").c_str());
+    return empieza(r.texto, "ERROR") ? 1 : 0;
 }
 
 // 👓 Prueba del OCR con una imagen: lo que lee, y si sale --espera TEXTO.
@@ -4976,7 +4990,7 @@ int main(int argc, char ** argv) {
                                           "graficas", "gráficas", "controladores", "actualizar", "update", "usar", "desinstalar",
                                           "perfil", "perfiles", "plugins", "plugin", "config", "configurar", "ajustes",
                                           "completar", "comprimir", "cuantizar", "claves", "api", "apikeys", "voz", "__probar-ik", "__cpu-ik", "__ik", "servir", "serve",
-                                          "servidor", "integrar", "integraciones", "claves-api", "tunel", "mcp", "agente", "agent", "__probar-vision", "__probar-internet", "__probar-vivo", "__probar-equipo", "__probar-cuant", "__probar-navegador", "__probar-ocr", "__probar-bucles", "__probar-generar", "__probar-permisos", "app", "engram", "diccionario", "optimizar", "dflash", "gpu", "disco"};
+                                          "servidor", "integrar", "integraciones", "claves-api", "tunel", "mcp", "agente", "agent", "__probar-vision", "__probar-internet", "__probar-vivo", "__probar-equipo", "__probar-cuant", "__probar-navegador", "__probar-ocr", "__probar-bucles", "__probar-bajar", "__probar-generar", "__probar-comprimir", "__probar-permisos", "app", "engram", "diccionario", "optimizar", "dflash", "gpu", "disco"};
         bool conocida = false;
         for (const char * o : kOrdenes) conocida |= a.orden == o;
         if (!conocida) {
@@ -5033,7 +5047,15 @@ int main(int argc, char ** argv) {
     if (a.orden == "__probar-ocr") return probar_ocr_aqui(a);
     if (a.orden == "__probar-permisos") return probar_permisos_aqui();
     if (a.orden == "__probar-bucles") return probar_bucles_aqui();
+    if (a.orden == "__probar-bajar") {  // __probar-bajar URL DESTINO ESPERADO
+        if (a.sueltos.size() < 3) { std::printf("Uso: __probar-bajar URL DESTINO ESPERADO\n"); return 1; }
+        std::string err;
+        const bool ok = descargar_de(args_curl(), a.sueltos[0], ruta(a.sueltos[1]), (uint64_t) std::atoll(a.sueltos[2].c_str()), err);
+        std::printf("%s\n", ok ? "BAJAR BIEN" : ("BAJAR MAL: " + err).c_str());
+        return ok ? 0 : 1;
+    }
     if (a.orden == "__probar-generar") return probar_generar_aqui(a.tiene("--conservar"));
+    if (a.orden == "__probar-comprimir") return probar_comprimir_aqui(a);
     if (a.orden == "__probar-cuant") {
         // (para las pruebas) Cómo se agrupan los archivos de un repo en cuantizaciones: «ruta:bytes» … → una línea por
         // cuantización, y qué proyector de imágenes se bajaría con la primera.
@@ -5160,6 +5182,7 @@ int main(int argc, char ** argv) {
     else if (a.orden == "__probar-vision") rc = probar_vision_aqui(a, e);
     else if (a.orden == "modelos") rc = cmd_modelos();
     else if (a.orden == "instalar" || a.orden == "install") {
+        if (a.tiene("--conexiones")) g_conexiones_orden = (int) a.num("--conexiones", 0);
         std::string que;  // (junto: un enlace de Markdown sin comillas llega en varios trozos)
         for (const auto & x : a.sueltos) que += (que.empty() ? "" : " ") + x;
         if (!que.empty() && limpiar_pegado(que).empty()) {  // «install gguf:» a secas: se pega aquí, donde la terminal no toca ( ) [ ] &

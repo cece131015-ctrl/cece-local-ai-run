@@ -50,12 +50,11 @@ inline double avance() {
     double hay = 0, todo = 0;
     for (const auto * p : {kOir, kDecir})
         for (int i = 0; i < 2; ++i) {
-            std::error_code ec, ec2;
+            std::error_code ec;
             const fs::path f = carpeta() / p[i].archivo;
             todo += p[i].mb;
             if (fs::exists(f, ec)) { hay += p[i].mb; continue; }
-            const uint64_t b = fs::file_size(ruta(ruta_txt(f) + ".part"), ec2);
-            if (!ec2) hay += std::min(p[i].mb, (double) b / 1e6);
+            hay += std::min(p[i].mb, (double) bajado_de(f) / 1e6);
         }
     return todo > 0 ? 100 * hay / todo : 0;
 }

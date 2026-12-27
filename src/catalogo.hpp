@@ -714,13 +714,346 @@ inline bool bajar_a_parte(std::vector<std::string> a, const std::string & url, c
     }
 }
 
+// ⚡ Cuántas conexiones a la vez para una descarga grande (los servidores limitan cada una: varias juntas llenan mejor la línea).
+// Ajuste «conexiones» (1 a 16; sin él, 6).  «--conexiones» en la orden manda, y luego CECE_CONEXIONES.
+inline int g_conexiones_orden = 0;  // «--conexiones N» en la orden (0: el ajuste guardado o CECE_CONEXIONES)
+inline int conexiones_descarga() {
+    if (g_conexiones_orden > 0) return std::clamp(g_conexiones_orden, 1, 16);
+    if (const std::string e = entorno("CECE_CONEXIONES"); !e.empty()) return std::clamp(std::atoi(e.c_str()), 1, 16);
+    std::string t;
+    if (leer_archivo(carpeta_usuario() / "config.json", t)) try {
+        const json c = json::parse(t);
+        const json o = c.value("opciones", json::object());
+        if (o.contains("conexiones")) {  // (se guarda como número o como texto, según quién lo ponga)
+            const int n = o["conexiones"].is_number() ? o["conexiones"].get<int>() : o["conexiones"].is_string() ? std::atoi(o["conexiones"].get<std::string>().c_str()) : 0;
+            if (n > 0) return std::clamp(n, 1, 16);
+        }
+    } catch (...) {}
+    return 6;
+}
+
+// Lo que contestó el servidor, de las cabeceras que guarda curl (-D): la última respuesta (antes puede haber redirecciones).
+struct RespuestaHttp {
+    int codigo = 0;
+    uint64_t desde = 0, total = 0;  // «Content-Range: bytes desde-hasta/total»
+};
+inline RespuestaHttp respuesta_http(const std::string & cabeceras) {
+    RespuestaHttp r;
+    std::istringstream in(cabeceras);
+    for (std::string l; std::getline(in, l);) {
+        if (empieza(l, "HTTP/")) {  // (al principio de la línea: «Server: BaseHTTP/0.6» no es una respuesta)
+            r = RespuestaHttp{};
+            const size_t hueco = l.find(' ');
+            r.codigo = hueco == std::string::npos ? 0 : std::atoi(l.c_str() + hueco);
+        } else if (empieza(minus(l), "content-range:")) {
+            unsigned long long a = 0, b = 0, t = 0;
+            if (std::sscanf(minus(l).c_str(), "content-range: bytes %llu-%llu/%llu", &a, &b, &t) == 3) { r.desde = a; r.total = t; }
+        }
+    }
+    return r;
+}
+
+// curl sin nada que enseñar.  En Windows no hereda lo que Cece tenga abierto: varios a la vez se quedarían con los trozos de los demás
+// cogidos, y no se podrían renombrar ni borrar.
+inline int ejecutar_mudo(const std::vector<std::string> & args) {
+#if defined(_WIN32)
+    std::wstring linea;
+    for (const auto & a : args) linea += (linea.empty() ? L"" : L" ") + citar(wide_de(a));
+    STARTUPINFOW si{};
+    si.cb = sizeof si;
+    PROCESS_INFORMATION pi{};
+    if (!CreateProcessW(nullptr, linea.data(), nullptr, nullptr, FALSE, 0, nullptr, nullptr, &si, &pi)) return -1;
+    WaitForSingleObject(pi.hProcess, INFINITE);
+    DWORD codigo = 1;
+    GetExitCodeProcess(pi.hProcess, &codigo);
+    CloseHandle(pi.hThread);
+    CloseHandle(pi.hProcess);
+    return (int) codigo;
+#else
+    return ejecutar(args);
+#endif
+}
+
+inline uint64_t tam_archivo(const fs::path & p) {
+    std::error_code e;
+    const auto n = fs::file_size(p, e);
+    return e ? 0 : (uint64_t) n;
+}
+// Los archivos de una descarga por trozos a medias: «modelo.gguf.part.c2of6-123456…» (el 2 de 6 de un archivo de 123456 bytes; con
+// «.PID.t» y «.PID.h», lo que curl está escribiendo y lo que contestó el servidor).
+inline std::vector<fs::path> restos_de(const fs::path & parte) {
+    std::vector<fs::path> v;
+    std::error_code ec;
+    const std::string pre = ruta_txt(parte.filename()) + ".c";
+    for (fs::directory_iterator it(parte.parent_path(), ec), fin; !ec && it != fin; it.increment(ec))
+        if (empieza(ruta_txt(it->path().filename()), pre)) v.push_back(it->path());
+    return v;
+}
+// Cuánto hay ya de una descarga a medias (de una vez o por trozos).
+inline uint64_t bajado_de(const fs::path & destino) {
+    fs::path parte = destino;
+    parte += ".part";
+    uint64_t n = tam_archivo(parte);
+    for (const auto & r : restos_de(parte)) if (r.extension() != ".h") n += tam_archivo(r);
+    return n;
+}
+
+// Añade a `a` lo que hay en `de`, desde `salta` y como mucho `tope` bytes.  false: no se pudo escribir (disco lleno).
+inline bool anadir_a(const fs::path & a, const fs::path & de, uint64_t salta, uint64_t tope) {
+    std::ifstream g(de, std::ios::binary);
+    std::ofstream f(a, std::ios::binary | std::ios::app);
+    if (!g || !f) return false;
+    g.seekg((std::streamoff) salta);
+    std::vector<char> b(4 << 20);
+    while (tope > 0 && g) {
+        g.read(b.data(), (std::streamsize) std::min<uint64_t>(b.size(), tope));
+        const auto n = g.gcount();
+        if (n <= 0) break;
+        if (!f.write(b.data(), n)) return false;
+        tope -= (uint64_t) n;
+    }
+    f.flush();
+    return (bool) f;
+}
+
+struct Multi {  // lo que comparten las conexiones de una descarga
+    std::vector<std::string> base;
+    std::string url;
+    fs::path parte;
+    uint64_t esperado = 0;
+    bool prisa = false;
+    std::atomic<bool> parar{false}, sin_rangos{false}, sin_red{false};
+};
+
+// Un trozo [desde, desde+quiere) en su propio archivo.  Sigue por donde iba (también tras cerrar el programa) y aguanta cortes.
+inline bool bajar_trozo(Multi & m, const fs::path & trozo, uint64_t desde, uint64_t quiere, std::string & err) {
+    static const std::set<int> de_red = {5, 6, 7, 16, 18, 28, 35, 52, 55, 56, 92, 95, 96};
+    static const int pausas[] = {1, 2, 3, 5, 10, 15, 20, 30};
+    const bool prueba = std::getenv("CECE_PRUEBA_SIN_ESPERA") != nullptr;
+#if defined(_WIN32)
+    const unsigned long pid = GetCurrentProcessId();
+#else
+    const unsigned long pid = (unsigned long) getpid();
+#endif
+    std::error_code ec;
+    // Lo que dejó curl en `tmp` pasa al trozo, solo si el servidor dijo que era justo lo que sigue.
+    const auto recoger = [&](const fs::path & tmp, const fs::path & cab, RespuestaHttp & r) {
+        std::string http;
+        leer_archivo(cab, http);
+        r = respuesta_http(http);
+        bool bien = true;
+        const uint64_t hay = tam_archivo(trozo), trae = tam_archivo(tmp);
+        if (r.codigo == 206 && r.desde == desde + hay && r.total == m.esperado && trae > 0 && hay < quiere) bien = anadir_a(trozo, tmp, 0, quiere - hay);
+        fs::remove(tmp, ec);
+        fs::remove(cab, ec);
+        return bien;
+    };
+    if (tam_archivo(trozo) > quiere) fs::remove(trozo, ec);
+    for (const auto & r : restos_de(m.parte)) {  // (de una vez anterior, cortada)
+        const std::string n = ruta_txt(r.filename());
+        if (!empieza(n, ruta_txt(trozo.filename()) + ".") || r.extension() != ".t") continue;
+        RespuestaHttp x;
+        if (!recoger(r, ruta(ruta_txt(r).substr(0, ruta_txt(r).size() - 2) + ".h"), x)) { err = "the download couldn't be written: is the disk full?"; return false; }
+    }
+    const fs::path tmp = ruta(ruta_txt(trozo) + fmt(".%lu.t", pid)), cab = ruta(ruta_txt(trozo) + fmt(".%lu.h", pid));
+    int sin_avance = 0, del_servidor = 0, enteros = 0, sin_nombre = 0;
+    for (;;) {
+        if (m.parar.load() || m.sin_rangos.load()) return false;
+        const uint64_t hay = tam_archivo(trozo);
+        if (hay == quiere) return true;
+        std::vector<std::string> a = m.base;
+        // (6: no encuentra el servidor.  Si es el DNS del router lo que falla, y no Internet, se pregunta a otro)
+        if (sin_nombre >= 2 && sin_nombre % 2 == 0) for (const char * x : {"--doh-url", "https://1.1.1.1/dns-query"}) a.push_back(x);
+        if (sin_avance >= 2 && sin_avance % 2 == 1) a.push_back("--http1.1");
+        for (const char * x : {"-s", "--connect-timeout", "15", "--speed-limit", "1000", "--speed-time", "20", "--keepalive-time", "15"}) a.push_back(x);
+        // (--max-filesize: si el servidor manda el archivo entero en vez del trozo, se corta al empezar.  El MB de más, para lo que diga una redirección)
+        for (const std::string & x : {std::string("--max-filesize"), std::to_string(quiere - hay + (1u << 20)), std::string("-r"),
+                                      fmt("%llu-%llu", (unsigned long long) (desde + hay), (unsigned long long) (desde + quiere - 1)),
+                                      std::string("-D"), ruta_txt(cab), std::string("-o"), ruta_txt(tmp), m.url}) a.push_back(x);
+        int rc;
+        {
+            const optimizar::Despierto no_dormir;
+            rc = ejecutar_mudo(a);
+        }
+        RespuestaHttp r;
+        const bool escrito = recoger(tmp, cab, r);
+        const uint64_t ahora_hay = tam_archivo(trozo);
+        if (!escrito || rc == 23) { err = "the download couldn't be written: is the disk full?"; return false; }
+        if (ahora_hay == quiere) return true;
+        if (rc < 0) { err = "I can't find `curl`, or the download was stopped; run it again to resume"; return false; }
+        const bool avanzo = ahora_hay > hay;
+        if (avanzo) sin_avance = del_servidor = enteros = sin_nombre = 0;
+        else ++sin_avance;
+        sin_nombre = rc == 6 ? sin_nombre + 1 : 0;
+        if (rc == 22) {
+            if (r.codigo == 416) { m.sin_rangos = true; return false; }
+            const bool no = r.codigo == 401 || r.codigo == 403 || r.codigo == 404 || r.codigo == 410;
+            if (++del_servidor > (no ? 2 : 8)) {  // (un 403 suelto puede ser un enlace firmado que caducó: se pide otro)
+                err = r.codigo == 404 || r.codigo == 410 ? fmt("that file isn't on the server (HTTP %d)", r.codigo)
+                    : no ? fmt("the server doesn't allow this download (HTTP %d). If the model asks you to accept its license on Hugging Face, do it and set HF_TOKEN", r.codigo)
+                         : fmt("the server keeps failing (HTTP %d); run it again later to resume", r.codigo);
+                return false;
+            }
+        } else if (rc == 63 || (!avanzo && (rc == 0 || r.codigo == 200))) {  // manda otra cosa: el archivo entero, u otro archivo
+            if (++enteros >= 3) { m.sin_rangos = true; return false; }
+        } else if (rc != 0 && de_red.count(rc) == 0) {
+            err = fmt("the download failed (curl %d); run it again to resume", rc);
+            return false;
+        }
+        if (m.prisa && !avanzo) { err = fmt("no connection now (curl %d)", rc); return false; }
+        if (sin_avance > 90) {
+            err = fmt("no Internet for a long time (curl %d): what was downloaded is saved; run it again to go on", rc);
+            return false;
+        }
+        if (!prueba) for (int i = 0; i < 10 * pausas[std::min(sin_avance, 7)] && !m.parar.load(); ++i) std::this_thread::sleep_for(std::chrono::milliseconds(100));
+    }
+}
+
+// ⚡ Descarga en varias conexiones: el archivo se parte y los trozos bajan a la vez.  1: ya está entero en `parte`; -1: falló (`err`; lo
+// bajado queda guardado y la próxima vez sigue por ahí); 0: no se puede repartir (pequeño, sin sitio, un servidor que no sabe…).
+inline int bajar_multi(const std::vector<std::string> & a, const std::string & url, const fs::path & parte, uint64_t esperado, int conexiones, std::string & err) {
+    std::error_code ec;
+    const char * tmin = std::getenv("CECE_MULTI_MIN");  // (para las pruebas)
+    const uint64_t minimo = tmin ? (uint64_t) std::atoll(tmin) : (48ull << 20), por_trozo = tmin ? std::max<uint64_t>(1, minimo / 4) : (16ull << 20);
+    // ¿Quedó a medias?  Se sigue con el mismo reparto, aunque hayas cambiado el ajuste.
+    int n = 0;
+    for (const auto & r : restos_de(parte)) {
+        int i = 0, de = 0;
+        unsigned long long total = 0;
+        const std::string x = ruta_txt(r.filename()).substr(ruta_txt(parte.filename()).size());
+        if (std::sscanf(x.c_str(), ".c%dof%d-%llu", &i, &de, &total) == 3 && total == esperado && de >= 2 && de <= 16 && i >= 0 && i < de && (n == 0 || n == de)) n = de;
+        else fs::remove(r, ec);  // (de otro archivo, o de otro reparto)
+    }
+    const bool seguia = n > 0;
+    if (!seguia) {
+        if (esperado < minimo || conexiones < 2 || tam_archivo(parte) > 0) return 0;  // (si ya había una descarga de una sola a medias, sigue así)
+        n = (int) std::min<uint64_t>((uint64_t) conexiones, esperado / por_trozo);
+        if (n < 2) return 0;
+        // Al juntar los trozos hace falta sitio para uno más.
+        const uint64_t libre = disco_libre(parte.parent_path());
+        if (libre > 0 && libre < esperado + esperado / n + (64ull << 20)) return 0;
+    }
+    const uint64_t t = esperado / n;
+    const auto ini = [&](int i) { return (uint64_t) i * t; };
+    const auto fin = [&](int i) { return i == n - 1 ? esperado : ini(i + 1); };
+    const auto trozo = [&](int i) { return ruta(ruta_txt(parte) + fmt(".c%dof%d-%llu", i, n, (unsigned long long) esperado)); };
+    Multi m;
+    m.base = a;
+    m.url = url;
+    m.parte = parte;
+    m.esperado = esperado;
+    m.prisa = g_con_prisa;
+    const auto limpiar = [&] { for (const auto & r : restos_de(parte)) fs::remove(r, ec); };
+    {   // ¿Sabe el servidor mandar solo un trozo, y es este archivo?  (Se pregunta con un byte.)
+        const fs::path cab = ruta(ruta_txt(parte) + ".c.h");
+        std::vector<std::string> q = a;
+#if defined(_WIN32)
+        const char * const nada = "NUL";
+#else
+        const char * const nada = "/dev/null";
+#endif
+        for (const char * x : {"-s", "-r", "0-0", "--max-filesize", "1048576", "--connect-timeout", "15", "--max-time", "40", "-o", nada, "-D"}) q.push_back(x);
+        q.push_back(ruta_txt(cab));
+        q.push_back(url);
+        const int rc = ejecutar_mudo(q);
+        std::string http;
+        leer_archivo(cab, http);
+        fs::remove(cab, ec);
+        const RespuestaHttp r = respuesta_http(http);
+        if (rc < 0) return 0;
+        const bool sabe = r.codigo == 206 && r.desde == 0 && r.total == esperado;
+        const bool no_se_sabe = r.codigo == 0 || r.codigo == 429 || r.codigo >= 500;  // (sin red, u ocupado: se intenta)
+        if (!sabe && !no_se_sabe) {
+            if (r.codigo == 200 || r.codigo == 206) limpiar();  // (lo que hubiera ya no vale: o no sabe seguir, o el archivo es otro)
+            return 0;
+        }
+        if (!sabe && !seguia) return 0;
+    }
+    const uint64_t junto = tam_archivo(parte);  // (si se cortó al juntarlos, lo que ya estaba junto)
+    std::printf("%s   ⚡ %d connections at once%s%s\n", TENUE, n, seguia ? " (it goes on where it was)" : "", RESET);
+    std::fflush(stdout);
+    std::vector<std::string> errores((size_t) n);
+    std::atomic<int> vivos{n}, malos{0};
+    std::vector<std::thread> hilos;
+    for (int i = 0; i < n; ++i)
+        hilos.emplace_back([&, i] {
+            if (junto < fin(i) && !bajar_trozo(m, trozo(i), ini(i), fin(i) - ini(i), errores[(size_t) i])) { ++malos; m.parar = true; }
+            --vivos;
+        });
+    // El avance: en una terminal, y para el panel (que lee el «%»).
+    const auto cuanto = [&] {
+        uint64_t s = 0;
+        for (const auto & r : restos_de(parte)) if (r.extension() != ".h") s += tam_archivo(r);
+        return std::min(esperado, s + junto);
+    };
+    const bool ver = g_color || g_barra;
+    uint64_t antes = cuanto(), ultimo = antes;
+    auto t_antes = std::chrono::steady_clock::now(), t_ultimo = t_antes;
+    double vel = 0;
+    bool avisado = false;
+    for (int k = 1; vivos.load() > 0; ++k) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(100));
+        if (k % 10) continue;
+        const uint64_t hay = cuanto();
+        const auto t_hay = std::chrono::steady_clock::now();
+        const double s = std::chrono::duration<double>(t_hay - t_antes).count();
+        const double v = hay > antes ? (double) (hay - antes) / std::max(0.001, s) : 0;
+        vel = vel == 0 ? v : 0.7 * vel + 0.3 * v;
+        antes = hay;
+        t_antes = t_hay;
+        if (hay != ultimo) { ultimo = hay; t_ultimo = t_hay; avisado = false; }
+        else if (!avisado && t_hay - t_ultimo > std::chrono::seconds(25)) {
+            avisado = true;
+            std::printf("\n   📶 There's no Internet right now: %s are saved and the download goes on by itself when it's back\n", gb(hay).c_str());
+        }
+        if (ver) {
+            const double f = (double) hay / (double) esperado;
+            const int queda = vel > 1000 ? (int) ((double) (esperado - hay) / vel) : -1;
+            std::string b;
+            for (int i = 0; i < 24; ++i) b += i < (int) (f * 24) ? '#' : '.';
+            std::printf("\r   [%s] %5.1f%%  %s of %s · %.0f MB/s%s      ", b.c_str(), std::min(99.9, 100 * f), gb(hay).c_str(), gb(esperado).c_str(), vel / 1e6,
+                        queda >= 0 ? fmt(" · %d:%02d left", queda / 60, queda % 60).c_str() : "");
+        }
+        std::fflush(stdout);
+    }
+    for (auto & h : hilos) h.join();
+    if (ver) std::printf("\r%-90s\r", "");
+    if (m.sin_rangos.load()) { limpiar(); if (junto > 0) fs::remove(parte, ec); return 0; }
+    if (malos.load() > 0) {
+        err = "the download was stopped; run it again to resume";
+        for (const auto & e : errores) if (!e.empty()) { err = e; break; }
+        return -1;
+    }
+    // Se juntan en orden, borrando cada trozo al pasarlo: `parte` es siempre el principio del archivo, y si se corta se sigue por ahí.
+    for (int i = 0; i < n; ++i) {
+        const uint64_t p = tam_archivo(parte);
+        if (p < fin(i)) {
+            bool bien = p >= ini(i) && tam_archivo(trozo(i)) == fin(i) - ini(i);
+            if (bien && p == 0) {
+                fs::remove(parte, ec);
+                fs::rename(trozo(i), parte, ec);
+                bien = !ec;
+            } else if (bien) bien = anadir_a(parte, trozo(i), p - ini(i), fin(i) - p);
+            if (!bien || tam_archivo(parte) != fin(i)) { err = "the pieces couldn't be put together: is the disk full? They are saved; run it again to finish"; return -1; }
+        }
+        fs::remove(trozo(i), ec);
+        if (ver && esperado > (2ull << 30)) { std::printf("\r   Putting it together… %d of %d ", i + 1, n); std::fflush(stdout); }
+    }
+    if (ver && esperado > (2ull << 30)) std::printf("\r%-60s\r", "");
+    if (tam_archivo(parte) != esperado) { fs::remove(parte, ec); err = "the file came out with another size; run it again"; return -1; }
+    limpiar();
+    return 1;
+}
+
 inline bool descargar_de(std::vector<std::string> a, const std::string & url, const fs::path & destino, uint64_t esperado, std::string & err) {
     std::error_code ec;
     if (fs::exists(destino, ec) && fs::file_size(destino, ec) > 0) return true;  // ya estaba
     fs::create_directories(destino.parent_path(), ec);
     fs::path parte = destino;
     parte += ".part";
-    if (!bajar_a_parte(std::move(a), url, parte, esperado, err)) return false;
+    const int multi = esperado > 0 ? bajar_multi(a, url, parte, esperado, conexiones_descarga(), err) : 0;
+    if (multi < 0 || (multi == 0 && !bajar_a_parte(std::move(a), url, parte, esperado, err))) return false;
+    for (const auto & r : restos_de(parte)) fs::remove(r, ec);
     fs::rename(parte, destino, ec);
     if (ec) { err = "couldn't rename " + ruta_txt(parte); return false; }
     return true;
