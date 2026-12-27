@@ -111,9 +111,6 @@ pre{background:var(--panel2);border:1px solid var(--borde);border-radius:10px;pa
 .chat.vacia .mensajes{flex:0 1 32vh}
 .chat.vacia .vacio{display:block}
 .vacio{text-align:center;margin-top:18vh;font-size:27px;font-weight:600;letter-spacing:-.02em}
-.ideas{display:flex;flex-wrap:wrap;gap:8px;justify-content:center;max-width:680px;margin:16px auto 0;font-size:13.5px}.chat:not(.vacia) .ideas,.ideas:empty{display:none}
-.ideas button{appearance:none;font:inherit;color:var(--texto);background:var(--panel);border:1px solid var(--borde);border-radius:99px;padding:8px 14px;cursor:pointer;text-align:left}
-.ideas button:hover{background:var(--panel3)}.ideas button:focus-visible{outline:2px solid var(--acento);outline-offset:2px}
 #d-uso{width:min(640px,94vw)}#d-uso .opcion.no{opacity:.45;cursor:not-allowed}#d-uso .opcion.no:hover{transform:none;border-color:var(--borde)}#d-uso .opcion:has(:focus-visible){outline:2px solid var(--acento);outline-offset:2px}
 #d-uso .pie{justify-content:flex-end;margin-top:4px;padding:10px 0 0}#uso-elige .pie{position:sticky;bottom:-18px;padding-bottom:18px;margin-bottom:-18px;background:var(--panel)}#d-uso .pie span{margin-right:auto}#uso-fin ul{list-style:none;padding:0;margin:0 0 14px;display:grid;gap:8px}
 .vacio small{display:block;font-size:14px;font-weight:400;color:var(--tenue);letter-spacing:0;margin-top:6px}
@@ -304,7 +301,6 @@ a.btn{text-decoration:none;color:inherit}a.btn.prim{color:#000}
           <button class="btn" id="vv-mudo" aria-pressed="false">Mute</button><button class="btn" id="vv-fin">End</button>
         </div>
       </div>
-      <div class="ideas" id="c-ideas"></div>
       <div class="info" id="c-info"></div>
     </div>
   </div>
@@ -618,19 +614,15 @@ function nuevoChat() {
   chatId = ""; $("#mensajes").innerHTML = '<div class="vacio">What are we cooking today?<small>Pick a folder and tell me what to do in it, or just talk.</small></div>';
   $("#chat").classList.add("vacia"); $("#c-titulo").textContent = "New session"; $("#c-info").textContent = ""; pintarTareas([]); ponerCarpeta(guardado("carpeta")); ponerModelo(modeloNuevas); cargarChat();
 }
-// 🎯 What you're going to use Cece for: a short test the first time (3 things at most).  It recommends a model and gives you ideas to start.
+// 🎯 What you're going to use Cece for: a short test the first time (3 things at most).  It recommends a model for this computer.
 let USO = null;
 async function cargarUso() {
   try { USO = await api("/api/uso"); } catch { return; }
   if (USO.elegidas.length && !guardado("modo")) modoA(USO.modo)();  // (answered in the terminal, when installing)
-  pintarIdeas(); if (USO.preguntar) abrirUso();
+  pintarUso(); if (USO.preguntar) abrirUso();
 }
 const usosElegidos = () => (USO?.elegidas || []).map(id => USO.opciones.find(o => o.id === id)).filter(Boolean);
-function pintarIdeas() {
-  const u = usosElegidos(), d = $("#c-ideas"); d.textContent = ""; $("#aj-uso").textContent = u.length ? u.map(o => o.icono + " " + o.nombre).join(" · ") : "You haven't chosen anything yet.";
-  for (const o of u) { const b = document.createElement("button"); b.textContent = o.icono + " " + o.idea; d.appendChild(b);
-    b.onclick = () => { if (o.hace === "voz") return $("#c-mic").click(); if (o.hace === "integrar") return ver("integrar"); const t = $("#c-texto"); t.value = o.idea; t.dispatchEvent(new Event("input", {bubbles: true})); t.focus(); }; }
-}
+function pintarUso() { const u = usosElegidos(); $("#aj-uso").textContent = u.length ? u.map(o => o.icono + " " + o.nombre).join(" · ") : "You haven't chosen anything yet."; }
 async function abrirUso() {
   if (!USO) { try { USO = await api("/api/uso"); } catch (e) { return toast(e.message, true); } }
   const z = $("#uso-ops"), d = $("#d-uso"), van = new Set(USO.elegidas);
@@ -647,7 +639,7 @@ async function abrirUso() {
   $("#uso-si").onclick = async () => {
     $("#uso-si").disabled = true;
     try { USO = await api("/api/uso", {elegidas: [...z.querySelectorAll(":checked")].map(i => i.value)}); } catch (e) { mirar(); return toast(e.message, true); }
-    modoA(USO.modo)(); pintarIdeas(); finUso();
+    modoA(USO.modo)(); pintarUso(); finUso();
   };
   if (!d.open) d.showModal();
 }

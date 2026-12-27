@@ -62,7 +62,7 @@ cleanly when you close it (the context is saved) and only one can be open.
 ## 🚀 Get started
 
 **🎯 The first time, Cece asks you what you're going to use it for** (programming, chatting, an agent that does things for you, making images and files…), three things at most. With that it recommends
-you a model that fits your computer, leaves the chat ready and gives you ideas to start. Your answer stays on your computer, and you can change it whenever you want: `cece quiz`, or in Settings.
+you a model that fits your computer, and leaves the chat ready. Your answer stays on your computer, and you can change it whenever you want: `cece quiz`, or in Settings.
 
 ```bash
 cece install qwen3.6-35b-a3b   # downloads the quantization that fits your computer

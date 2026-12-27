@@ -7,8 +7,7 @@ Newest first. Back to the [README](../README.md). (Entries before 4.10 are kept 
 - **🎯 A short test the first time,** when the installer ends or, if you skip it there, the first time you open the panel or the app: programming, chatting, an agent that does things for you, making images,
   videos and files, writing and studying, understanding images and documents, talking out loud, or using it in other programs. **Three at most.** With that, Cece:
   - recommends you a model that fits your computer and offers to install it (or, if the computer is very short of memory, to use one by API);
-  - starts your new sessions in the right mode: with tools, or only chat;
-  - shows you an idea of each thing under the message box, to start with one click.
+  - starts your new sessions in the right mode: with tools, or only chat.
 - It asks only once, and you can skip it. To change it: `cece quiz` (or `cece quiz 1 3 4`), «Change» in **Settings** or `/quiz` in the chat. The answer stays on your computer.
 - Updates from the app, or installs with nobody in front, don't stop to ask. To install without the question: `CECE_SIN_PREGUNTAR=1`.
 

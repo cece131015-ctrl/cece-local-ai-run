@@ -1,26 +1,31 @@
 // usos.hpp - 🎯 Para qué vas a usar Cece: un test corto al instalarlo («cece quiz») y al abrir el panel la primera vez.
 //
-// Se eligen entre una y tres cosas.  Con eso se recomienda un modelo que quepa en este equipo, se deja el chat como toca y salen
-// ideas para empezar.  Se guarda en config.json («uso»), en este equipo: no se manda a nadie.
+// Se eligen entre una y tres cosas.  Con eso se recomienda un modelo que quepa en este equipo, y se deja el chat como toca.
+// Se guarda en config.json («uso»), en este equipo: no se manda a nadie.
 // (Se incluye dentro de cece-local-ai-run.cpp, como elegir.hpp: usa su configuración, su catálogo e instalar().)
 #pragma once
 
 struct Uso {
     const char * id, * palabras;  // (cómo se puede decir al escribirlo, en inglés y en español)
-    const char * icono, * nombre, * que, * consejo, * idea;
-    const char * hace = "texto";  // qué hace la idea en el panel: escribirla en el chat, abrir el micrófono («voz») o ir a Integrar («integrar»)
+    const char * icono, * nombre, * que, * consejo;
 };
 static const Uso kUsos[] = {
     {"programar", " programming code coding programar programacion programación codigo código web ", "💻", "Programming", "code, web pages, games, fixing errors",
-     "Open a Standard session, choose the folder of your project and tell it what to do.", "Make me a small web page with a to-do list and let me download it"},
-    {"chatear", " chat chatting talk chatear charlar hablar preguntas questions ", "💬", "Chatting", "questions, ideas, learning things", "Just write. It searches the Internet by itself when it needs to.", "Explain to me how a rocket works, in simple words"},
+     "Open a Standard session, choose the folder of your project and tell it what to do."},
+    {"chatear", " chat chatting talk chatear charlar hablar preguntas questions ", "💬", "Chatting", "questions, ideas, learning things",
+     "Just write. It searches the Internet by itself when it needs to."},
     {"agente", " agent agente computer ordenador ", "🤖", "An agent that does things for me", "it uses the browser, your apps and your files",
-     "In a Standard session, ask it to do something on the computer: it asks you before each click.", "Open the browser, look for the weather this weekend and tell me what to wear"},
-    {"crear", " make making images videos files create crear hacer imagenes imágenes vídeos archivos ", "🎨", "Making images, videos and files", "pictures, videos, PDF, .zip", "Ask for it in a Standard session: it comes out in the chat, to see it and download it.", "Draw me a sunset over the mountains and give it to me as a picture"},
-    {"escribir", " write writing study studying escribir estudiar estudios ", "📝", "Writing and studying", "texts, summaries, translations, homework", "Attach a document with ＋, or add your folders in Documents, and ask about them.", "Help me make a study plan for an exam in two weeks"},
-    {"ver", " see understanding documents photos ver entender documentos fotos ", "👁", "Understanding images and documents", "photos, screenshots, PDF", "Paste or drag an image or a PDF into the chat and ask about it.", "Tell me what you see in the image I'm going to paste"},
-    {"voz", " voice loud voz speak ", "🎤", "Talking out loud", "it listens to you and answers with its voice", "Press the microphone in the chat. The first time it downloads its ears and its voice (1.3 GB): cece voice install", "Talk to Cece", "voz"},
-    {"api", " api programs programas vscode ", "🔌", "Using it in other programs", "VS Code, Claude Code, your own code…", "It has an API like OpenAI's at http://127.0.0.1:8080/v1. To connect your tools: cece integrate --auto", "Connect Cece to your tools", "integrar"},
+     "In a Standard session, ask it to do something on the computer: it asks you before each click."},
+    {"crear", " make making images videos files create crear hacer imagenes imágenes vídeos archivos ", "🎨", "Making images, videos and files", "pictures, videos, PDF, .zip",
+     "Ask for it in a Standard session: it comes out in the chat, to see it and download it."},
+    {"escribir", " write writing study studying escribir estudiar estudios ", "📝", "Writing and studying", "texts, summaries, translations, homework",
+     "Attach a document with ＋, or add your folders in Documents, and ask about them."},
+    {"ver", " see understanding documents photos ver entender documentos fotos ", "👁", "Understanding images and documents", "photos, screenshots, PDF",
+     "Paste or drag an image or a PDF into the chat and ask about it."},
+    {"voz", " voice loud voz speak ", "🎤", "Talking out loud", "it listens to you and answers with its voice",
+     "Press the microphone in the chat. The first time it downloads its ears and its voice (1.3 GB): cece voice install"},
+    {"api", " api programs programas vscode ", "🔌", "Using it in other programs", "VS Code, Claude Code, your own code…",
+     "It has an API like OpenAI's at http://127.0.0.1:8080/v1. To connect your tools: cece integrate --auto"},
 };
 constexpr size_t kMaxUsos = 3;
 
@@ -180,7 +185,7 @@ static json usos_json(const Equipo & e) {
     bool contestado = false;
     const std::vector<std::string> v = usos_guardados(&contestado);
     json j = {{"preguntar", !contestado}, {"max", kMaxUsos}, {"elegidas", v}, {"modo", modo_de_usos(v)}, {"opciones", json::array()}, {"modelo", nullptr}};
-    for (const Uso & u : kUsos) j["opciones"].push_back({{"id", u.id}, {"icono", u.icono}, {"nombre", u.nombre}, {"que", u.que}, {"consejo", u.consejo}, {"idea", u.idea}, {"hace", u.hace}});
+    for (const Uso & u : kUsos) j["opciones"].push_back({{"id", u.id}, {"icono", u.icono}, {"nombre", u.nombre}, {"que", u.que}, {"consejo", u.consejo}});
     if (v.empty()) return j;
     if (const Recomendado r = modelo_para(v, e); !r.id.empty()) j["modelo"] = {{"id", r.id}, {"nombre", r.nombre}, {"porque", r.porque}, {"instalado", modelo_instalado(r.id)}};
     if (tiene_uso(v, {"crear"}) && !equipo::hay_programa("ffmpeg")) j["aviso"] = generar::falta_ffmpeg();
