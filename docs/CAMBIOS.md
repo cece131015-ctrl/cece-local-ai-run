@@ -2,6 +2,15 @@
 
 Newest first. Back to the [README](../README.md). (Entries before 4.10 are kept in Spanish, as they were written.)
 
+## 🌋 6.8.0: LocalMaxxer goes inside Cece Gigant Model Motor
+
+- **🌋 One engine instead of two.** Cece Gigant Model Motor has LocalMaxxer inside, in the same program, and picks its own way for each model:
+  - An MoE that fits in GPU + RAM but not in the graphics card alone: 🏁 LocalMaxxer (the most used experts in the card, the rest in the RAM).
+  - What doesn't fit in the RAM either, has an Engram table or sees images: GPU + RAM + SSD, as before.
+- **📈 It keeps the fastest.** If on your computer one way writes slower than the other, it stops using it with that model.
+- `auto`, `gigant` and `gigant-only` choose by themselves. `--engine localmaxxer` still works, to force it; `cece settings localmaxxer no` turns off only that part.
+- One program less to install and update. On Mac and ARM, Cece Gigant Model Motor goes without this part.
+
 ## 🐙 6.7.0: plugins from GitHub, one more engine, and the first piece in Rust
 
 - **🐙 Plugins from GitHub with just the address:** `cece plugins install https://github.com/affaan-m/ECC`, or paste it in the panel (**Plugins → From GitHub**). It works with the plugins and skills made for

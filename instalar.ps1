@@ -277,7 +277,7 @@ function ConseguirCMake {
     Bien "CMake ready in $bin"
 }
 
-# 🦀 Rust (opcional): Magnitude y LocalMaxxer (motores) van en Rust, y también los plugins de GitHub y los turnos de la
+# 🦀 Rust (opcional): Magnitude, con LocalMaxxer dentro, va en Rust, y también los plugins de GitHub y los turnos de la
 # gráfica y la RAM (sin cargo: los turnos, en C++, y los plugins de GitHub no van).
 function ConseguirRust {
     RecargarPath
@@ -288,14 +288,14 @@ function ConseguirRust {
         Bien "Rust: $((& cargo --version) 2>$null)"
         return
     }
-    if (-not (Existe winget)) { Write-Host "  (without Rust there's no Cece Gigant Model Motor, no LocalMaxxer and no plugins from GitHub; for Rust install rustup from https://rustup.rs)" -ForegroundColor DarkGray; return }
-    if (-not (Pregunta "Install Rust (rustup, from rust-lang.org) to build Cece Gigant Model Motor and LocalMaxxer (engines that use your GPU without the CUDA Toolkit) and the plugins from GitHub?")) { return }
+    if (-not (Existe winget)) { Write-Host "  (without Rust there's no Cece Gigant Model Motor and no plugins from GitHub; for Rust install rustup from https://rustup.rs)" -ForegroundColor DarkGray; return }
+    if (-not (Pregunta "Install Rust (rustup, from rust-lang.org) to build Cece Gigant Model Motor (an engine that uses your GPU without the CUDA Toolkit) and the plugins from GitHub?")) { return }
     Paso "Installing Rust with winget…"
     Ejecutar winget install --id Rustlang.Rustup -e --silent --accept-package-agreements --accept-source-agreements
     RecargarPath
     if ((Test-Path "$cargo\cargo.exe") -and -not (Existe cargo)) { $env:Path = "$cargo;$env:Path" }
     if (Existe rustup) { Ejecutar rustup default stable-msvc }
-    if (Existe cargo) { Bien "Rust installed" } else { Write-Host "⚠ Couldn't install Rust: going on without Cece Gigant Model Motor, LocalMaxxer and the plugins from GitHub." -ForegroundColor Yellow }
+    if (Existe cargo) { Bien "Rust installed" } else { Write-Host "⚠ Couldn't install Rust: going on without Cece Gigant Model Motor and the plugins from GitHub." -ForegroundColor Yellow }
 }
 
 ConseguirGit
@@ -535,7 +535,8 @@ if ($codigoIkS -eq 0 -and (Test-Path "$bin\cece-ik-servidor.exe")) { Bien "Full 
 else { Write-Host "⚠ The full ik_llama.cpp couldn't be built: llama.cpp (the backup) runs those models (log: $registro)" -ForegroundColor Yellow }
 
 # 🌋 Magnitude (github.com/magnitudedev/magnitude, Apache 2.0): su motor en Rust.  Reparte el modelo entre la gráfica,
-# la RAM y el SSD, deja la tabla Engram de Qwen4 y DeepSeek V4.1 en el SSD y usa la NVIDIA sin el CUDA Toolkit.
+# la RAM y el SSD, deja la tabla Engram de Qwen4 y DeepSeek V4.1 en el SSD y usa la NVIDIA sin el CUDA Toolkit.  Lleva dentro el
+# motor de LocalMaxxer (MIT), para los MoE que caben en la gráfica y la RAM.
 RecargarPath
 $cargoDir = Join-Path $env:USERPROFILE ".cargo\bin"
 if ((Test-Path "$cargoDir\cargo.exe") -and -not (Existe cargo)) { $env:Path = "$cargoDir;$env:Path" }
@@ -552,21 +553,6 @@ if ($env:CECE_SIN_MAGNITUDE) {
     else { Write-Host "⚠ Cece Gigant Model Motor couldn't be built: ik_llama.cpp runs those models (log: $registro)" -ForegroundColor Yellow }
 } else {
     Write-Host "  (without Rust there's no Cece Gigant Model Motor: ik_llama.cpp runs the models it would run)" -ForegroundColor DarkGray
-}
-
-# 🏁 LocalMaxxer (github.com/LocalMaxxer/LocalMaxxer, MIT): solo su motor, en Rust y Vulkan.  Para los modelos MoE que no caben
-# enteros en una gráfica dedicada.  Solo en x64 (no hay glslang hecho para ARM).
-if ($env:CECE_SIN_LOCALMAXXER) {
-    Write-Host "  (CECE_SIN_LOCALMAXXER: no LocalMaxxer)" -ForegroundColor DarkGray
-} elseif ((Existe cargo) -and $env:PROCESSOR_ARCHITECTURE -eq "AMD64") {
-    Write-Host "Building LocalMaxxer (for MoE models that don't fit in the graphics card; a couple of minutes)…" -ForegroundColor Cyan
-    $antes = $ErrorActionPreference
-    $ErrorActionPreference = "Continue"
-    cmake --build build --config Release --target cece-localmaxxer 2>&1 | ForEach-Object { $l = "$_"; if ($l -eq 'System.Management.Automation.RemoteException') { '' } else { $l } } | Tee-Object -FilePath $registro -Append | Out-Host
-    $codigoLmx = $LASTEXITCODE
-    $ErrorActionPreference = $antes
-    if ($codigoLmx -eq 0 -and (Test-Path "$bin\cece-localmaxxer.exe")) { Bien "LocalMaxxer ready (cece-localmaxxer.exe)" }
-    else { Write-Host "⚠ LocalMaxxer couldn't be built: the other engines run those models (log: $registro)" -ForegroundColor Yellow }
 }
 
 # Backends extra que necesitan otro compilador: se compila solo su biblioteca y se pone junto al programa.
@@ -643,7 +629,7 @@ function Colocar($de, $a) {
     } finally { Remove-Item -Recurse -Force $nuevos, $viejos -ErrorAction SilentlyContinue }
 }
 try {
-    Remove-Item -Force "$destino\cece-magnitude.exe" -ErrorAction SilentlyContinue   # (ahora es cece-gigant.exe)
+    Remove-Item -Force "$destino\cece-magnitude.exe", "$destino\cece-localmaxxer.exe" -ErrorAction SilentlyContinue   # (ahora van en cece-gigant.exe)
     if ($Hecho) {
         # Si aquí se compiló ik_llama.cpp con CUDA y el paquete no trae el suyo, se conserva (aparte: el nuevo va con la CPU).
         if ((Test-Path "$destino\cece-ik-servidor.gpu") -and (Test-Path "$destino\cece-ik-servidor.exe")) {

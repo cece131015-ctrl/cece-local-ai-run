@@ -9,7 +9,7 @@
 Own C++ engine · OpenAI- and Anthropic-compatible API · web panel · agent that drives the computer · Windows, macOS, Linux, ARM64 and Android
 
 [![Tests](https://github.com/cece131015-ctrl/cece-local-ai-run/actions/workflows/pruebas.yml/badge.svg)](https://github.com/cece131015-ctrl/cece-local-ai-run/actions/workflows/pruebas.yml)
-![Version](https://img.shields.io/badge/version-6.7.0-blue)
+![Version](https://img.shields.io/badge/version-6.8.0-blue)
 ![Systems](https://img.shields.io/badge/Windows%20%7C%20macOS%20%7C%20Linux%20%7C%20ARM64%20%7C%20Android-informational)
 [![License](https://img.shields.io/badge/license-MIT-green)](LICENSE)
 
@@ -96,9 +96,8 @@ flowchart LR
 | Engine (`cece settings motor …`) | Who reads the prompt | Who writes the answer |
 |---|---|---|
 | **`mixto`** ⭐ (mixed) | ⚡ ik_llama.cpp | 🧠 own engine |
-| **`gigant`** 🌋 | The three engines: like `mixto`, plus 🌋 Cece Gigant Model Motor for models with an Engram table or vision | |
-| **`gigant-only`** | 🌋 Cece Gigant Model Motor (GPU + RAM + SSD, Engram table on the SSD) | 🌋 Cece Gigant Model Motor |
-| **`localmaxxer`** | 🏁 LocalMaxxer (GPU + RAM, for MoE models that don't fit in the graphics card) | 🏁 LocalMaxxer |
+| **`gigant`** 🌋 | The three engines: like `mixto`, plus 🌋 Cece Gigant Model Motor for MoE models that don't fit in the graphics card and models with an Engram table or vision | |
+| **`gigant-only`** | 🌋 Cece Gigant Model Motor (GPU + RAM, or GPU + RAM + SSD; Engram table on the SSD) | 🌋 Cece Gigant Model Motor |
 | **`ik`** | ⚡ full ik_llama.cpp | ⚡ full ik_llama.cpp |
 | **`cece`** | ⚡ ik_llama.cpp (🧠 own engine with `--reader cece`) | 🧠 own engine |
 
@@ -111,9 +110,10 @@ flowchart LR
 
 `cece settings gigant no` turns it off. It works, but the SSD is much slower than the RAM: expect fewer tok/s.
 
-**🏁 It fits in GPU + RAM, but not in the graphics card alone?** If it's an MoE that [LocalMaxxer](https://github.com/LocalMaxxer/LocalMaxxer) knows
-(Qwen4 35B A3B, Qwen3.5/3.6 MoE, Qwen3 MoE, LFM2.5 MoE) and you have a dedicated graphics card, `auto` tries it: the most used experts live in the
-card and the rest in the RAM. Cece notes how fast each engine writes on your computer, and from then on uses the fastest.
+**🏁 It fits in GPU + RAM, but not in the graphics card alone?** Cece Gigant Model Motor has [LocalMaxxer](https://github.com/LocalMaxxer/LocalMaxxer)
+inside for that: the most used experts live in the card and the rest in the RAM. It works with Qwen4 35B A3B, Qwen3.5/3.6 MoE, Qwen3 MoE and
+LFM2.5 MoE, and a dedicated graphics card. `auto` and `gigant` try it by themselves; Cece notes how fast each way writes on your computer,
+and from then on uses the fastest.
 
 - When two experts are almost tied, it picks the one already in the card, so the text can change a little. Exact: `--precision strict`.
 - Turn it off: `cece settings localmaxxer no`. Windows and Linux on x64.
@@ -144,7 +144,7 @@ Panel → **Settings** (or `cece settings`):
 
 | Setting | Options |
 |---|---|
-| 🧠 Engine | `auto` · `mixto` (ik reads + own writes) · `gigant` · `gigant-only` · `localmaxxer` · `ik` · `cece` · `llama` (backup) |
+| 🧠 Engine | `auto` · `mixto` (ik reads + own writes) · `gigant` · `gigant-only` · `ik` · `cece` · `llama` (backup) |
 | 📖 Reader | `ik` · `cece` · `auto` |
 | 🎮 Graphics card | one, the other or both: `cece gpu` (`cece gpu both`) |
 | 💽 Disk | where the models live and run from: `cece disk D:` · `cece disk move MODEL D:` |

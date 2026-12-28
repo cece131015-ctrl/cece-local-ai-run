@@ -1,15 +1,16 @@
-// motor_localmaxxer.hpp - 🏁 El motor de LocalMaxxer (github.com/LocalMaxxer/LocalMaxxer, MIT) como un motor más de Cece.
+// motor_localmaxxer.hpp - 🏁 La otra forma de trabajar de Cece Gigant Model Motor: el motor de LocalMaxxer (github.com/LocalMaxxer/LocalMaxxer,
+// MIT), que va dentro del mismo programa («cece-gigant maxxer …»; lo mete cmake/magnitude.cmake).
 //
-// Está hecho para una cosa: un modelo MoE que no cabe entero en la gráfica.  Lo denso y la conversación van en la VRAM; el sitio que
+// Es para un modelo MoE que cabe en la gráfica y la RAM pero no en la gráfica sola.  Lo denso y la conversación van en la VRAM; el sitio que
 // queda lo llena con los expertos que más se usan, y los demás los calcula la CPU desde la RAM.  Para ir más rápido, cuando dos
 // expertos casi empatan se queda con el que ya está en la gráfica (los 5 primeros de 8 no se tocan): el texto puede cambiar un poco.
-// Con «--precision strict» eso se apaga y salen los expertos exactos.
+// Con «--precision strict» eso se apaga y salen los expertos exactos.  Lo que no cabe ni en la RAM va con Magnitude (motor_magnitude.hpp).
 //
-// Va en su propio programa (cece-localmaxxer: su motor en Rust, con cmake/localmaxxer/cece.rs delante), en 127.0.0.1, y se le habla
-// con la API de OpenAI, como a ik_llama.cpp y a Magnitude.  Solo se usa su motor: nada de su aplicación ni de sus herramientas.
+// Va en 127.0.0.1 y se le habla con la API de OpenAI, como a los demás.  Solo se usa su motor (con cmake/localmaxxer/cece.rs delante):
+// nada de su aplicación ni de sus herramientas.
 #pragma once
 
-#include "motor_ik.hpp"
+#include "motor_magnitude.hpp"
 #include "velocidades.hpp"
 
 #include <set>
@@ -18,20 +19,31 @@
 
 namespace cece {
 
-inline fs::path ruta_localmaxxer() {
-    if (const std::string e = entorno("CECE_LOCALMAXXER"); !e.empty()) return ruta(e);
-#if defined(_WIN32)
-    return carpeta_del_programa() / "cece-localmaxxer.exe";
-#else
-    return carpeta_del_programa() / "cece-localmaxxer";
-#endif
-}
-
+// ¿Este cece-gigant lo lleva dentro?  (Se le pregunta una vez.  Los de antes de la 6.8, y los de Mac y ARM, no.)
 inline bool localmaxxer_disponible(std::string * por_que = nullptr) {
+    if (!magnitude_disponible(por_que)) return false;
+    static std::mutex mu;
+    static std::map<std::string, bool> sabido;
     std::error_code ec;
-    if (fs::exists(ruta_localmaxxer(), ec)) return true;
-    if (por_que) *por_que = "cece-localmaxxer isn't next to the program: run the installer again (it needs Windows or Linux on x64)";
-    return false;
+    const fs::path exe = ruta_magnitude();
+    const std::string clave = ruta_txt(exe) + "|" + std::to_string((unsigned long long) fs::file_size(exe, ec)) + "|" + std::to_string((long long) fs::last_write_time(exe, ec).time_since_epoch().count());
+    std::lock_guard<std::mutex> l(mu);
+    auto it = sabido.find(clave);
+    if (it == sabido.end()) {
+        const fs::path f = carpeta_datos() / "registros" / "gigant-maxxer.log";
+        std::string err, t;
+        {
+            ProcesoHijo p;
+            const auto t0 = std::chrono::steady_clock::now();
+            if (p.arrancar(exe, {"maxxer", "--version"}, f, err))
+                while (p.vivo() && std::chrono::steady_clock::now() - t0 < std::chrono::seconds(20) && !hay_que_parar()) std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        }
+        if (hay_que_parar()) return false;
+        (void) leer_archivo(f, t);
+        it = sabido.emplace(clave, contiene(t, "cece-localmaxxer")).first;
+    }
+    if (!it->second && por_que) *por_que = "this copy of cece-gigant doesn't have it (only on Windows and Linux with x64): run the installer again";
+    return it->second;
 }
 
 // Las arquitecturas que aquí se han comparado con llama.cpp (dan los mismos números).
@@ -41,11 +53,11 @@ inline bool localmaxxer_sabe(const InfoModelo & m) {
 }
 
 inline const Proveedor & proveedor_localmaxxer() {
-    static const Proveedor p{"localmaxxer", "LocalMaxxer", FormaApi::OpenAI, "http://127.0.0.1", "", "", "", "local", 131072, 262144};
+    static const Proveedor p{"localmaxxer", "Cece Gigant Model Motor", FormaApi::OpenAI, "http://127.0.0.1", "", "", "", "local", 131072, 262144};
     return p;
 }
 
-inline constexpr const char * kLocalmaxxerVersion = "9e79fe7-1";  // (el commit de CMakeLists.txt y cuántas veces ha cambiado lo que puede)
+inline constexpr const char * kLocalmaxxerVersion = "9e79fe7-2";  // (el commit de CMakeLists.txt y cuántas veces ha cambiado lo que puede)
 
 // ⚡ Su borrador («Turbo», un DFlash2 en safetensors): solo existe para Qwen4 35B A3B.  Se baja con «cece dflash MODELO».
 namespace turbo {
@@ -106,19 +118,19 @@ class MotorLocalmaxxer : public MotorLocal {
         muestreo_de_familia(muestreo, m.arch);
         esfuerzos_ = m.esfuerzos;
         ctx_ = std::max<uint32_t>(2048, p.cp.n_ctx > 0 ? p.cp.n_ctx : 8192);
-        registro_ = carpeta_datos() / "registros" / "localmaxxer.log";
+        registro_ = carpeta_datos() / "registros" / "gigant-maxxer.log";
         std::error_code ec;
         const fs::path usos = carpeta_datos() / "localmaxxer" / ruta(ruta_txt(m.archivos.at(0).stem()) + ".usage");  // (qué expertos se usan más)
         fs::create_directories(usos.parent_path(), ec);
-        std::vector<std::string> args = {"--model", ruta_txt(m.archivos.at(0)), "--port", "0", "--context", std::to_string(ctx_), "--usage", ruta_txt(usos)};
+        std::vector<std::string> args = {"maxxer", "--model", ruta_txt(m.archivos.at(0)), "--port", "0", "--context", std::to_string(ctx_), "--usage", ruta_txt(usos)};
         const Gpu * g = grafica(e);
         if (de_prueba()) args.push_back("--cpu");
         else if (g && !g->descripcion.empty()) args.insert(args.end(), {"--device", g->descripcion});
         if (o.exacto) args.push_back("--exact");
         const bool con_turbo = o.especulativa && turbo::vale(m) && turbo::puesto();
         if (con_turbo) args.insert(args.end(), {"--draft", ruta_txt(turbo::carpeta())});
-        fase_ = "🏁 LocalMaxxer";
-        const int r = arrancar(ruta_localmaxxer(), args, 3, o.espera_s, err);
+        fase_ = "🌋 Cece Gigant Model Motor · 🏁 LocalMaxxer";
+        const int r = arrancar(ruta_magnitude(), args, 4, o.espera_s, err);  // (4: dónde va el puerto)
         if (r != 1) {
             const std::string por_que = cola_registro(registro_, 2, false, 300), pq = minus(por_que);
             parar();
@@ -129,7 +141,7 @@ class MotorLocalmaxxer : public MotorLocal {
             if (g && (contiene(pq, "memory") || contiene(pq, "allocat") || contiene(pq, "vram") || contiene(pq, "room")))
                 apuntar_no(m, "localmaxxer", kLocalmaxxerVersion, "memoria", std::to_string(g->libre));
             else if (contiene(pq, "can't use the graphics card")) apuntar_no(m, "localmaxxer", kLocalmaxxerVersion, "grafica", cortar(por_que, 200));
-            err = "LocalMaxxer couldn't load the model" + (por_que.empty() ? std::string() : ": " + por_que) + " (log: " + ruta_txt(registro_) + ")";
+            err = "Cece Gigant Model Motor couldn't load the model with LocalMaxxer" + (por_que.empty() ? std::string() : ": " + por_que) + " (log: " + ruta_txt(registro_) + ")";
             return false;
         }
         std::string t;
@@ -137,7 +149,7 @@ class MotorLocalmaxxer : public MotorLocal {
         if (con_turbo && contiene(t, "[cece] turbo true")) espec_ = "Turbo (DFlash2)";
         conectar(proveedor_localmaxxer());
         medir_para(m);
-        desc_ = "LocalMaxxer (reads and writes) · " + m.arch + " · " + m.tipo_principal + " · context " + std::to_string(ctx_) +
+        desc_ = "Cece Gigant Model Motor · 🏁 LocalMaxxer (reads and writes) · " + m.arch + " · " + m.tipo_principal + " · context " + std::to_string(ctx_) +
                 (de_prueba() ? " · CPU" : " · GPU + RAM" + (g ? " · 🎮 " + nombre_gpu(*g) : std::string())) + (espec_.empty() ? "" : " · speculative " + espec_) +
                 (o.exacto ? " · 🎯 exact experts" : "");
         return true;

@@ -93,13 +93,14 @@ Before changing a file it keeps a copy (`….before-cece`). Running it twice cha
   them, or it doesn't fit in RAM (they copy it there), it starts without (`CECE_IK_SIN_ATAJOS=1` turns them off).
 - **📦 Containers (Linux).** The memory limit of the container (cgroup v1 and v2) counts as the computer's RAM.
 - **✂ `max_tokens` is a limit**, also when the reasoning uses it up: the answer ends with `length`.
-- **🏁 LocalMaxxer** (`cece-localmaxxer`, a pinned commit of its engine with Cece's own server in front). With `auto`: an MoE of `qwen4exp`, `qwen35moe`,
+- **🏁 LocalMaxxer, inside Cece Gigant Model Motor** (`cece-gigant maxxer …`: a pinned commit of its engine, with Cece's own server in front). With `auto`, `gigant` and
+  `gigant-only`: an MoE of `qwen4exp`, `qwen35moe`,
   `qwen3moe` or `lfm2moe` that fits in GPU + RAM but not in the graphics card alone, one dedicated card with Vulkan, no vision asked for, and one chat at a
-  time. If it can't, another engine goes on, and `auto` doesn't try it again with that model for a week. It answers one request at a time and ignores `min_p` and
+  time. If it can't, another way or engine goes on, and it isn't tried again with that model for a week (`--engine localmaxxer` forces it). It answers one request at a time and ignores `min_p` and
   `presence_penalty`. `cece dflash MODEL` gets its drafter for Qwen4 35B A3B (790 MB). Its «Turbo» for DeepSeek isn't used: it replaces experts with
   approximations and repairs the text afterwards.
 - **📈 Which engine is faster here:** `perfiles/velocidades.json`, noted with every answer and with `bench`.
-- **📝 Logs:** `registros/ik-servidor.log`, `registros/gigant.log`, `registros/localmaxxer.log`.
+- **📝 Logs:** `registros/ik-servidor.log`, `registros/gigant.log`, `registros/gigant-maxxer.log`.
 - **📖 Engram dictionary.** What clients write, the model's answers, agent tool results and documents are learned in
   `engram/` and any model uses it as a draft. `cece settings engram no` turns it off.
 - **🧠 Per-chat context cache.** Each chat keeps its K/V memory in RAM while another one is served; when it comes back,

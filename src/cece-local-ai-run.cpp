@@ -131,7 +131,7 @@ inline int cpu_take(const CpuBusRates& r, double blob, int n, const std::vector<
 }  // namespace cece::prefill
 // ==================================================================================================================================================
 
-static const char * kVersion = "6.7.0";
+static const char * kVersion = "6.8.0";
 static bool g_verbose = false;
 
 // ------------------------------------------------------------------ argumentos
@@ -301,11 +301,11 @@ static void ayuda() {
         "        · plugins test <tool> [texto=hola | '{json}'] · plugins lenguajes · plugins carpeta · plugins restaurar\n\n"
         "  GPUs: --backend cuda|nvdriver|vulkan|metal|rocm|sycl|cpu · --gpu 0|1|both|NAME · --cpu (no GPU) · computer --measure\n"
         "  Disk: --disk D: (this time) · to keep it: disk D:\n"
-        "  Engine: --engine auto|mixed|cece|ik|magnitude|magnitude-only|localmaxxer|llama|external\n"
+        "  Engine: --engine auto|mixed|cece|ik|gigant|gigant-only|llama|external\n"
         "         auto: the best for each model · mixed (or cece): ik_llama.cpp reads the prompt and the own engine writes ·\n"
-        "         ik: ik_llama.cpp reads and writes · gigant: the three engines (Cece Gigant Model Motor for what doesn't fit in VRAM+RAM,\n"
-        "         mixed for what fits) · gigant-only: Cece Gigant Model Motor alone ·\n"
-        "         localmaxxer: MoE models that don't fit whole in the graphics card · llama: llama.cpp, the backup · --temp 0.7 · --max 4096 · --threads N\n"
+        "         ik: ik_llama.cpp reads and writes · gigant: the three engines (Cece Gigant Model Motor for what doesn't fit in the graphics\n"
+        "         card, mixed for what fits) · gigant-only: Cece Gigant Model Motor alone; it has LocalMaxxer inside for MoE models that fit in\n"
+        "         VRAM+RAM (--engine localmaxxer forces it) · llama: llama.cpp, the backup · --temp 0.7 · --max 4096 · --threads N\n"
         "         --reader ik|cece|auto  who reads the prompt for the own engine (ik: ik_llama.cpp, the default; cece: the own\n"
         "         engine; auto: the faster on this computer)\n"
         "         --mode chat|agent  💬 chat (default) · 🤖 agent: the AI controls your whole computer (screen, mouse, keyboard,\n"
@@ -386,8 +386,8 @@ struct Ajuste {
     const char * ayuda;
 };
 static const Ajuste kAjustes[] = {
-    {"motor", "--motor", "auto|externo|cece|mixto|ik|magnitude|magnitude-solo|localmaxxer|llama", "engine (mixto or cece: ik_llama.cpp reads and the own engine writes; ik: ik_llama.cpp reads and writes everything; gigant: the three, Cece Gigant Model Motor for what doesn't fit in fast memory and mixed for what fits; gigant-only: Cece Gigant Model Motor alone; localmaxxer: MoE models that don't fit in the graphics card; llama: llama.cpp, the backup)"},
-    {"localmaxxer", "--localmaxxer", "auto|no", "🏁 LocalMaxxer by itself for MoE models that don't fit whole in a dedicated graphics card, while it is the fastest here; no: never"},
+    {"motor", "--motor", "auto|externo|cece|mixto|ik|magnitude|magnitude-solo|localmaxxer|llama", "engine (mixto or cece: ik_llama.cpp reads and the own engine writes; ik: ik_llama.cpp reads and writes everything; gigant: the three, Cece Gigant Model Motor for what doesn't fit in the graphics card and mixed for what fits; gigant-only: Cece Gigant Model Motor alone; localmaxxer: the same, always with LocalMaxxer; llama: llama.cpp, the backup)"},
+    {"localmaxxer", "--localmaxxer", "auto|no", "🏁 Cece Gigant Model Motor uses LocalMaxxer for MoE models that don't fit whole in a dedicated graphics card, while it is the fastest here; no: never"},
     {"magnitude", "--magnitude", "auto|no", "🌋 Cece Gigant Model Motor by itself for what doesn't fit in GPU + RAM, Engram models and those the own engine can't run; no: never"},
     {"engram", "--sin-engram", "si/no", "📖 Engram dictionary: learns from your chats, code and documents and suggests text to any model"},
     {"leer", "--leer", "ik|cece|auto", "who reads the prompt for the own engine (ik: ik_llama.cpp, the default)"},
@@ -1760,31 +1760,33 @@ static bool usar_motor_magnitude(const Args & a, const InfoModelo & m, bool avis
     return lo_necesita;  // (y si no cabe: magnitude_por_sitio, arriba)
 }
 
-// 🏁 ¿Lo ejecuta LocalMaxxer?  --motor localmaxxer lo pide.  En auto, con lo suyo: un MoE que sabe, que cabe en la gráfica y la
-// RAM juntas pero no en la gráfica sola, y una gráfica dedicada con Vulkan.  La primera vez se prueba; desde entonces, solo si es
-// el más rápido de los que se han medido aquí con ese modelo (velocidades.hpp).  «cece settings localmaxxer no» lo apaga.
+// 🏁 Cece Gigant Model Motor tiene dos formas de trabajar: ¿con cuál va este modelo?  Con LocalMaxxer (true), un MoE que sabe, que cabe en
+// la gráfica y la RAM juntas pero no en la gráfica sola, con una gráfica dedicada con Vulkan.  La primera vez se prueba; desde entonces,
+// solo si es lo más rápido que se ha medido aquí con ese modelo (velocidades.hpp).  Vale en auto y con --motor gigant (y gigant-only);
+// --motor localmaxxer lo obliga.  «cece settings localmaxxer no» lo apaga, y «cece settings gigant no», todo Gigant.
 static bool pide_localmaxxer(const Args & a) { return minus(a.str("--motor", "auto")) == "localmaxxer"; }
 static uint32_t contexto_localmaxxer(const Args & a) { return (uint32_t) std::max(8192.0, a.num("--contexto", 8192)); }
 static bool usar_motor_localmaxxer(const Args & a, const InfoModelo & m, bool avisar = true) {
     const bool pedido = pide_localmaxxer(a);
-    if (!pedido && (minus(a.str("--motor", "auto")) != "auto" || minus(a.str("--localmaxxer", "auto")) == "no")) return false;
+    if (!pedido && ((minus(a.str("--motor", "auto")) != "auto" && !pide_magnitude(a)) || minus(a.str("--localmaxxer", "auto")) == "no" || minus(a.str("--magnitude", "auto")) == "no")) return false;
     std::string por_que;
     Equipo e;
     { std::lock_guard<std::mutex> l(g_mu_sitio); e = g_equipo_sitio; }
     if (a.tiene("--cpu") && !MotorLocalmaxxer::de_prueba()) por_que = "it needs the graphics card";
-    else if (!localmaxxer_disponible(&por_que)) {}
     else if (!localmaxxer_sabe(m)) por_que = m.es_moe() ? "it can't run «" + m.arch + "» yet" : "it only makes sense with MoE models (this one has no experts)";
-    else por_que = MotorLocalmaxxer::no_aqui(m, e, contexto_localmaxxer(a));
+    else if (por_que = MotorLocalmaxxer::no_aqui(m, e, contexto_localmaxxer(a)); por_que.empty()) (void) localmaxxer_disponible(&por_que);
     if (pedido) {
-        if (!por_que.empty() && avisar) std::printf("%s⚠ LocalMaxxer: %s → going on with another engine.%s\n", AMARILLO, por_que.c_str(), RESET);
+        if (!por_que.empty() && avisar) std::printf("%s⚠ Cece Gigant Model Motor with LocalMaxxer: %s → going on with another engine.%s\n", AMARILLO, por_que.c_str(), RESET);
         return por_que.empty();
     }
     if (!por_que.empty() || !MotorLocalmaxxer::no_puede(m, e).empty() || agente_con_vision(a, m) || !cabe_en_memoria_rapida(m) || a.num("--paralelo", 1) > 1) return false;
     if (const Gpu * g = MotorLocalmaxxer::grafica(e); g && (double) (m.bytes_total - m.bytes_tablas) * 1.05 + 1.5e9 < (double) g->libre) return false;  // (cabe entero)
     std::string otro;
-    const double mio = velocidad::de(m, "localmaxxer"), suyo = velocidad::mejor(m, "localmaxxer", &otro);
+    const double mio = velocidad::de(m, "localmaxxer");
+    const double suyo = magnitude_solo(a) ? velocidad::de(m, otro = "magnitude") : velocidad::mejor(m, "localmaxxer", &otro);
     if (mio > 0 && suyo > mio * 1.05) {
-        if (avisar) std::printf("%s🏁 LocalMaxxer wrote this model at %.1f tok/s here and another engine (%s) at %.1f: using that one.%s\n", TENUE, mio, otro.c_str(), suyo, RESET);
+        const std::string cual = otro == "magnitude" ? "Cece Gigant's other way (GPU + RAM + SSD)" : otro == "ik" ? "ik_llama.cpp" : otro == "cece" ? "the own engine" : otro;
+        if (avisar) std::printf("%s🏁 With LocalMaxxer this model wrote at %.1f tok/s here, and with %s at %.1f: using that.%s\n", TENUE, mio, cual.c_str(), suyo, RESET);
         return false;
     }
     return true;
@@ -1794,7 +1796,7 @@ static bool cargar_localmaxxer(MotorLocalmaxxer & motor, const Args & a, const I
     o.exacto = minus(a.str("--precision", "normal")) == "estricta";
     o.especulativa = !a.tiene("--sin-especulativa") && !a.tiene("--sin-dflash") && minus(a.str("--especulativa", "auto")) != "no";
     std::string err;
-    std::printf("\n%s🏁 LocalMaxxer:%s starting its server on this computer (the most used experts go in the graphics card, the rest stay in RAM)…\n", NEGRITA, RESET);
+    std::printf("\n%s🌋 Cece Gigant Model Motor · 🏁 LocalMaxxer:%s starting its server on this computer (the most used experts go in the graphics card, the rest stay in RAM)…\n", NEGRITA, RESET);
     if (motor.cargar(m, plan, e, err, o)) {
         std::printf("   %s%s%s\n", TENUE, motor.descripcion().c_str(), RESET);
         if (!o.exacto)
@@ -1856,10 +1858,10 @@ static int cmd_dflash(const Args & a) {
         std::error_code ec;
         fs::create_directories(turbo::carpeta(), ec);
         std::string e1;
-        std::printf("⬇️  Turbo drafter for LocalMaxxer %s(%s · %s, only once)%s\n", TENUE, turbo::kRepo, gb(turbo::kBytes).c_str(), RESET);
+        std::printf("⬇️  Turbo drafter for Cece Gigant Model Motor (LocalMaxxer) %s(%s · %s, only once)%s\n", TENUE, turbo::kRepo, gb(turbo::kBytes).c_str(), RESET);
         if (descargar(turbo::kRepo, "config.json", turbo::carpeta() / "config.json", 0, e1) &&
             descargar(turbo::kRepo, "model.safetensors", turbo::carpeta() / "model.safetensors", turbo::kBytes, e1))
-            std::printf("%s✓ Turbo drafter ready%s · LocalMaxxer uses it the next time the model opens.\n", VERDE, RESET);
+            std::printf("%s✓ Turbo drafter ready%s · it's used the next time the model opens.\n", VERDE, RESET);
         else std::printf("%s⚠ LocalMaxxer's drafter: %s%s\n", AMARILLO, e1.c_str(), RESET);
     }
     const fs::path f = asegurar_borrador(a, m, true, err);

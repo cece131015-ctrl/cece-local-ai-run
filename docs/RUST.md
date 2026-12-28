@@ -11,7 +11,7 @@ Cece never stops working in the meantime.
 | 🏁 The door to LocalMaxxer's engine: an HTTP server with the OpenAI format | `cmake/localmaxxer/cece.rs` | 6.7.0 |
 | 🔁 GPU/RAM turns of the own engine | `nucleo/rust/turnos` | 5.x |
 
-Two of the engines Cece uses are Rust programs of their own: Cece Gigant Model Motor (Magnitude) and LocalMaxxer.
+Cece Gigant Model Motor is a Rust program of its own, with two engines inside: Magnitude and LocalMaxxer.
 
 ## How the two halves talk
 
@@ -19,8 +19,8 @@ Two of the engines Cece uses are Rust programs of their own: Cece Gigant Model M
 (`rust/cece_rs.h`): no shared memory, no C++ types on the Rust side. A failure inside Rust comes back as an error message; it
 can't close Cece. So each piece can move without touching the rest.
 
-Without Rust on the computer, Cece still builds: only what exists in Rust alone is missing (plugins from GitHub, Cece Gigant Model
-Motor and LocalMaxxer).
+Without Rust on the computer, Cece still builds: only what exists in Rust alone is missing (plugins from GitHub and Cece Gigant
+Model Motor).
 
 ## What's next, in order
 

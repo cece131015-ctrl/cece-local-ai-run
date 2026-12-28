@@ -391,7 +391,7 @@ if command -v cargo >/dev/null 2>&1; then
   [[ $actualizar == 1 ]] && command -v rustup >/dev/null 2>&1 && { rustup update stable >/dev/null 2>&1 || true; }
   echo "✓ Rust: $(cargo --version)"
 else
-  echo "  (no Rust: no plugins from GitHub, no Cece Gigant Model Motor and no LocalMaxxer; for Rust install rustup from https://rustup.rs and run this again)"
+  echo "  (no Rust: no plugins from GitHub and no Cece Gigant Model Motor; for Rust install rustup from https://rustup.rs and run this again)"
 fi
 
 echo "👨‍🍳 Building cece-local-ai-run (${con_gpu}cpu). The first time it downloads the sources and takes a while…"
@@ -425,7 +425,8 @@ else
 fi
 
 # 🌋 Magnitude (github.com/magnitudedev/magnitude, Apache 2.0): su motor en Rust.  Reparte el modelo entre la gráfica,
-# la RAM y el SSD, deja la tabla Engram de Qwen4 y DeepSeek V4.1 en el SSD y usa la gráfica (CUDA, Vulkan o Metal).
+# la RAM y el SSD, deja la tabla Engram de Qwen4 y DeepSeek V4.1 en el SSD y usa la gráfica (CUDA, Vulkan o Metal).  En Linux x64
+# lleva dentro el motor de LocalMaxxer (MIT), para los MoE que caben en la gráfica y la RAM.
 if [[ -n "${CECE_SIN_MAGNITUDE:-}" ]]; then
   echo "  (CECE_SIN_MAGNITUDE: no Cece Gigant Model Motor)"
 elif command -v cargo >/dev/null 2>&1; then
@@ -438,20 +439,6 @@ elif command -v cargo >/dev/null 2>&1; then
   fi
 else
   echo "  (without Rust there's no Cece Gigant Model Motor: ik_llama.cpp runs the models it would run; install rustup from https://rustup.rs)"
-fi
-
-# 🏁 LocalMaxxer (github.com/LocalMaxxer/LocalMaxxer, MIT): solo su motor, en Rust y Vulkan.  Para los modelos MoE que no caben
-# enteros en una gráfica dedicada.  Solo en Linux x64 (en los Mac la memoria es toda una, y no hay glslang hecho para ARM).
-if [[ -n "${CECE_SIN_LOCALMAXXER:-}" ]]; then
-  echo "  (CECE_SIN_LOCALMAXXER: no LocalMaxxer)"
-elif [[ $termux == 0 && "$(uname -sm)" == "Linux x86_64" ]] && command -v cargo >/dev/null 2>&1; then
-  echo "🏁 Building LocalMaxxer (for MoE models that don't fit in the graphics card; a couple of minutes)…"
-  if cmake --build build --config Release --target cece-localmaxxer > build/localmaxxer.log 2>&1; then
-    echo "✓ LocalMaxxer ready (cece-localmaxxer)"
-  else
-    echo "⚠ LocalMaxxer couldn't be built: the other engines run those models (details in build/localmaxxer.log)"
-    grep -E "error[: ]|LocalMaxxer:" build/localmaxxer.log | head -n 25 || true
-  fi
 fi
 
 # 🪟 Cece, la app con ventana: GTK + WebKitGTK en Linux, Cocoa + WKWebView en macOS.
@@ -579,7 +566,7 @@ if [[ $nvdriver_pedido == 1 ]]; then
   instalar_nvdriver
 fi
 # 📲 Cece para Android: la app del móvil (versión «android-latest» de GitHub), para dársela al móvil desde Cece → 📱 Móvil.
-rm -f "$destino/cece-magnitude"  # (ahora es cece-gigant)
+rm -f "$destino/cece-magnitude" "$destino/cece-localmaxxer"  # (ahora van en cece-gigant)
 if [[ $termux == 0 ]] && curl -fsSL -o "$destino/cece.apk.nuevo" https://github.com/cece131015-ctrl/cece-local-ai-run/releases/download/android-latest/cece.apk 2>/dev/null; then
   mv -f "$destino/cece.apk.nuevo" "$destino/cece.apk" && echo "✓ Android app ready for the phone (Cece → 📱 Phone)"
 else

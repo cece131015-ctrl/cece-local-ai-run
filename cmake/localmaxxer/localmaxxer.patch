@@ -1,3 +1,20 @@
+diff --git a/engine/Cargo.toml b/engine/Cargo.toml
+index 148260c..e39ea59 100644
+--- a/engine/Cargo.toml
++++ b/engine/Cargo.toml
+@@ -5,6 +5,12 @@ edition = "2021"
+ publish = false
+ authors = ["LocalMaxxer contributors"]
+ description = "LocalMaxxer inference engine"
++# cece-local-ai-run: una biblioteca, para ir dentro de cece-gigant
++autobins = false
++
++[lib]
++name = "lmx_engine"
++path = "src/main.rs"
+ 
+ [dependencies]
+ ash = { version = "=0.38.0", default-features = false, features = ["std"] }
 diff --git a/engine/src/hw/mod.rs b/engine/src/hw/mod.rs
 index 2f24f44..4144712 100644
 --- a/engine/src/hw/mod.rs
@@ -35,24 +52,21 @@ index da1b2b4..e94856d 100644
      let len = (body.len() as u32).to_le_bytes();
      let _guard = OUT.lock().unwrap_or_else(|e| e.into_inner());
 diff --git a/engine/src/main.rs b/engine/src/main.rs
-index 582a612..b0a3c40 100644
+index 582a612..fa9b2f7 100644
 --- a/engine/src/main.rs
 +++ b/engine/src/main.rs
 @@ -1,4 +1,5 @@
  mod catalog;
-+mod cece;
++pub mod cece;
  mod desktop;
  mod turbo;
  mod turbodata;
-@@ -1208,6 +1209,11 @@ per verify pass: draft {:.1} ms · verify {:.1} ms · MTP fill {:.1} ms · rollb
+@@ -1207,7 +1208,7 @@ per verify pass: draft {:.1} ms · verify {:.1} ms · MTP fill {:.1} ms · rollb
+     Ok((n, tries, acc))
  }
  
- fn main() {
-+    std::process::exit(cece::principal())
-+}
-+
-+#[allow(dead_code)]
-+fn su_aplicacion() {
+-fn main() {
++pub fn su_aplicacion() {
      let args: Vec<String> = std::env::args().skip(1).collect();
      let arg_f = |i: usize| args.get(i).and_then(|s| s.parse::<f64>().ok());
      match args.first().map(String::as_str) {

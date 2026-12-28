@@ -1,0 +1,64 @@
+diff --git a/inference/Cargo.lock b/inference/Cargo.lock
+index 6c28c54..bf2bf77 100644
+--- a/inference/Cargo.lock
++++ b/inference/Cargo.lock
+@@ -2155,6 +2155,13 @@ dependencies = [
+  "toktrie",
+ ]
+ 
++[[package]]
++name = "lmx-engine"
++version = "0.3.0"
++dependencies = [
++ "ash",
++]
++
+ [[package]]
+ name = "lock_api"
+ version = "0.4.14"
+@@ -2304,6 +2311,7 @@ version = "0.1.0"
+ dependencies = [
+  "axum",
+  "futures-util",
++ "lmx-engine",
+  "magnitude-engine",
+  "magnitude-executor",
+  "magnitude-serving",
+diff --git a/inference/engine/cli/Cargo.toml b/inference/engine/cli/Cargo.toml
+index dd86c42..d595921 100644
+--- a/inference/engine/cli/Cargo.toml
++++ b/inference/engine/cli/Cargo.toml
+@@ -13,6 +13,7 @@ path = "src/main.rs"
+ [dependencies]
+ axum = "0.8.9"
+ futures-util.workspace = true
++lmx-engine = { path = "../../../../localmaxxer/engine" }
+ magnitude-engine = { path = ".." }
+ magnitude-executor = { path = "../executor" }
+ magnitude-serving = { path = "../serving" }
+diff --git a/inference/engine/cli/src/main.rs b/inference/engine/cli/src/main.rs
+index 89be392..298aa41 100644
+--- a/inference/engine/cli/src/main.rs
++++ b/inference/engine/cli/src/main.rs
+@@ -9,7 +9,8 @@
+ //! `--device` also takes several devices separated by commas, which share the
+ //! model (the engine's own mesh, as the Magnitude app selects it);
+ //! `--list-devices` prints the machine's devices as JSON; and once the model is
+-//! loaded, the devices it runs on are printed.
++//! loaded, the devices it runs on are printed. `magnitude-engine maxxer …` runs
++//! LocalMaxxer's engine instead.
+ use axum::Json;
+ use axum::Router;
+ use axum::extract::State;
+@@ -423,6 +424,11 @@ async fn memory(State(identity): State<Identity>) -> Response {
+ const WORKER_ARGUMENT: &str = "--worker";
+ 
+ fn main() {
++    // cece-local-ai-run: LocalMaxxer's engine (MIT) lives in this same program, for
++    // mixture-of-experts models that fit in GPU + RAM but not in the GPU alone.
++    if std::env::args().nth(1).as_deref() == Some("maxxer") {
++        std::process::exit(lmx_engine::cece::principal());
++    }
+     magnitude_executor::main("magnitude-main", start)
+ }
+ 

@@ -1145,9 +1145,8 @@ const MOTORES = [
   ["mixto", "Mixed: ik_llama.cpp + cece", "ik_llama.cpp reads the prompt, the cece engine writes the reply."],
   ["cece", "cece engine", "The cece engine writes; who reads the prompt is chosen below."],
   ["ik", "ik_llama.cpp", "ik_llama.cpp reads and writes everything (its own server)."],
-  ["magnitude", "Cece Gigant Model Motor mode", "Three engines: ik_llama.cpp reads and cece writes; Cece Gigant Model Motor runs models with Engram tables or vision. (What doesn't fit in VRAM + RAM goes to Cece Gigant Model Motor with any engine.)"],
-  ["magnitude-solo", "Cece Gigant Model Motor only", "Cece Gigant Model Motor reads and writes everything (GPU + RAM + SSD)."],
-  ["localmaxxer", "LocalMaxxer", "For MoE models that don't fit whole in a dedicated graphics card: the most used experts live in it, the rest in RAM. Auto already uses it when it's the fastest here."],
+  ["magnitude", "Cece Gigant Model Motor mode", "Three engines: ik_llama.cpp reads and cece writes what fits in the graphics card; Cece Gigant Model Motor runs the MoE models that don't, and the ones with Engram tables or vision. (What doesn't fit in VRAM + RAM goes to it with any engine.)"],
+  ["magnitude-solo", "Cece Gigant Model Motor only", "Cece Gigant Model Motor reads and writes everything. It picks its own way: LocalMaxxer if the MoE fits in GPU + RAM, or GPU + RAM + SSD."],
   ["llama", "llama.cpp (backup)", "Only for models ik_llama.cpp can't open."],
   ["externo", "External engine", "Your own engine server, if you set one up."]];
 const LECTORES = [

@@ -3230,12 +3230,16 @@ def probar_videos(modelo_ojos=None):
 
 
 def probar_localmaxxer(modelo):
-    """🏁 LocalMaxxer como un motor más, con un MoE diminuto y la CPU (aquí no hay gráfica): escribe lo mismo que el motor propio, por
-    el chat y por el servidor; auto lo elige solo cuando toca y se queda con el más rápido; si no puede, sigue otro."""
+    """🏁 LocalMaxxer, dentro de Cece Gigant Model Motor, con un MoE diminuto y la CPU (aquí no hay gráfica): escribe lo mismo que el
+    motor propio, por el chat y por el servidor; auto y gigant lo eligen cuando toca y se quedan con lo más rápido; si no puede, sigue otro."""
     import urllib.error, urllib.request
-    exe = pathlib.Path(PROGRAMA).with_name("cece-localmaxxer" + (".exe" if os.name == "nt" else ""))
-    if not exe.is_file() or not pathlib.Path(modelo).is_file():
-        print(f"LocalMaxxer: sin probar (falta {exe if not exe.is_file() else modelo})")
+    exe = pathlib.Path(PROGRAMA).with_name("cece-gigant" + (".exe" if os.name == "nt" else ""))
+    falta = f"falta {exe}" if not exe.is_file() else f"falta {modelo}" if not pathlib.Path(modelo).is_file() else ""
+    if not falta:
+        r = subprocess.run([str(exe), "maxxer", "--version"], capture_output=True, text=True, timeout=60)
+        if "cece-localmaxxer" not in r.stdout: falta = "este cece-gigant no lo lleva dentro"
+    if falta:
+        print(f"LocalMaxxer: sin probar ({falta})")
         return
     casa = pathlib.Path(tempfile.mkdtemp(prefix="cece-lmx-"))
     env = dict(ENV, CECE_HOME=str(casa), CECE_PRUEBA_LOCALMAXXER="1", NO_PROXY="127.0.0.1", no_proxy="127.0.0.1")
@@ -3246,7 +3250,7 @@ def probar_localmaxxer(modelo):
         c, s = prog(["chat", str(modelo), "--engine", "lmx"] + como, env=env, entrada="hola\n", timeout=300)
         c2, s2 = prog(["chat", str(modelo), "--engine", "own"] + como, env=env, entrada="hola\n", timeout=300)
         comprobar("LocalMaxxer: escribe lo mismo que el motor propio", c or c2, s + s2 + f"\nigual: {quedo(s) == quedo(s2) != []}", 0,
-                  ["LocalMaxxer (reads and writes) · qwen35moe", "the text can change a little (exact: --precision strict)", "tok/s", "igual: True"], ["going on with another engine"])
+                  ["Cece Gigant Model Motor · 🏁 LocalMaxxer (reads and writes) · qwen35moe", "the text can change a little (exact: --precision strict)", "tok/s", "igual: True"], ["going on with another engine"])
         c, s = prog(["bench", str(modelo), "--engine", "localmaxxer", "--precision", "strict", "--prompt", "120", "--gen", "64", "--rep", "2"], env=env, timeout=300)
         notas = json.loads((casa / "perfiles" / "velocidades.json").read_text(encoding="utf-8"))
         comprobar("LocalMaxxer: bench (lee el prompt entero cada vez), con los expertos exactos, y se apunta la velocidad", c, s + "\n" + json.dumps(notas), 0,
@@ -3256,16 +3260,20 @@ def probar_localmaxxer(modelo):
         clave = next(iter(notas))
         c, s = prog(["chat", str(modelo)] + como, env=auto, entrada="hola\n", timeout=300)
         c2, s2 = prog(["chat", str(modelo), "--localmaxxer", "no"] + como, env=auto, entrada="hola\n", timeout=300)
+        c3, s3 = prog(["chat", str(modelo), "--engine", "gigant"] + como, env=auto, entrada="hola\n", timeout=300)
+        c4, s4 = prog(["chat", str(modelo), "--gigant", "no"] + como, env=auto, entrada="hola\n", timeout=300)
         comprobar("LocalMaxxer: auto lo elige si el modelo no cabe entero en la gráfica (y «--localmaxxer no» lo apaga)", c or c2, s + "\n=== 2.ª\n" + s2 + f"\nuno: {'LocalMaxxer (reads' in s} · otro: {'LocalMaxxer (reads' in s2}", 0,
+                  ["uno: True · otro: False"])
+        comprobar("LocalMaxxer: «--engine gigant» también, y «--gigant no» lo apaga todo", c3 or c4, s3 + "\n=== 2.ª\n" + s4 + f"\nuno: {'LocalMaxxer (reads' in s3} · otro: {'LocalMaxxer (reads' in s4}", 0,
                   ["uno: True · otro: False"])
         (casa / "perfiles" / "velocidades.json").write_text(json.dumps({clave: {"localmaxxer": {"tok_s": 10, "cuando": time.time() // 1}, "ik": {"tok_s": 20, "cuando": time.time() // 1}}}))
         c, s = prog(["chat", str(modelo)] + como, env=auto, entrada="hola\n", timeout=300)
-        comprobar("LocalMaxxer: si aquí otro motor va más rápido, auto usa ese y dice por qué", c, s, 0, ["LocalMaxxer wrote this model at 10.0 tok/s here and another engine (ik) at 20.0", "tok/s"], ["LocalMaxxer (reads"])
+        comprobar("LocalMaxxer: si aquí otro motor va más rápido, auto usa ese y dice por qué", c, s, 0, ["With LocalMaxxer this model wrote at 10.0 tok/s here, and with ik_llama.cpp at 20.0", "tok/s"], ["LocalMaxxer (reads"])
         # Sin gráfica de verdad (o con un modelo que no es para él): lo dice y sigue otro.
         nada = {k: v for k, v in auto.items() if k != "CECE_PRUEBA_LOCALMAXXER"}
         (casa / "perfiles" / "velocidades.json").unlink()
         c, s = prog(["chat", str(modelo)] + como, env=nada, entrada="hola\n", timeout=300)
-        comprobar("LocalMaxxer: si no puede usar la gráfica, sigue otro motor", c, s, 0, ["LocalMaxxer couldn't load the model", "can't use the graphics card", "going on with another engine", "tok/s"], ["LocalMaxxer (reads"])
+        comprobar("LocalMaxxer: si no puede usar la gráfica, sigue otro motor", c, s, 0, ["Cece Gigant Model Motor couldn't load the model with LocalMaxxer", "can't use the graphics card", "going on with another engine", "tok/s"], ["LocalMaxxer (reads"])
         c, s = prog(["chat", str(modelo)] + como, env=nada, entrada="hola\n", timeout=300)
         comprobar("LocalMaxxer: y auto no lo vuelve a intentar cada vez", c, s, 0, ["tok/s"], ["LocalMaxxer"])
         denso = pathlib.Path(modelo).with_name("llama-dense.gguf")
