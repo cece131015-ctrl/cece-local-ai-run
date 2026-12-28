@@ -5,3 +5,5 @@ Modelos GGUF diminutos con pesos al azar (vocabulario de 128 tokens; `prueba-moe
 y Linux; esta rama no se descarga al instalar.
 
 `vision/mmproj-prueba-F32.gguf`: proyector de imágenes (CLIP + MLP, tipo LLaVA) diminuto y al azar para `prueba-moe-F16.gguf` (embeddings de 64), hecho con `scripts/crear_mmproj_prueba.py`. Prueba la visión del modo agente con llama.cpp.
+
+`lmx-qwen35moe-Q4_K_M.gguf`: un `qwen35moe` diminuto y al azar (2 capas, 2 expertos, vocabulario de 128 fichas con ASCII), para comprobar que LocalMaxxer escribe lo mismo que el motor propio. Sale de `test-llama-archs` de llama.cpp, con otro tokenizador y pasado a Q4_K_M.
