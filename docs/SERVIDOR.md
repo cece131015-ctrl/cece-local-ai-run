@@ -95,10 +95,12 @@ Before changing a file it keeps a copy (`….before-cece`). Running it twice cha
 - **✂ `max_tokens` is a limit**, also when the reasoning uses it up: the answer ends with `length`.
 - **🏁 LocalMaxxer, inside Cece Gigant Model Motor** (`cece-gigant maxxer …`: a pinned commit of its engine, with Cece's own server in front). With `auto`, `gigant` and
   `gigant-only`: an MoE of `qwen4exp`, `qwen35moe`,
-  `qwen3moe` or `lfm2moe` that fits in GPU + RAM but not in the graphics card alone, one dedicated card with Vulkan, no vision asked for, and one chat at a
+  `qwen3moe` or `lfm2moe` that fits in GPU + RAM (at least two thirds of it) but not in the graphics card alone, one dedicated card with Vulkan, no vision asked for, and one chat at a
   time. If it can't, another way or engine goes on, and it isn't tried again with that model for a week (`--engine localmaxxer` forces it). It answers one request at a time and ignores `min_p` and
   `presence_penalty`. `cece dflash MODEL` gets its drafter for Qwen4 35B A3B (790 MB). Its «Turbo» for DeepSeek isn't used: it replaces experts with
   approximations and repairs the text afterwards.
+  - **What Cece adds to it** (`cmake/localmaxxer/`): a format for each part of an expert, `Q2_K` and `Q3_K` in the card and in the CPU, AVX-512 (`cece_cpu.rs`; `LMX_NO512=1` turns it off) and
+    copying ahead from the chat without a drafter (`cece_copia.rs`; `timings` brings `draft_n` and `draft_n_accepted`). `cece-gigant maxxer --check --port 0 --model FILE.gguf` checks it on your card.
 - **📈 Which engine is faster here:** `perfiles/velocidades.json`, noted with every answer and with `bench`.
 - **📝 Logs:** `registros/ik-servidor.log`, `registros/gigant.log`, `registros/gigant-maxxer.log`.
 - **📖 Engram dictionary.** What clients write, the model's answers, agent tool results and documents are learned in
@@ -234,4 +236,5 @@ In the PC panel: `GET /api/movil` (address, code, QR, phones, network and firewa
 With real Claude Code, Codex, OpenCode or VS Code: their API formats were tested end to end with requests like theirs and
 a fake model that calls tools. Cece Gigant Model Motor and the full ik_llama.cpp with a real model and CUDA: here only with the CPU
 and random-weight test models. LocalMaxxer with a real graphics card and a real model: here its numbers were compared with llama.cpp's
-(identical) with small random-weight models, on the CPU and on a simulated card. The speeds its authors give haven't been checked.
+(identical) with small random-weight models, on the CPU. On a simulated card, only what Cece adds: the experts, format by format, and going back
+after words that were proposed and rejected. The speeds its authors give haven't been checked.

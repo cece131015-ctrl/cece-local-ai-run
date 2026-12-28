@@ -9,7 +9,7 @@
 Own C++ engine · OpenAI- and Anthropic-compatible API · web panel · agent that drives the computer · Windows, macOS, Linux, ARM64 and Android
 
 [![Tests](https://github.com/cece131015-ctrl/cece-local-ai-run/actions/workflows/pruebas.yml/badge.svg)](https://github.com/cece131015-ctrl/cece-local-ai-run/actions/workflows/pruebas.yml)
-![Version](https://img.shields.io/badge/version-6.8.0-blue)
+![Version](https://img.shields.io/badge/version-6.9.0-blue)
 ![Systems](https://img.shields.io/badge/Windows%20%7C%20macOS%20%7C%20Linux%20%7C%20ARM64%20%7C%20Android-informational)
 [![License](https://img.shields.io/badge/license-MIT-green)](LICENSE)
 
@@ -110,8 +110,9 @@ flowchart LR
 
 `cece settings gigant no` turns it off. It works, but the SSD is much slower than the RAM: expect fewer tok/s.
 
-**🏁 It fits in GPU + RAM, but not in the graphics card alone?** Cece Gigant Model Motor has [LocalMaxxer](https://github.com/LocalMaxxer/LocalMaxxer)
-inside for that: the most used experts live in the card and the rest in the RAM. It works with Qwen4 35B A3B, Qwen3.5/3.6 MoE, Qwen3 MoE and
+**🏁 It fits in GPU + RAM (or almost), but not in the graphics card alone?** Cece Gigant Model Motor has [LocalMaxxer](https://github.com/LocalMaxxer/LocalMaxxer)
+inside for that: the most used experts live in the card and the rest in the RAM. Cece makes it faster than the original: it uses the card also with
+files that mix formats, `Q2_K` and `Q3_K`, it does its sums with AVX-512, and it writes several words at once when it repeats something. It works with Qwen4 35B A3B, Qwen3.5/3.6 MoE, Qwen3 MoE and
 LFM2.5 MoE, and a dedicated graphics card. `auto` and `gigant` try it by themselves; Cece notes how fast each way writes on your computer,
 and from then on uses the fastest.
 

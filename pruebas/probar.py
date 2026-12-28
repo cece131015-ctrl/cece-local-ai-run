@@ -3252,12 +3252,22 @@ def probar_localmaxxer(modelo):
         comprobar("LocalMaxxer: escribe lo mismo que el motor propio", c or c2, s + s2 + f"\nigual: {quedo(s) == quedo(s2) != []}", 0,
                   ["Cece Gigant Model Motor · 🏁 LocalMaxxer (reads and writes) · qwen35moe", "the text can change a little (exact: --precision strict)", "tok/s", "igual: True"], ["going on with another engine"])
         c, s = prog(["bench", str(modelo), "--engine", "localmaxxer", "--precision", "strict", "--prompt", "120", "--gen", "64", "--rep", "2"], env=env, timeout=300)
-        notas = json.loads((casa / "perfiles" / "velocidades.json").read_text(encoding="utf-8"))
-        comprobar("LocalMaxxer: bench (lee el prompt entero cada vez), con los expertos exactos, y se apunta la velocidad", c, s + "\n" + json.dumps(notas), 0,
-                  ["🎯 exact experts", "mean", '"localmaxxer"'], ["the text can change a little"])
+        comprobar("LocalMaxxer: bench (lee el prompt entero cada vez), con los expertos exactos", c, s, 0, ["🎯 exact experts", "mean"], ["the text can change a little"])
+        # (la primera respuesta larga no cuenta: aún está llenando la gráfica)
+        apunte, largo = casa / "perfiles" / "velocidades.json", [x if x != "24" else "64" for x in como]
+        apunte.unlink(missing_ok=True)
+        c, s = prog(["chat", str(modelo), "--engine", "lmx"] + largo, env=env, entrada="uno\ndos\ntres\nmar\nsol\nuno dos tres\n", timeout=300)
+        notas = json.loads(apunte.read_text(encoding="utf-8")) if apunte.is_file() else {}
+        comprobar("LocalMaxxer: se apunta la velocidad con la que escribe", c, s + "\n" + json.dumps(notas), 0, ['"localmaxxer"'])
+        # ⚡ Un modelo que mezcla formatos en cada experto (Q2_K, Q3_K, Q4_K, IQ3_XXS, IQ3_S e IQ4_XS), con AVX-512 (si lo hay) y sin él.
+        mezcla = pathlib.Path(modelo).with_name("lmx-qwen35moe-mezcla.gguf")
+        if mezcla.is_file():
+            r1, r2, r3 = (prog(["chat", str(mezcla), "--engine", m] + como, env=dict(env, **x), entrada="hola\n", timeout=300) for m, x in (("lmx", {}), ("lmx", {"LMX_NO512": "1"}), ("own", {})))
+            comprobar("LocalMaxxer: los expertos con formatos mezclados y con Q2_K o Q3_K, igual que el motor propio", r1[0] or r2[0] or r3[0],
+                      r1[1] + r2[1] + r3[1] + f"\niguales: {quedo(r1[1]) == quedo(r2[1]) == quedo(r3[1]) != []}", 0, ["LocalMaxxer (reads and writes) · qwen35moe", "iguales: True"], ["going on with another"])
         # 🎮 En auto: un MoE que no cabe entero en una gráfica dedicada (de mentira: con 1,2 GB libres).
         auto = dict(env, CECE_PRUEBA_GPUS="NVIDIA GeForce RTX 5060 Laptop GPU|Vulkan|1.2|0|0000:01:00.0|aa")
-        clave = next(iter(notas))
+        clave = next(iter(notas), "x")
         c, s = prog(["chat", str(modelo)] + como, env=auto, entrada="hola\n", timeout=300)
         c2, s2 = prog(["chat", str(modelo), "--localmaxxer", "no"] + como, env=auto, entrada="hola\n", timeout=300)
         c3, s3 = prog(["chat", str(modelo), "--engine", "gigant"] + como, env=auto, entrada="hola\n", timeout=300)

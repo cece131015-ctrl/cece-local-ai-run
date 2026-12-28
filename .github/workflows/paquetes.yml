@@ -52,6 +52,12 @@ jobs:
           cmake "-DCOMMIT=${{ steps.codigo.outputs.commit }}" "-DLOCALMAXXER=${{ steps.codigo.outputs.localmaxxer }}" "-DTRABAJO=$PWD/m" "-DSALIDA=$PWD/magnitude-hecho" -P repo/cmake/magnitude.cmake
           if ($LASTEXITCODE -ne 0) { exit 1 }
           if (-not (Test-Path magnitude-hecho/LICENSE-localmaxxer.txt)) { throw "se compiló sin LocalMaxxer" }  # (que no se guarde así en la caché)
+      - name: Lo que Cece le añade a LocalMaxxer, comprobado (las cuentas de la CPU contra las de peso a peso)
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: |
+          $env:LMX_GLSLANG = (Get-ChildItem m/glslang -Recurse -Filter glslang.exe | Select-Object -First 1).FullName
+          cargo +1.91.1 test --release --locked --manifest-path m/localmaxxer/engine/Cargo.toml cece
+          if ($LASTEXITCODE -ne 0) { exit 1 }
       - run: Get-ChildItem magnitude-hecho | Format-Table Name, Length
       - uses: actions/upload-artifact@v5
         with:

@@ -6,6 +6,10 @@
 // expertos casi empatan se queda con el que ya está en la gráfica (los 5 primeros de 8 no se tocan): el texto puede cambiar un poco.
 // Con «--precision strict» eso se apaga y salen los expertos exactos.  Lo que no cabe ni en la RAM va con Magnitude (motor_magnitude.hpp).
 //
+// ⚡ Va más rápido que el suyo (cmake/localmaxxer/): cada parte de un experto puede tener su formato (el suyo, si un modelo los mezcla, no
+// pone ningún experto en la gráfica), Q2_K y Q3_K también van en la gráfica y con cuentas propias en la CPU (cece_cpu.rs, con AVX-512 si
+// gana), y copia de lo ya escrito sin borrador (cece_copia.rs).  «cece-gigant maxxer --check --port 0 --model X» comprueba todo eso.
+//
 // Va en 127.0.0.1 y se le habla con la API de OpenAI, como a los demás.  Solo se usa su motor (con cmake/localmaxxer/cece.rs delante):
 // nada de su aplicación ni de sus herramientas.
 #pragma once
@@ -57,7 +61,7 @@ inline const Proveedor & proveedor_localmaxxer() {
     return p;
 }
 
-inline constexpr const char * kLocalmaxxerVersion = "9e79fe7-2";  // (el commit de CMakeLists.txt y cuántas veces ha cambiado lo que puede)
+inline constexpr const char * kLocalmaxxerVersion = "9e79fe7-3";  // (el commit de CMakeLists.txt y cuántas veces ha cambiado lo que puede)
 
 // ⚡ Su borrador («Turbo», un DFlash2 en safetensors): solo existe para Qwen4 35B A3B.  Se baja con «cece dflash MODELO».
 namespace turbo {
@@ -127,6 +131,7 @@ class MotorLocalmaxxer : public MotorLocal {
         if (de_prueba()) args.push_back("--cpu");
         else if (g && !g->descripcion.empty()) args.insert(args.end(), {"--device", g->descripcion});
         if (o.exacto) args.push_back("--exact");
+        if (!o.especulativa) args.push_back("--no-copy");  // (✍ sin borrador escribe varias de golpe copiando de la conversación: cece_copia.rs)
         const bool con_turbo = o.especulativa && turbo::vale(m) && turbo::puesto();
         if (con_turbo) args.insert(args.end(), {"--draft", ruta_txt(turbo::carpeta())});
         fase_ = "🌋 Cece Gigant Model Motor · 🏁 LocalMaxxer";

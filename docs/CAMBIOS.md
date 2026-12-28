@@ -2,6 +2,21 @@
 
 Newest first. Back to the [README](../README.md). (Entries before 4.10 are kept in Spanish, as they were written.)
 
+## ⚡ 6.9.0: LocalMaxxer's engine, faster than the original
+
+Cece Gigant Model Motor already had LocalMaxxer's engine inside. This is what Cece adds to it:
+
+- **🎮 Models that mix formats use the graphics card.** Many good downloads (the ones made with an imatrix: `IQ3_XXS`, `UD-Q…`) give each part of an expert its own format. With one of those the original puts **no
+  expert at all** in the card, and the CPU does everything. Now each part goes with its own.
+- **📦 `Q2_K` and `Q3_K` too:** the original didn't know them in the card, and in the CPU it unpacked them number by number. With experts the size of Qwen 35B's, the CPU part takes 20 to 40 times less.
+- **🧠 AVX-512** (Ryzen 7000 and newer, and others): it does the sums of the CPU 64 at a time. With `IQ3_XXS`, 1.5 times faster. Each computer measures both ways when it starts and keeps the best one for each format.
+- **✍ It writes several words at once when it's repeating something** (fixing code, summing up, quoting), without a drafter model: it proposes what's already in the chat, the model checks it in one go and only what
+  it would have written itself stays. It learns when it pays off, and stops when it doesn't. `--no-speculative` turns it off.
+- **💾 It's also tried when the model almost fits** (at least two thirds of it, in GPU + RAM): the experts hardly ever used are read from the SSD. As always, if another engine turns out faster on your computer, that one stays.
+- **🩺 `cece-gigant maxxer --check --port 0 --model FILE.gguf`** computes the same experts in your card, in your CPU and number by number, compares them, and says how long each one takes.
+
+These times are from the CPU of the test machine; how much faster a whole answer is depends on your card, your RAM and the model: `cece bench MODEL --engine localmaxxer`.
+
 ## 🌋 6.8.0: LocalMaxxer goes inside Cece Gigant Model Motor
 
 - **🌋 One engine instead of two.** Cece Gigant Model Motor has LocalMaxxer inside, in the same program, and picks its own way for each model:

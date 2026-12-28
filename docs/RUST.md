@@ -9,6 +9,7 @@ Cece never stops working in the meantime.
 |---|---|---|
 | 🐙 Plugins and skills from GitHub: reading the repository, the safe `.tar.gz` reader, installing, searching skills | `rust/` | 6.7.0 |
 | 🏁 The door to LocalMaxxer's engine: an HTTP server with the OpenAI format | `cmake/localmaxxer/cece.rs` | 6.7.0 |
+| ⚡ What makes that engine faster: the sums with AVX-512, and copying ahead from the chat | `cmake/localmaxxer/cece_cpu.rs`, `cece_copia.rs` | 6.9.0 |
 | 🔁 GPU/RAM turns of the own engine | `nucleo/rust/turnos` | 5.x |
 
 Cece Gigant Model Motor is a Rust program of its own, with two engines inside: Magnitude and LocalMaxxer.

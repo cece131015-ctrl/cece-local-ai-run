@@ -391,11 +391,12 @@ class MotorLocal : public MotorRemoto {
         revivir();
         auto r = MotorRemoto::responder(std::forward<A>(a)...);
         vigilar_borrador(r.propuestos, r.aceptados);
-        if (prov_ && r.error.empty()) velocidad::apuntar(clave_vel_, prov_->id, r.tok_s, r.tokens);
+        // (LocalMaxxer va llenando la gráfica durante la primera respuesta: esa no cuenta)
+        if (prov_ && r.error.empty() && (std::string(prov_->id) != "localmaxxer" || r.tokens < 48 || ++medidas_ > 1)) velocidad::apuntar(clave_vel_, prov_->id, r.tok_s, r.tokens);
         return r;
     }
     // 📈 Lo que escriba desde ahora cuenta para saber qué motor va más rápido con este modelo.
-    void medir_para(const InfoModelo & m) { clave_vel_ = velocidad::clave(m); }
+    void medir_para(const InfoModelo & m) { clave_vel_ = velocidad::clave(m); medidas_ = 0; }
 
     std::string descripcion() const { return desc_; }
     uint32_t contexto() const { return ctx_; }
@@ -421,6 +422,7 @@ class MotorLocal : public MotorRemoto {
         const std::vector<Mensaje> v{u};
         // (sin la caché del prompt: si no, desde la 2.ª vuelta «leería» un solo token y la velocidad de lectura no valdría)
         sin_cache_ = true;
+        medidas_ = std::max(medidas_, 1);  // (en «bench» cuentan todas)
         const Respuesta r = responder(v, std::string(), nv, std::max(8, n_gen), olv);
         sin_cache_ = false;
         return r;
@@ -532,6 +534,7 @@ class MotorLocal : public MotorRemoto {
     bool vision_ = false;
     std::string espec_, aviso_, aviso_gpu_, desc_;
     std::string clave_vel_;  // (vacía: no se apunta la velocidad)
+    int medidas_ = 0;
     fs::path nota_dflash_;  // dónde apuntar que su borrador DFlash no acierta (vacío: no se está usando)
     long propuestos_ = 0, aceptados_ = 0;
     std::string fase_;  // lo que se cuenta mientras arranca

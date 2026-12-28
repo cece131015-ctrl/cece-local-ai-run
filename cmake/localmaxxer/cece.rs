@@ -51,8 +51,18 @@ pub fn principal() -> i32 {
     }
 }
 
+static COPIA: AtomicBool = AtomicBool::new(false);
+static COPIADAS: Mutex<(usize, usize)> = Mutex::new((0, 0)); // (propuestas y acertadas en la última respuesta)
+
+pub fn copia() -> bool {
+    COPIA.load(Ordering::Relaxed)
+}
+pub fn copiadas(propuestas: usize, aciertos: usize) {
+    *COPIADAS.lock().unwrap_or_else(|e| e.into_inner()) = (propuestas, aciertos);
+}
+
 fn servir(de: &dyn Fn(&str) -> Option<String>, hay: &dyn Fn(&str) -> bool) -> Result<(), String> {
-    let modelo = de("--model").ok_or("usage: cece-localmaxxer --model FILE.gguf --port N [--context N] [--draft FOLDER] [--usage FILE] [--exact] [--cpu]")?;
+    let modelo = de("--model").ok_or("usage: cece-localmaxxer --model FILE.gguf --port N [--context N] [--draft FOLDER] [--usage FILE] [--exact] [--no-copy] [--check] [--cpu]")?;
     let puerto: u16 = de("--port").and_then(|p| p.parse().ok()).ok_or("--port is missing")?;
     let contexto = de("--context").and_then(|c| c.parse::<usize>().ok()).unwrap_or(32768).clamp(2048, 1 << 20);
     let g = gguf::Model::open(std::path::Path::new(&modelo))?;
@@ -77,6 +87,8 @@ fn servir(de: &dyn Fn(&str) -> Option<String>, hay: &dyn Fn(&str) -> bool) -> Re
     if cpu {
         std::env::set_var("LMX_CPU", "1");
     }
+    // Sin su borrador (y con la gráfica), escribe varias de golpe copiando de lo que ya está en la conversación: cece_copia.rs.
+    COPIA.store(!cpu && !hay("--no-copy") && de("--draft").is_none(), Ordering::Relaxed);
     let oye = TcpListener::bind(("127.0.0.1", puerto)).map_err(|e| format!("couldn't listen on 127.0.0.1:{puerto}: {e}"))?;
     std::thread::spawn(move || {
         for s in oye.incoming().flatten() {
@@ -91,6 +103,18 @@ fn servir(de: &dyn Fn(&str) -> Option<String>, hay: &dyn Fn(&str) -> bool) -> Re
     let (motor, _) = runtime::load("cece", hilos, contexto, None, de("--draft").is_some())?;
     if let (Some(por), false) = (&motor.slow, cpu) {
         return Err(format!("can't use the graphics card: {por}")); // (con la CPU, los otros motores de Cece van mejor)
+    }
+    if hay("--check") {
+        let mut g = motor.gpu.lock().unwrap_or_else(|e| e.into_inner());
+        let st = g.as_mut().ok_or("--check needs the graphics card")?;
+        println!("AVX-512 on the CPU: {}", if cfg!(target_arch = "x86_64") && crate::cece_cpu::hay() { "yes" } else { "no" });
+        let (expertos, a) = st.model.comparar()?;
+        expertos.iter().for_each(|l| println!("{l}"));
+        let (pasadas, b) = st.model.comparar_pasadas()?;
+        pasadas.iter().for_each(|l| println!("{l}"));
+        let bien = a && b;
+        println!("{}", if bien { "All the same." } else { "NOT the same." });
+        std::process::exit(if bien { 0 } else { 1 });
     }
     eprintln!("[cece] turbo {}", motor.turbo);
     let motor = Arc::new(motor);
@@ -315,6 +339,7 @@ fn charlar(motor: &Arc<runtime::Engine>, j: &Json, s: TcpStream) -> std::io::Res
     if j.bool_of("cache_prompt") == Some(false) {
         motor.olvidar(); // (para medir: que lea el prompt entero)
     }
+    copiadas(0, 0);
     let r = runtime::run_turn(motor, "cece", &ids, &g, &parar, 0);
     *ESCUCHA.lock().unwrap_or_else(|e| e.into_inner()) = None;
     motor.save_usage(); // (qué expertos se usan más: con eso llena la gráfica la próxima vez.  A este programa lo cierran de golpe)
@@ -346,9 +371,13 @@ fn charlar(motor: &Arc<runtime::Engine>, j: &Json, s: TcpStream) -> std::io::Res
         .set("completion_tokens", t.n)
         .set("total_tokens", t.prompt + t.n)
         .set("prompt_tokens_details", Json::obj().set("cached_tokens", t.reused));
-    let tiempos = Json::obj()
+    let (propuestas, aciertos) = *COPIADAS.lock().unwrap_or_else(|e| e.into_inner());
+    let mut tiempos = Json::obj()
         .set("prompt_per_second", leidos as f64 * 1000.0 / t.ttft_ms.max(0.001))
         .set("predicted_per_second", if t.n > 1 { (t.n - 1) as f64 / t.secs.max(1e-6) } else { 0.0 });
+    if propuestas > 0 {
+        tiempos = tiempos.set("draft_n", propuestas).set("draft_n_accepted", aciertos);
+    }
     if !corriente {
         let mut m = Json::obj().set("role", "assistant").set("content", t.text.as_str());
         if !t.reasoning.is_empty() {
