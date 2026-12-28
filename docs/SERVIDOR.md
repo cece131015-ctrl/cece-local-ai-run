@@ -95,7 +95,7 @@ Before changing a file it keeps a copy (`….before-cece`). Running it twice cha
 - **✂ `max_tokens` is a limit**, also when the reasoning uses it up: the answer ends with `length`.
 - **🏁 LocalMaxxer, inside Cece Gigant Model Motor** (`cece-gigant maxxer …`: a pinned commit of its engine, with Cece's own server in front). With `auto`, `gigant` and
   `gigant-only`: an MoE of `qwen4exp`, `qwen35moe`,
-  `qwen3moe` or `lfm2moe` that fits in GPU + RAM (at least two thirds of it) but not in the graphics card alone, one dedicated card with Vulkan, no vision asked for, and one chat at a
+  `qwen3moe` or `lfm2moe` that fits in GPU + RAM (at least 60 % of it) but not in the graphics card alone, one dedicated card with Vulkan (with an integrated one also chosen, it uses the dedicated one), no vision asked for, and one chat at a
   time. If it can't, another way or engine goes on, and it isn't tried again with that model for a week (`--engine localmaxxer` forces it). It answers one request at a time and ignores `min_p` and
   `presence_penalty`. `cece dflash MODEL` gets its drafter for Qwen4 35B A3B (790 MB). Its «Turbo» for DeepSeek isn't used: it replaces experts with
   approximations and repairs the text afterwards.

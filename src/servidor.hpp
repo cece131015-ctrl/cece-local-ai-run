@@ -1008,6 +1008,8 @@ class Servidor {
         if (!NivelPensar::es_numero(nivel.nombre) && std::string(" no bajo medio alto extra max xmax ").find(" " + nivel.nombre + " ") == std::string::npos)
             nivel.nombre = "medio";
         if (!mc.motor->local() && p.nivel.empty()) nivel = nivel_nube(cargar_config().value("opciones", jsonv::object()).value("pensar-nube", std::string("auto")));
+        // 👋 «hola» desde el panel o el móvil: se contesta ya (los demás programas reciben el nivel que pidan)
+        if (mc.motor->local() && p.api == "panel" && p.mensajes.size() == 1 && p.mensajes[0].imagenes.empty() && NivelPensar::es_saludo(p.mensajes[0].texto.substr(0, p.mensajes[0].texto.find("\n\n[Notice from the app")))) nivel.nombre = "no";
         FiltroSalida filtro(con_herr, p.paradas);
         bool parado_por_parada = false;
         // 📈 tok/s en vivo para el monitor (cada trozo es más o menos un token).

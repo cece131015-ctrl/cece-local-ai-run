@@ -131,7 +131,7 @@ inline int cpu_take(const CpuBusRates& r, double blob, int n, const std::vector<
 }  // namespace cece::prefill
 // ==================================================================================================================================================
 
-static const char * kVersion = "6.9.0";
+static const char * kVersion = "6.9.1";
 static bool g_verbose = false;
 
 // ------------------------------------------------------------------ argumentos
@@ -1689,7 +1689,7 @@ static void medir_sitio_otra_vez(const Equipo & e) {  // (al abrir cada modelo)
     g_hay_gpu = !e.gpus.empty() || std::getenv("CECE_PRUEBA_SIN_SITIO");
     g_sitio.clear();
 }
-// ¿Cabe entero (sin la tabla Engram) en la memoria rápida libre (gráfica + RAM), con un 10 % de margen?  Con «por» = 1,5: ¿caben al menos dos tercios?
+// ¿Cabe entero (sin la tabla Engram) en la memoria rápida libre (gráfica + RAM), con un 10 % de margen?  Con «por» = 1,7: ¿cabe al menos el 60 %?
 static bool cabe_en_memoria_rapida(const InfoModelo & m, double por = 1.0) {
     if (std::getenv("CECE_PRUEBA_SIN_SITIO")) return false;  // (solo pruebas: como si no cupiera)
     const std::string clave = (m.archivos.empty() ? m.nombre : ruta_txt(m.archivos[0])) + (por > 1.0 ? "|casi" : "");
@@ -1780,7 +1780,7 @@ static bool usar_motor_localmaxxer(const Args & a, const InfoModelo & m, bool av
         if (!por_que.empty() && avisar) std::printf("%s⚠ Cece Gigant Model Motor with LocalMaxxer: %s → going on with another engine.%s\n", AMARILLO, por_que.c_str(), RESET);
         return por_que.empty();
     }
-    if (!por_que.empty() || !MotorLocalmaxxer::no_puede(m, e).empty() || agente_con_vision(a, m) || !cabe_en_memoria_rapida(m, 1.5) || a.num("--paralelo", 1) > 1) return false;
+    if (!por_que.empty() || !MotorLocalmaxxer::no_puede(m, e).empty() || agente_con_vision(a, m) || !cabe_en_memoria_rapida(m, 1.7) || a.num("--paralelo", 1) > 1) return false;
     if (const Gpu * g = MotorLocalmaxxer::grafica(e); g && (double) (m.bytes_total - m.bytes_tablas) * 1.05 + 1.5e9 < (double) g->libre) return false;  // (cabe entero)
     std::string otro;
     const double mio = velocidad::de(m, "localmaxxer");
@@ -1799,6 +1799,9 @@ static bool cargar_localmaxxer(MotorLocalmaxxer & motor, const Args & a, const I
     std::string err;
     std::printf("\n%s🌋 Cece Gigant Model Motor · 🏁 LocalMaxxer:%s starting its server on this computer (the most used experts go in the graphics card, %s)…\n", NEGRITA, RESET,
                 cabe_en_memoria_rapida(m) ? "the rest stay in RAM" : "then the RAM, and the ones hardly ever used stay on the SSD");
+    if (e.gpus_a_mano)
+        for (const auto & g : e.gpus)
+            if (g.integrada) std::printf("   %s🎮 Without the %s: it uses the same RAM as the processor, so here it adds nothing%s\n", TENUE, nombre_gpu(g).c_str(), RESET);
     if (motor.cargar(m, plan, e, err, o)) {
         std::printf("   %s%s%s\n", TENUE, motor.descripcion().c_str(), RESET);
         if (!o.exacto)

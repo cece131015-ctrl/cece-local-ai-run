@@ -24,7 +24,9 @@
 #include "sampling.h"
 #include "speculative.h"
 
+#include <cstring>
 #include <functional>
+#include <regex>
 
 namespace cece {
 
@@ -321,6 +323,25 @@ struct NivelPensar {
                    std::to_string(presupuesto()) + ")";
         }
         return "reasons up to " + std::to_string(presupuesto()) + " tokens";
+    }
+    // 👋 Un «hola» que abre la conversación se contesta sin razonar: con «max» o «xmax» un modelo grande pensaba miles de
+    // tokens (minutos) antes de saludar.  Con más mensajes no se toca: cambiar el nivel haría leer otra vez la conversación.
+    static bool es_saludo(const std::string & texto) {
+        std::string t;
+        for (const unsigned char c : minus(texto)) {
+            if (c < 128 && !std::isalnum(c)) { if (!t.empty() && t.back() != ' ') t += ' '; }
+            else t += (char) c;
+            if (t.size() > 60) return false;
+        }
+        for (const auto & [de, a] : {std::pair<const char *, const char *>{"á", "a"}, {"é", "e"}, {"í", "i"}, {"ó", "o"}, {"ú", "u"}, {"¡", ""}, {"¿", ""},
+                                     {"Á", "a"}, {"É", "e"}, {"Í", "i"}, {"Ó", "o"}, {"Ú", "u"}})
+            for (size_t i; (i = t.find(de)) != std::string::npos;) t.replace(i, std::strlen(de), a);
+        while (!t.empty() && t.back() == ' ') t.pop_back();
+        while (!t.empty() && t.front() == ' ') t.erase(0, 1);
+        static const std::regex saludo(
+            "(h+o+l+a+s*|buen[oa]s?( (dias?|tardes?|noches?))?|hey+|hi+|hello+|yo|ey|good (morning|afternoon|evening)|salut|bonjour|ciao|oi|ola|hallo)"
+            "( (cece|ia|ai|there|amig[oa]|que tal( estas)?|como (estas|va|vas)|how are you))*|que tal( estas)?|como estas|how are you|test|prueba");
+        return !t.empty() && std::regex_match(t, saludo);
     }
     static constexpr const char * kInstruccionXmax =
         "Think deeply and step by step before answering. Consider several approaches, check every step, look for "

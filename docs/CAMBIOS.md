@@ -2,6 +2,16 @@
 
 Newest first. Back to the [README](../README.md). (Entries before 4.10 are kept in Spanish, as they were written.)
 
+## 👋 6.9.1: "hi" gets its answer
+
+A big model (Qwen4 35B, on a laptop with 8 GB of VRAM and 16 GB of RAM) took 16 minutes to answer "hola". Three causes, fixed:
+
+- **🪜 It no longer repeats what doesn't fit.** Cece Gigant Model Motor opens a model with everything (vision, speculative decoding) and removes things until it fits; each try takes minutes with a big one. Now it
+  remembers how much free memory each try needs and goes straight to the one that fits, also if you change a setting or close Cece halfway. With more free memory, it tries again with more.
+- **🏁 LocalMaxxer's way also with both graphics cards chosen** (the dedicated one and the one inside the processor): before, that choice left it out. It goes with the dedicated one; the other uses the same RAM as the
+  processor. It's also tried from 60 % of the model in free GPU + RAM (before, two thirds).
+- **👋 A greeting that opens a chat in the panel or the phone is answered without reasoning.** With `max` or `xmax`, a model could think for minutes before saying hi. Everything else reasons with the level you chose.
+
 ## ⚡ 6.9.0: LocalMaxxer's engine, faster than the original
 
 Cece Gigant Model Motor already had LocalMaxxer's engine inside. This is what Cece adds to it:

@@ -1668,6 +1668,12 @@ def probar_panel_elegir(modelo):
         reg.write_text("")
         ev = decir()
         comprobar("panel: sin cambios no se vuelve a abrir", 0, ev[-600:] + "\n· " + graficas() + "·", 0, ["y responde", "· ·"])
+        # 👋 Con «xmax», un «hola» para empezar se contesta ya (un modelo grande pensaba minutos antes de saludar); lo demás, con lo que elegiste.
+        di = lambda t: "".join(j["texto"] for j in (json.loads(x[6:]) for x in pedir("/api/chat", {"mensaje": t, "nivel": "xmax"})[1].splitlines() if x.startswith("data: {")) if j.get("tipo") == "texto")
+        for t in ("hola", "¡Hola, Cece! ¿Qué tal?", "Buenos días"):
+            comprobar(f"panel: «{t}» se contesta sin razonar aunque esté en xmax", 0, di(t), 0, ["none", "y responde"])
+        for t in ("hola, hazme una web", "¿cuánto es 2+2?"):
+            comprobar(f"panel: «{t}» sí razona en xmax", 0, di(t), 0, ["esfuerzo", "y responde"], no_espera=["none"])
         c, s = pedir("/api/graficas", {"elegir": "rtx 9090"})
         comprobar("panel: una que no hay", c, s, 400, ["I can't see"])
         # 💽
@@ -1729,6 +1735,26 @@ def probar_no_cabe(modelo):
         c, s = prog(orden, env=env, entrada="hola\n", timeout=300)
         comprobar("no cabe: la segunda vez va directo a lo que funcionó", c, s + "\n· arranques: " + " | ".join(reg.read_text().split("\n")), 0,
                   ["y responde", "arranques: sin plain 2048 auto"], no_espera=["didn't start like that"])
+        # 🪜 Con más memoria libre que aquella vez se prueba otra vez con más, pero lo que se sabe que no cabe no se repite (cada intento
+        # son minutos con un modelo grande: «hola» tardó 16 en contestarse).
+        nota = casa / "datos" / "perfiles" / "grande.magnitude.json"
+        def otra_vez(**cambios):
+            j = json.loads(nota.read_text())
+            j.update(cambios)
+            nota.write_text(json.dumps(j))
+            reg.write_text("")
+            c, s = prog(orden, env=env, entrada="hola\n", timeout=300)
+            return c, s + "\n· arranques: " + " | ".join(reg.read_text().split("\n"))
+        mucho = {k: dict(v, pide=1 << 60) for k, v in json.loads(nota.read_text())["no_cupo"].items()}
+        poco = {k: dict(v, pide=1) for k, v in mucho.items()}
+        c, s = otra_vez(libre=1, no_cupo=mucho)
+        comprobar("no cabe: con algo más de memoria, lo que aún no cabe no se vuelve a intentar", c, s, 0, ["y responde", "arranques: sin auto 2048 auto | sin plain 2048 auto"],
+                  no_espera=["vision auto"])
+        c, s = otra_vez(libre=1, no_cupo=poco)
+        comprobar("no cabe: con memoria de sobra sí se prueba con todo", c, s, 0, ["y responde", "arranques: vision auto 2048 auto | sin plain 2048 auto"])
+        j = json.loads(nota.read_text())
+        c, s = otra_vez(a_medias=True, no_cupo={k: dict(v, pide=1 << 60) for k, v in j["no_cupo"].items()})
+        comprobar("no cabe: si se cortó a mitad, sigue por donde iba", c, s, 0, ["y responde"], no_espera=["vision auto"])
         # Lo que tiene que ir en la gráfica no cabe en ella: Cece Gigant Model Motor ni lo intenta (tardaba minutos en cinco intentos).
         reg.write_text("")
         c, s = prog(orden, env=dict(env, CECE_PRUEBA_GPU="2"), entrada="hola\n", timeout=300)
@@ -3286,6 +3312,9 @@ def probar_localmaxxer(modelo):
         comprobar("LocalMaxxer: si no puede usar la gráfica, sigue otro motor", c, s, 0, ["Cece Gigant Model Motor couldn't load the model with LocalMaxxer", "can't use the graphics card", "going on with another engine", "tok/s"], ["LocalMaxxer (reads"])
         c, s = prog(["chat", str(modelo)] + como, env=nada, entrada="hola\n", timeout=300)
         comprobar("LocalMaxxer: y auto no lo vuelve a intentar cada vez", c, s, 0, ["tok/s"], ["LocalMaxxer"])
+        # 🎮 Con la dedicada y la integrada elegidas a mano: va con la dedicada (la integrada usa la misma RAM que el procesador).
+        c, s = prog(["chat", str(modelo), "--engine", "lmx", "--gpu", "both"] + como, env=dict(nada, CECE_PRUEBA_GPUS=RTX + ";" + RADEON), entrada="hola\n", timeout=300)
+        comprobar("LocalMaxxer: con la dedicada y la integrada elegidas, con la dedicada", c, s, 0, ["Without the AMD Radeon 780M", "can't use the graphics card", "tok/s"], ["it only works with one"])
         denso = pathlib.Path(modelo).with_name("llama-dense.gguf")
         if denso.is_file():
             c, s = prog(["chat", str(denso), "--engine", "lmx"] + como, env=env, entrada="hola\n", timeout=300)

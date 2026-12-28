@@ -95,7 +95,8 @@ class MotorLocalmaxxer : public MotorLocal {
     // 🧪 Las pruebas no tienen gráfica: con CECE_PRUEBA_LOCALMAXXER=1 va con la CPU.
     static bool de_prueba() { return !entorno("CECE_PRUEBA_LOCALMAXXER").empty(); }
 
-    // La gráfica con la que iría: una dedicada (con varias elegidas a mano, ninguna: no sabe repartirse).
+    // La gráfica con la que iría: una dedicada (con varias dedicadas elegidas a mano, ninguna: no sabe repartirse).  La integrada no
+    // quita: usa la misma RAM que el procesador, así que con «las dos» elegidas va igual de rápido con la dedicada sola.
     static const Gpu * grafica(const Equipo & e) {
         const Gpu * g = nullptr;
         int n = 0;
@@ -104,7 +105,7 @@ class MotorLocalmaxxer : public MotorLocal {
             ++n;
             if (!g || x.libre > g->libre) g = &x;
         }
-        return e.gpus_a_mano && (n != 1 || e.gpus.size() != 1) ? nullptr : g;
+        return e.gpus_a_mano && n != 1 ? nullptr : g;
     }
     static uint64_t minimo(const InfoModelo & m, uint32_t ctx) { return m.bytes_densos() + (uint64_t) m.kv_token * ctx / 2 + 900000000ull; }
 

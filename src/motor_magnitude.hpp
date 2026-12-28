@@ -237,6 +237,17 @@ class MotorMagnitude : public MotorLocal {
         const fs::path nota = carpeta_datos() / "perfiles" / ruta(ruta_txt(m.archivos.at(0).stem()) + ".magnitude.json");
         const uint64_t libre = e.ram_libre + (e.memoria_unificada ? 0 : e.vram_libre());
         size_t primero = 0;
+        nlohmann::json no_cupo = nlohmann::json::object();  // 🪜 lo que no cupo, y cuánta memoria libre pide: {"vision esp 65536 auto": {"donde", "pide"}}
+        const auto clave = [](const Intento & x) {
+            return std::string(x.vision ? "vision " : "sin ") + (x.esp ? "esp " : "plain ") + std::to_string(x.ctx) + " " + x.disp;
+        };
+        const auto hay_en = [&](const std::string & donde) { const uint64_t hay = donde == "gpu" ? e.vram_libre() : donde == "ram" ? e.ram_libre : 0; return hay > 0 ? hay : libre; };
+        // (con lo que hay libre ahora, ¿se sabe ya que ese intento no cabe?  Cada uno tarda de uno a cuatro minutos en decirlo)
+        const auto no_cabra = [&](const Intento & x) {
+            const auto it = no_cupo.find(clave(x));
+            if (!x.gpu || it == no_cupo.end() || !it->is_object()) return false;
+            return hay_en(it->value("donde", std::string())) < it->value("pide", (uint64_t) 0) + 100000000ull;
+        };
         std::string varias_no;  // por qué no se pudo repartir entre varias gráficas (se vuelve a probar a la semana), y desde cuándo
         long long varias_desde = 0;
         if (std::string t; leer_archivo(nota, t)) try {
@@ -248,20 +259,23 @@ class MotorMagnitude : public MotorLocal {
                     err = "it needs " + gb(faltaba) + " more of free memory (close other programs to use Cece Gigant Model Motor with this model)";
                     return false;
                 }
+                if (const auto it = j.find("no_cupo"); it != j.end() && it->is_object()) no_cupo = *it;
                 varias_no = j.value("varias_no", std::string());
                 varias_desde = j.value("varias_desde", 0LL);
                 const bool otra_vez = !varias_no.empty() && (long long) std::time(nullptr) - varias_desde > 7 * 86400;
                 if (otra_vez) varias_no.clear();
-                else if (faltaba == 0 && libre < antes + 700000000ull)
+                else if (faltaba == 0 && !j.value("a_medias", false) && libre < antes + 700000000ull)
                     for (size_t i = 0; i < intentos.size(); ++i)
                         if (intentos[i].gpu == hay_gpu && intentos[i].vision == j.value("vision", false) && intentos[i].esp == j.value("esp", false) &&
                             intentos[i].ctx == j.value("ctx", 0u) && (elegidas == "auto" || intentos[i].disp == j.value("disp", intentos[i].disp))) { primero = i; break; }
+                // (con más memoria libre que aquella vez se prueba otra vez con más, pero solo lo que ahora puede caber)
+                for (size_t i = primero; i < intentos.size(); ++i) if (!no_cabra(intentos[i])) { primero = i; break; }
             }
         } catch (...) {}
-        const auto apuntar = [&](uint64_t falta) {
+        const auto apuntar = [&](uint64_t falta, bool a_medias = false) {
             fs::create_directories(nota.parent_path(), ec);
             escribir_archivo(nota, nlohmann::json({{"version", kMagnitudeVersion}, {"gpu", hay_gpu}, {"graficas", elegidas}, {"disp", disp_}, {"varias_no", varias_no}, {"varias_desde", varias_desde}, {"vision_pedida", hay_vision}, {"obligada", o.vision_obligada}, {"ctx_pedido", ctx_pedido}, {"libre", libre},
-                                                   {"borrador", ruta_txt(dflash.filename())}, {"falta", falta}, {"vision", vision_}, {"esp", !espec_.empty()}, {"ctx", ctx_}}).dump());
+                                                   {"borrador", ruta_txt(dflash.filename())}, {"no_cupo", no_cupo}, {"a_medias", a_medias}, {"falta", falta}, {"vision", vision_}, {"esp", !espec_.empty()}, {"ctx", ctx_}}).dump());
         };
         bool vision_rara = false;  // (no la entiende: no es que falte memoria)
         if (primero < intentos.size() && !disp.empty() && contiene(disp[0], ",") && !contiene(intentos[primero].disp, ",") && !varias_no.empty())
@@ -305,7 +319,14 @@ class MotorMagnitude : public MotorLocal {
             if (r == -4) return false;
             if (r == -2) { parar(); err = "loading interrupted"; return false; }
             uint64_t falta = 0;
-            const std::string por_que = motivo(cola_registro(registro_, 1), falta);
+            const std::string ultima = cola_registro(registro_, 1);
+            const std::string por_que = motivo(ultima, falta);
+            if (falta > 0 && con_gpu) {
+                const std::string donde = contiene(ultima, "device-memory") ? "gpu" : contiene(ultima, "host-ram") ? "ram" : "";
+                no_cupo[clave(intentos[intento])] = {{"donde", donde}, {"pide", hay_en(donde) + falta}};
+                // (si se cierra o se cambian los ajustes antes de acabar, que la próxima vez no empiece de cero)
+                apuntar(0, true);
+            }
             parar();
             fs::copy_file(registro_, carpeta_datos() / "registros" / fmt("gigant-%d.log", (int) intento + 1),
                           fs::copy_options::overwrite_existing, ec);  // (el siguiente intento lo pisa)
@@ -342,6 +363,7 @@ class MotorMagnitude : public MotorLocal {
                 std::error_code ec2;
                 if (falta > (uint64_t) fs::file_size(m.mmproj, ec2) * 3 / 2) ++sig;
             }
+            while (falta > 0 && sig + 1 < intentos.size() && no_cabra(intentos[sig])) ++sig;  // (de esos ya se sabe)
             // Entre varias gráficas no va, y no es por memoria: con la primera sola, y con todo.
             if (varias && falta == 0) {
                 while (sig < intentos.size() && intentos[sig].disp == disp_) ++sig;
