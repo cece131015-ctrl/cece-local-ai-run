@@ -385,13 +385,13 @@ con_gpu=""
 for b in ${lista[@]+"${lista[@]}"}; do [[ -z "$b" || "$b" == cpu ]] || con_gpu+="$b "; done
 [[ -n "$con_gpu" ]] || echo "⚠ No GPU backend: the engine will only use the CPU."
 
-# 🦀 Rust (opcional): los turnos de la gráfica y la RAM van en Rust si hay cargo; si no, en C++ (hacen lo mismo).
+# 🦀 Rust (opcional): los plugins de GitHub y los turnos de la gráfica y la RAM (sin cargo, los turnos van en C++).
 [[ -x "$HOME/.cargo/bin/cargo" ]] && export PATH="$HOME/.cargo/bin:$PATH"
 if command -v cargo >/dev/null 2>&1; then
   [[ $actualizar == 1 ]] && command -v rustup >/dev/null 2>&1 && { rustup update stable >/dev/null 2>&1 || true; }
   echo "✓ Rust: $(cargo --version)"
 else
-  echo "  (no Rust: the GPU/RAM scheduling runs in C++; for Rust install rustup from https://rustup.rs and run this again)"
+  echo "  (no Rust: no plugins from GitHub, no Cece Gigant Model Motor and no LocalMaxxer; for Rust install rustup from https://rustup.rs and run this again)"
 fi
 
 echo "👨‍🍳 Building cece-local-ai-run (${con_gpu}cpu). The first time it downloads the sources and takes a while…"
@@ -438,6 +438,20 @@ elif command -v cargo >/dev/null 2>&1; then
   fi
 else
   echo "  (without Rust there's no Cece Gigant Model Motor: ik_llama.cpp runs the models it would run; install rustup from https://rustup.rs)"
+fi
+
+# 🏁 LocalMaxxer (github.com/LocalMaxxer/LocalMaxxer, MIT): solo su motor, en Rust y Vulkan.  Para los modelos MoE que no caben
+# enteros en una gráfica dedicada.  Solo en Linux x64 (en los Mac la memoria es toda una, y no hay glslang hecho para ARM).
+if [[ -n "${CECE_SIN_LOCALMAXXER:-}" ]]; then
+  echo "  (CECE_SIN_LOCALMAXXER: no LocalMaxxer)"
+elif [[ $termux == 0 && "$(uname -sm)" == "Linux x86_64" ]] && command -v cargo >/dev/null 2>&1; then
+  echo "🏁 Building LocalMaxxer (for MoE models that don't fit in the graphics card; a couple of minutes)…"
+  if cmake --build build --config Release --target cece-localmaxxer > build/localmaxxer.log 2>&1; then
+    echo "✓ LocalMaxxer ready (cece-localmaxxer)"
+  else
+    echo "⚠ LocalMaxxer couldn't be built: the other engines run those models (details in build/localmaxxer.log)"
+    grep -E "error[: ]|LocalMaxxer:" build/localmaxxer.log | head -n 25 || true
+  fi
 fi
 
 # 🪟 Cece, la app con ventana: GTK + WebKitGTK en Linux, Cocoa + WKWebView en macOS.

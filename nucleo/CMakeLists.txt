@@ -119,7 +119,11 @@ target_link_libraries(cece-nucleo PUBLIC Threads::Threads ${CMAKE_DL_LIBS})
 option(CECE_RUST "turnos de la gráfica y la RAM en Rust (si hay cargo)" ON)
 find_program(CECE_CARGO cargo HINTS "$ENV{CARGO_HOME}/bin" "$ENV{HOME}/.cargo/bin" "$ENV{USERPROFILE}/.cargo/bin")
 set(_rust_ok FALSE)
-if(CECE_RUST AND CECE_CARGO)
+if(TARGET cece_rs_lib)  # (con el programa entero, ya van dentro de la biblioteca de Cece en Rust: ver rust/)
+  target_link_libraries(cece-nucleo PUBLIC cece_rs_lib)
+  target_compile_definitions(cece-nucleo PRIVATE CECE_CON_RUST=1)
+  message(STATUS "cece: turnos en Rust (en cece_rs)")
+elseif(CECE_RUST AND CECE_CARGO)
   set(_rust_dir ${CMAKE_CURRENT_BINARY_DIR}/rust)
   set(_rust_src ${CMAKE_CURRENT_SOURCE_DIR}/rust/turnos)
   set(_rust_args build --release --quiet --manifest-path ${_rust_src}/Cargo.toml --target-dir ${_rust_dir})
@@ -143,10 +147,11 @@ if(CECE_RUST AND CECE_CARGO)
     message(STATUS "cece: Rust no pudo compilar los turnos (${_rust_err}); van en C++")
   endif()
 endif()
-if(_rust_ok)
+if(TARGET cece_rs_lib)
+elseif(_rust_ok)
   add_custom_command(OUTPUT ${_rust_lib}
     COMMAND ${CECE_CARGO} ${_rust_args}
-    DEPENDS ${_rust_src}/Cargo.toml ${_rust_src}/src/lib.rs
+    DEPENDS ${_rust_src}/Cargo.toml ${_rust_src}/src/lib.rs ${_rust_src}/src/turnos.rs
     COMMENT "Rust: turnos de la gráfica y la RAM"
     VERBATIM)
   add_custom_target(cece-turnos-rust DEPENDS ${_rust_lib})

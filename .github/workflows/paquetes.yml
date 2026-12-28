@@ -1,11 +1,11 @@
 name: Paquetes ya compilados (instalador rápido)
-# Compila Cece para Windows x64, le mete Magnitude y Vulkan, lo prueba y lo publica en la versión «prebuilt».  De ahí lo baja
+# Compila Cece para Windows x64, le mete Magnitude, LocalMaxxer y Vulkan, lo prueba y lo publica en la versión «prebuilt».  De ahí lo baja
 # instalar-web.ps1 en vez de compilarlo.  La parte de CUDA de llama.cpp la publican sus autores (paquete/windows.json) y la
 # de ik_llama.cpp sale de ik-cuda.yml (tarda horas y va aparte: sin ella, ese motor va con la CPU).
 on:
   push:
     branches: [main]
-    paths: ["src/**", "nucleo/**", "lector-ik/**", "ik-servidor/**", "app/**", "panel/**", "plugins/**", "plantillas/**", "cmake/**", "CMakeLists.txt",
+    paths: ["src/**", "rust/**", "nucleo/**", "lector-ik/**", "ik-servidor/**", "app/**", "panel/**", "plugins/**", "plantillas/**", "cmake/**", "CMakeLists.txt",
             "instalar.ps1", "instalar-web.ps1", "paquete/**", ".github/workflows/paquetes.yml"]
   workflow_dispatch:
     inputs:
@@ -36,6 +36,8 @@ jobs:
           git -C repo checkout --detach "${{ github.sha }}"
           $c = (Select-String -Path repo/CMakeLists.txt -Pattern 'set\(CECE_MAGNITUDE_COMMIT ([0-9a-f]{40})\)').Matches[0].Groups[1].Value
           "commit=$c" >> $env:GITHUB_OUTPUT
+          $l = (Select-String -Path repo/CMakeLists.txt -Pattern 'set\(CECE_LOCALMAXXER_COMMIT ([0-9a-f]{40})\)').Matches[0].Groups[1].Value
+          "localmaxxer=$l" >> $env:GITHUB_OUTPUT
         id: codigo
       - uses: actions/cache@v5
         id: cache
@@ -56,6 +58,26 @@ jobs:
           path: magnitude-hecho
           retention-days: 2
           if-no-files-found: error
+      # 🏁 LocalMaxxer, igual: solo cambia con su commit, su parche o la puerta de Cece (cece.rs).
+      - uses: actions/cache@v5
+        id: cache-lmx
+        with:
+          path: localmaxxer-hecho
+          key: localmaxxer-windows-x64-${{ steps.codigo.outputs.localmaxxer }}-${{ hashFiles('repo/cmake/localmaxxer/**', 'repo/cmake/localmaxxer.cmake') }}-v1
+      - name: Compilar LocalMaxxer
+        if: steps.cache-lmx.outputs.cache-hit != 'true'
+        env:
+          CARGO_PROFILE_RELEASE_STRIP: symbols
+        run: |
+          cmake "-DCOMMIT=${{ steps.codigo.outputs.localmaxxer }}" "-DTRABAJO=$PWD/l" "-DSALIDA=$PWD/localmaxxer-hecho" -P repo/cmake/localmaxxer.cmake
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+      - run: Get-ChildItem localmaxxer-hecho | Format-Table Name, Length
+      - uses: actions/upload-artifact@v5
+        with:
+          name: localmaxxer
+          path: localmaxxer-hecho
+          retention-days: 2
+          if-no-files-found: error
 
   programa:
     if: ${{ !inputs.run }}
@@ -71,7 +93,7 @@ jobs:
         id: cache
         with:
           path: repo/build/bin/Release
-          key: programa-windows-x64-${{ hashFiles('repo/src/**', 'repo/nucleo/**', 'repo/lector-ik/**', 'repo/ik-servidor/**', 'repo/app/**', 'repo/panel/**', 'repo/plugins/**', 'repo/plantillas/**', 'repo/terceros/**', 'repo/cmake/**', 'repo/CMakeLists.txt', 'repo/paquete/**') }}-v1
+          key: programa-windows-x64-${{ hashFiles('repo/src/**', 'repo/rust/**', 'repo/nucleo/**', 'repo/lector-ik/**', 'repo/ik-servidor/**', 'repo/app/**', 'repo/panel/**', 'repo/plugins/**', 'repo/plantillas/**', 'repo/terceros/**', 'repo/cmake/**', 'repo/CMakeLists.txt', 'repo/paquete/**') }}-v1
       - name: Compilar el programa, el lector ik y el servidor ik (para cualquier CPU con AVX2)
         if: steps.cache.outputs.cache-hit != 'true'
         run: |
@@ -153,9 +175,15 @@ jobs:
           path: p/bin
           run-id: ${{ inputs.run || github.run_id }}
           github-token: ${{ github.token }}
+      - uses: actions/download-artifact@v5
+        with:
+          name: localmaxxer
+          path: p/bin
+          run-id: ${{ inputs.run || github.run_id }}
+          github-token: ${{ github.token }}
       - name: El paquete arranca y pasa las pruebas
         run: |
-          foreach ($f in "cece-local-ai-run.exe", "cece-app.exe", "cece-gigant.exe", "cece_ik.dll", "cece-ik-servidor.exe", "avx512/cece_ik.dll", "avx512/cece-ik-servidor.exe", "LICENSE-magnitude.txt") {
+          foreach ($f in "cece-local-ai-run.exe", "cece-app.exe", "cece-gigant.exe", "cece_ik.dll", "cece-ik-servidor.exe", "avx512/cece_ik.dll", "avx512/cece-ik-servidor.exe", "LICENSE-magnitude.txt", "cece-localmaxxer.exe", "LICENSE-localmaxxer.txt") {
             if (-not (Test-Path "p/bin/$f")) { throw "falta $f en el paquete" }
           }
           & p/bin/cece-local-ai-run.exe --version
@@ -201,10 +229,12 @@ jobs:
           $b = "$env:LOCALAPPDATA\cece-local-ai\bin"
           Write-Host "tardó $m minutos"
           if (Test-Path "$env:LOCALAPPDATA\cece-local-ai\src") { throw "se puso a compilar" }
-          foreach ($f in "cece-local-ai-run.exe", "cece.exe", "cece-app.exe", "cece-gigant.exe", "ggml-cuda.dll", "ggml-vulkan.dll", "cublasLt64_13.dll", "avx512\cece_ik.dll") {
+          foreach ($f in "cece-local-ai-run.exe", "cece.exe", "cece-app.exe", "cece-gigant.exe", "cece-localmaxxer.exe", "ggml-cuda.dll", "ggml-vulkan.dll", "cublasLt64_13.dll", "avx512\cece_ik.dll") {
             if (-not (Test-Path "$b\$f")) { throw "falta $f" }
           }
           & "$b\cece-gigant.exe" --list-devices
+          & "$b\cece-localmaxxer.exe" --list-devices
+          if ($LASTEXITCODE -ne 0) { exit 1 }
           & "$b\cece.exe" --version
           if ($LASTEXITCODE -ne 0) { exit 1 }
           if ($m -gt 5) { throw "tardó más de 5 minutos" }

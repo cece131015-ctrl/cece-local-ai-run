@@ -1,0 +1,147 @@
+// motor_localmaxxer.hpp - 🏁 El motor de LocalMaxxer (github.com/LocalMaxxer/LocalMaxxer, MIT) como un motor más de Cece.
+//
+// Está hecho para una cosa: un modelo MoE que no cabe entero en la gráfica.  Lo denso y la conversación van en la VRAM; el sitio que
+// queda lo llena con los expertos que más se usan, y los demás los calcula la CPU desde la RAM.  Para ir más rápido, cuando dos
+// expertos casi empatan se queda con el que ya está en la gráfica (los 5 primeros de 8 no se tocan): el texto puede cambiar un poco.
+// Con «--precision strict» eso se apaga y salen los expertos exactos.
+//
+// Va en su propio programa (cece-localmaxxer: su motor en Rust, con cmake/localmaxxer/cece.rs delante), en 127.0.0.1, y se le habla
+// con la API de OpenAI, como a ik_llama.cpp y a Magnitude.  Solo se usa su motor: nada de su aplicación ni de sus herramientas.
+#pragma once
+
+#include "motor_ik.hpp"
+#include "velocidades.hpp"
+
+#include <set>
+#include <string>
+#include <vector>
+
+namespace cece {
+
+inline fs::path ruta_localmaxxer() {
+    if (const std::string e = entorno("CECE_LOCALMAXXER"); !e.empty()) return ruta(e);
+#if defined(_WIN32)
+    return carpeta_del_programa() / "cece-localmaxxer.exe";
+#else
+    return carpeta_del_programa() / "cece-localmaxxer";
+#endif
+}
+
+inline bool localmaxxer_disponible(std::string * por_que = nullptr) {
+    std::error_code ec;
+    if (fs::exists(ruta_localmaxxer(), ec)) return true;
+    if (por_que) *por_que = "cece-localmaxxer isn't next to the program: run the installer again (it needs Windows or Linux on x64)";
+    return false;
+}
+
+// Las arquitecturas que aquí se han comparado con llama.cpp (dan los mismos números).
+inline bool localmaxxer_sabe(const InfoModelo & m) {
+    static const std::set<std::string> kArqs = {"qwen4exp", "qwen35moe", "qwen3moe", "lfm2moe"};
+    return m.es_moe() && kArqs.count(m.arch) > 0;
+}
+
+inline const Proveedor & proveedor_localmaxxer() {
+    static const Proveedor p{"localmaxxer", "LocalMaxxer", FormaApi::OpenAI, "http://127.0.0.1", "", "", "", "local", 131072, 262144};
+    return p;
+}
+
+inline constexpr const char * kLocalmaxxerVersion = "9e79fe7-1";  // (el commit de CMakeLists.txt y cuántas veces ha cambiado lo que puede)
+
+// ⚡ Su borrador («Turbo», un DFlash2 en safetensors): solo existe para Qwen4 35B A3B.  Se baja con «cece dflash MODELO».
+namespace turbo {
+inline constexpr const char * kRepo = "RadixArk/Qwen4-35B-A3B-Dflash2";
+inline constexpr uint64_t kBytes = 790326352;
+inline fs::path carpeta() { return carpeta_datos() / "localmaxxer" / "turbo"; }
+inline bool vale(const InfoModelo & m) { return m.arch == "qwen4exp" && m.capas >= 40 && m.capas <= 41 && m.expertos == 256; }
+inline bool puesto() {
+    std::error_code ec;
+    return fs::exists(carpeta() / "config.json", ec) && fs::file_size(carpeta() / "model.safetensors", ec) == kBytes && !ec;
+}
+}  // namespace turbo
+
+struct OpcionesLocalmaxxer {
+    bool exacto = false;       // --precision strict: los expertos que tocan, estén donde estén
+    bool especulativa = true;  // con su borrador, si está
+    int espera_s = 1800;
+};
+
+class MotorLocalmaxxer : public MotorLocal {
+  public:
+    // ¿Ya se vio que con este modelo no va?  Por qué, o vacío.  (Solo cuenta en auto: si se pide a mano, se intenta.)
+    static std::string no_puede(const InfoModelo & m, const Equipo & e) {
+        for (const char * k : {"modelo", "grafica"})
+            if (const std::string por = recordar(m, "localmaxxer", kLocalmaxxerVersion, k); !por.empty()) return por;
+        const Gpu * g = grafica(e);
+        const std::string antes = recordar(m, "localmaxxer", kLocalmaxxerVersion, "memoria");
+        return g && !antes.empty() && g->libre < (uint64_t) std::atoll(antes.c_str()) + 300000000ull ? "last time it didn't fit in the graphics card" : "";
+    }
+
+    // 🧪 Las pruebas no tienen gráfica: con CECE_PRUEBA_LOCALMAXXER=1 va con la CPU.
+    static bool de_prueba() { return !entorno("CECE_PRUEBA_LOCALMAXXER").empty(); }
+
+    // La gráfica con la que iría: una dedicada (con varias elegidas a mano, ninguna: no sabe repartirse).
+    static const Gpu * grafica(const Equipo & e) {
+        const Gpu * g = nullptr;
+        int n = 0;
+        for (const auto & x : e.gpus) {
+            if (x.integrada) continue;
+            ++n;
+            if (!g || x.libre > g->libre) g = &x;
+        }
+        return e.gpus_a_mano && (n != 1 || e.gpus.size() != 1) ? nullptr : g;
+    }
+    static uint64_t minimo(const InfoModelo & m, uint32_t ctx) { return m.bytes_densos() + (uint64_t) m.kv_token * ctx / 2 + 900000000ull; }
+
+    // ¿Por qué no, en este equipo?  Vacío: sí.
+    static std::string no_aqui(const InfoModelo & m, const Equipo & e, uint32_t ctx) {
+        if (de_prueba()) return "";
+        const Gpu * g = grafica(e);
+        if (!g) return e.gpus_a_mano ? "it only works with one dedicated graphics card" : "it needs a dedicated graphics card with Vulkan";
+        if (g->libre < minimo(m, ctx)) return "it needs about " + gb(minimo(m, ctx)) + " free in the graphics card, and there are " + gb(g->libre);
+        return "";
+    }
+
+    bool cargar(const InfoModelo & m, const Plan & p, const Equipo & e, std::string & err, const OpcionesLocalmaxxer & o = {}) {
+        if (!localmaxxer_disponible(&err)) return false;
+        muestreo_de_familia(muestreo, m.arch);
+        esfuerzos_ = m.esfuerzos;
+        ctx_ = std::max<uint32_t>(2048, p.cp.n_ctx > 0 ? p.cp.n_ctx : 8192);
+        registro_ = carpeta_datos() / "registros" / "localmaxxer.log";
+        std::error_code ec;
+        const fs::path usos = carpeta_datos() / "localmaxxer" / ruta(ruta_txt(m.archivos.at(0).stem()) + ".usage");  // (qué expertos se usan más)
+        fs::create_directories(usos.parent_path(), ec);
+        std::vector<std::string> args = {"--model", ruta_txt(m.archivos.at(0)), "--port", "0", "--context", std::to_string(ctx_), "--usage", ruta_txt(usos)};
+        const Gpu * g = grafica(e);
+        if (de_prueba()) args.push_back("--cpu");
+        else if (g && !g->descripcion.empty()) args.insert(args.end(), {"--device", g->descripcion});
+        if (o.exacto) args.push_back("--exact");
+        const bool con_turbo = o.especulativa && turbo::vale(m) && turbo::puesto();
+        if (con_turbo) args.insert(args.end(), {"--draft", ruta_txt(turbo::carpeta())});
+        fase_ = "🏁 LocalMaxxer";
+        const int r = arrancar(ruta_localmaxxer(), args, 3, o.espera_s, err);
+        if (r != 1) {
+            const std::string por_que = cola_registro(registro_, 2, false, 300), pq = minus(por_que);
+            parar();
+            if (r == -4) return false;
+            if (r == -2) { err = "loading interrupted"; return false; }
+            for (const char * x : {"unsupported", "not supported", "n-gram table", "unexpected shape", "missing", "different formats", "not fully downloaded"})
+                if (contiene(pq, x)) { apuntar_no(m, "localmaxxer", kLocalmaxxerVersion, "modelo", cortar(por_que, 200)); break; }
+            if (g && (contiene(pq, "memory") || contiene(pq, "allocat") || contiene(pq, "vram") || contiene(pq, "room")))
+                apuntar_no(m, "localmaxxer", kLocalmaxxerVersion, "memoria", std::to_string(g->libre));
+            else if (contiene(pq, "can't use the graphics card")) apuntar_no(m, "localmaxxer", kLocalmaxxerVersion, "grafica", cortar(por_que, 200));
+            err = "LocalMaxxer couldn't load the model" + (por_que.empty() ? std::string() : ": " + por_que) + " (log: " + ruta_txt(registro_) + ")";
+            return false;
+        }
+        std::string t;
+        (void) leer_archivo(registro_, t);
+        if (con_turbo && contiene(t, "[cece] turbo true")) espec_ = "Turbo (DFlash2)";
+        conectar(proveedor_localmaxxer());
+        medir_para(m);
+        desc_ = "LocalMaxxer (reads and writes) · " + m.arch + " · " + m.tipo_principal + " · context " + std::to_string(ctx_) +
+                (de_prueba() ? " · CPU" : " · GPU + RAM" + (g ? " · 🎮 " + nombre_gpu(*g) : std::string())) + (espec_.empty() ? "" : " · speculative " + espec_) +
+                (o.exacto ? " · 🎯 exact experts" : "");
+        return true;
+    }
+};
+
+}  // namespace cece

@@ -1,0 +1,142 @@
+diff --git a/engine/src/hw/mod.rs b/engine/src/hw/mod.rs
+index 2f24f44..4144712 100644
+--- a/engine/src/hw/mod.rs
++++ b/engine/src/hw/mod.rs
+@@ -14,11 +14,14 @@ pub struct HwReport {
+ 
+ impl HwReport {
+     pub fn primary_gpu(&self) -> Option<&gpu::GpuInfo> {
++        if let Ok(n) = std::env::var("LMX_DEVICE") {
++            return self.gpus.iter().find(|g| g.name.to_lowercase().contains(&n.to_lowercase()));
++        }
+         self.gpus.iter().find(|g| g.discrete).or_else(|| self.gpus.first())
+     }
+ 
+     pub fn compute_gpu(&self) -> Option<&gpu::GpuInfo> {
+-        self.primary_gpu().filter(|g| g.discrete || cfg!(target_os = "macos"))
++        self.primary_gpu().filter(|g| g.discrete || cfg!(target_os = "macos") || std::env::var("LMX_ANY_DEVICE").is_ok())
+     }
+ 
+     pub fn to_json(&self) -> Json {
+diff --git a/engine/src/ipc.rs b/engine/src/ipc.rs
+index da1b2b4..e94856d 100644
+--- a/engine/src/ipc.rs
++++ b/engine/src/ipc.rs
+@@ -7,6 +7,11 @@ pub const MAX_FRAME: usize = 16 * 1024 * 1024;
+ static OUT: Mutex<()> = Mutex::new(());
+ 
+ pub fn send(msg: &Json) {
++    crate::cece::recoger(msg);
++}
++
++#[allow(dead_code)]
++pub fn send_app(msg: &Json) {
+     let body = msg.to_string();
+     let len = (body.len() as u32).to_le_bytes();
+     let _guard = OUT.lock().unwrap_or_else(|e| e.into_inner());
+diff --git a/engine/src/main.rs b/engine/src/main.rs
+index 582a612..b0a3c40 100644
+--- a/engine/src/main.rs
++++ b/engine/src/main.rs
+@@ -1,4 +1,5 @@
+ mod catalog;
++mod cece;
+ mod desktop;
+ mod turbo;
+ mod turbodata;
+@@ -1208,6 +1209,11 @@ per verify pass: draft {:.1} ms · verify {:.1} ms · MTP fill {:.1} ms · rollb
+ }
+ 
+ fn main() {
++    std::process::exit(cece::principal())
++}
++
++#[allow(dead_code)]
++fn su_aplicacion() {
+     let args: Vec<String> = std::env::args().skip(1).collect();
+     let arg_f = |i: usize| args.get(i).and_then(|s| s.parse::<f64>().ok());
+     match args.first().map(String::as_str) {
+diff --git a/engine/src/runtime.rs b/engine/src/runtime.rs
+index 653d9a3..ed8cb52 100644
+--- a/engine/src/runtime.rs
++++ b/engine/src/runtime.rs
+@@ -44,6 +44,12 @@ fn write_usage(path: &Path, n_layer: usize, n_expert: usize, v: &[f32]) {
+ }
+ 
+ impl Engine {
++    pub fn olvidar(&self) {
++        if let Some(st) = self.gpu.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
++            (st.live, st.snap, st.base, st.trail) = (None, None, None, None);
++        }
++    }
++
+     pub fn save_usage(&self) {
+         let snapshot = match &self.deep {
+             Some(d) => Some(d.lock().unwrap_or_else(|e| e.into_inner()).usage()),
+@@ -563,6 +569,9 @@ pub fn find_model_file(id: &str) -> Option<PathBuf> {
+ }
+ 
+ pub fn find_variant(id: &str, prefer: Option<&str>) -> Option<PathBuf> {
++    if let Ok(f) = std::env::var("LMX_FILE") {
++        return Some(PathBuf::from(f));
++    }
+     let root = models_dir().join(id);
+     let mut dirs = Vec::new();
+     if let Some(p) = prefer.filter(|p| !p.is_empty() && !p.contains(['/', '\\', ':']) && p != &"..") {
+@@ -602,6 +611,9 @@ pub fn drafter_dir(id: &str) -> Option<PathBuf> {
+     if std::env::var("LMX_NOTURBO").is_ok() {
+         return None;
+     }
++    if let Ok(d) = std::env::var("LMX_DRAFT") {
++        return Some(PathBuf::from(d));
++    }
+     let rd = std::fs::read_dir(models_dir().join(id)).ok()?;
+     rd.flatten().map(|e| e.path()).find(|p| p.is_dir() && p.file_name().and_then(|n| n.to_str()).map(|n| n == "turbo").unwrap_or(false) && p.join("model.safetensors").is_file() && p.join("config.json").is_file())
+ }
+@@ -621,7 +633,7 @@ pub fn load(id: &str, threads: usize, context: usize, prefer: Option<&str>, turb
+     let path = find_variant(id, prefer).ok_or(format!("{id} is not downloaded yet"))?;
+     let used = variant_at(id, &path);
+     ipc::log("info", format!("loading {}", path.display()));
+-    let usage_path = path.parent().map(|p| p.join("expert-usage.bin")).unwrap_or_else(|| PathBuf::from("expert-usage.bin"));
++    let usage_path = std::env::var("LMX_USAGE").map(PathBuf::from).unwrap_or_else(|_| path.parent().map(|p| p.join("expert-usage.bin")).unwrap_or_else(|| PathBuf::from("expert-usage.bin")));
+     let head = gguf::Gguf::open(&path)?;
+     let tok = tokenizer::Tokenizer::from_gguf(&head)?;
+     if head.get("general.architecture").and_then(|v| v.as_str()) == Some(deepseek::ARCH) {
+@@ -758,17 +770,17 @@ impl AgentMsg {
+     }
+ }
+ 
+-struct Turn {
+-    text: String,
+-    reasoning: String,
+-    calls: Vec<tokenizer::ToolCall>,
+-    n: usize,
+-    cancelled: bool,
+-    full: bool,
+-    prompt: usize,
+-    reused: usize,
+-    ttft_ms: f64,
+-    secs: f64,
++pub struct Turn {
++    pub text: String,
++    pub reasoning: String,
++    pub calls: Vec<tokenizer::ToolCall>,
++    pub n: usize,
++    pub cancelled: bool,
++    pub full: bool,
++    pub prompt: usize,
++    pub reused: usize,
++    pub ttft_ms: f64,
++    pub secs: f64,
+ }
+ 
+ fn seen_before(all: &[u32], most: usize) -> Vec<u32> {
+@@ -1835,7 +1847,7 @@ fn redo(id: &str) {
+     ipc::send(&Json::obj().set("type", "tokens").set("id", id).set("text", "").set("count", 0usize).set("think", false).set("redo", true));
+ }
+ 
+-fn run_turn(engine: &Engine, id: &str, ids: &[u32], params: &GenParams, cancel: &Arc<AtomicBool>, base_len: usize) -> Result<Turn, String> {
++pub fn run_turn(engine: &Engine, id: &str, ids: &[u32], params: &GenParams, cancel: &Arc<AtomicBool>, base_len: usize) -> Result<Turn, String> {
+     if let Some(d) = &engine.deep {
+         return deep_turn(engine, d, id, ids, params, cancel, base_len);
+     }

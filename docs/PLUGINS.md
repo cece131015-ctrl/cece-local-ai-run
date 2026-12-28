@@ -66,6 +66,24 @@ The templates are in `plantillas/` (the same for the web and the program; after 
 
 **On and off:** in the panel, Plugins, or `cece plugins off chrome`. What's off isn't offered to the AI, which then reads less.
 
+**🐙 From GitHub, with just the address:** in the panel, Plugins → From GitHub, or:
+
+```bash
+cece plugins install https://github.com/affaan-m/ECC   # also owner/repo, or the address of a folder inside it
+cece plugins skills                    what they bring  ·  cece plugins skills docker   search
+cece plugins update [NAME]             bring them up to date
+cece plugins allow NAME | off NAME | remove NAME
+```
+
+It understands the plugins and skills made for Claude Code, Codex and others (`skills/`, `agents/`, `commands/`, `.mcp.json`) and Cece's own
+(`plugin.json`). The AI finds and reads the skill it needs by itself; to choose one, `/name what you want` in the chat.
+
+- **Nothing of theirs runs when installing.** Their installers and hooks are never executed, and only the files Cece uses are kept.
+- If one brings **programs** (tools or MCP servers), they stay off until you say yes: `cece plugins allow NAME`, or its button in the panel. After an
+  update, Cece asks again.
+- A skill is text written by someone else that the AI follows: install only from people you trust.
+- They live in `<data>/plugins-github/`. Needs a Cece built with Rust (the ready-made one for Windows is).
+
 **Made by others:** any MCP server that runs on this computer. In the panel, Plugins (a click for the known ones, or paste the JSON its page gives), or
 `cece plugins add NAME COMMAND ARGUMENTS…`. They're kept in `UserAndChats/mcp.json`, in the usual format. They run with your permissions: add only the ones you
 trust. The sessions of the panel use them, asking first unless you gave full access.

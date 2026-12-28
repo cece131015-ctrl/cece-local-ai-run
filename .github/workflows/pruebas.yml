@@ -5,7 +5,7 @@ name: Pruebas (Windows, macOS, Linux; x64 y arm64)
 on:
   push:
     branches: [main]
-    paths: ["src/**", "nucleo/**", "lector-ik/**", "ik-servidor/**", "app/**", "panel/**", "plugins/**", "plantillas/**", "cmake/**", "CMakeLists.txt", "instalar*", "pruebas/**",
+    paths: ["src/**", "rust/**", "nucleo/**", "lector-ik/**", "ik-servidor/**", "app/**", "panel/**", "plugins/**", "plantillas/**", "cmake/**", "CMakeLists.txt", "instalar*", "pruebas/**",
             ".github/workflows/pruebas.yml"]
   workflow_dispatch:
 permissions:
@@ -80,12 +80,13 @@ jobs:
           cmake -S repo/nucleo -B nucleo-pruebas -DCMAKE_BUILD_TYPE=Release -DCECE_NUCLEO_HERRAMIENTAS=ON
           cmake --build nucleo-pruebas --config Release -j 4
 
-      - name: Turnos en Rust (cargo test)
+      - name: Lo que está en Rust (cargo test)
         shell: bash
         run: |
           command -v cargo >/dev/null || export PATH="$HOME/.cargo/bin:$USERPROFILE/.cargo/bin:$PATH"
-          if ! command -v cargo >/dev/null; then echo "(sin Rust en esta máquina: los turnos van en C++)"; exit 0; fi
+          if ! command -v cargo >/dev/null; then echo "(sin Rust en esta máquina: los turnos van en C++ y no hay plugins de GitHub)"; exit 0; fi
           cargo test --release --lib --manifest-path repo/nucleo/rust/turnos/Cargo.toml
+          cargo test --release --locked --manifest-path repo/rust/Cargo.toml
 
       - name: Scripts de shell (shellcheck)
         if: runner.os == 'Linux'

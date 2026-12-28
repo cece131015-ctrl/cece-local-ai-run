@@ -103,10 +103,20 @@ inline const std::vector<InfoHerramienta> & herramientas_programa() {
         {"mini_agentes", "For heavy work with two or more independent parts (looking into several things, reading many files, writing separate files, checking your work): creates helpers like you that do one part each, "
                          "at the same time when it's possible, and brings you their answers. They don't see this conversation: give each one everything it needs. Don't use it for small things.",
          R"J({"type":"object","properties":{"tareas":{"type":"array","description":"one per helper, six at most","items":{"type":"object","properties":{"nombre":{"type":"string","description":"two or three words"},"tarea":{"type":"string","description":"what to do, with all the details, paths and what to answer"}},"required":["nombre","tarea"]}}},"required":["tareas"]})J", false},
+        {"usar_skill", "Skills are instructions written by experts for specific tasks, installed by the user. Reads one by its «nombre» (then follow it), or looks for one with «buscar».",
+         R"J({"type":"object","properties":{"nombre":{"type":"string","description":"the skill to read"},"buscar":{"type":"string","description":"to look for one: a few words in English"},"archivo":{"type":"string","description":"to read one of its other files"}}})J", false},
         {"delegar", "Gives a sub-task to another specialised agent and returns its answer.",
          R"J({"type":"object","properties":{"agente":{"type":"string"},"tarea":{"type":"string"}},"required":["agente","tarea"]})J", false},
     };
     return v;
+}
+
+// 📚 ¿Hay alguna skill encendida, de las que traen los plugins de GitHub?
+inline bool hay_skills() {
+    if (!repos::hay()) return false;
+    std::string err;
+    const auto r = repos::recetas("recetas.lista", {{"max", 0}}, err);
+    return r.is_object() && r.value("total", 0) > 0;
 }
 
 inline const InfoHerramienta * info_herramienta(const std::string & n) {
@@ -311,6 +321,7 @@ inline int correr_con_tiempo(const std::vector<std::string> & args, const fs::pa
 
 inline std::string herramienta_local(const std::string & nombre, const jsonv & a) {
     try {
+        if (nombre == "usar_skill") return repos::usar(nlohmann::json::parse(a.dump()));
         if (nombre == "ejecutar_codigo") {
             const std::string len = minus(a.value("lenguaje", "python")), cod = a.value("codigo", "");
             if (cod.empty()) return "ERROR: the code is missing.";
@@ -505,7 +516,7 @@ class Agentes {
                          : "Work in the user's folder with your tools. Look before you change something; make small changes with «editar_archivo»; then check that it works (run it, or its tests). "
                            "For work with several steps keep the list with «tareas». If the work is heavy and has independent parts, share them out with «mini_agentes». If the user only talks or asks something you know, just answer, without tools. When you finish, say in a "
                            "few lines what changed and what you couldn't check.";
-        a.herramientas = {"leer_archivo", "ver_archivo", "listar_archivos", "buscar_en_archivos", "buscar_documentos", "buscar_chats", "tareas", "mini_agentes"};
+        a.herramientas = {"leer_archivo", "ver_archivo", "listar_archivos", "buscar_en_archivos", "buscar_documentos", "buscar_chats", "tareas", "mini_agentes", "usar_skill"};
         if (!plan) a.herramientas.insert(a.herramientas.end(), {"escribir_archivo", "editar_archivo", "ejecutar_codigo", "recordar", "plugins"});
         return a;
     }
@@ -530,8 +541,10 @@ class Agentes {
         if (p.nivel.empty()) p.nivel = a->nivel;
         if (!con_herramientas) return;
         for (const auto & h : a->herramientas) {
+            if (h == "usar_skill" && !hay_skills()) continue;
             if (h == "plugins") {
                 for (const auto & pl : cargar_plugins()) {
+                    if (pl.nombre == "usar_skill") continue;  // (va con su nombre, y sin pedir permiso)
                     HerramientaAPI x;
                     x.nombre = "plugin_" + pl.nombre;
                     x.descripcion = pl.descripcion;

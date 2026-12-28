@@ -2,6 +2,21 @@
 
 Newest first. Back to the [README](../README.md). (Entries before 4.10 are kept in Spanish, as they were written.)
 
+## 🐙 6.7.0: plugins from GitHub, one more engine, and the first piece in Rust
+
+- **🐙 Plugins from GitHub with just the address:** `cece plugins install https://github.com/affaan-m/ECC`, or paste it in the panel (**Plugins → From GitHub**). It works with the plugins and skills made for
+  Claude Code, Codex and others, and with Cece's own.
+  - The AI finds and reads by itself the skill that fits what you ask. To choose it yourself: `/name what you want` in the chat (the panel suggests them as you type).
+  - Nothing of theirs runs when installing. If a plugin brings programs, they stay off until you allow them.
+  - Update, switch off and remove, from the panel or with `cece plugins update | off | remove`.
+- **🏁 LocalMaxxer, a new engine** for MoE models that fit in GPU + RAM but not in the graphics card alone: the most used experts live in the card, the rest in the RAM. `auto` tries it when it makes sense
+  (Windows and Linux on x64, with a dedicated graphics card); by hand, `--engine localmaxxer`.
+  - To go faster, when two experts are almost tied it picks the one already in the card: the text can change a little. `--precision strict` makes it exact.
+  - With small test models it gives the same numbers as llama.cpp. **The speeds its authors give haven't been checked here:** we have no real graphics card to test with. Compare on yours with
+    `cece bench MODEL --engine localmaxxer`.
+- **📈 Cece notes how fast each engine writes each model on your computer,** and `auto` uses it: if LocalMaxxer turns out slower than the one you had, it goes back.
+- **🦀 Cece starts moving to Rust,** piece by piece: the plugins from GitHub are the first. The plan: [RUST.md](RUST.md).
+
 ## 🌍 6.6.1: the tunnels to the Internet work again
 
 - **🌍 The three free services of «Tunnels» had changed how they work,** and Cece couldn't open any of them:

@@ -277,8 +277,8 @@ function ConseguirCMake {
     Bien "CMake ready in $bin"
 }
 
-# 🦀 Rust (opcional): Magnitude (el motor que reparte el modelo entre la gráfica, la RAM y el SSD) va en Rust, y los
-# turnos de la gráfica y la RAM también si hay cargo (si no, en C++: hacen lo mismo).
+# 🦀 Rust (opcional): Magnitude y LocalMaxxer (motores) van en Rust, y también los plugins de GitHub y los turnos de la
+# gráfica y la RAM (sin cargo: los turnos, en C++, y los plugins de GitHub no van).
 function ConseguirRust {
     RecargarPath
     $cargo = Join-Path $env:USERPROFILE ".cargo\bin"
@@ -288,14 +288,14 @@ function ConseguirRust {
         Bien "Rust: $((& cargo --version) 2>$null)"
         return
     }
-    if (-not (Existe winget)) { Write-Host "  (without Rust there's no Cece Gigant Model Motor and the GPU/RAM scheduling runs in C++; for Rust install rustup from https://rustup.rs)" -ForegroundColor DarkGray; return }
-    if (-not (Pregunta "Install Rust (rustup, from rust-lang.org) to build Cece Gigant Model Motor (an engine that uses your GPU without the CUDA Toolkit) and the GPU/RAM scheduling?")) { return }
+    if (-not (Existe winget)) { Write-Host "  (without Rust there's no Cece Gigant Model Motor, no LocalMaxxer and no plugins from GitHub; for Rust install rustup from https://rustup.rs)" -ForegroundColor DarkGray; return }
+    if (-not (Pregunta "Install Rust (rustup, from rust-lang.org) to build Cece Gigant Model Motor and LocalMaxxer (engines that use your GPU without the CUDA Toolkit) and the plugins from GitHub?")) { return }
     Paso "Installing Rust with winget…"
     Ejecutar winget install --id Rustlang.Rustup -e --silent --accept-package-agreements --accept-source-agreements
     RecargarPath
     if ((Test-Path "$cargo\cargo.exe") -and -not (Existe cargo)) { $env:Path = "$cargo;$env:Path" }
     if (Existe rustup) { Ejecutar rustup default stable-msvc }
-    if (Existe cargo) { Bien "Rust installed" } else { Write-Host "⚠ Couldn't install Rust: the scheduling runs in C++." -ForegroundColor Yellow }
+    if (Existe cargo) { Bien "Rust installed" } else { Write-Host "⚠ Couldn't install Rust: going on without Cece Gigant Model Motor, LocalMaxxer and the plugins from GitHub." -ForegroundColor Yellow }
 }
 
 ConseguirGit
@@ -554,6 +554,21 @@ if ($env:CECE_SIN_MAGNITUDE) {
     Write-Host "  (without Rust there's no Cece Gigant Model Motor: ik_llama.cpp runs the models it would run)" -ForegroundColor DarkGray
 }
 
+# 🏁 LocalMaxxer (github.com/LocalMaxxer/LocalMaxxer, MIT): solo su motor, en Rust y Vulkan.  Para los modelos MoE que no caben
+# enteros en una gráfica dedicada.  Solo en x64 (no hay glslang hecho para ARM).
+if ($env:CECE_SIN_LOCALMAXXER) {
+    Write-Host "  (CECE_SIN_LOCALMAXXER: no LocalMaxxer)" -ForegroundColor DarkGray
+} elseif ((Existe cargo) -and $env:PROCESSOR_ARCHITECTURE -eq "AMD64") {
+    Write-Host "Building LocalMaxxer (for MoE models that don't fit in the graphics card; a couple of minutes)…" -ForegroundColor Cyan
+    $antes = $ErrorActionPreference
+    $ErrorActionPreference = "Continue"
+    cmake --build build --config Release --target cece-localmaxxer 2>&1 | ForEach-Object { $l = "$_"; if ($l -eq 'System.Management.Automation.RemoteException') { '' } else { $l } } | Tee-Object -FilePath $registro -Append | Out-Host
+    $codigoLmx = $LASTEXITCODE
+    $ErrorActionPreference = $antes
+    if ($codigoLmx -eq 0 -and (Test-Path "$bin\cece-localmaxxer.exe")) { Bien "LocalMaxxer ready (cece-localmaxxer.exe)" }
+    else { Write-Host "⚠ LocalMaxxer couldn't be built: the other engines run those models (log: $registro)" -ForegroundColor Yellow }
+}
+
 # Backends extra que necesitan otro compilador: se compila solo su biblioteca y se pone junto al programa.
 function BackendAparte($nombre, $cmakeFlags, $preparar) {
     if ($Nativo) { Write-Host "⚠ -$nombre only in universal mode (without -Nativo)" -ForegroundColor Yellow; return }
@@ -592,7 +607,7 @@ $appAbierta = [bool](Get-Process cece-app -ErrorAction SilentlyContinue | Where-
 Get-Process cece-app -ErrorAction SilentlyContinue | Where-Object { $_.Path -like "$destino\*" } | ForEach-Object { $_.CloseMainWindow() | Out-Null }
 # Si se está cerrando (se actualiza a sí mismo), se le da un momento.  Si está abierto (una terminal, «cece serve»…), da igual.
 foreach ($i in 1..15) {
-    $abiertos = @(Get-Process cece-local-ai-run, cece, cece-app, cece-ik-servidor, cece-ik-servidor-cuda, cece-gigant, cece-magnitude -ErrorAction SilentlyContinue | Where-Object { $_.Path -like "$destino\*" })
+    $abiertos = @(Get-Process cece-local-ai-run, cece, cece-app, cece-ik-servidor, cece-ik-servidor-cuda, cece-gigant, cece-localmaxxer, cece-magnitude -ErrorAction SilentlyContinue | Where-Object { $_.Path -like "$destino\*" })
     if ($abiertos.Count -eq 0) { break }
     Start-Sleep 1
 }

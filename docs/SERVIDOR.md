@@ -93,7 +93,13 @@ Before changing a file it keeps a copy (`….before-cece`). Running it twice cha
   them, or it doesn't fit in RAM (they copy it there), it starts without (`CECE_IK_SIN_ATAJOS=1` turns them off).
 - **📦 Containers (Linux).** The memory limit of the container (cgroup v1 and v2) counts as the computer's RAM.
 - **✂ `max_tokens` is a limit**, also when the reasoning uses it up: the answer ends with `length`.
-- **📝 Logs:** `registros/ik-servidor.log`, `registros/gigant.log`.
+- **🏁 LocalMaxxer** (`cece-localmaxxer`, a pinned commit of its engine with Cece's own server in front). With `auto`: an MoE of `qwen4exp`, `qwen35moe`,
+  `qwen3moe` or `lfm2moe` that fits in GPU + RAM but not in the graphics card alone, one dedicated card with Vulkan, no vision asked for, and one chat at a
+  time. If it can't, another engine goes on, and `auto` doesn't try it again with that model for a week. It answers one request at a time and ignores `min_p` and
+  `presence_penalty`. `cece dflash MODEL` gets its drafter for Qwen4 35B A3B (790 MB). Its «Turbo» for DeepSeek isn't used: it replaces experts with
+  approximations and repairs the text afterwards.
+- **📈 Which engine is faster here:** `perfiles/velocidades.json`, noted with every answer and with `bench`.
+- **📝 Logs:** `registros/ik-servidor.log`, `registros/gigant.log`, `registros/localmaxxer.log`.
 - **📖 Engram dictionary.** What clients write, the model's answers, agent tool results and documents are learned in
   `engram/` and any model uses it as a draft. `cece settings engram no` turns it off.
 - **🧠 Per-chat context cache.** Each chat keeps its K/V memory in RAM while another one is served; when it comes back,
@@ -226,4 +232,5 @@ In the PC panel: `GET /api/movil` (address, code, QR, phones, network and firewa
 
 With real Claude Code, Codex, OpenCode or VS Code: their API formats were tested end to end with requests like theirs and
 a fake model that calls tools. Cece Gigant Model Motor and the full ik_llama.cpp with a real model and CUDA: here only with the CPU
-and random-weight test models.
+and random-weight test models. LocalMaxxer with a real graphics card and a real model: here its numbers were compared with llama.cpp's
+(identical) with small random-weight models, on the CPU and on a simulated card. The speeds its authors give haven't been checked.

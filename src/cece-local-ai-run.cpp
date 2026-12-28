@@ -13,12 +13,14 @@
 #include "memoria.hpp"
 #include "perfiles.hpp"
 #include "plugins.hpp"
+#include "repos_poner.hpp"
 #include "motor.hpp"
 #include "motor_cece.hpp"
 #include "motor_externo.hpp"
 #include "motor_remoto.hpp"
 #include "motor_ik.hpp"
 #include "motor_magnitude.hpp"
+#include "motor_localmaxxer.hpp"
 #include "compactar.hpp"
 #include "continuar.hpp"
 #include "internet.hpp"
@@ -129,7 +131,7 @@ inline int cpu_take(const CpuBusRates& r, double blob, int n, const std::vector<
 }  // namespace cece::prefill
 // ==================================================================================================================================================
 
-static const char * kVersion = "6.6.1";
+static const char * kVersion = "6.7.0";
 static bool g_verbose = false;
 
 // ------------------------------------------------------------------ argumentos
@@ -207,6 +209,7 @@ static std::string valor_en_espanol(const std::string & op, const std::string & 
     if (op == "--motor" && (x == "own" || x == "cece-only")) return "cece";
     if (op == "--motor" && (x == "magnitude-only" || x == "gigant-only" || x == "gigant-solo")) return "magnitude-solo";
     if (op == "--motor" && (x == "gigant" || x == "cece-gigant" || x == "giant")) return "magnitude";
+    if (op == "--motor" && (x == "lmx" || x == "maxxer" || x == "local-maxxer" || x == "maxx")) return "localmaxxer";
     if (op == "--leer" && x == "own") return "cece";
     if (x == "always" && op == "--vision") return "siempre";
     if (x == "yes" && (op == "--vision" || op == "--especulativa")) return "si";
@@ -242,7 +245,8 @@ static Args leer_args(const std::vector<std::string> & a) {
     if (!r.sueltos.empty()) {
         static const std::map<std::string, std::string> sub = {
             {"program", "programa"}, {"all", "todo"}, {"set", "poner"}, {"remove", "quitar"}, {"test", "probar"}, {"new", "nuevo"},
-            {"list", "lista"}, {"models", "modelos"}, {"status", "estado"}, {"learn", "aprender"}, {"clear", "borrar"}, {"search", "buscar"}};
+            {"list", "lista"}, {"models", "modelos"}, {"status", "estado"}, {"learn", "aprender"}, {"clear", "borrar"}, {"search", "buscar"},
+            {"install", "instalar"}, {"update", "actualizar"}, {"allow", "permitir"}};
         const std::string s0 = minus(r.sueltos[0]);
         const bool con_sub = r.orden == "actualizar" || r.orden == "claves" || r.orden == "plugins" || r.orden == "plugin" ||
                              r.orden == "engram" || r.orden == "diccionario";
@@ -297,10 +301,11 @@ static void ayuda() {
         "        · plugins test <tool> [texto=hola | '{json}'] · plugins lenguajes · plugins carpeta · plugins restaurar\n\n"
         "  GPUs: --backend cuda|nvdriver|vulkan|metal|rocm|sycl|cpu · --gpu 0|1|both|NAME · --cpu (no GPU) · computer --measure\n"
         "  Disk: --disk D: (this time) · to keep it: disk D:\n"
-        "  Engine: --engine auto|mixed|cece|ik|magnitude|magnitude-only|llama|external\n"
+        "  Engine: --engine auto|mixed|cece|ik|magnitude|magnitude-only|localmaxxer|llama|external\n"
         "         auto: the best for each model · mixed (or cece): ik_llama.cpp reads the prompt and the own engine writes ·\n"
         "         ik: ik_llama.cpp reads and writes · gigant: the three engines (Cece Gigant Model Motor for what doesn't fit in VRAM+RAM,\n"
-        "         mixed for what fits) · gigant-only: Cece Gigant Model Motor alone · llama: llama.cpp, the backup · --temp 0.7 · --max 4096 · --threads N\n"
+        "         mixed for what fits) · gigant-only: Cece Gigant Model Motor alone ·\n"
+        "         localmaxxer: MoE models that don't fit whole in the graphics card · llama: llama.cpp, the backup · --temp 0.7 · --max 4096 · --threads N\n"
         "         --reader ik|cece|auto  who reads the prompt for the own engine (ik: ik_llama.cpp, the default; cece: the own\n"
         "         engine; auto: the faster on this computer)\n"
         "         --mode chat|agent  💬 chat (default) · 🤖 agent: the AI controls your whole computer (screen, mouse, keyboard,\n"
@@ -336,6 +341,11 @@ static std::string orden_chat(const std::string & texto) {
     const std::string c = minus(texto.substr(0, texto.find(' ')));
     const auto it = m.find(c);
     return it == m.end() ? c : it->second;
+}
+
+static bool es_orden_chat(const std::string & texto) {
+    static const std::set<std::string> v = {"/abrir", "/adjuntos", "/archivo", "/ayuda", "/borrar", "/captura", "/chats", "/cocina", "/compactar", "/directo", "/exit", "/help", "/imagen", "/img", "/memoria", "/nuevo", "/olvidar", "/pantalla", "/pensar", "/plan", "/plugins", "/q", "/recordar", "/salir", "/sistema", "/skills", "/temp"};
+    return v.count(orden_chat(texto)) > 0;
 }
 
 static bool preguntar(const std::string & q, const Args & a) {
@@ -376,7 +386,8 @@ struct Ajuste {
     const char * ayuda;
 };
 static const Ajuste kAjustes[] = {
-    {"motor", "--motor", "auto|externo|cece|mixto|ik|magnitude|magnitude-solo|llama", "engine (mixto or cece: ik_llama.cpp reads and the own engine writes; ik: ik_llama.cpp reads and writes everything; gigant: the three, Cece Gigant Model Motor for what doesn't fit in fast memory and mixed for what fits; gigant-only: Cece Gigant Model Motor alone; llama: llama.cpp, the backup)"},
+    {"motor", "--motor", "auto|externo|cece|mixto|ik|magnitude|magnitude-solo|localmaxxer|llama", "engine (mixto or cece: ik_llama.cpp reads and the own engine writes; ik: ik_llama.cpp reads and writes everything; gigant: the three, Cece Gigant Model Motor for what doesn't fit in fast memory and mixed for what fits; gigant-only: Cece Gigant Model Motor alone; localmaxxer: MoE models that don't fit in the graphics card; llama: llama.cpp, the backup)"},
+    {"localmaxxer", "--localmaxxer", "auto|no", "🏁 LocalMaxxer by itself for MoE models that don't fit whole in a dedicated graphics card, while it is the fastest here; no: never"},
     {"magnitude", "--magnitude", "auto|no", "🌋 Cece Gigant Model Motor by itself for what doesn't fit in GPU + RAM, Engram models and those the own engine can't run; no: never"},
     {"engram", "--sin-engram", "si/no", "📖 Engram dictionary: learns from your chats, code and documents and suggests text to any model"},
     {"leer", "--leer", "ik|cece|auto", "who reads the prompt for the own engine (ik: ik_llama.cpp, the default)"},
@@ -673,7 +684,7 @@ static int cmd_completar(const Args & a) {
             "        elseif ($i -eq 3 -and $p[2] -in @('remove','quitar')) { $lista = @('modelo') + $claves }\n"
             "        elseif ($i -eq 3 -and $valores.ContainsKey($p[2])) { $lista = $valores[$p[2]] }\n"
             "    }\n"
-            "    elseif ($orden -eq 'plugins' -and $i -eq 2) { $lista = @('list','new','test','lenguajes','carpeta','restaurar') }\n"
+            "    elseif ($orden -eq 'plugins' -and $i -eq 2) { $lista = @('list','install','update','remove','on','off','allow','skills','new','test','lenguajes','carpeta','restaurar') }\n"
             "    elseif ($orden -in @('update','actualizar') -and $i -eq 2) { $lista = @('program','--all') }\n"
             "    elseif ($orden -in @('completion','completar') -and $i -eq 2) { $lista = @('powershell','bash') }\n"
             "    elseif ($orden -in @('compress','comprimir','cuantizar') -and $i -eq 3) { $lista = @('Q8_0','Q6_K','Q5_K_M','Q5_K_S','Q4_K_M','Q4_K_S','IQ4_XS','IQ4_NL','MXFP4_MOE','Q4_0','Q3_K_L','Q3_K_M','Q3_K_S','Q2_K') }\n"
@@ -1749,6 +1760,57 @@ static bool usar_motor_magnitude(const Args & a, const InfoModelo & m, bool avis
     return lo_necesita;  // (y si no cabe: magnitude_por_sitio, arriba)
 }
 
+// 🏁 ¿Lo ejecuta LocalMaxxer?  --motor localmaxxer lo pide.  En auto, con lo suyo: un MoE que sabe, que cabe en la gráfica y la
+// RAM juntas pero no en la gráfica sola, y una gráfica dedicada con Vulkan.  La primera vez se prueba; desde entonces, solo si es
+// el más rápido de los que se han medido aquí con ese modelo (velocidades.hpp).  «cece settings localmaxxer no» lo apaga.
+static bool pide_localmaxxer(const Args & a) { return minus(a.str("--motor", "auto")) == "localmaxxer"; }
+static uint32_t contexto_localmaxxer(const Args & a) { return (uint32_t) std::max(8192.0, a.num("--contexto", 8192)); }
+static bool usar_motor_localmaxxer(const Args & a, const InfoModelo & m, bool avisar = true) {
+    const bool pedido = pide_localmaxxer(a);
+    if (!pedido && (minus(a.str("--motor", "auto")) != "auto" || minus(a.str("--localmaxxer", "auto")) == "no")) return false;
+    std::string por_que;
+    Equipo e;
+    { std::lock_guard<std::mutex> l(g_mu_sitio); e = g_equipo_sitio; }
+    if (a.tiene("--cpu") && !MotorLocalmaxxer::de_prueba()) por_que = "it needs the graphics card";
+    else if (!localmaxxer_disponible(&por_que)) {}
+    else if (!localmaxxer_sabe(m)) por_que = m.es_moe() ? "it can't run «" + m.arch + "» yet" : "it only makes sense with MoE models (this one has no experts)";
+    else por_que = MotorLocalmaxxer::no_aqui(m, e, contexto_localmaxxer(a));
+    if (pedido) {
+        if (!por_que.empty() && avisar) std::printf("%s⚠ LocalMaxxer: %s → going on with another engine.%s\n", AMARILLO, por_que.c_str(), RESET);
+        return por_que.empty();
+    }
+    if (!por_que.empty() || !MotorLocalmaxxer::no_puede(m, e).empty() || agente_con_vision(a, m) || !cabe_en_memoria_rapida(m) || a.num("--paralelo", 1) > 1) return false;
+    if (const Gpu * g = MotorLocalmaxxer::grafica(e); g && (double) (m.bytes_total - m.bytes_tablas) * 1.05 + 1.5e9 < (double) g->libre) return false;  // (cabe entero)
+    std::string otro;
+    const double mio = velocidad::de(m, "localmaxxer"), suyo = velocidad::mejor(m, "localmaxxer", &otro);
+    if (mio > 0 && suyo > mio * 1.05) {
+        if (avisar) std::printf("%s🏁 LocalMaxxer wrote this model at %.1f tok/s here and another engine (%s) at %.1f: using that one.%s\n", TENUE, mio, otro.c_str(), suyo, RESET);
+        return false;
+    }
+    return true;
+}
+static bool cargar_localmaxxer(MotorLocalmaxxer & motor, const Args & a, const InfoModelo & m, const Equipo & e, const Plan & plan) {
+    OpcionesLocalmaxxer o;
+    o.exacto = minus(a.str("--precision", "normal")) == "estricta";
+    o.especulativa = !a.tiene("--sin-especulativa") && !a.tiene("--sin-dflash") && minus(a.str("--especulativa", "auto")) != "no";
+    std::string err;
+    std::printf("\n%s🏁 LocalMaxxer:%s starting its server on this computer (the most used experts go in the graphics card, the rest stay in RAM)…\n", NEGRITA, RESET);
+    if (motor.cargar(m, plan, e, err, o)) {
+        std::printf("   %s%s%s\n", TENUE, motor.descripcion().c_str(), RESET);
+        if (!o.exacto)
+            std::printf("   %s🏁 To go faster, when two experts are almost tied it picks the one already in the graphics card: the text can change a little (exact: --precision strict)%s\n", TENUE, RESET);
+        if (a.tiene("--temp")) { motor.muestreo.temp = (float) a.num("--temp", 0.7); motor.muestreo.temp_usuario = true; motor.rehacer_muestreo(); }
+        return true;
+    }
+    std::printf("%s⚠ %s → going on with another engine%s\n", AMARILLO, err.c_str(), RESET);
+    return false;
+}
+// (no pudo: los demás motores, como siempre)
+static void sin_localmaxxer(Args & a) {
+    a.v["--localmaxxer"] = "no";
+    if (pide_localmaxxer(a)) a.v["--motor"] = "auto";
+}
+
 // ⚡ El borrador DFlash-2 de este modelo: si no está, se busca y se baja (una vez).  `pedido`: lo pidió el usuario (se busca
 // aunque ya se hubiera buscado y aunque pese más).
 static fs::path asegurar_borrador(const Args & a, const InfoModelo & m, bool pedido, std::string & err) {
@@ -1789,6 +1851,17 @@ static int cmd_dflash(const Args & a) {
     const InfoModelo m = leer_gguf(archivo);
     if (!m.ok) { std::printf("%s✗ %s%s\n", ROJO, m.error.c_str(), RESET); return 1; }
     std::printf("⚡ DFlash-2 for %s%s%s…\n", NEGRITA, id.c_str(), RESET);
+    // 🏁 LocalMaxxer usa el suyo, en otro formato (solo existe para Qwen4 35B A3B).
+    if (turbo::vale(m) && localmaxxer_disponible() && !turbo::puesto()) {
+        std::error_code ec;
+        fs::create_directories(turbo::carpeta(), ec);
+        std::string e1;
+        std::printf("⬇️  Turbo drafter for LocalMaxxer %s(%s · %s, only once)%s\n", TENUE, turbo::kRepo, gb(turbo::kBytes).c_str(), RESET);
+        if (descargar(turbo::kRepo, "config.json", turbo::carpeta() / "config.json", 0, e1) &&
+            descargar(turbo::kRepo, "model.safetensors", turbo::carpeta() / "model.safetensors", turbo::kBytes, e1))
+            std::printf("%s✓ Turbo drafter ready%s · LocalMaxxer uses it the next time the model opens.\n", VERDE, RESET);
+        else std::printf("%s⚠ LocalMaxxer's drafter: %s%s\n", AMARILLO, e1.c_str(), RESET);
+    }
     const fs::path f = asegurar_borrador(a, m, true, err);
     if (f.empty()) { std::printf("%s✗ %s%s\n", AMARILLO, err.c_str(), RESET); return 1; }
     borrador::apuntar(m, "lento", false);
@@ -1817,7 +1890,7 @@ static OpcionesIk opciones_ik(const Args & a) {
 
 // ¿Lo va a ejecutar el motor propio?  Sin avisar de nada: solo para no medir con llama.cpp lo que no va a usar.
 static bool previsto_propio(const Args & a, const InfoModelo & m) {
-    if (usar_motor_magnitude(a, m, false) || usar_motor_ik(a, m, false)) return true;  // (se reparten la memoria ellos solos)
+    if (usar_motor_localmaxxer(a, m, false) || usar_motor_magnitude(a, m, false) || usar_motor_ik(a, m, false)) return true;  // (se reparten la memoria ellos solos)
     if (agente_con_vision(a, m)) return false;
     const std::string q = a.tiene("--motor") ? minus(a.str("--motor")) : "auto";
     if (q != "auto" && q != "cece" && q != "mixto" && !pide_magnitude(a)) return false;
@@ -1920,6 +1993,7 @@ static bool cargar_ik(MotorIk & motor, const Args & a, const InfoModelo & m, con
     OpcionesIk o = opciones_ik(a);
     o.magnitude = !magnitude_solo(a) && magnitude_sabe(m.arch) && magnitude_no_cabe(a, m).empty();
     if (motor.cargar(m, plan, e, err, o)) {
+        motor.medir_para(m);
         std::printf("   %s%s%s\n", TENUE, motor.descripcion().c_str(), RESET);
         if (!motor.aviso_gpu().empty()) std::printf("   %s💡 %s%s\n", AMARILLO, motor.aviso_gpu().c_str(), RESET);
         if (a.tiene("--temp")) { motor.muestreo.temp = (float) a.num("--temp", 0.7); motor.muestreo.temp_usuario = true; motor.rehacer_muestreo(); }
@@ -1943,6 +2017,7 @@ static bool cargar_magnitude(MotorMagnitude & motor, const Args & a, const InfoM
     std::printf("\n%s🌋 Cece Gigant Model Motor:%s starting its server on this computer (it splits the model across GPU, RAM and SSD)…\n", NEGRITA, RESET);
     { std::string nada; (void) asegurar_borrador(a, m, false, nada); }
     if (motor.cargar(m, plan, e, err, opciones_magnitude(a))) {
+        motor.medir_para(m);
         std::printf("   %s%s%s\n", TENUE, motor.descripcion().c_str(), RESET);
         if (a.tiene("--temp")) { motor.muestreo.temp = (float) a.num("--temp", 0.7); motor.muestreo.temp_usuario = true; motor.rehacer_muestreo(); }
         return true;
@@ -2081,6 +2156,11 @@ static int cmd_chat(Args a, const Equipo & e) {
         }
         std::printf("%s⚠ %s → going on with another engine%s\n", AMARILLO, err.c_str(), RESET);
     }
+    if (usar_motor_localmaxxer(a, m)) {
+        MotorLocalmaxxer ml;
+        if (cargar_localmaxxer(ml, a, m, e, plan)) return conversar(ml, a, m, e, plan, chat, id);
+        sin_localmaxxer(a);
+    } else if (pide_localmaxxer(a)) sin_localmaxxer(a);
     if (magnitude_por_sitio(a, m, true)) {
         MotorMagnitude mm;
         if (cargar_magnitude(mm, a, m, e, plan)) return conversar(mm, a, m, e, plan, chat, id);
@@ -2577,7 +2657,11 @@ static int conversar(M & motor, const Args & a, const InfoModelo & m, const Equi
         const std::string bloque = std::is_same_v<M, MotorRemoto> ? std::string() : "\n\n" + bloque_herramientas(herramientas);  // (☁️ por API van aparte)
         if (con_web) s0 = internet::instrucciones() + (agente ? "" : bloque) + (s0.empty() ? "" : "\n\n" + s0);
         if (agente) return ag.instrucciones() + bloque + (s0.empty() ? "" : "\n\n" + s0);
-        const std::string b = plugins_bloque(plugins, max_plugins);
+        std::string b = plugins_bloque(plugins, max_plugins);
+        if (plugins_buscar(plugins, "usar_skill")) {
+            const auto primero = std::find_if(chat.mensajes.begin(), chat.mensajes.end(), [](const Mensaje & m) { return m.rol == "user"; });
+            if (const std::string sk = repos::bloque(primero == chat.mensajes.end() ? "" : primero->texto.substr(std::min(primero->adjunto, primero->texto.size()))); !sk.empty()) b += "\n" + sk;
+        }
         return b.empty() ? s0 : (s0.empty() ? b : s0 + "\n\n" + b);
     };
     HerramientasNube aparte;
@@ -2714,7 +2798,14 @@ static int conversar(M & motor, const Args & a, const InfoModelo & m, const Equi
             }
         }
 
-        if (texto[0] == '/') {
+        // 📚 «/nombre lo que quieras»: una skill, un comando o un agente de los plugins de GitHub (las órdenes del chat mandan).
+        std::string de_skill;
+        if (texto[0] == '/' && !es_orden_chat(texto))
+            if (const std::string ins = repos::con_barra(texto, de_skill, std::clamp<size_t>((size_t) motor.contexto() * 3 / 2, 3000, 40000)); !ins.empty()) {
+                pend_txt = ins + (pend_txt.empty() ? "" : "\n\n" + pend_txt);
+                std::printf("%s📚 With «%s»%s\n", CIAN, de_skill.c_str(), RESET);
+            }
+        if (texto[0] == '/' && de_skill.empty()) {
             const std::string cmd = orden_chat(texto);
             const std::string arg = texto.find(' ') == std::string::npos ? "" : recortar(texto.substr(texto.find(' ') + 1));
             if (cmd == "/salir" || cmd == "/exit" || cmd == "/q") break;
@@ -2826,6 +2917,15 @@ static int conversar(M & motor, const Args & a, const InfoModelo & m, const Equi
                 } else if constexpr (std::is_same_v<M, MotorRemoto>) std::printf("%sWith a model by API, its server computes everything.%s\n", TENUE, RESET);
                 else std::printf("%sThe expert cache belongs to the own engine (--engine cece).%s\n", AMARILLO, RESET);
             }
+            else if (cmd == "/skills") {  // 📚 las de los plugins de GitHub
+                std::string err;
+                const json r = arg.empty() ? repos::recetas("recetas.lista", {{"max", 40}}, err) : repos::recetas("recetas.buscar", {{"texto", arg}, {"max", 15}}, err);
+                if (!r.is_object() || r.value("total", 0) == 0) std::printf("%sThere are no skills. Install a plugin that has them: cece plugins install https://github.com/OWNER/REPO%s\n", TENUE, RESET);
+                else {
+                    for (const auto & x : r["recetas"]) std::printf("  %s/%s%s %s%s%s\n", CIAN, x.value("nombre", "").c_str(), RESET, TENUE, cortar(x.value("descripcion", ""), 110).c_str(), RESET);
+                    std::printf("%s%d of %d. Type /name what you want · /skills WORDS looks for them%s\n", TENUE, (int) r["recetas"].size(), r.value("total", 0), RESET);
+                }
+            }
             else std::printf("%sUnknown command.%s\n", AMARILLO, RESET), ayuda_chat();
             continue;
         }
@@ -2890,6 +2990,7 @@ static int conversar(M & motor, const Args & a, const InfoModelo & m, const Equi
         Engram::global().aprender(u.texto);  // 📖 lo que escribes y lo que responde, al diccionario
         Engram::global().aprender(r.texto);
         const bool guardado = guardar_chat(chat);
+        if constexpr (std::is_same_v<std::decay_t<decltype(motor)>, MotorCece>) if (r.error.empty()) velocidad::apuntar(velocidad::clave(m), "cece", r.tok_s, r.tokens);
         std::string extra;
         if (r.propuestos > 0) extra += fmt(" · ⚡ %d/%d guessed", r.aceptados, r.propuestos);
         if (r.continuaciones > 0) extra += fmt(" · ➡️ went on by itself %d time%s", r.continuaciones, r.continuaciones == 1 ? "" : "s");
@@ -3037,7 +3138,7 @@ static int conversar(M & motor, const Args & a, const InfoModelo & m, const Equi
             if (!plugins_buscar_llamada(chat.mensajes.back().texto, ll)) break;
             std::printf("\n%s🔌 The AI wants to use %s%s%s with %s\n", AMARILLO, NEGRITA, ll.nombre.c_str(), RESET, ll.args.dump().c_str());
             std::string res;
-            if (!plugins_todo) {
+            if (!plugins_todo && ll.nombre != "usar_skill") {  // (leer una skill no ejecuta nada)
                 std::printf("   Run it? [y/N/a = yes to all in this session] ");
                 std::fflush(stdout);
                 std::string rr;
@@ -3163,7 +3264,7 @@ static int cmd_analizar(const Args & a, const Equipo & e) {
     return 0;
 }
 
-template <class M> static int medir_con(M & motor, const Args & a, int n_prompt, int n_gen, int reps);
+template <class M> static int medir_con(M & motor, const Args & a, int n_prompt, int n_gen, int reps, const std::string & modelo = "");
 
 // ⏱️ Mide de verdad: lectura del prompt y generación, con el mismo plan que el chat.
 static int medir_a_la_vez(MotorCece & motor, const Args & a, const Equipo & e, const std::string & id, int n_prompt, int n_gen);
@@ -3704,6 +3805,16 @@ static int cmd_bench(Args a, const Equipo & e) {
         g_callado = false;
         return r;
     };
+    if (usar_motor_localmaxxer(a, m)) {
+        MotorLocalmaxxer motor;
+        if (cargar_localmaxxer(motor, a, m, e, plan)) {
+            g_callado = true;
+            const int r = medir_con(motor, a, n_prompt, n_gen, reps);
+            g_callado = false;
+            return r;
+        }
+        sin_localmaxxer(a);
+    } else if (pide_localmaxxer(a)) sin_localmaxxer(a);
     if (magnitude_por_sitio(a, m, true)) {
         if (const int r = con_magnitude(); r >= 0) return r;
         a.v["--magnitude"] = "no";
@@ -3715,7 +3826,7 @@ static int cmd_bench(Args a, const Equipo & e) {
             if (!motor.aviso_memoria().empty()) std::printf("   %s⚠ %s%s\n", AMARILLO, motor.aviso_memoria().c_str(), RESET);
             contar_lector(motor);
             if (a.tiene("--a-la-vez")) return medir_a_la_vez(motor, a, e, id.empty() ? ruta_txt(archivo.stem()) : id, n_prompt, n_gen);
-            const int r = medir_con(motor, a, n_prompt, n_gen, reps);
+            const int r = medir_con(motor, a, n_prompt, n_gen, reps, velocidad::clave(m));
             if (!motor.estadisticas().empty()) std::printf("   %s%s%s\n", TENUE, motor.estadisticas().c_str(), RESET);
             return r;
         }
@@ -3830,7 +3941,8 @@ static int medir_a_la_vez(MotorCece & motor, const Args & a, const Equipo & e, c
     return 0;
 }
 
-template <class M> static int medir_con(M & motor, const Args & a, int n_prompt, int n_gen, int reps) {
+// (`modelo`: para apuntar la velocidad del motor propio; los que van aparte se la apuntan ellos)
+template <class M> static int medir_con(M & motor, const Args & a, int n_prompt, int n_gen, int reps, const std::string & modelo) {
     motor.muestreo.temp = (float) a.num("--temp", 0.0); motor.muestreo.temp_usuario = true;  // voraz: el texto es el mismo con y sin especulativa
     motor.muestreo.semilla = 42;
     motor.muestreo.ignorar_fin = true;
@@ -3849,6 +3961,7 @@ template <class M> static int medir_con(M & motor, const Args & a, int n_prompt,
         std::fflush(stdout);
         sl += r.lectura_tok_s;
         sg += r.tok_s;
+        velocidad::apuntar(modelo, "cece", r.tok_s, r.tokens);
         ++ok;
     }
     if (ok > 0) std::printf("   %smean%s %13.1f %14.1f\n", NEGRITA, RESET, sl / ok, sg / ok);
@@ -3905,9 +4018,126 @@ static void imprimir_estimacion(const PerfilEquipo & p, const ModeloPerfil & m, 
     std::printf("\n");
 }
 
+// ------------------------------------------------------------------ 🐙 plugins de GitHub
+static bool preguntar_no(const std::string & q, const Args & a) {  // (Enter es que no)
+    if (a.tiene("--si")) return true;
+    std::printf("%s [y/N] ", q.c_str());
+    std::fflush(stdout);
+    std::string r;
+    leer_linea(r);
+    r = minus(recortar(r));
+    return r == "y" || r == "yes" || r == "s" || r == "si" || r == "sí";
+}
+
+static void contar_repo(const json & f) {
+    const std::string lic = f.value("licencia", ""), v = f.value("version", "");
+    std::printf("   %s%s%s · %s%s · license: %s · %s\n", TENUE, f.value("repo", "").c_str(), v.empty() ? "" : (" " + v).c_str(), f.value("commit", "").substr(0, 7).c_str(),
+                f.value("dentro", "").empty() ? "" : (" · " + f.value("dentro", "")).c_str(), lic.empty() ? "it doesn't say" : lic.c_str(), gb(f.value("bytes", (uint64_t) 0)).c_str());
+    std::printf("   Brings: %s%s\n", repos::cuenta(f).c_str(), RESET);
+}
+
+// Lo que ejecuta programas se pregunta aparte: primero sus herramientas y luego cada servidor MCP.
+static void permisos_repo(const repos::Puesto & p, const Args & a) {
+    if (p.ficha.contains("plugins") && !p.ficha["plugins"].empty() && !repos::permitido(p)) {
+        std::printf("\n   %s⚠ It has tools that run programs on this computer, with your permissions:%s\n", AMARILLO, RESET);
+        for (const auto & x : p.ficha["plugins"])
+            for (const auto & h : x["herramientas"]) {
+                std::string e;
+                for (const auto & c : h["ejecuta"]) e += (e.empty() ? "" : " · ") + c.get<std::string>();
+                std::printf("     %s: %s%s%s\n", h["nombre"].is_string() ? h["nombre"].get<std::string>().c_str() : "?", TENUE, e.c_str(), RESET);
+            }
+        std::printf("     Its files are in %s\n", ruta_txt(p.dir / "archivos").c_str());
+        if (preguntar_no("   Let the AI use them? Only if you trust who made it (it still asks you before each use)", a)) (void) repos::permitir(p, true);
+        else std::printf("   %sThey stay off. To allow them: cece plugins allow %s%s\n", TENUE, p.nombre.c_str(), RESET);
+    }
+    if (!p.ficha.contains("mcp")) return;
+    const json ya = ClienteMCP::configuracion()["mcpServers"];
+    for (const auto & [n, x] : p.ficha["mcp"].items()) {
+        if (ya.contains(n)) continue;
+        std::printf("\n   %s⚠ It suggests the MCP server «%s», a program that would run on this computer:%s\n     %s\n", AMARILLO, n.c_str(), RESET, repos::orden_mcp(x).c_str());
+        if (!preguntar_no("   Add it?", a)) continue;
+        std::vector<std::string> v;
+        std::string err;
+        if (ClienteMCP::uno().anadir(nlohmann::json({{n, x}}), n, v, err)) std::printf("   %s✓ %s added%s\n", VERDE, n.c_str(), RESET);
+        else std::printf("   %s✗ %s%s\n", ROJO, err.c_str(), RESET);
+    }
+}
+
+static int instalar_repo(const std::string & url, const Args & a) {
+    nlohmann::json f;
+    std::string err;
+    std::printf("🐙 %s\n", limpiar_pegado(url).c_str());
+    std::fflush(stdout);
+    uint64_t dicho = 0;
+    instalar_ctrl_c();
+    const repos::Resultado r = repos::poner(url, f, err, [&](uint64_t va) {
+        if (g_color && va / 100000 != dicho / 100000) { dicho = va; std::printf("\r   ⬇ %.1f MB ", (double) va / 1e6); std::fflush(stdout); }
+        return !hay_que_parar();
+    });
+    if (dicho) std::printf("\r\x1b[K");
+    if (r == repos::Resultado::Mal) { std::printf("%s✗ %s%s\n", ROJO, err.c_str(), RESET); return 1; }
+    const std::string n = f.value("nombre", "");
+    if (r == repos::Resultado::YaEstaba) { std::printf("%s✓ %s is already up to date%s\n", VERDE, n.c_str(), RESET); return 0; }
+    std::printf("%s✓ %s is ready%s\n", VERDE, n.c_str(), RESET);
+    contar_repo(f);
+    if (f.value("ganchos", false)) std::printf("   %sIts hooks (programs that run by themselves) aren't used.%s\n", TENUE, RESET);
+    const auto todos = repos::instalados();
+    if (const auto * p = repos::buscar(todos, n)) permisos_repo(*p, a);
+    if (f.value("skills", 0) + f.value("agentes", 0) + f.value("comandos", 0) > 0) {
+        const std::string ej = f.contains("ejemplos") && !f["ejemplos"].empty() ? f["ejemplos"][0].get<std::string>() : "name";
+        std::printf("\n   The AI looks for the skill that fits by itself. To choose one: type %s/%s what you want%s in the chat.\n   To look for one: %scece plugins skills WORDS%s\n", CIAN, ej.c_str(), RESET, CIAN, RESET);
+    }
+    return 0;
+}
+
+static int cmd_plugins_github(const std::string & sub, const Args & a) {
+    const std::string n = a.sueltos.size() > 1 ? a.sueltos[1] : "";
+    const auto v = repos::instalados();
+    if (sub == "instalar") {
+        if (n.empty()) { std::printf("Usage: cece plugins install https://github.com/OWNER/REPO\n"); return 1; }
+        return instalar_repo(n, a);
+    }
+    if (sub == "actualizar") {
+        if (v.empty()) { std::printf("There are no GitHub plugins. Install one: cece plugins install https://github.com/OWNER/REPO\n"); return n.empty() ? 0 : 1; }
+        int mal = 0;
+        bool alguno = false;
+        for (const auto & p : v) {
+            if (!n.empty() && repos::buscar({p}, n) == nullptr) continue;
+            alguno = true;
+            mal += instalar_repo(repos::su_url(p), a);
+        }
+        if (!alguno) { std::printf("%s✗ There's no GitHub plugin «%s»%s\n", ROJO, n.c_str(), RESET); return 1; }
+        return mal ? 1 : 0;
+    }
+    if (sub == "permitir") {
+        const auto * p = repos::buscar(v, n);
+        if (!p) { std::printf("%s✗ There's no GitHub plugin «%s»%s\n", ROJO, n.c_str(), RESET); return 1; }
+        permisos_repo(*p, a);
+        return 0;
+    }
+    // skills: buscar entre todas, o leer una entera
+    std::string q, err;
+    for (size_t i = 1; i < a.sueltos.size(); ++i) q += (i > 1 ? " " : "") + a.sueltos[i];
+    if (!repos::hay()) { std::printf("There are no skills yet. Install a plugin that has them: cece plugins install https://github.com/OWNER/REPO\n"); return 1; }
+    if (a.sueltos.size() == 2) {
+        const json una = repos::recetas("recetas.leer", {{"nombre", q}}, err);
+        if (una.is_object()) { std::printf("%s\n", una.value("texto", "").c_str()); return 0; }
+    }
+    const json r = q.empty() ? repos::recetas("recetas.lista", {}, err) : repos::recetas("recetas.buscar", {{"texto", q}, {"max", 15}}, err);
+    if (!r.is_object()) { std::printf("%s✗ %s%s\n", ROJO, err.c_str(), RESET); return 1; }
+    for (const auto & x : r["recetas"])
+        std::printf("  %s/%s%s %s%s%s\n", CIAN, x.value("entero", "").c_str(), RESET, TENUE, cortar(x.value("descripcion", ""), 110).c_str(), RESET);
+    std::printf("\n%d of %d. To use one in the chat: /name what you want · to read it: cece plugins skills NAME\n", (int) r["recetas"].size(), r.value("total", 0));
+    return 0;
+}
+
 // ------------------------------------------------------------------ plugins (herramientas de la IA, en cualquier lenguaje)
 static int cmd_plugins(const Args & a) {
     const std::string sub = a.sueltos.empty() ? "lista" : minus(a.sueltos[0]);
+    if (sub == "instalar" || sub == "actualizar" || sub == "permitir" || sub == "skills") return cmd_plugins_github(sub, a);
+    // (la URL suelta también vale, y «add URL»)
+    if (contiene(sub, "github.com/")) return instalar_repo(a.sueltos[0], a);
+    if (sub == "add" && a.sueltos.size() == 2 && contiene(minus(a.sueltos[1]), "github.com/")) return instalar_repo(a.sueltos[1], a);
     if (sub == "lista" || sub == "ver" || sub == "todos") {
         auto v = cargar_plugins(true);
         {
@@ -3928,11 +4158,17 @@ static int cmd_plugins(const Args & a) {
         }
         const auto apagados = plugins_apagados();
         for (const auto & x : apagados) std::printf("\n   %s○ %s: off (cece plugins on %s)%s", TENUE, x.c_str(), x.c_str(), RESET);
+        const auto de_github = repos::instalados();
+        if (!de_github.empty()) std::printf("\n\n  %sFrom GitHub%s\n", NEGRITA, RESET);
+        for (const auto & p : de_github)
+            std::printf("   %s %-16s %s%s · %s%s\n", std::find(apagados.begin(), apagados.end(), p.nombre) == apagados.end() ? "●" : "○", p.nombre.c_str(), TENUE, p.ficha.value("repo", "").c_str(),
+                        repos::cuenta(p.ficha).c_str(), RESET);
         const json otros = ClienteMCP::uno().estado(false);
         if (!otros.empty()) std::printf("\n  %sMade by others (MCP)%s\n", NEGRITA, RESET);
         for (const auto & x : otros) std::printf("   %s %-16s %s%s%s\n", x.value("activo", false) ? "●" : "○", x.value("nombre", "").c_str(), TENUE, x.value("orden", "").c_str(), RESET);
         std::printf("\n   %d tools ready%s. Make yours: %scece-local-ai-run plugins new NAME --lenguajes python,javascript%s\n",
                     (int) v.size() - no, no ? fmt(", %d without their language installed", no).c_str() : "", CIAN, RESET);
+        std::printf("   Install one from GitHub: %scece plugins install https://github.com/OWNER/REPO%s\n", CIAN, RESET);
         std::printf("   or on the web: %shttps://cece131015-ctrl.github.io/cece-local-ai-run/plugins.html%s\n", CIAN, RESET);
         return 0;
     }
@@ -3955,7 +4191,7 @@ static int cmd_plugins(const Args & a) {
         bool ok = false;
         const json otros = ClienteMCP::configuracion()["mcpServers"];
         if (n.empty()) {
-            std::printf("Usage: cece plugins on|off|remove NAME · cece plugins add NAME [COMMAND ARGUMENTS…]\n\nReady to add:\n");
+            std::printf("Usage: cece plugins on|off|remove NAME · cece plugins install https://github.com/OWNER/REPO · cece plugins add NAME [COMMAND ARGUMENTS…]\n\nReady to add:\n");
             for (const auto & p : plugins_conocidos()) std::printf("  %s%-16s%s %s %s(%s)%s\n", CIAN, p.id, RESET, p.descripcion, TENUE, p.de, RESET);
             return 1;
         }
@@ -3963,6 +4199,7 @@ static int cmd_plugins(const Args & a) {
             if (otros.contains(n)) ok = c.cambiar(n, sub == "on");
             else {
                 for (const auto & h : cargar_plugins(true)) ok = ok || h.plugin == n;
+                for (const auto & p : repos::instalados()) ok = ok || p.nombre == n;
                 if (ok) ok = plugin_encender(n, sub == "on");
             }
         } else if (sub == "add") {
@@ -3978,7 +4215,11 @@ static int cmd_plugins(const Args & a) {
                 for (const auto & p : plugins_conocidos()) if (n == p.id && *p.variable) secreto = entorno(p.variable);
                 ok = c.anadir_conocido(n, secreto, err);
             }
-        } else ok = c.quitar(n);
+        } else {
+            const auto v = repos::instalados();
+            const auto * p = otros.contains(n) ? nullptr : repos::buscar(v, n);
+            ok = p ? repos::quitar(*p) : c.quitar(n);
+        }
         if (!ok) { std::printf("%s✗ %s%s\n", ROJO, err.empty() ? ("there's no plugin «" + n + "» (or it can't be removed, only switched off)").c_str() : err.c_str(), RESET); return 1; }
         std::printf("%s✓ %s: %s%s\n", VERDE, n.c_str(), sub == "on" ? "on" : sub == "off" ? "off" : sub == "add" ? "added" : "removed", RESET);
         return 0;
@@ -4052,7 +4293,7 @@ static int cmd_plugins(const Args & a) {
         std::printf("%s\n", r.c_str());
         return empieza(r, "error") ? 1 : 0;
     }
-    std::printf("Usage: cece-local-ai-run plugins [list | new NAME | test TOOL | lenguajes | carpeta | restaurar]\n");
+    std::printf("Usage: cece-local-ai-run plugins [list | install GITHUB_URL | update [NAME] | remove NAME | on NAME | off NAME | allow NAME | skills [WORDS] | new NAME | test TOOL | lenguajes | carpeta | restaurar]\n");
     return 1;
 }
 

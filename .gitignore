@@ -2,4 +2,5 @@ build/
 __pycache__/
 *.pyc
 nucleo/rust/*/target/
+rust/target/
 llama.log

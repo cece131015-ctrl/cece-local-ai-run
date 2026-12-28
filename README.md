@@ -9,7 +9,7 @@
 Own C++ engine · OpenAI- and Anthropic-compatible API · web panel · agent that drives the computer · Windows, macOS, Linux, ARM64 and Android
 
 [![Tests](https://github.com/cece131015-ctrl/cece-local-ai-run/actions/workflows/pruebas.yml/badge.svg)](https://github.com/cece131015-ctrl/cece-local-ai-run/actions/workflows/pruebas.yml)
-![Version](https://img.shields.io/badge/version-6.6.1-blue)
+![Version](https://img.shields.io/badge/version-6.7.0-blue)
 ![Systems](https://img.shields.io/badge/Windows%20%7C%20macOS%20%7C%20Linux%20%7C%20ARM64%20%7C%20Android-informational)
 [![License](https://img.shields.io/badge/license-MIT-green)](LICENSE)
 
@@ -69,6 +69,7 @@ cece install qwen3.6-35b-a3b   # downloads the quantization that fits your compu
 cece install https://huggingface.co/Qwen/Qwen3-4B   # 🔗 or paste the page of any model: it finds its GGUF and the version for your computer
 cece settings connections 8    # ⚡ connections at once when downloading a model (6 if you say nothing)
 cece plugins                   # 🔌 what the AI can use: switch each one on or off, add others
+cece plugins install https://github.com/affaan-m/ECC   # 🐙 plugins and skills from GitHub: just the address
 cece voice install             # 🎤 talk to the AI out loud, without Internet (1.3 GB, once)
 cece tunnel internet           # 🌍 Cece from anywhere by SSH, with a key («cece tunnel home»: only your network)
 cece serve --open              # 🌐 web panel + local API on http://127.0.0.1:8080
@@ -97,6 +98,7 @@ flowchart LR
 | **`mixto`** ⭐ (mixed) | ⚡ ik_llama.cpp | 🧠 own engine |
 | **`gigant`** 🌋 | The three engines: like `mixto`, plus 🌋 Cece Gigant Model Motor for models with an Engram table or vision | |
 | **`gigant-only`** | 🌋 Cece Gigant Model Motor (GPU + RAM + SSD, Engram table on the SSD) | 🌋 Cece Gigant Model Motor |
+| **`localmaxxer`** | 🏁 LocalMaxxer (GPU + RAM, for MoE models that don't fit in the graphics card) | 🏁 LocalMaxxer |
 | **`ik`** | ⚡ full ik_llama.cpp | ⚡ full ik_llama.cpp |
 | **`cece`** | ⚡ ik_llama.cpp (🧠 own engine with `--reader cece`) | 🧠 own engine |
 
@@ -108,6 +110,13 @@ flowchart LR
 | Cece Gigant Model Motor doesn't know it or can't load it, it has no experts, or there's no graphics card | ⚡ ik_llama.cpp reads + 🧠 own engine writes, with the rest on the SSD |
 
 `cece settings gigant no` turns it off. It works, but the SSD is much slower than the RAM: expect fewer tok/s.
+
+**🏁 It fits in GPU + RAM, but not in the graphics card alone?** If it's an MoE that [LocalMaxxer](https://github.com/LocalMaxxer/LocalMaxxer) knows
+(Qwen4 35B A3B, Qwen3.5/3.6 MoE, Qwen3 MoE, LFM2.5 MoE) and you have a dedicated graphics card, `auto` tries it: the most used experts live in the
+card and the rest in the RAM. Cece notes how fast each engine writes on your computer, and from then on uses the fastest.
+
+- When two experts are almost tied, it picks the one already in the card, so the text can change a little. Exact: `--precision strict`.
+- Turn it off: `cece settings localmaxxer no`. Windows and Linux on x64.
 
 Models the own engine can't run yet (Gemma 4, Phi…) go to the full ik_llama.cpp (`cece-ik-servidor`). **llama.cpp is
 only a backup** for a model nobody else can open.
@@ -135,7 +144,7 @@ Panel → **Settings** (or `cece settings`):
 
 | Setting | Options |
 |---|---|
-| 🧠 Engine | `auto` · `mixto` (ik reads + own writes) · `gigant` · `gigant-only` · `ik` · `cece` · `llama` (backup) |
+| 🧠 Engine | `auto` · `mixto` (ik reads + own writes) · `gigant` · `gigant-only` · `localmaxxer` · `ik` · `cece` · `llama` (backup) |
 | 📖 Reader | `ik` · `cece` · `auto` |
 | 🎮 Graphics card | one, the other or both: `cece gpu` (`cece gpu both`) |
 | 💽 Disk | where the models live and run from: `cece disk D:` · `cece disk move MODEL D:` |
@@ -412,6 +421,7 @@ dictionary, at most 16 MB).
 ```text
 src/          the program: commands, chat, engines, server, agent, phone server
 panel/        🖥️ the web panel (built into the program)
+rust/         🦀 what's already in Rust ([the plan](docs/RUST.md))
 nucleo/       🧠 the own engine: models, CPU, GPU, kitchen, guesser
 lector-ik/    ⚡ prompt reading with ik_llama.cpp
 android/      📱 the Android app (WebView, no Gradle)

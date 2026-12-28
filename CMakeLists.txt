@@ -89,6 +89,7 @@ else()
 endif()
 
 # 🧠 El motor propio (nucleo/): GGUF, kernels de CPU y Vulkan, cocina de expertos, tokenizador y plantillas.
+include(cmake/rust.cmake)  # 🦀 (antes que el núcleo: sus turnos van en la misma biblioteca)
 add_subdirectory(nucleo)
 
 # 🔌 Plugins de serie y plantillas para crear plugins, dentro del programa: se instalan solos en <datos>/plugins.
@@ -102,6 +103,11 @@ add_executable(cece-local-ai-run src/cece-local-ai-run.cpp terceros/qrcodegen/qr
 target_include_directories(cece-local-ai-run PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/generado" "${CMAKE_CURRENT_SOURCE_DIR}/terceros/qrcodegen")
 # 🌐 cpp-httplib (el de llama.cpp, MIT) para «servir»: la API local y el panel web.
 target_link_libraries(cece-local-ai-run PRIVATE llama llama-common cece-nucleo cpp-httplib mtmd vendor::stb)  # (stb: leer PNG)
+if(TARGET cece_rs_lib)
+  target_link_libraries(cece-local-ai-run PRIVATE cece_rs_lib)
+  target_include_directories(cece-local-ai-run PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/rust")
+  target_compile_definitions(cece-local-ai-run PRIVATE CECE_CON_RS=1)
+endif()
 if(WIN32)
   target_link_libraries(cece-local-ai-run PRIVATE ws2_32 user32 gdi32 shell32 ole32 oleaut32 pdh psapi setupapi cfgmgr32)  # (el modo agente; ole32 y oleaut32: UI Automation; setupapi y cfgmgr32: las gráficas que Windows ha parado)
 endif()
@@ -192,6 +198,15 @@ add_custom_target(cece-gigant
           -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/magnitude.cmake
   USES_TERMINAL VERBATIM)
 add_custom_target(cece-magnitude DEPENDS cece-gigant)  # (su nombre hasta la 6.2)
+
+# 🏁 LocalMaxxer (github.com/LocalMaxxer/LocalMaxxer, MIT): solo su motor (Rust + Vulkan), con un servidor de Cece delante.  Para
+# modelos MoE que no caben enteros en una gráfica dedicada: guarda en ella los expertos que más se usan.  Programa aparte
+# (cece-localmaxxer) del commit fijado, con «--target cece-localmaxxer»; sin él, esos modelos van como antes.
+set(CECE_LOCALMAXXER_COMMIT 9e79fe7884d0c8d0e74fcb51e85db691d7022f88)
+add_custom_target(cece-localmaxxer
+  COMMAND ${CMAKE_COMMAND} -DCOMMIT=${CECE_LOCALMAXXER_COMMIT} -DTRABAJO=${CMAKE_BINARY_DIR}/localmaxxer -DSALIDA=${_mag_salida}
+          -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/localmaxxer.cmake
+  USES_TERMINAL VERBATIM)
 
 # 🪟 Cece: la app de Windows (cece-app.exe).  Una ventana con el panel, sin navegador: arranca el motor en segundo plano
 # y lo enseña con WebView2 (el motor de Edge que trae Windows 10 y 11).  El SDK de WebView2 se baja de NuGet al configurar

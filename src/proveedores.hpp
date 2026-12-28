@@ -100,7 +100,7 @@ inline const char * nombre_forma(FormaApi f) { return f == FormaApi::Anthropic ?
 inline bool id_de_proveedor_vale(const std::string & id) {
     if (id.size() < 3 || id.size() > 32 || id.front() == '-' || id.back() == '-') return false;
     for (char c : id) if (!(std::islower((unsigned char) c) || std::isdigit((unsigned char) c) || c == '-')) return false;
-    for (const char * x : {"http", "https", "file", "gguf", "agente", "agent", "auto", "cloud", "magnitude", "gigant", "gpt", "chatgpt", "claude", "gemini", "moonshot", "ollama", "local", "voice"})
+    for (const char * x : {"http", "https", "file", "gguf", "agente", "agent", "auto", "cloud", "magnitude", "gigant", "localmaxxer", "gpt", "chatgpt", "claude", "gemini", "moonshot", "ollama", "local", "voice"})
         if (id == x) return false;
     size_t n = 0;
     const Proveedor * t = proveedores(n);

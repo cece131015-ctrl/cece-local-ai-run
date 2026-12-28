@@ -28,6 +28,7 @@
 #include "optimizar.hpp"
 #include "panel_web.hpp"
 #include "titulos.hpp"
+#include "repos_poner.hpp"
 #include "tunel.hpp"
 #include "voz.hpp"
 
@@ -83,8 +84,11 @@ template <class M> class Adaptador : public MotorServidor {
             if (m.destino().modelo.empty() && !mio.destino().modelo.empty() && g_temp_hilo < 0 && g_top_p_hilo < 0) m = mio;  // (ya sabe cuál es el mejor de los que ve tu clave)
             return r;
         }
-        return m.responder(v, s, n, max_tokens, olv);
+        const Respuesta r = m.responder(v, s, n, max_tokens, olv);
+        if constexpr (std::is_same_v<M, MotorCece>) if (r.error.empty() && !m.en_lote()) velocidad::apuntar(clave_vel, "cece", r.tok_s, r.tokens);
+        return r;
     }
+    std::string clave_vel;  // (📈 para apuntar a cuánto escribe el motor propio con este modelo; los que van aparte se lo apuntan ellos)
     std::string descripcion() const override { return desc; }
     std::string estadisticas() const override {
         if constexpr (std::is_same_v<M, MotorCece>) return m.estadisticas();
@@ -711,7 +715,7 @@ class Servidor {
         if (con_ojos) {  // 👁 hay una imagen que mirar: con un motor que ve (el propio aún no)
             a.v["--vision"] = "siempre";
             const std::string m = minus(a.str("--motor", "auto"));
-            if (m == "cece" || m == "mixto") a.v["--motor"] = "ik";
+            if (m == "cece" || m == "mixto" || m == "localmaxxer") a.v["--motor"] = "ik";
         }
         // 🧹 La memoria de ahora, no la de cuando se abrió Cece: el reparto del modelo cuenta con ella.
         if (!a.tiene("--sin-optimizar")) {
@@ -746,6 +750,11 @@ class Servidor {
                 return x;
             }
         }
+        if (usar_motor_localmaxxer(a, m) && (o_.paralelo <= 1 || pide_localmaxxer(a))) {  // 🏁 MoE que no cabe entero en la gráfica
+            auto y = std::make_unique<Adaptador<MotorLocalmaxxer>>("localmaxxer");
+            if (cargar_localmaxxer(y->m, a, m, e_ahora_, plan)) { y->desc = y->m.descripcion(); y->fijar_base(); return y; }
+            sin_localmaxxer(a);
+        } else if (pide_localmaxxer(a)) sin_localmaxxer(a);
         if (magnitude_por_sitio(a, m, true)) {  // 🌋 no cabe en la gráfica y la RAM
             auto y = std::make_unique<Adaptador<MotorMagnitude>>("magnitude");
             if (cargar_magnitude(y->m, a, m, e_ahora_, plan)) { y->desc = y->m.descripcion(); y->fijar_base(); return y; }
@@ -755,6 +764,7 @@ class Servidor {
             auto x = std::make_unique<Adaptador<MotorCece>>("cece");
             if (x->m.cargar(m, plan, err, opciones_cece(a, &m, &e_ahora_))) {
                 x->desc = x->m.descripcion() + x->m.resumen_lectura();
+                x->clave_vel = velocidad::clave(m);
                 if (!x->m.aviso_lectura().empty()) std::printf("%s⚠ %s%s\n", AMARILLO, x->m.aviso_lectura().c_str(), RESET);
                 std::string aviso;
                 if (o_.paralelo > 1 && x->m.activar_lote(o_.paralelo, aviso))
@@ -883,7 +893,7 @@ class Servidor {
     // ⚙️ Un ajuste cambiado en el panel vale desde ya, sin reiniciar Cece: los argumentos se rehacen (en lo demás, lo que se
     // escribió al arrancar sigue mandando), las gráficas se vuelven a mirar y, si es del motor, el modelo se vuelve a abrir con el siguiente mensaje.
     void recargar_ajustes(const std::string & clave) {
-        static const std::set<std::string> del_motor = {"motor", "magnitude", "leer", "vision", "precision", "contexto", "hilos", "adivino", "adivino-extra", "expertos-gpu", "expertos-ram",
+        static const std::set<std::string> del_motor = {"motor", "magnitude", "localmaxxer", "leer", "vision", "precision", "contexto", "hilos", "adivino", "adivino-extra", "expertos-gpu", "expertos-ram",
                                                         "ram-expertos", "vram", "gpu", "cpu", "backend", "kv", "especulativa", "dflash", "borrador", "lote", "carga", "perfil"};
         const bool graficas = clave == "gpu" || clave == "cpu" || clave == "backend";
         Args a;
@@ -1720,6 +1730,7 @@ class Servidor {
         jsonv suyos = jsonv::array(), conocidos = jsonv::array();
         const auto apagados = plugins_apagados();
         for (const auto & h : cargar_plugins(true)) {
+            if (h.nombre == "usar_skill" || repos::es_suya(h.carpeta)) continue;  // (aparte: de_github)
             if (suyos.empty() || suyos.back()["nombre"] != h.plugin)
                 suyos.push_back({{"nombre", h.plugin}, {"activo", std::find(apagados.begin(), apagados.end(), h.plugin) == apagados.end()}, {"herramientas", jsonv::array()}});
             suyos.back()["herramientas"].push_back({{"nombre", h.nombre}, {"descripcion", h.descripcion}, {"falta", h.falta}});
@@ -1730,7 +1741,23 @@ class Servidor {
             for (const auto & o : otros) puesto = puesto || o["nombre"] == p.id;
             if (!puesto) conocidos.push_back({{"id", p.id}, {"nombre", p.nombre}, {"descripcion", p.descripcion}, {"paquete", p.paquete}, {"de", p.de}, {"variable", p.variable}});
         }
-        return {{"de_cece", suyos}, {"de_otros", otros}, {"conocidos", conocidos}, {"npx", programa_en_path("npx")}};
+        jsonv de_github = jsonv::array();
+        for (const auto & p : repos::instalados()) {
+            jsonv f = jsonv::parse(p.ficha.dump()), mcp = jsonv::array();
+            const auto suyos_mcp = p.ficha.value("mcp", nlohmann::json::object());
+            for (const auto & [n, x] : suyos_mcp.items()) {
+                bool puesto = false;
+                for (const auto & o : otros) puesto = puesto || o["nombre"] == n;
+                mcp.push_back({{"nombre", n}, {"orden", repos::orden_mcp(x)}, {"puesto", puesto}});
+            }
+            f["mcp"] = mcp;
+            f["cuenta"] = repos::cuenta(p.ficha);
+            f["activo"] = std::find(apagados.begin(), apagados.end(), p.nombre) == apagados.end();
+            f["permitido"] = repos::permitido(p);
+            f["carpeta"] = ruta_txt(p.dir / "archivos");
+            de_github.push_back(f);
+        }
+        return {{"de_cece", suyos}, {"de_otros", otros}, {"de_github", de_github}, {"github", repos::disponible()}, {"conocidos", conocidos}, {"npx", programa_en_path("npx")}};
     }
 
     jsonv tuneles_json() {
@@ -2059,7 +2086,7 @@ class Servidor {
         std::string texto = j.value("mensaje", "");
         // 📎 Lo que se adjunta desde el panel: imágenes (data URL), archivos (base64, con su nombre) y la pantalla.
         std::vector<std::string> imagenes;
-        std::string adjunto, aviso_adj;
+        std::string adjunto, aviso_adj, de_skill;
         if (j.contains("imagenes") && j["imagenes"].is_array())
             for (const auto & x : j["imagenes"])
                 if (x.is_string()) {
@@ -2101,6 +2128,9 @@ class Servidor {
         const bool con_pantalla = j.value("pantalla", false);
         if (recortar(texto).empty() && imagenes.empty() && adjunto.empty() && !con_pantalla) return error_openai(res, 400, "the message is missing");
         if (recortar(texto).empty()) texto = "What do you see?";
+        // 📚 «/nombre lo que quieras»: las instrucciones de esa skill van delante, como algo adjunto.
+        if (texto[0] == '/')
+            if (const std::string ins = repos::con_barra(texto, de_skill); !ins.empty()) adjunto = ins + (adjunto.empty() ? "" : "\n\n" + adjunto);
         auto chat = std::make_shared<Chat>();
         const std::string cid = j.value("chat", "");
         if (!cid.empty() && (!std::regex_match(cid, std::regex("[A-Za-z0-9._-]{1,120}")) || !cargar_chat(cid, *chat)))
@@ -2129,7 +2159,7 @@ class Servidor {
             chat->carpeta = c;
         }
         const bool sin_herramientas = j.value("sin_herramientas", false);
-        sse(res, [this, chat, sin_herramientas, texto, agente, pedido, nivel, con_memoria, con_docs, web, vivo, por_voz, imagenes, adjunto, aviso_adj, con_pantalla](httplib::DataSink & sink) {
+        sse(res, [this, chat, sin_herramientas, texto, agente, pedido, nivel, con_memoria, con_docs, web, vivo, por_voz, imagenes, adjunto, aviso_adj, de_skill, con_pantalla](httplib::DataSink & sink) {
             EmisorPanel em;
             em.sink = &sink;
             em.corrida = std::make_shared<CorridaChat>();
@@ -2138,6 +2168,7 @@ class Servidor {
             em.seguir = agente.empty() && chat->modo.empty() && !vivo;
             em.latir();
             if (!aviso_adj.empty()) em.dato({{"tipo", "aviso"}, {"texto", "⚠ " + aviso_adj}});
+            if (!de_skill.empty()) em.dato({{"tipo", "aviso"}, {"texto", "📚 With «" + de_skill + "»"}});
             Mensaje u;
             u.rol = "user";
             u.texto = adjunto.empty() ? texto : adjunto + "\n\n" + texto;
@@ -2204,7 +2235,11 @@ class Servidor {
                     em.dato({{"tipo", "aviso"}, {"texto", "📚 With pieces of your documents"}});
                 }
             }
-            if (con_modo) conv.sistema += instrucciones_carpeta(chat->tareas);
+            if (con_modo) {
+                conv.sistema += instrucciones_carpeta(chat->tareas);
+                const auto primero = std::find_if(chat->mensajes.begin(), chat->mensajes.end(), [](const Mensaje & m) { return m.rol == "user"; });
+                if (const std::string sk = repos::bloque(primero == chat->mensajes.end() ? texto : primero->texto.substr(std::min(primero->adjunto, primero->texto.size()))); !sk.empty()) conv.sistema += "\n\n" + sk;
+            }
             const std::string modelo_usado = correr_agente(conv, chat->mensajes, em);
             if (conv.tareas) chat->tareas = *conv.tareas;
             if (proyecto && proyecto->usado()) chat->carpeta = ruta_txt(proyecto->p);
@@ -3245,6 +3280,7 @@ class Servidor {
         });
         // 🔌 Los plugins: los de Cece y los de otros (MCP).
         srv_.Get("/api/plugins", [this](const httplib::Request & q, httplib::Response & r) { responder_json(r, plugins_json(q.get_param_value("probar") == "1")); });
+        srv_.Get("/api/plugins/avance", [](const httplib::Request &, httplib::Response & r) { responder_json(r, {{"bytes", repos::g_bajado.load()}}); });
         srv_.Post("/api/plugins", [this](const httplib::Request & q, httplib::Response & r) {
             jsonv j;
             if (!leer_cuerpo(q, j)) return error_openai(r, 400, "JSON");
@@ -3255,6 +3291,27 @@ class Servidor {
             auto & c = ClienteMCP::uno();
             if (que == "encender" || que == "apagar") ok = mcp ? c.cambiar(n, que == "encender") : plugin_encender(n, que == "encender");
             else if (que == "quitar" && mcp) ok = c.quitar(n);
+            else if (que == "github") {  // 🐙 con la URL basta (sin ella, los pone todos al día)
+                nlohmann::json f;
+                const auto sigue = [this](uint64_t) { return !parando_.load(); };
+                if (!n.empty()) ok = repos::poner(n, f, err, sigue) != repos::Resultado::Mal;
+                else {
+                    ok = true;
+                    for (const auto & p : repos::instalados()) ok = repos::poner(repos::su_url(p), f, err, sigue) != repos::Resultado::Mal && ok;
+                }
+                if (ok) { jsonv s = plugins_json(false); s["puesto"] = f.value("nombre", ""); return responder_json(r, s); }
+            } else if (que == "permitir" || que == "quitar" || que == "mcp") {
+                const auto v = repos::instalados();
+                const auto * p = repos::buscar(v, n);
+                const std::string cual = j.value("cual", "");
+                if (!p) err = "there's no GitHub plugin «" + n + "»";
+                else if (que == "permitir") ok = repos::permitir(*p, j.value("si", false));
+                else if (que == "quitar") ok = repos::quitar(*p);
+                else if (p->ficha.contains("mcp") && p->ficha["mcp"].contains(cual)) {  // (solo los que trae ese plugin)
+                    std::vector<std::string> puestos;
+                    ok = c.anadir(nlohmann::json({{cual, p->ficha["mcp"][cual]}}), cual, puestos, err);
+                } else err = "that plugin doesn't bring «" + cual + "»";
+            }
             else if (que == "conocido") ok = c.anadir_conocido(n, j.value("secreto", ""), err);
             else if (que == "anadir") {
                 std::vector<std::string> puestos;
@@ -3262,6 +3319,13 @@ class Servidor {
             } else err = "unknown action";
             if (!ok) return error_openai(r, 400, err.empty() ? "couldn't change it" : err);
             responder_json(r, plugins_json(false));
+        });
+        // 📚 Las skills, para «/» en el chat.
+        srv_.Get("/api/skills", [](const httplib::Request & q, httplib::Response & r) {
+            std::string err;
+            const std::string e = q.get_param_value("empieza"), b = q.get_param_value("busca");
+            const auto x = b.empty() ? repos::recetas("recetas.lista", {{"empieza", e}, {"max", 12}}, err) : repos::recetas("recetas.buscar", {{"texto", b}, {"max", 12}}, err);
+            responder_json(r, x.is_object() ? jsonv::parse(x.dump()) : jsonv({{"total", 0}, {"recetas", jsonv::array()}}));
         });
         // 🌍 Los túneles.
         srv_.Get("/api/tuneles", [this](const httplib::Request &, httplib::Response & r) { responder_json(r, tuneles_json()); });

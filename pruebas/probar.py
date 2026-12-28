@@ -3229,6 +3229,202 @@ def probar_videos(modelo_ojos=None):
         shutil.rmtree(casa, ignore_errors=True)
 
 
+def probar_localmaxxer(modelo):
+    """🏁 LocalMaxxer como un motor más, con un MoE diminuto y la CPU (aquí no hay gráfica): escribe lo mismo que el motor propio, por
+    el chat y por el servidor; auto lo elige solo cuando toca y se queda con el más rápido; si no puede, sigue otro."""
+    import urllib.error, urllib.request
+    exe = pathlib.Path(PROGRAMA).with_name("cece-localmaxxer" + (".exe" if os.name == "nt" else ""))
+    if not exe.is_file() or not pathlib.Path(modelo).is_file():
+        print(f"LocalMaxxer: sin probar (falta {exe if not exe.is_file() else modelo})")
+        return
+    casa = pathlib.Path(tempfile.mkdtemp(prefix="cece-lmx-"))
+    env = dict(ENV, CECE_HOME=str(casa), CECE_PRUEBA_LOCALMAXXER="1", NO_PROXY="127.0.0.1", no_proxy="127.0.0.1")
+    como = ["--max", "24", "--temp", "0", "--pensar", "no", "--sin-revisar", "--sin-plugins", "--sin-memoria"]
+    quedo = lambda t: [x for x in t.split("AI ›", 1)[-1].split("\n") if x.strip()][:1]
+    srv = None
+    try:
+        c, s = prog(["chat", str(modelo), "--engine", "lmx"] + como, env=env, entrada="hola\n", timeout=300)
+        c2, s2 = prog(["chat", str(modelo), "--engine", "own"] + como, env=env, entrada="hola\n", timeout=300)
+        comprobar("LocalMaxxer: escribe lo mismo que el motor propio", c or c2, s + s2 + f"\nigual: {quedo(s) == quedo(s2) != []}", 0,
+                  ["LocalMaxxer (reads and writes) · qwen35moe", "the text can change a little (exact: --precision strict)", "tok/s", "igual: True"], ["going on with another engine"])
+        c, s = prog(["bench", str(modelo), "--engine", "localmaxxer", "--precision", "strict", "--prompt", "120", "--gen", "64", "--rep", "2"], env=env, timeout=300)
+        notas = json.loads((casa / "perfiles" / "velocidades.json").read_text(encoding="utf-8"))
+        comprobar("LocalMaxxer: bench (lee el prompt entero cada vez), con los expertos exactos, y se apunta la velocidad", c, s + "\n" + json.dumps(notas), 0,
+                  ["🎯 exact experts", "mean", '"localmaxxer"'], ["the text can change a little"])
+        # 🎮 En auto: un MoE que no cabe entero en una gráfica dedicada (de mentira: con 1,2 GB libres).
+        auto = dict(env, CECE_PRUEBA_GPUS="NVIDIA GeForce RTX 5060 Laptop GPU|Vulkan|1.2|0|0000:01:00.0|aa")
+        clave = next(iter(notas))
+        c, s = prog(["chat", str(modelo)] + como, env=auto, entrada="hola\n", timeout=300)
+        c2, s2 = prog(["chat", str(modelo), "--localmaxxer", "no"] + como, env=auto, entrada="hola\n", timeout=300)
+        comprobar("LocalMaxxer: auto lo elige si el modelo no cabe entero en la gráfica (y «--localmaxxer no» lo apaga)", c or c2, s + "\n=== 2.ª\n" + s2 + f"\nuno: {'LocalMaxxer (reads' in s} · otro: {'LocalMaxxer (reads' in s2}", 0,
+                  ["uno: True · otro: False"])
+        (casa / "perfiles" / "velocidades.json").write_text(json.dumps({clave: {"localmaxxer": {"tok_s": 10, "cuando": time.time() // 1}, "ik": {"tok_s": 20, "cuando": time.time() // 1}}}))
+        c, s = prog(["chat", str(modelo)] + como, env=auto, entrada="hola\n", timeout=300)
+        comprobar("LocalMaxxer: si aquí otro motor va más rápido, auto usa ese y dice por qué", c, s, 0, ["LocalMaxxer wrote this model at 10.0 tok/s here and another engine (ik) at 20.0", "tok/s"], ["LocalMaxxer (reads"])
+        # Sin gráfica de verdad (o con un modelo que no es para él): lo dice y sigue otro.
+        nada = {k: v for k, v in auto.items() if k != "CECE_PRUEBA_LOCALMAXXER"}
+        (casa / "perfiles" / "velocidades.json").unlink()
+        c, s = prog(["chat", str(modelo)] + como, env=nada, entrada="hola\n", timeout=300)
+        comprobar("LocalMaxxer: si no puede usar la gráfica, sigue otro motor", c, s, 0, ["LocalMaxxer couldn't load the model", "can't use the graphics card", "going on with another engine", "tok/s"], ["LocalMaxxer (reads"])
+        c, s = prog(["chat", str(modelo)] + como, env=nada, entrada="hola\n", timeout=300)
+        comprobar("LocalMaxxer: y auto no lo vuelve a intentar cada vez", c, s, 0, ["tok/s"], ["LocalMaxxer"])
+        denso = pathlib.Path(modelo).with_name("llama-dense.gguf")
+        if denso.is_file():
+            c, s = prog(["chat", str(denso), "--engine", "lmx"] + como, env=env, entrada="hola\n", timeout=300)
+            comprobar("LocalMaxxer: con un modelo sin expertos, lo dice y sigue otro", c, s, 0, ["it only makes sense with MoE models", "tok/s"], ["LocalMaxxer (reads"])
+        # 🌐 Por la API de Cece: en corriente, sin ella y con dos seguidas.
+        with socket.socket() as x: x.bind(("127.0.0.1", 0)); puerto = x.getsockname()[1]
+        srv = subprocess.Popen([PROGRAMA, "serve", str(modelo), "--engine", "lmx", "--port", str(puerto), "--sin-movil", "--sin-revisar", "--sin-color"], env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        def pedir(d, espera=60):
+            for _ in range(espera * 5):
+                try:
+                    r = urllib.request.Request(f"http://127.0.0.1:{puerto}/v1/chat/completions", json.dumps(d).encode(), {"Content-Type": "application/json"})
+                    with urllib.request.urlopen(r, timeout=120) as x: return x.read().decode("utf-8", "replace")
+                except (urllib.error.URLError, ConnectionError) as e:
+                    if isinstance(e, urllib.error.HTTPError): return f"HTTP {e.code} " + e.read().decode("utf-8", "replace")
+                    time.sleep(0.2)
+            return "no responde"
+        d = {"model": pathlib.Path(modelo).stem, "messages": [{"role": "user", "content": "hola"}], "max_tokens": 24, "temperature": 0}
+        a_, b_ = pedir(d), pedir(dict(d, stream=True))
+        try:
+            uno = json.loads(a_)["choices"][0]["message"]["content"]
+            dos = "".join(json.loads(l[6:])["choices"][0]["delta"].get("content") or "" for l in b_.splitlines() if l.startswith("data: {") and json.loads(l[6:]).get("choices"))
+        except (ValueError, KeyError, IndexError): uno, dos = "", "x"
+        comprobar("LocalMaxxer: por el servidor de Cece, igual en corriente que sin ella", 0, a_ + "\n" + b_[-1500:] + f"\nigual: {uno.strip() == dos.strip() != ''}", 0, ["igual: True", "[DONE]"], ["HTTP 5"])
+    finally:
+        if srv: srv.kill(); srv.wait()
+        shutil.rmtree(casa, ignore_errors=True)
+
+
+def probar_plugins_github():
+    """🐙 plugins de GitHub con solo la URL: instalar, usar sus skills, permisos, ponerlos al día y quitarlos (GitHub de mentira)."""
+    import io, tarfile
+    datos = pathlib.Path(tempfile.mkdtemp(prefix="cece-git-"))
+    skill = lambda n, d, x="Do it well.": f"---\nname: {n}\ndescription: {d}\n---\n\n# {n}\n{x}\n"
+    repos = {"yo/super": {".claude-plugin/plugin.json": '{"name": "super", "version": "1.0", "mcpServers": {"raro": {"command": "programa-raro", "args": ["--x"]}}}', "LICENSE": "MIT License\n\nPermission is hereby granted, free of charge, to any",
+                          "hooks/hooks.json": "{}", "install.sh": "touch /tmp/no-se-ejecuta", "docs/skills/otra/SKILL.md": skill("otra", "x"),
+                          "skills/security-review/SKILL.md": skill("security-review", "Review code to find security problems", "CLAVE-SEGURIDAD. See references/lista.md"), "skills/security-review/references/lista.md": "LISTA-DENTRO",
+                          "skills/docker/SKILL.md": skill("docker", "Docker images"), "commands/tdd.md": "Write the tests first: $ARGUMENTS", "agents/planner.md": skill("planner", "Plans work")},
+             "yo/dado": {"dado/plugin.json": json.dumps({"nombre": "hora", "herramientas": [{"nombre": "tirar_dado", "descripcion": "Tira un dado", "archivo": "dado.py"}]}), "dado/dado.py": "print('HA SALIDO UN 4')"},
+             "yo/nada": {"main.c": "int main() {}"}}
+    commit, pedidos = {"yo/super": "a" * 40, "yo/dado": "b" * 40, "yo/nada": "c" * 40}, []
+
+    class GitHub(http.server.BaseHTTPRequestHandler):
+        def log_message(self, *a): pass
+        def do_GET(self):
+            pedidos.append(self.path)
+            v = self.path.strip("/").split("/")
+            quien = "/".join(v[1:3] if v[0] == "repos" else v[:2])
+            b = b""
+            if quien in repos and v[0] == "repos": b = commit[quien].encode()
+            elif quien in repos:
+                f = io.BytesIO()
+                with tarfile.open(fileobj=f, mode="w:gz", format=tarfile.PAX_FORMAT, pax_headers={"comment": commit[quien]}) as t:
+                    for n, x in repos[quien].items():
+                        i = tarfile.TarInfo("repo-main/" + n); i.size = len(x.encode()); t.addfile(i, io.BytesIO(x.encode()))
+                    i = tarfile.TarInfo("repo-main/skills/docker/fuera"); i.type = tarfile.SYMTYPE; i.linkname = "/etc/passwd"; t.addfile(i)
+                    i = tarfile.TarInfo("repo-main/../../fuera.txt"); i.size = 1; t.addfile(i, io.BytesIO(b"x"))
+                b = f.getvalue()
+            self.send_response(200 if b else 404); self.end_headers(); self.wfile.write(b)
+    s = http.server.ThreadingHTTPServer(("127.0.0.1", 0), GitHub); threading.Thread(target=s.serve_forever, daemon=True).start()
+    env = dict(ENV, CECE_HOME=str(datos), CECE_PRUEBA_GITHUB=f"http://127.0.0.1:{s.server_address[1]}", CECE_PRUEBA_SIN_ESPERA="1", NO_PROXY="127.0.0.1", no_proxy="127.0.0.1")
+    def c(nombre, args, espera=(), rc=0, entrada="", no=()):
+        r, x = correr([PROGRAMA, "plugins", *args, "--sin-color"], entrada, 120, env)
+        comprobar("plugins de GitHub: " + nombre, r, x, rc, espera, no)
+        return x
+    try:
+        r, x = correr([PROGRAMA, "plugins", "install", "yo/super", "--sin-color"], "", 120, env)
+        if "built without Rust" in x:
+            print("(sin Rust en esta copia: los plugins de GitHub no van)")
+            return
+        comprobar("plugins de GitHub: instalar con la URL", r, x, 0, ["super is ready", "2 skills · 1 agent · 1 command · 1 MCP server", "license: MIT", "hooks", "programa-raro --x", "Add it? [y/N]"], ["✗"])
+        carpeta = datos / "plugins-github" / "yo__super"
+        fuera = [n for n in ("install.sh", "hooks", "docs", "skills/docker/fuera") if (carpeta / "archivos" / n).exists() or (carpeta / "archivos" / n).is_symlink()] + [str(f) for f in datos.rglob("fuera.txt")]
+        mcp = datos / "UserAndChats" / "mcp.json"
+        comprobar("plugins de GitHub: ni instaladores, ni hooks, ni enlaces, ni rutas de fuera, ni MCP sin decir que sí", 0,
+                  f"fuera {fuera} mcp {mcp.exists() and 'raro' in mcp.read_text()} sobra {sorted(x.name for x in (datos / 'plugins-github').iterdir())}", 0, ["fuera []", "mcp False", "sobra ['yo__super']"])
+        c("la segunda vez, ya está", ["install", "[yo/super: cosas](https://github.com/yo/super)"], ["already up to date"])
+        c("buscar una skill en español", ["skills", "revisa la seguridad del código"], ["/super:security-review"])
+        c("leer una skill", ["skills", "security-review"], ["CLAVE-SEGURIDAD"])
+        c("la IA la busca", ["test", "usar_skill", "buscar=security"], ["super:security-review: Review code"])
+        c("la IA la lee, con sus archivos", ["test", "usar_skill", "nombre=security-review"], ["CLAVE-SEGURIDAD", "references/lista.md"])
+        c("la IA lee uno de sus archivos", ["test", "usar_skill", "nombre=security-review", "archivo=references/lista.md"], ["LISTA-DENTRO"])
+        c("y ninguno de fuera", ["test", "usar_skill", "nombre=security-review", "archivo=../../../cece-repo.json"], ["isn't a file of that skill"], rc=1)
+        # Lo que ejecuta programas: apagado hasta decir que sí, aunque se haga pasar por uno de Cece («hora»).
+        c("las herramientas se preguntan aparte", ["install", "https://github.com/yo/dado"], ["dado is ready", "run programs on this computer", "tirar_dado: dado.py", "They stay off"])
+        c("sin permiso no se cargan", ["test", "tirar_dado"], ["your permission"], rc=1)
+        c("con permiso, sí", ["allow", "dado"], [], entrada="y\n")
+        c("y la herramienta va", ["test", "tirar_dado"], ["HA SALIDO UN 4"])
+        commit["yo/dado"] = "d" * 40
+        repos["yo/dado"]["dado/dado.py"] = "print('OTRO PROGRAMA')"
+        c("si cambia el código, se vuelve a preguntar", ["update", "dado"], ["dado is ready", "Let the AI use them?"])
+        c("y mientras, no se ejecuta", ["test", "tirar_dado"], ["your permission"], rc=1, no=["OTRO PROGRAMA"])
+        c("lista", [], ["From GitHub", "● super", "yo/dado"])
+        c("apagado", ["off", "super"], ["off"])
+        c("apagado, sus skills no están", ["skills", "docker"], ["0 of 0"])
+        c("encendido", ["on", "super"], ["on"])
+        c("quitar", ["remove", "dado"], ["dado: removed"])
+        for n, u, e in (("no existe", "https://github.com/yo/no-existe", "GitHub has no repository"), ("no trae nada", "yo/nada", "nothing Cece can use"), ("no es GitHub", "https://gitlab.com/a/b", "only GitHub"), ("no es una URL", "hola", "isn't a repository")):
+            c(n, ["install", u], ["✗", e], rc=1)
+        quedan = sorted(x.name for x in (datos / "plugins-github").iterdir())
+        comprobar("plugins de GitHub: no deja restos", 0, f"quedan {quedan}", 0, ["quedan ['yo__super']"])
+        _github_panel(env, datos)
+    finally:
+        s.shutdown(); shutil.rmtree(datos, ignore_errors=True)
+
+
+def _github_panel(env, datos):
+    """Lo mismo desde el panel, y «/skill» en el chat con una IA de mentira."""
+    from ia_falsa import CLAVE as CL, IaFalsa
+    import ia_falsa, http.client
+    ia, visto = IaFalsa(), []
+    def contesta(u):
+        visto.append(u)
+        if u.startswith("[Instructions of"): return "HECHO"
+        if "CLAVE-SEGURIDAD" in u: return "LEIDA"
+        return '<tool_call>\n{"name": "usar_skill", "arguments": {"nombre": "super:security-review"}}\n</tool_call>' if u.startswith("revisa") else "Título"
+    ia_falsa._Manejador.guiones["buena"] = [contesta] * 40
+    with socket.socket() as k: k.bind(("127.0.0.1", 0)); puerto = k.getsockname()[1]
+    srv = subprocess.Popen([PROGRAMA, "serve", "--port", str(puerto), "--no-phone", "--sin-color"], env=env, stdout=subprocess.DEVNULL, stderr=subprocess.STDOUT)
+    def pedir(m, r, c=None, t=""):
+        h = http.client.HTTPConnection("127.0.0.1", puerto, timeout=90)
+        h.request(m, r, json.dumps(c) if c is not None else None, {"Content-Type": "application/json", "X-Cece-Token": t})
+        x = h.getresponse(); return x.status, x.read().decode("utf-8", "replace")
+    try:
+        for _ in range(150):
+            try:
+                if pedir("GET", "/health")[0] == 200: break
+            except OSError: pass
+            time.sleep(0.2)
+        tok = re.search(r'const TOKEN = "([^"]+)"', pedir("GET", "/")[1]).group(1)
+        rc, x = pedir("POST", "/api/plugins", {"accion": "github", "nombre": "https://github.com/yo/dado"}, tok)
+        j = json.loads(x); d = next((p for p in j.get("de_github", []) if p["nombre"] == "dado"), {})
+        comprobar("panel: instalar un plugin de GitHub", 0, f"{rc} {d.get('cuenta')} permitido={d.get('permitido')} puesto={j.get('puesto')} suyos={[p['nombre'] for p in j.get('de_cece', [])]}", 0, ["200 1 tool permitido=False puesto=dado"], ["'dado'", "'skills'"])
+        rc, x = pedir("POST", "/api/plugins", {"accion": "permitir", "nombre": "dado", "si": True}, tok)
+        ok = next(p for p in json.loads(x)["de_github"] if p["nombre"] == "dado")["permitido"]
+        rc2, x2 = pedir("POST", "/api/plugins", {"accion": "mcp", "nombre": "super", "cual": "no-es-suyo"}, tok)
+        rc3, x3 = pedir("POST", "/api/plugins", {"accion": "github", "nombre": "https://gitlab.com/a/b"}, tok)
+        rc4, x4 = pedir("POST", "/api/plugins", {"accion": "quitar", "nombre": "dado"}, tok)
+        comprobar("panel: permitir, quitar y lo que no vale", 0, f"{ok} {rc2} {rc3} {rc4} {[p['nombre'] for p in json.loads(x4)['de_github']]}", 0, ["True 400 400 200 ['super']"])
+        rc, x = pedir("GET", "/api/skills?empieza=td", None, tok)
+        comprobar("panel: las skills al escribir «/»", 0, x, 0, ["super:tdd"], ["docker"])
+        pedir("POST", "/api/claves", {"accion": "nueva", "nombre": "buena", "url": f"{ia.url}/nube/buena/v1", "clave": CL}, tok)
+        base = {"modelo": "buena:", "memoria": False}
+        rc, x = pedir("POST", "/api/chat", dict(base, mensaje="/super:tdd una calculadora"), tok)
+        con = next((u for u in visto if u.startswith("[Instructions of")), "")
+        cid = json.loads(re.findall(r"data: (\{.*\"fin\".*\})", x)[-1])["chat"]
+        guardado = json.loads(pedir("GET", f"/api/chats/{cid}", None, tok)[1])
+        comprobar("panel: «/skill lo que quieras» lleva sus instrucciones y se ve lo escrito", 0, x + con + json.dumps(guardado, ensure_ascii=False)[:3000], 0, ["With «super:tdd»", "HECHO", "Write the tests first: una calculadora", "/super:tdd una calculadora"])
+        rc, x = pedir("POST", "/api/chat", dict(base, mensaje="revisa la seguridad de este código", modo="estandar", carpeta=str(datos)), tok)
+        comprobar("panel: la IA lee una skill sin pedir permiso", 0, x, 0, ["LEIDA"], ["\"permiso\""])
+    finally:
+        srv.terminate()
+        try: srv.wait(20)
+        except subprocess.TimeoutExpired: srv.kill()
+        ia.cerrar() if hasattr(ia, "cerrar") else None
+        ia_falsa._Manejador.guiones.pop("buena", None)
+
+
 def con_pantalla(env, pagina):
     """Una pantalla virtual (Xvfb) con Chrome enseñando `pagina`.  Devuelve (env, cerrar) o (None, None)."""
     chrome = shutil.which("google-chrome") or shutil.which("chromium") or shutil.which("chromium-browser")
@@ -3594,6 +3790,7 @@ def main():
     probar_usos()
     probar_descarga_multi()
     probar_comprimir()
+    probar_plugins_github()
     # (sin relevo, para ver lo que dice cada empresa: con él contestaría otra)
     p("nube: quitar el relevo", ["keys", "auto", "failover", "off"], ["failover"])
     api("Groq: la conversación no cabe en el plan → lo explica", ["chat", g + "-prueba-enorme"], ["too big for your plan (8000 tokens per minute)"])
@@ -3768,6 +3965,7 @@ def main():
         probar_panel_elegir(moe)
         if (m / "prueba-moe-F16.gguf").is_file():
             probar_dflash(m / "prueba-moe-F16.gguf")
+            probar_localmaxxer(m / "lmx-qwen35moe-Q4_K_M.gguf")
             probar_enlaces(m / "prueba-moe-F16.gguf")
             probar_tuneles(m / "prueba-moe-F16.gguf")
         probar_voz()

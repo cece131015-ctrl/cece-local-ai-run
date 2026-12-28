@@ -183,6 +183,7 @@ details.herr pre{max-height:320px;margin:4px 0;color:var(--tenue)}
 .menu button:hover,.menu label:hover,.menu .sel{background:var(--panel3)}
 .menu small{color:var(--tenue);margin-left:auto;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .menu label:has(:focus-visible),.menu button:focus-visible{outline:2px solid var(--acento)}
+#c-sugiere button{white-space:nowrap}
 #c-sugiere{left:24px;right:24px;max-height:300px;overflow:auto;bottom:calc(100% - 4px)}
 .info{color:var(--tenue);font-size:12px;text-align:center;padding-top:7px;min-height:26px}
 #c-tareas{background:var(--panel);border:1px solid var(--borde);border-radius:16px;padding:10px 14px;margin-bottom:8px;font-size:13.5px;max-height:30vh;overflow:auto}
@@ -942,9 +943,16 @@ function pintarSugeridos() {
   c.querySelector(".sel")?.scrollIntoView({block: "nearest"});
 }
 async function sugerir() {
-  const ta = $("#c-texto"), antes = ta.value.slice(0, ta.selectionStart), o = antes.match(/^\/(\w*)$/), f = antes.match(/(^|\s)@([^\s@]*)$/), yo = sugerir.n = (sugerir.n || 0) + 1;
+  const ta = $("#c-texto"), antes = ta.value.slice(0, ta.selectionStart), o = antes.match(/^\/([\w:.-]*)$/), f = antes.match(/(^|\s)@([^\s@]*)$/), yo = sugerir.n = (sugerir.n || 0) + 1;
   elegido = 0; sugeridos = [];
-  if (o) sugeridos = ORDENES.filter(x => x[0].startsWith(o[1].toLowerCase())).map(x => ({t: "/" + x[0], d: x[1], f: () => { ta.value = ""; x[2](); }}));
+  if (o) {
+    const q = o[1].toLowerCase(), ordenes = ORDENES.filter(x => x[0].startsWith(q)).map(x => ({t: "/" + x[0], d: x[1], f: () => { ta.value = ""; x[2](); }}));
+    sugeridos = ordenes; pintarSugeridos();
+    // 📚 and the skills, commands and agents of the GitHub plugins
+    const k = await api("/api/skills?empieza=" + encodeURIComponent(q)).catch(() => null);
+    if (yo !== sugerir.n) return;
+    sugeridos = ordenes.concat((k?.recetas || []).map(x => ({t: "/" + x.entero, d: x.descripcion.slice(0, 110), f: () => { ta.value = "/" + x.entero + " " + ta.value.slice(antes.length); ta.selectionStart = ta.selectionEnd = x.entero.length + 2; ta.focus(); }})));
+  }
   else if (f && (esAgente() || $("#c-modo").value !== "chat")) {
     const l = await api("/api/espacio?carpeta=" + encodeURIComponent(carpeta) + "&q=" + encodeURIComponent(f[2])).catch(() => []);
     if (yo !== sugerir.n) return;
@@ -990,7 +998,16 @@ async function cargarPlugins(datos) {
   const inter = (n, si, mcp) => `<input type="checkbox" class="inter" role="switch" ${si ? "checked" : ""} data-n="${esc(n)}" ${mcp ? "data-mcp" : ""} aria-label="${esc(n)}">`;
   const otro = x => `<div class="tarjeta plug" data-otro="${esc(x.nombre)}"><div style="min-width:0"><b>${esc(x.nombre)}</b><div class="tenue estado">${x.activo ? (x.herramientas.length ? x.herramientas.length + " tools: " + esc(x.herramientas.map(h => h.nombre).join(", ")) : x.error ? `<span style="color:var(--mal)">${esc(x.error)}</span>` : "Starting…") : "Off"}</div>
     <code class="tenue" style="overflow-wrap:anywhere">${esc(x.orden)}</code></div><div class="fila" style="flex-wrap:nowrap"><button class="btn peq peligro" data-quitar="${esc(x.nombre)}">Remove</button>${inter(x.nombre, x.activo, true)}</div></div>`;
-  c.innerHTML = `<h2>Cece's</h2>${j.de_cece.map(p => `<div class="tarjeta plug"><div><b>${esc(p.nombre)}</b>${p.herramientas.map(h => `<div class="tenue">${esc(h.descripcion || h.nombre)}${h.falta ? ` <span style="color:var(--aviso)">· needs ${esc(h.falta)}</span>` : ""}</div>`).join("")}</div>${inter(p.nombre, p.activo)}</div>`).join("")}
+  // 🐙 From GitHub: only the URL. What runs programs is off until you say so.
+  const git = p => { const h = p.plugins.flatMap(x => x.herramientas); return `<div class="tarjeta plug" style="flex-wrap:wrap"><div style="min-width:0;flex:1"><b>${esc(p.nombre)}</b> <a class="tenue" href="${esc(p.url)}" target="_blank" rel="noreferrer">${esc(p.repo)}</a>
+    <div class="tenue">${esc(p.cuenta)}${p.licencia ? " · " + esc(p.licencia) : ""}</div>${p.descripcion ? `<div class="tenue">${esc(p.descripcion)}</div>` : ""}</div>
+    <div class="fila" style="flex-wrap:nowrap"><button class="btn peq peligro" data-git-quitar="${esc(p.nombre)}">Remove</button>${inter(p.nombre, p.activo)}</div>
+    ${h.length ? `<div style="flex-basis:100%"><label><input type="checkbox" data-permitir="${esc(p.nombre)}" ${p.permitido ? "checked" : ""}> Let the AI use its tools. They run programs on this computer: ${h.map(x => `<b>${esc(x.nombre)}</b> <code>${esc(x.ejecuta.join(" · "))}</code>`).join(", ")}</label></div>` : ""}
+    ${p.mcp.filter(m => !m.puesto).map(m => `<div class="fila" style="flex-basis:100%"><span class="tenue" style="min-width:0;overflow-wrap:anywhere">It suggests the MCP server <b>${esc(m.nombre)}</b>: <code>${esc(m.orden)}</code></span><button class="btn peq" data-git-mcp="${esc(p.nombre)}" data-cual="${esc(m.nombre)}">Add</button></div>`).join("")}</div>`; };
+  c.innerHTML = `<h2>From GitHub</h2><div class="tarjeta" style="margin-bottom:8px"><p class="tenue" style="margin-top:0">Paste the address of a repository with skills, agents, commands, MCP servers or Cece plugins.</p>
+      <form class="fila" id="plug-git"><input id="plug-url" type="text" inputmode="url" autocomplete="off" spellcheck="false" style="flex:1;min-width:200px" aria-label="Address of the GitHub repository" placeholder="https://github.com/OWNER/REPO" ${j.github ? "" : "disabled"}><button class="btn prim" ${j.github ? "" : "disabled"}>Install</button>${j.de_github.length ? '<button type="button" class="btn" id="plug-dia">Update all</button>' : ""}</form>
+      ${j.github ? "" : '<p style="color:var(--aviso)">This copy of Cece was built without Rust, and this needs it: run the installer again.</p>'}</div>${j.de_github.map(git).join("")}
+    <h2>Cece's</h2>${j.de_cece.map(p => `<div class="tarjeta plug"><div><b>${esc(p.nombre)}</b>${p.herramientas.map(h => `<div class="tenue">${esc(h.descripcion || h.nombre)}${h.falta ? ` <span style="color:var(--aviso)">· needs ${esc(h.falta)}</span>` : ""}</div>`).join("")}</div>${inter(p.nombre, p.activo)}</div>`).join("")}
     <h2>Made by others</h2>${j.de_otros.map(otro).join("") || '<p class="tenue">None yet.</p>'}
     ${j.conocidos.length ? `<h2>Ready to add</h2>${j.npx ? "" : '<p style="color:var(--aviso)">They need Node.js, and it isn\'t installed on this computer: <a href="https://nodejs.org" target="_blank" rel="noreferrer">nodejs.org</a></p>'}
       ${j.conocidos.map(p => `<div class="tarjeta plug"><div><b>${esc(p.nombre)}</b> <span class="tenue">· by ${esc(p.de)}</span><div class="tenue">${esc(p.descripcion)}</div></div><button class="btn prim" data-conocido="${esc(p.id)}" data-var="${esc(p.variable)}">Add</button></div>`).join("")}` : ""}
@@ -1000,6 +1017,12 @@ async function cargarPlugins(datos) {
   c.querySelectorAll(".inter").forEach(i => i.onchange = () => pedir({accion: i.checked ? "encender" : "apagar", nombre: i.dataset.n, mcp: "mcp" in i.dataset}, i));
   c.querySelectorAll("[data-quitar]").forEach(b => b.onclick = () => { if (confirm("Remove «" + b.dataset.quitar + "»?")) pedir({accion: "quitar", nombre: b.dataset.quitar, mcp: true}, b); });
   c.querySelectorAll("[data-conocido]").forEach(b => b.onclick = () => { let s = ""; if (b.dataset.var) { s = prompt(b.dataset.var + " (it's kept on this computer, in mcp.json)"); if (!s) return; } pedir({accion: "conocido", nombre: b.dataset.conocido, secreto: s}, b); });
+  const largo = async (nombre, b, dice) => { b.disabled = true; b.textContent = dice; const reloj = setInterval(async () => { const a = await api("/api/plugins/avance").catch(() => null); if (a?.bytes) b.textContent = `${dice} ${(a.bytes / 1e6).toFixed(1)} MB`; }, 1000); try { const k = await api("/api/plugins", {accion: "github", nombre}); toast(nombre ? `«${k.puesto}» is ready. In the chat, type / to see what it brings.` : "Everything is up to date", false, 7000); await cargarPlugins(k); } catch (e) { toast(e.message, true, 9000); b.disabled = false; b.textContent = nombre ? "Install" : "Update all"; } finally { clearInterval(reloj); } };
+  $("#plug-git").onsubmit = e => { e.preventDefault(); const u = $("#plug-url").value.trim(); if (u) largo(u, e.target.querySelector("button"), "Installing…"); else $("#plug-url").focus(); };
+  if ($("#plug-dia")) $("#plug-dia").onclick = e => largo("", e.target, "Updating…");
+  c.querySelectorAll("[data-git-quitar]").forEach(b => b.onclick = () => { if (confirm("Remove «" + b.dataset.gitQuitar + "»?")) pedir({accion: "quitar", nombre: b.dataset.gitQuitar}, b); });
+  c.querySelectorAll("[data-permitir]").forEach(i => i.onchange = () => pedir({accion: "permitir", nombre: i.dataset.permitir, si: i.checked}, i));
+  c.querySelectorAll("[data-git-mcp]").forEach(b => b.onclick = () => { if (confirm("Add «" + b.dataset.cual + "»? It runs on this computer with your permissions.")) pedir({accion: "mcp", nombre: b.dataset.gitMcp, cual: b.dataset.cual}, b); });
   $("#plug-anadir").onclick = e => pedir({accion: "anadir", nombre: "plugin", json: $("#plug-json").value}, e.target);
   // (starting them may take a while the first time: npx downloads them)
   if (j.de_otros.some(x => x.activo && !x.herramientas.length && !x.error)) {
@@ -1124,6 +1147,7 @@ const MOTORES = [
   ["ik", "ik_llama.cpp", "ik_llama.cpp reads and writes everything (its own server)."],
   ["magnitude", "Cece Gigant Model Motor mode", "Three engines: ik_llama.cpp reads and cece writes; Cece Gigant Model Motor runs models with Engram tables or vision. (What doesn't fit in VRAM + RAM goes to Cece Gigant Model Motor with any engine.)"],
   ["magnitude-solo", "Cece Gigant Model Motor only", "Cece Gigant Model Motor reads and writes everything (GPU + RAM + SSD)."],
+  ["localmaxxer", "LocalMaxxer", "For MoE models that don't fit whole in a dedicated graphics card: the most used experts live in it, the rest in RAM. Auto already uses it when it's the fastest here."],
   ["llama", "llama.cpp (backup)", "Only for models ik_llama.cpp can't open."],
   ["externo", "External engine", "Your own engine server, if you set one up."]];
 const LECTORES = [

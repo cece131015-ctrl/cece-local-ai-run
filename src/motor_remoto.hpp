@@ -145,7 +145,7 @@ struct Peticion {
 inline bool es_generica(const Proveedor & p) {
     const std::string id = p.id;
     if (p.forma != FormaApi::OpenAI) return false;
-    for (const char * x : {"openai", "kimi", "deepseek", "groq", "ik", "magnitude"}) if (id == x) return false;
+    for (const char * x : {"openai", "kimi", "deepseek", "groq", "ik", "magnitude", "localmaxxer"}) if (id == x) return false;
     return true;
 }
 
@@ -166,7 +166,7 @@ inline std::string esfuerzo_para(const Proveedor & p, const Peticion & q, const 
             for (int i = e; i >= std::min(e, 2); --i) c.push_back(n[i]);
             if (e < 2) c = {n[e]};
         }
-    } else if (std::string(p.id) == "ik" || std::string(p.id) == "magnitude") {
+    } else if (std::string(p.id) == "ik" || std::string(p.id) == "magnitude" || std::string(p.id) == "localmaxxer") {
         // Los motores locales: el que toca o el más cercano que admita la plantilla; si aun así lo rechaza, otros y, al final, ninguno.
         static const char * n[] = {"low", "medium", "high", "xhigh", "max"};
         const int tope = std::string(p.id) == "ik" ? 2 : 3;
@@ -196,8 +196,8 @@ inline std::string esfuerzo_para(const Proveedor & p, const Peticion & q, const 
 
 using json = nlohmann::ordered_json;
 
-// Los proveedores que son un servidor en este equipo (ik_llama.cpp, Magnitude): sin clave, con muestreo del modelo.
-inline bool es_motor_local(const char * id) { return id && (std::string(id) == "ik" || std::string(id) == "magnitude"); }
+// Los proveedores que son un servidor en este equipo (ik_llama.cpp, Magnitude, LocalMaxxer): sin clave, con muestreo del modelo.
+inline bool es_motor_local(const char * id) { return id && (std::string(id) == "ik" || std::string(id) == "magnitude" || std::string(id) == "localmaxxer"); }
 
 // El cuerpo de la petición (JSON) de cada API.
 inline json cuerpo_openai(const Proveedor & p, const Peticion & q) {
@@ -304,8 +304,8 @@ inline json cuerpo_openai(const Proveedor & p, const Peticion & q) {
         j["cache_prompt"] = !q.sin_cache;
         if (piensa && !q.tope_del_usuario) tope = std::max(tope, 16000);
         j["max_tokens"] = q.tope_del_usuario ? std::max(1, q.tope) : tope;  // (--max: justo eso)
-    } else if (id == "magnitude") {
-        // 🌋 El servidor local de Magnitude: el razonamiento con su «reasoning_effort» normalizado (none, low, medium, high,
+    } else if (id == "magnitude" || id == "localmaxxer") {
+        // 🌋 🏁 Los servidores locales de Magnitude y LocalMaxxer: el razonamiento con su «reasoning_effort» normalizado (none, low, medium, high,
         // xhigh, max) y sin interruptores de la plantilla (los rechaza si van los dos).  Muestreo del modelo.
         const std::string e = piensa ? esfuerzo_para(p, q, q.modelo) : q.ret.sin_esfuerzo ? "" : "none";
         if (!e.empty()) j["reasoning_effort"] = e;

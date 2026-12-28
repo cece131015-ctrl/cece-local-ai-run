@@ -106,6 +106,7 @@ UserAndChats/memoria.json                      long-term memory
 UserAndChats/config.json                       settings
 catalogo.json                                  the catalog, with what it discovers
 plugins/                                       the AI plugins
+plugins-github/                                the ones installed from GitHub
 ```
 
 For private models on Hugging Face: `HF_TOKEN=…`.
@@ -126,6 +127,9 @@ src/motor_cece.hpp          the own engine (mixed: ik_llama.cpp reads, own engin
 src/lector.hpp · lector_ik.hpp   the prompt reader (ik_llama.cpp)
 src/motor_ik.hpp            the full ik_llama.cpp (cece-ik-servidor), with -mqkv / -muge
 src/motor_magnitude.hpp     Cece Gigant Model Motor (cmake/magnitude.cmake builds it)
+src/motor_localmaxxer.hpp   LocalMaxxer (cmake/localmaxxer.cmake builds it; cmake/localmaxxer/cece.rs is its server)
+src/velocidades.hpp         how fast each engine writes each model on this computer
+src/repos.hpp · repos_poner.hpp   plugins and skills from GitHub (the work is in rust/)
 src/motor_remoto.hpp        cloud models: how each one is asked, retries, and passing on to another
 src/proveedores.hpp         the companies (and your own), their keys and their models
 src/uso_ia.hpp              Cloud Auto: what's used of each plan, their limits, and who to ask
@@ -141,6 +145,7 @@ panel/                      the panel; movil.html is what the phone adds to it
 src/plan.hpp                the cook/helper/runner/pantry split
 src/util.hpp                console, processes, paths, loop guard
 android/                    the Android app
+rust/                       🦀 what's already in Rust (see RUST.md)
 lector-ik/                  cece_ik library: a pinned ik_llama.cpp commit, built apart from llama.cpp
 nucleo/                     🧠 the own engine (cece-nucleo library): GGUF, quantization, CPU/Vulkan kernels,
                             models, kitchen, guesser, tokenizer, chat; AVISOS.md lists what was copied

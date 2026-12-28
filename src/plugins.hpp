@@ -23,6 +23,7 @@
 // crear plugins nuevos (carpeta plantillas/) también:  cece-local-ai-run plugins nuevo <nombre> --lenguajes python,javascript
 #pragma once
 
+#include "repos.hpp"
 #include "util.hpp"
 
 #include <nlohmann/json.hpp>
@@ -38,7 +39,7 @@
 
 namespace cece {
 
-constexpr size_t kPluginMaxSalida = 6000;       // lo que lee la IA
+constexpr size_t kPluginMaxSalida = 6000;       // lo que lee la IA (las skills, más: ver repos::usar)
 constexpr size_t kPluginMaxPaso = 1u << 20;     // lo que pasa de un paso al siguiente
 
 // Un paso ya resuelto para este equipo: la orden que se ejecuta y, si falta algo, qué.
@@ -337,22 +338,51 @@ inline std::vector<HerramientaPlugin> cargar_plugins(bool todas = false) {
         v.push_back(integrada("listar_carpeta", "Lists the files in a folder", "path of the folder"));
     }
     std::error_code ec;
+    // 📚 Las skills de los plugins de GitHub: la IA las busca y las lee (son texto: no ejecuta nada).
+    if (repos::hay()) {
+        std::string err;
+        const auto r = repos::recetas("recetas.lista", {{"max", 0}}, err);
+        if (r.is_object() && r.value("total", 0) > 0) {
+            HerramientaPlugin h;
+            h.plugin = "skills";
+            h.nombre = "usar_skill";
+            h.descripcion = "Reads a skill (instructions for a task) by its «nombre», or looks for one with «buscar». «archivo»: one of its files";
+            h.parametros = {{"nombre", "name of the skill"}, {"buscar", "words in English, to look for one"}, {"archivo", "optional: a file of that skill"}};
+            h.integrada = true;
+            v.push_back(h);
+        }
+    }
     // <datos>/plugins y, si existe, ./plugins (la carpeta desde la que lanzas el programa, por ejemplo el repositorio)
     std::vector<fs::path> carpetas = {carpeta_plugins()};
     const fs::path aqui = fs::current_path(ec) / "plugins";
     if (fs::is_directory(aqui, ec) && fs::weakly_canonical(aqui, ec) != fs::weakly_canonical(carpeta_plugins(), ec)) carpetas.push_back(aqui);
+    std::vector<std::pair<std::string, std::vector<fs::path>>> grupos;  // (de quién son: vacío, cada una dice su nombre)
     for (const fs::path & carpeta : carpetas) {
         if (!fs::is_directory(carpeta, ec)) continue;
         std::vector<fs::path> dirs;
         for (const auto & d : fs::directory_iterator(carpeta, ec)) dirs.push_back(d.path());
         std::sort(dirs.begin(), dirs.end());
+        grupos.push_back({"", dirs});
+    }
+    // 🐙 Los de GitHub que traen herramientas: al final (los de aquí mandan) y, sin el sí del usuario, solo para enseñarlos.
+    if (repos::hay())
+        for (const auto & p : repos::instalados()) {
+            const bool si = repos::permitido(p);
+            if (!p.ficha.contains("plugins") || p.ficha["plugins"].empty() || (!si && !todas)) continue;
+            std::vector<fs::path> dirs;
+            for (const auto & x : p.ficha["plugins"]) dirs.push_back(p.dir / "archivos" / ruta(x.value("carpeta", "")));
+            grupos.push_back({(si ? "" : "?") + p.nombre, dirs});
+        }
+    for (const auto & [quien, dirs] : grupos) {
+        const bool sin_permiso = !quien.empty() && quien[0] == '?';
+        const std::string de = sin_permiso ? quien.substr(1) : quien;
         for (const fs::path & dir : dirs) {
             const fs::path pj = dir / "plugin.json";
             if (!fs::exists(pj, ec)) continue;
             try {
                 std::ifstream f(pj, std::ios::binary);
                 const nlohmann::json j = nlohmann::json::parse(f);
-                const std::string nom = j.value("nombre", ruta_txt(dir.filename()));
+                const std::string nom = de.empty() ? j.value("nombre", ruta_txt(dir.filename())) : de;
                 if (apagado(nom)) continue;
                 for (const auto & h : j.value("herramientas", nlohmann::json::array())) {
                     HerramientaPlugin x;
@@ -374,6 +404,7 @@ inline std::vector<HerramientaPlugin> cargar_plugins(bool todas = false) {
                     for (size_t i = 0; i < x.pasos.size() && x.falta.empty(); ++i)
                         if (!x.pasos[i].falta.empty())
                             x.falta = (x.pasos.size() > 1 ? "paso " + std::to_string(i + 1) + ": " : "") + x.pasos[i].falta;
+                    if (sin_permiso) x.falta = "your permission: cece plugins allow " + de;
                     if (x.falta.empty() || todas) v.push_back(x);
                 }
             } catch (const std::exception &) {
@@ -472,6 +503,7 @@ inline const HerramientaPlugin * plugins_buscar(const std::vector<HerramientaPlu
 inline std::string plugins_ejecutar(const std::vector<HerramientaPlugin> & v, const LlamadaPlugin & ll) {
     const HerramientaPlugin * h = plugins_buscar(v, ll.nombre);
     if (!h) return "error: there's no tool «" + ll.nombre + "»";
+    if (h->nombre == "usar_skill") return repos::usar(ll.args);
     if (h->integrada) {
         const std::string r = ll.args.value("ruta", "");
         std::error_code ec;

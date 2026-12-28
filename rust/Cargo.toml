@@ -1,0 +1,23 @@
+# 🦀 Cece en Rust: lo que se va pasando de C++ (ver docs/RUST.md).  Se enlaza con el programa como una biblioteca y se le habla
+# con una sola función: entra un JSON y sale otro (rust/cece_rs.h).
+[package]
+name = "cece_rs"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+publish = false
+
+[lib]
+crate-type = ["staticlib", "rlib"]
+path = "src/lib.rs"
+
+[dependencies]
+serde_json = { version = "1", features = ["preserve_order"] }
+flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
+
+[profile.release]
+opt-level = 2
+lto = true
+codegen-units = 1
+debug = false
+strip = "debuginfo"
