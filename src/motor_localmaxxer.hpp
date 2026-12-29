@@ -61,7 +61,7 @@ inline const Proveedor & proveedor_localmaxxer() {
     return p;
 }
 
-inline constexpr const char * kLocalmaxxerVersion = "9e79fe7-6";  // (el commit de CMakeLists.txt y cuántas veces ha cambiado lo que puede)
+inline constexpr const char * kLocalmaxxerVersion = "9e79fe7-7";  // (el commit de CMakeLists.txt y cuántas veces ha cambiado lo que puede)
 
 // ⚡ Su borrador («Turbo», un DFlash2 en safetensors): solo existe para Qwen4 35B A3B.  Se baja con «cece dflash MODELO».
 namespace turbo {
@@ -97,16 +97,23 @@ class MotorLocalmaxxer : public MotorLocal {
 
     // La gráfica con la que iría: una dedicada (con varias dedicadas elegidas a mano, ninguna: no sabe repartirse).  La integrada no
     // quita: usa la misma RAM que el procesador, así que con «las dos» elegidas va igual de rápido con la dedicada sola.
+    // 🔋 Con la dedicada apagada (un portátil sin el cargador), la integrada: escribe despacio, pero los demás motores, con un modelo
+    // que tampoco cabe en la RAM, tardaban más de un minuto en contestar «hola».
     static const Gpu * grafica(const Equipo & e) {
-        const Gpu * g = nullptr;
+        const Gpu * g = nullptr, * de_dentro = nullptr;
         int n = 0;
         for (const auto & x : e.gpus) {
-            if (x.integrada) continue;
+            if (x.integrada) { if (!de_dentro) de_dentro = &x; continue; }
             ++n;
             if (!g || x.libre > g->libre) g = &x;
         }
+        if (n == 0 && de_dentro && dedicada_apagada(e)) return de_dentro;
         return e.gpus_a_mano && n != 1 ? nullptr : g;
     }
+    static bool dedicada_apagada(const Equipo & e) {
+        return std::any_of(e.paradas.begin(), e.paradas.end(), [](const GpuParada & p) { return !p.integrada && p.avisar; });
+    }
+    static bool con_integrada(const Equipo & e) { const Gpu * g = grafica(e); return g && g->integrada; }
     static uint64_t minimo(const InfoModelo & m, uint32_t ctx) { return m.bytes_densos() + (uint64_t) m.kv_token * ctx / 2 + 900000000ull; }
 
     // ¿Por qué no, en este equipo?  Vacío: sí.
@@ -114,6 +121,8 @@ class MotorLocalmaxxer : public MotorLocal {
         if (de_prueba()) return "";
         const Gpu * g = grafica(e);
         if (!g) return e.gpus_a_mano ? "it only works with one dedicated graphics card" : "it needs a dedicated graphics card with Vulkan";
+        // (la integrada usa la RAM: lo que quede libre, y un poco para los demás programas)
+        if (g->integrada && e.ram_libre < minimo(m, ctx) + 700000000ull) return "it needs about " + gb(minimo(m, ctx) + 700000000ull) + " of free RAM, and there are " + gb(e.ram_libre);
         if (g->libre < minimo(m, ctx)) return "it needs about " + gb(minimo(m, ctx)) + " free in the graphics card, and there are " + gb(g->libre);
         return "";
     }
@@ -131,6 +140,7 @@ class MotorLocalmaxxer : public MotorLocal {
         const Gpu * g = grafica(e);
         if (de_prueba()) args.push_back("--cpu");
         else if (g && !g->descripcion.empty()) args.insert(args.end(), {"--device", g->descripcion});
+        if (g && g->integrada && !de_prueba()) args.push_back("--any-card");
         if (o.exacto) args.push_back("--exact");
         if (!o.especulativa) args.push_back("--no-copy");  // (✍ sin borrador escribe varias de golpe copiando de la conversación: cece_copia.rs)
         const bool con_turbo = o.especulativa && turbo::vale(m) && turbo::puesto();
@@ -142,11 +152,13 @@ class MotorLocalmaxxer : public MotorLocal {
             parar();
             if (r == -4) return false;
             if (r == -2) { err = "loading interrupted"; return false; }
-            for (const char * x : {"unsupported", "not supported", "n-gram table", "unexpected shape", "missing", "different formats", "not fully downloaded"})
-                if (contiene(pq, x)) { apuntar_no(m, "localmaxxer", kLocalmaxxerVersion, "modelo", cortar(por_que, 200)); break; }
-            if (g && (contiene(pq, "memory") || contiene(pq, "allocat") || contiene(pq, "vram") || contiene(pq, "room")))
-                apuntar_no(m, "localmaxxer", kLocalmaxxerVersion, "memoria", std::to_string(g->libre));
-            else if (contiene(pq, "can't use the graphics card")) apuntar_no(m, "localmaxxer", kLocalmaxxerVersion, "grafica", cortar(por_que, 200));
+            if (!g || !g->integrada) {  // (lo que falle con la integrada no quita para la dedicada)
+                for (const char * x : {"unsupported", "not supported", "n-gram table", "unexpected shape", "missing", "different formats", "not fully downloaded"})
+                    if (contiene(pq, x)) { apuntar_no(m, "localmaxxer", kLocalmaxxerVersion, "modelo", cortar(por_que, 200)); break; }
+                if (g && (contiene(pq, "memory") || contiene(pq, "allocat") || contiene(pq, "vram") || contiene(pq, "room")))
+                    apuntar_no(m, "localmaxxer", kLocalmaxxerVersion, "memoria", std::to_string(g->libre));
+                else if (contiene(pq, "can't use the graphics card")) apuntar_no(m, "localmaxxer", kLocalmaxxerVersion, "grafica", cortar(por_que, 200));
+            }
             err = "Cece Gigant Model Motor couldn't load the model with LocalMaxxer" + (por_que.empty() ? std::string() : ": " + por_que) + " (log: " + ruta_txt(registro_) + ")";
             return false;
         }
@@ -154,7 +166,7 @@ class MotorLocalmaxxer : public MotorLocal {
         (void) leer_archivo(registro_, t);
         if (con_turbo && contiene(t, "[cece] turbo true")) espec_ = "Turbo (DFlash2)";
         conectar(proveedor_localmaxxer());
-        medir_para(m);
+        if (!g || !g->integrada) medir_para(m);  // (la velocidad con la integrada no se apunta: es para elegir motor con la dedicada)
         desc_ = "Cece Gigant Model Motor · 🏁 LocalMaxxer (reads and writes) · " + m.arch + " · " + m.tipo_principal + " · context " + std::to_string(ctx_) +
                 (de_prueba() ? " · CPU" : " · GPU + RAM" + (g ? " · 🎮 " + nombre_gpu(*g) : std::string())) + (espec_.empty() ? "" : " · speculative " + espec_) +
                 (o.exacto ? " · 🎯 exact experts" : "");

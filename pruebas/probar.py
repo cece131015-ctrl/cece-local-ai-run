@@ -3332,6 +3332,21 @@ def probar_localmaxxer(modelo):
         # 🎮 Con la dedicada y la integrada elegidas a mano: va con la dedicada (la integrada usa la misma RAM que el procesador).
         c, s = prog(["chat", str(modelo), "--engine", "lmx", "--gpu", "both"] + como, env=dict(nada, CECE_PRUEBA_GPUS=RTX + ";" + RADEON), entrada="hola\n", timeout=300)
         comprobar("LocalMaxxer: con la dedicada y la integrada elegidas, con la dedicada", c, s, 0, ["Without the AMD Radeon 780M", "can't use the graphics card", "tok/s"], ["it only works with one"])
+        # 🔋 Un portátil sin el cargador: la dedicada, apagada.  Va con la integrada (y sin una dedicada que esté apagada, no).
+        sola = dict(auto, CECE_PRUEBA_GPUS=RADEON)
+        apagada = dict(sola, CECE_PRUEBA_PARADAS="NVIDIA GeForce RTX 5060 Laptop GPU|0|1")
+        c, s = prog(["chat", str(modelo), "--engine", "lmx"] + como, env=apagada, entrada="hola\n", timeout=300)
+        comprobar("LocalMaxxer: con la dedicada apagada, la integrada, y lo dice", c, s, 0, ["Your dedicated graphics card is off, so it uses the AMD Radeon 780M", "LocalMaxxer (reads and writes)", "tok/s"], ["going on with another"])
+        c, s = prog(["chat", str(modelo), "--engine", "lmx"] + como, env={k: v for k, v in sola.items() if k != "CECE_PRUEBA_LOCALMAXXER"}, entrada="hola\n", timeout=300)
+        comprobar("LocalMaxxer: un equipo que solo tiene la integrada, como antes", c, s, 0, ["it needs a dedicated graphics card", "tok/s"], ["LocalMaxxer (reads", "is off, so"])
+        # 👁 Con una imagen que mirar, un motor que ve (este no): antes se volvía a abrir este, y la imagen no se miraba.
+        ojos = pathlib.Path(modelo).parent / "vision" / "mmproj-prueba-F32.gguf"
+        if ojos.is_file():
+            (casa / "ojos").mkdir()
+            shutil.copy(ojos, casa / "ojos"); shutil.copy(modelo, casa / "ojos")
+            con = str(casa / "ojos" / pathlib.Path(modelo).name)
+            (c, s), (c2, s2) = (prog(["chat", con, "--engine", "gigant", "--vision", v] + como, env=dict(auto, CECE_HOME=str(casa / "otra")), entrada="hola\n", timeout=300) for v in ("yes", "always"))
+            comprobar("LocalMaxxer: el texto, con él; con una imagen, con un motor que ve", c or c2, s + "\n=== 2.ª\n" + s2 + f"\nuno: {'LocalMaxxer (reads' in s} · otro: {'LocalMaxxer (reads' in s2}", 0, ["uno: True · otro: False"])
         denso = pathlib.Path(modelo).with_name("llama-dense.gguf")
         if denso.is_file():
             c, s = prog(["chat", str(denso), "--engine", "lmx"] + como, env=env, entrada="hola\n", timeout=300)

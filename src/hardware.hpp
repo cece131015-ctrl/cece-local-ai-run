@@ -449,7 +449,7 @@ inline EleccionGpu elegir_gpus(const std::string & texto, const std::vector<Gpu>
 inline std::string por_que_parada(int error, const std::string & marca, bool con_bateria, bool de_portatil) {
     switch (error) {
         case 0: return con_bateria ? "it's off: many laptops turn it off on battery. Plug in the charger and open Cece again."
-                       : de_portatil ? "it's off, even with the charger plugged in. In your laptop's app (Lenovo Vantage, Armoury Crate, MSI Center…) set the GPU mode to hybrid, not to integrated only, and restart."
+                       : de_portatil ? "it's off, even with the charger plugged in. In your laptop's app (Lenovo Vantage or Legion Space, Armoury Crate, MSI Center…) set the GPU mode to hybrid, not to integrated only, and restart."
                                      : "it's off or not connected.";
         case 14: return "Windows has to restart before using it. Restart the computer.";
         case 22: return "it's disabled in Windows. Enable it in Device Manager → Display adapters.";

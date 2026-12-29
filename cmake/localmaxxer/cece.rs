@@ -66,7 +66,7 @@ pub fn copiadas(propuestas: usize, aciertos: usize) {
 }
 
 fn servir(de: &dyn Fn(&str) -> Option<String>, hay: &dyn Fn(&str) -> bool) -> Result<(), String> {
-    let modelo = de("--model").ok_or("usage: cece-localmaxxer --model FILE.gguf --port N [--context N] [--draft FOLDER] [--usage FILE] [--exact] [--no-copy] [--check] [--cpu]")?;
+    let modelo = de("--model").ok_or("usage: cece-localmaxxer --model FILE.gguf --port N [--context N] [--draft FOLDER] [--usage FILE] [--exact] [--no-copy] [--any-card] [--check] [--cpu]")?;
     let puerto: u16 = de("--port").and_then(|p| p.parse().ok()).ok_or("--port is missing")?;
     let contexto = de("--context").and_then(|c| c.parse::<usize>().ok()).unwrap_or(32768).clamp(2048, 1 << 20);
     let g = gguf::Model::open(std::path::Path::new(&modelo))?;
@@ -82,6 +82,9 @@ fn servir(de: &dyn Fn(&str) -> Option<String>, hay: &dyn Fn(&str) -> bool) -> Re
         if let Some(v) = de(op) {
             std::env::set_var(var, v);
         }
+    }
+    if hay("--any-card") {
+        std::env::set_var("LMX_ANY_DEVICE", "1"); // (también una integrada: la de un portátil que tiene la dedicada apagada)
     }
     if hay("--exact") {
         // De fábrica elige algunos expertos por estar ya en la gráfica, aunque no fueran los mejores (los 5 primeros de 8 sí).

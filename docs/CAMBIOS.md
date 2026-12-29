@@ -2,6 +2,19 @@
 
 Newest first. Back to the [README](../README.md). (Entries before 4.10 are kept in Spanish, as they were written.)
 
+## 🔋 6.9.5: fast every time, and still there without the charger
+
+Trying 6.9.4 inside Cece on that same computer, and not just the engine on its own:
+
+- **🎲 The speed depended on luck.** When a model opens, its big matrices are timed in 4 and in 8 bits, and 4 bits had to be at least as fast. They almost tie, so every few times 8 bits won: 1.1 GB less for experts in
+  the graphics card, and half the speed (43 to 47 tokens a second instead of about 90). Now, if the experts don't all fit in the card, the space counts too.
+- **🔋 A laptop whose graphics card is off** (many turn it off without the charger) opened the model with the processor: more than a minute to answer "hello". Now the fast engine uses the other card, the one inside the processor, and
+  Cece says so. It's still slow, 4 to 6 tokens a second there, but it answers.
+- **👁 With an image, an engine that can see.** With `--engine gigant`, Cece opened again the engine that can't see images yet, so nobody looked at the image.
+- **🧹 One line in the log instead of forty** when the card has to repeat a step.
+
+Measured inside Cece on that computer (RTX 5060 Laptop, 16 GB of RAM with 7 free, Qwen4 35B `IQ2_XS`, Turbo, 65,536 of context): **86 to 106 tokens a second in code** and 56 to 59 in ordinary text.
+
 ## 🎯 6.9.4: every matrix with the program that suits it best
 
 With 6.9.3 measured with enough free RAM, the same computer (RTX 5060 Laptop, 16 GB of RAM, Qwen4 35B `IQ2_XS`) writes at **43 or 44 tokens a second, and with Turbo at 76 to 89 in code** and 40 to 57 in ordinary text. By then
@@ -16,7 +29,7 @@ everything was in memory, and what was left was the graphics card itself. Lookin
 - **🐛 A model that isn't Gemma 4 but whose file mentions a second position table** used it as if it were part of the first one, and its answers could be a little off.
 - **🔌 The laptop's graphics card is off even though it's plugged in:** Cece says so, and where to look (the GPU mode in the maker's app).
 
-The whole answer hasn't been timed with these changes yet.
+Measured on that computer once the card came back: **87 to 93 tokens a second in code with Turbo**, 53 in ordinary text; without Turbo, 46 to 53. The first answer after opening the model, while the card fills up, 34.
 
 ## 📬 6.9.3: the graphics card hears the CPU
 

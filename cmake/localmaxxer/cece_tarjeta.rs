@@ -245,14 +245,18 @@ fn compara(g: &mut Gpu, b: &Banco, formas: &HashMap<(&'static str, usize, usize)
 }
 
 /// ¿Van bien en esta tarjeta los programas de 4 bits?  Con una matriz inventada, la misma en 4 y en 8 bits: tiene que salir igual y no más lento.
-pub fn vale_c4(g: &mut Gpu) -> bool {
+///
+/// `justo`: los expertos no caben todos en la tarjeta.  Entonces cada mega que dejan libre las matrices es sitio para otro experto, y uno que
+/// falta cuesta más que lo que se pueda perder aquí.  (La medida es de microsegundos y baila un 10 %: con la regla de «no más lento», una
+/// de cada varias veces ganaban los 8 bits, y el modelo se quedaba con 1200 expertos menos en la tarjeta y a la mitad de velocidad.)
+pub fn vale_c4(g: &mut Gpu, justo: bool) -> bool {
     if puesto("LMX_NOMEJOR") || puesto("LMX_NOC4") || g.relays() || !g.dot8 || g.mvi_q == 0 {
         return false;
     }
-    prueba_c4(g).unwrap_or(false)
+    prueba_c4(g, if justo { 1.75 } else { 1.1 }).unwrap_or(false)
 }
 
-fn prueba_c4(g: &mut Gpu) -> Result<bool, String> {
+fn prueba_c4(g: &mut Gpu, tanto: f64) -> Result<bool, String> {
     let (filas, cols) = (4096usize, 2048usize);
     let c4: Vec<u8> = (0..filas * cols / 2).map(|i| (i as u32).wrapping_mul(2654435761).rotate_left(9) as u8).collect();
     let v = crate::quant::KVALUES_IQ4NL;
@@ -296,7 +300,7 @@ fn prueba_c4(g: &mut Gpu) -> Result<bool, String> {
             eprintln!("  4-bit weights for {n}: {:.1} us, {:.1} us in 8 bits, {:?}", mejor.map(|m| m.0 * 1e6).unwrap_or(0.0), t8 * 1e6, mejor.map(|m| m.1 .0));
         }
         match mejor {
-            Some((t, p)) if t < t8 * 1.1 || puesto("LMX_C4") => {
+            Some((t, p)) if t < t8 * tanto || puesto("LMX_C4") => {
                 g.mejor_c4.insert(n, p);
             }
             _ => bien = false,

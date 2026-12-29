@@ -131,7 +131,7 @@ inline int cpu_take(const CpuBusRates& r, double blob, int n, const std::vector<
 }  // namespace cece::prefill
 // ==================================================================================================================================================
 
-static const char * kVersion = "6.9.4";
+static const char * kVersion = "6.9.5";
 static bool g_verbose = false;
 
 // ------------------------------------------------------------------ argumentos
@@ -1775,6 +1775,7 @@ static bool usar_motor_localmaxxer(const Args & a, const InfoModelo & m, bool av
     { std::lock_guard<std::mutex> l(g_mu_sitio); e = g_equipo_sitio; }
     if (a.tiene("--cpu") && !MotorLocalmaxxer::de_prueba()) por_que = "it needs the graphics card";
     else if (!localmaxxer_sabe(m)) por_que = m.es_moe() ? "it can't run «" + m.arch + "» yet" : "it only makes sense with MoE models (this one has no experts)";
+    else if (!m.mmproj.empty() && !a.tiene("--sin-vision") && minus(a.str("--vision", "auto")) == "siempre") por_que = "it can't see images yet";  // 👁 (hay una que mirar)
     else if (por_que = MotorLocalmaxxer::no_aqui(m, e, contexto_localmaxxer(a)); por_que.empty()) (void) localmaxxer_disponible(&por_que);
     if (pedido) {
         if (!por_que.empty() && avisar) std::printf("%s⚠ Cece Gigant Model Motor with LocalMaxxer: %s → going on with another engine.%s\n", AMARILLO, por_que.c_str(), RESET);
@@ -1782,6 +1783,7 @@ static bool usar_motor_localmaxxer(const Args & a, const InfoModelo & m, bool av
     }
     if (!por_que.empty() || !MotorLocalmaxxer::no_puede(m, e).empty() || agente_con_vision(a, m) || a.num("--paralelo", 1) > 1) return false;
     if (const Gpu * g = MotorLocalmaxxer::grafica(e); g && (double) (m.bytes_total - m.bytes_tablas) * 1.05 + 1.5e9 < (double) g->libre) return false;  // (cabe entero)
+    if (MotorLocalmaxxer::con_integrada(e)) return true;  // 🔋 (lo que se midió fue con la dedicada: aquí no vale para comparar)
     std::string otro;
     const double mio = velocidad::de(m, "localmaxxer");
     const double suyo = magnitude_solo(a) ? velocidad::de(m, otro = "magnitude") : velocidad::mejor(m, "localmaxxer", &otro);
@@ -1801,7 +1803,9 @@ static bool cargar_localmaxxer(MotorLocalmaxxer & motor, const Args & a, const I
     std::string err;
     std::printf("\n%s🌋 Cece Gigant Model Motor · 🏁 LocalMaxxer:%s starting its server on this computer (the most used experts go in the graphics card, %s)…\n", NEGRITA, RESET,
                 cabe_en_memoria_rapida(m) ? "the rest stay in RAM" : "then the RAM, and the ones hardly ever used stay on the SSD");
-    if (e.gpus_a_mano)
+    if (MotorLocalmaxxer::con_integrada(e))
+        std::printf("   %s🔋 Your dedicated graphics card is off, so it uses the %s: much slower. With the other one on, open the model again.%s\n", AMARILLO, nombre_gpu(*MotorLocalmaxxer::grafica(e)).c_str(), RESET);
+    else if (e.gpus_a_mano)
         for (const auto & g : e.gpus)
             if (g.integrada) std::printf("   %s🎮 Without the %s: it uses the same RAM as the processor, so here it adds nothing%s\n", TENUE, nombre_gpu(g).c_str(), RESET);
     if (motor.cargar(m, plan, e, err, o)) {
