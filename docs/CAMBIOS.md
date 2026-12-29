@@ -2,6 +2,18 @@
 
 Newest first. Back to the [README](../README.md). (Entries before 4.10 are kept in Spanish, as they were written.)
 
+## 👁 6.9.6: a look at the image, and back to the fast engine
+
+LocalMaxxer's engine, the fast one for big MoE models, can't see. With an image, Cece opened the model again with another engine and stayed with it: on an RTX 5060 Laptop with 16 GB of RAM, Qwen4 35B took two and a half minutes
+to answer, and from then on it wrote at 5 or 6 tokens a second instead of 80.
+
+- **👁 It looks, and comes back.** The engine that sees opens only to look at the image, with your question in mind, and writes down what it sees. Then the fast engine opens again and answers with that, thinking included. The panel
+  shows what it's seeing meanwhile. The same image isn't looked at twice, unless you send it again with another question.
+- **🎮 ik_llama.cpp uses the graphics card with Qwen4 and DeepSeek V4.1.** For models with an Engram table Cece asked it for two things it can't do together, so it closed and went on with the processor alone: 6 tokens a second.
+  Now, on that computer, 18 to 22.
+- **💾 What doesn't fit stays on the disk.** With a graphics card, ik_llama.cpp copied to the RAM everything that didn't go in it, even if it didn't fit there either: 17 GB, on a computer with 16, ended up in the page file. Now they're
+  read from the model's own file, and it doesn't go through the whole model before starting: it opens in 28 seconds instead of 66, with 5 GB of RAM still free.
+
 ## 🔋 6.9.5: fast every time, and still there without the charger
 
 Trying 6.9.4 inside Cece on that same computer, and not just the engine on its own:

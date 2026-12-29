@@ -437,6 +437,10 @@ class MotorLocal : public MotorRemoto {
         args.at(i_puerto) = std::to_string(puerto_);
         {
             const EsconderCuda sin_ella(sin_cuda_);
+            // 💾 Con la gráfica, ik_llama.cpp copia a la RAM todo lo que no entra en ella, aunque no quepa: con 16 GB, veinte iban al archivo
+            // de paginación (un minuto para abrirse, y el equipo entero parado).  Con esto se quedan en su archivo, como sin gráfica.
+            if (de_disco_) poner_entorno("GGML_CUDA_NO_PINNED_WEIGHTS", "1");
+            else quitar_entorno("GGML_CUDA_NO_PINNED_WEIGHTS");
             if (!proc_.arrancar(programa, args, registro_, err)) return -4;
         }
         programa_ = programa;
@@ -525,6 +529,7 @@ class MotorLocal : public MotorRemoto {
 
     ProcesoHijo proc_;
     bool sin_cuda_ = false;  // que no vea las NVIDIA (ver EsconderCuda)
+    bool de_disco_ = false;  // lo que no cabe en la gráfica se lee de su archivo (no se copia a la RAM)
     const Proveedor * prov_ = nullptr;
     fs::path programa_, registro_;
     std::vector<std::string> args_;  // los del arranque que funcionó (para volver a arrancarlo)
@@ -665,15 +670,17 @@ class MotorIk : public MotorLocal {
                 args.push_back("--fit-margin"); args.push_back(std::to_string((gpu_justa ? 400 : 1024) + aparte / 1048576));
                 // (La conversación, en 8 bits: la mitad.  Con «precision strict» o --kv f16, en 16, como se pidió.)
                 if (gpu_justa && p.cp.type_k == GGML_TYPE_Q8_0) args.insert(args.end(), {"-ctk", "q8_0", "-ctv", "q8_0"});
-                // 📖 La tabla Engram (Qwen4, DeepSeek V4.1…) es un diccionario enorme: se queda en el SSD (mmap) y se lee
-                // solo la fila de cada n-grama; nunca en la VRAM.
-                if (m.engram) { args.push_back("-ot"); args.push_back("per_layer_token_embd=CPU"); }
             } else {  // (nada en la gráfica: el borrador tampoco)
                 args.insert(args.end(), {"-ngl", "0", "-ngld", "0"});
                 // 🧠 La conversación, en 8 bits: la mitad de RAM y, con textos largos, el doble de rápido leyendo (medido con
                 // 24.000 tokens).
                 if (m.kv_en_8 && !p.kv16 && intentos[intento].kv8) args.insert(args.end(), {"-ctk", "q8_0", "-ctv", "q8_0"});
             }
+            // 📖 La tabla Engram (Qwen4, DeepSeek V4.1…) es un diccionario enorme: se queda en el SSD y se lee solo la fila de cada n-grama;
+            // ni en la VRAM ni entera en la RAM.  (Antes, con «-ot», que no se puede juntar con «--fit»: la gráfica no se usaba nunca.)
+            if (m.engram) args.push_back("--defer-ple");
+            // (Calentar es pasar por todos los expertos: con lo que no cabe en la RAM, leer el modelo entero del disco antes de empezar.)
+            if (en_ssd_) args.push_back("--no-warmup");
             vision_ = con_vision && intento + 1 < intentos.size();
             if (vision_) {
                 args.push_back("--mmproj"); args.push_back(ruta_txt(m.mmproj));
@@ -706,6 +713,7 @@ class MotorIk : public MotorLocal {
                         espec_.empty() ? "" : (" · speculative " + espec_).c_str(), vision_ ? " · 👁 vision" : "", RESET);
             std::fflush(stdout);
             fase_ = std::string("⚡ Opening the model with ik_llama.cpp") + (en_ssd_ ? " (what doesn't fit is read from the SSD)" : "");
+            de_disco_ = en_ssd_ && con_gpu;
             const int r = arrancar(programa, args, 5, o.espera_s, err);
             if (r == 1) { gpu_ = con_gpu; break; }
             if (r == -4) return false;

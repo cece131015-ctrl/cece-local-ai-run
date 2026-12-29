@@ -463,7 +463,8 @@ class Servidor {
     std::mutex mu_pool_;        // la lista de modelos abiertos (nunca mientras se abre uno: el panel la mira cada segundo)
     std::map<std::string, std::shared_ptr<ModeloCargado>> cargados_;
     std::set<std::string> mudando_;   // 💽 archivos que se están llevando a otro disco
-    std::set<std::string> ver_;  // 👁 modelos que hay que abrir con su visión (llegó una imagen)
+    enum class Ojos { Quedarse, Mirar };  // (abierto con su visión para contestar, o solo para mirar una imagen y volver)
+    std::map<std::string, Ojos> ver_;  // 👁 modelos que hay que abrir con su visión (llegó una imagen)
     std::set<std::string> sin_ojos_;  // los que no pudieron (no se intenta con cada mensaje)
     std::mutex mu_corridas_;
     std::map<std::string, std::shared_ptr<CorridaChat>> corridas_;  // 📡 respuestas del panel en marcha, por chat
@@ -706,16 +707,20 @@ class Servidor {
             if (err.empty()) err = "«" + nombre + "» isn't installed";
             return nullptr;
         }
-        bool con_ojos = false;
+        bool con_ojos = false, solo_mirar = false;
         {
             std::lock_guard<std::mutex> l(mu_pool_);
-            con_ojos = ver_.count(nombre) > 0;
+            if (const auto it = ver_.find(nombre); it != ver_.end()) { con_ojos = true; solo_mirar = it->second == Ojos::Mirar; }
             if (mudando_.count(ruta_txt(archivo))) { err = "it's being moved to another disk: try again when it's done (Models → Downloads)"; return nullptr; }
         }
         if (con_ojos) {  // 👁 hay una imagen que mirar: con un motor que ve (el propio aún no)
             a.v["--vision"] = "siempre";
             const std::string m = minus(a.str("--motor", "auto"));
-            if (m == "cece" || m == "mixto" || m == "localmaxxer") a.v["--motor"] = "ik";
+            if (solo_mirar || m == "cece" || m == "mixto" || m == "localmaxxer") a.v["--motor"] = "ik";
+            if (solo_mirar) {  // (la imagen y su descripción: con poco contexto y sin adivinos, se abre antes y deja sitio a los pesos)
+                a.v["--contexto"] = "8192";
+                a.v["--especulativa"] = "no";
+            }
         }
         // 🧹 La memoria de ahora, no la de cuando se abrió Cece: el reparto del modelo cuenta con ella.
         if (!a.tiene("--sin-optimizar")) {
@@ -1157,12 +1162,14 @@ class Servidor {
         m.archivos = {archivo};
         return !buscar_mmproj(m).empty();
     }
-    std::shared_ptr<ModeloCargado> abrir_con_vision(const std::string & modelo, std::string & err) {
+    std::shared_ptr<ModeloCargado> abrir_con_vision(const std::string & modelo, std::string & err, Ojos para = Ojos::Quedarse) {
         {
             std::shared_ptr<ModeloCargado> fuera;  // (se cierra después de soltar la lista)
             std::lock_guard<std::mutex> l(mu_pool_);
-            if (ver_.insert(modelo).second)
+            if (const auto [v, nuevo] = ver_.insert({modelo, para}); nuevo || v->second != para) {
+                v->second = para;
                 if (const auto it = cargados_.find(modelo); it != cargados_.end()) { fuera = it->second; cargados_.erase(it); }
+            }
         }
         auto mc = obtener(modelo, err);
         if (mc && mc->motor->ve_imagenes()) return mc;
@@ -1171,20 +1178,49 @@ class Servidor {
         return mc;
     }
 
-    // Llega una imagen y el motor abierto no ve.  Por este orden: 1) el mismo modelo, abierto otra vez con su visión; 2) otro
-    // modelo instalado que sí ve se la describe; 3) el texto que se lee en ella (OCR).  La descripción se guarda junto a la
-    // imagen: no se repite.
+    static inline thread_local std::function<bool()> sigue_ahi_;  // ⏹ (¿sigue queriendo la respuesta quien la pidió?)
+    // Lo último de un texto, en una línea (sin partir una letra).
+    static std::string cola_de(const std::string & t, size_t n) {
+        size_t i = t.size() > n ? t.size() - n : 0;
+        while (i > 0 && i < t.size() && ((unsigned char) t[i] & 0xC0) == 0x80) ++i;
+        std::string r = (i ? "…" : "") + t.substr(i);
+        std::replace(r.begin(), r.end(), '\n', ' ');
+        return r;
+    }
+    // Ya miró: se cierra, y la próxima vez que haga falta se abre como siempre.
+    void cerrar_ojos(const std::string & modelo) {
+        std::shared_ptr<ModeloCargado> fuera;
+        std::lock_guard<std::mutex> l(mu_pool_);
+        ver_.erase(modelo);
+        if (const auto it = cargados_.find(modelo); it != cargados_.end()) { fuera = it->second; cargados_.erase(it); }
+    }
+
+    // Llega una imagen y el motor abierto no ve.  Por este orden: 1) el mismo modelo, abierto otra vez con su visión (si el que lo
+    // llevaba escribe mucho más deprisa, solo para que mire: luego vuelve él y contesta con lo que vio); 2) otro modelo instalado que
+    // sí ve se la describe; 3) el texto que se lee en ella (OCR).  La descripción se guarda junto a la imagen: no se repite.
     void asegurar_vision(std::shared_ptr<ModeloCargado> & mc, const std::string & modelo, PeticionIA & p, std::string & err) {
         bool hay = false;
         for (const auto & m : p.mensajes) hay = hay || !m.imagenes.empty();
         if (!hay || !mc || mc->motor->ve_imagenes()) return;
         const auto nota = [](const std::string & f) { return ruta(f + ".txt"); };
+        const bool rapido = std::string(mc->motor->tipo()) == "localmaxxer";  // 🏁 (varias veces más que el que ve)
+        // Lo que se pregunta ahora, y las imágenes que vienen con ello: si ya se miraron, pero para otra pregunta, se vuelven a mirar.
+        std::string pregunta;
+        std::set<std::string> de_ahora;
+        for (auto it = p.mensajes.rbegin(); it != p.mensajes.rend(); ++it)
+            if (it->rol == "user") { pregunta = recortar(it->texto); de_ahora.insert(it->imagenes.begin(), it->imagenes.end()); break; }
+        const std::string esta = fmt("%016llx", (unsigned long long) std::hash<std::string>{}(pregunta));
+        const auto para_que = [](const std::string & f) { return ruta(f + ".para"); };
+        const auto ya_mirada = [&](const std::string & f) {
+            std::string t;
+            return !de_ahora.count(f) || !leer_archivo(para_que(f), t) || contiene(t, esta);  // (sin apuntar: la describió otro)
+        };
         std::vector<std::string> faltan;
         for (const auto & m : p.mensajes)
             for (const auto & f : m.imagenes) {
                 std::error_code ec;
                 if (m.local && !mc->motor->local()) continue;  // 🔒
-                if (fs::exists(ruta(f), ec) && !fs::exists(nota(f), ec)) faltan.push_back(f);
+                if (fs::exists(ruta(f), ec) && (!fs::exists(nota(f), ec) || (rapido && !ya_mirada(f)))) faltan.push_back(f);
             }
         if (faltan.size() > 4) faltan.erase(faltan.begin(), faltan.end() - 4);
         if (!faltan.empty()) {
@@ -1192,7 +1228,55 @@ class Servidor {
                 std::lock_guard<std::mutex> l(mu_corridas_);
                 return apuntar ? !sin_ojos_.insert(modelo).second : sin_ojos_.count(modelo) > 0;
             };
-            if (mc->motor->local() && tiene_ojos(modelo) && !probado(false)) {
+            const char * const pide = "Describe this image in detail for someone who can't see it: what there is, where, colors, people's actions, and every text "
+                                      "in it copied exactly. If it's a grid of frames of a video, tell what happens from the first to the last. Just the description.";
+            if (rapido && tiene_ojos(modelo) && !probado(false)) {
+                std::printf("%s👁 There's an image: %s looks at it with its vision, and then the fast engine answers%s\n", TENUE, modelo.c_str(), RESET);
+                const auto seguir = [] { return !g_parar.load() && (!sigue_ahi_ || sigue_ahi_()); };
+                const std::string motivo = pregunta.empty() ? std::string() : " It's needed for this request, so give every detail that helps with it (don't answer it): «" + cortar(pregunta, 700) + "»";
+                mc.reset();
+                std::string e2;
+                size_t vistas = 0;
+                if (auto o = abrir_con_vision(modelo, e2, Ojos::Mirar); o && o->motor->ve_imagenes()) {
+                    std::lock_guard<std::mutex> l(o->mu);
+                    for (size_t i = 0; i < faltan.size() && seguir(); ++i) {
+                        const std::string cual = faltan.size() > 1 ? fmt(" %zu of %zu", i + 1, faltan.size()) : std::string();
+                        if (g_al_cargar) g_al_cargar("👁 Looking at the image" + cual + "…");
+                        Mensaje q;
+                        q.rol = "user";
+                        q.texto = pide + motivo;
+                        q.imagenes = {faltan[i]};
+                        NivelPensar no;
+                        no.nombre = "no";
+                        int olv = 0;
+                        std::string va;
+                        DestinoTrozo contar = [&](const std::string & t, bool) {
+                            va += t;
+                            if (g_al_cargar) g_al_cargar("👁 Looking at the image" + cual + ": " + cola_de(va, 90));
+                            return seguir();
+                        };
+                        g_destino = &contar;
+                        const Respuesta r = o->motor->responder({q}, "", no, 900, olv);
+                        g_destino = nullptr;
+                        g_parar_hilo = false;
+                        if (!seguir()) break;  // (a medias no se apunta)
+                        if (recortar(r.texto).empty()) { if (e2.empty()) e2 = r.error; continue; }
+                        std::string antes, preguntas;
+                        (void) leer_archivo(nota(faltan[i]), antes);
+                        (void) leer_archivo(para_que(faltan[i]), preguntas);
+                        escribir_archivo(nota(faltan[i]), (antes.empty() ? "" : antes + "\n") + "[👁 What you see in the image: " + recortar(r.texto) + "]");
+                        escribir_archivo(para_que(faltan[i]), preguntas + esta + "\n");
+                        ++vistas;
+                    }
+                }
+                cerrar_ojos(modelo);
+                if (vistas < faltan.size() && seguir())
+                    std::printf("%s👁 It couldn't look at it that way%s%s%s\n", TENUE, e2.empty() ? "" : ": ", cortar(e2, 200).c_str(), RESET);
+                if (!(mc = obtener(modelo, err)) || !seguir()) return;
+                std::error_code ec;
+                faltan.erase(std::remove_if(faltan.begin(), faltan.end(), [&](const std::string & f) { return fs::exists(nota(f), ec); }), faltan.end());
+            }
+            if (!faltan.empty() && mc->motor->local() && tiene_ojos(modelo) && !probado(false)) {
                 std::printf("%s👁 There's an image: opening %s again with its vision%s\n", TENUE, modelo.c_str(), RESET);
                 mc.reset();
                 mc = abrir_con_vision(modelo, err);
@@ -1200,8 +1284,6 @@ class Servidor {
                 probado(true);
                 if (!mc && !(mc = obtener(modelo, err))) return;
             }
-            const char * const pide = "Describe this image in detail for someone who can't see it: what there is, where, colors, people's actions, and every text "
-                                      "in it copied exactly. If it's a grid of frames of a video, tell what happens from the first to the last. Just the description.";
             const auto describir = [&](const std::string & quien, auto && preguntar) {
                 for (const auto & f : faltan) {
                     std::error_code ec;
@@ -2319,7 +2401,9 @@ class Servidor {
         // (abrir un modelo grande puede tardar minutos: el panel va contando cómo va)
         const auto contando = [&em](const std::function<void()> & abrir) {
             g_al_cargar = [&em](const std::string & t) { em.dato({{"tipo", "estado"}, {"texto", t}}); };
+            sigue_ahi_ = [&em] { return em.vivo(); };
             abrir();
+            sigue_ahi_ = nullptr;
             g_al_cargar = nullptr;
             em.dato({{"tipo", "estado"}, {"texto", ""}});
         };

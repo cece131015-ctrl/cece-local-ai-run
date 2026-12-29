@@ -1448,18 +1448,23 @@ def probar_graficas(modelo):
 
 # Un servidor de ik_llama.cpp con CUDA, de mentira: apunta con qué tarjetas lo arrancan.
 IK_DE_MENTIRA = r'''#!/usr/bin/env python3
-import http.server, json, os, sys
+import http.server, json, os, sys, time
 a = sys.argv[1:]
 v = lambda n, d="": a[a.index(n) + 1] if n in a else d
-open(os.environ["REGISTRO_MENTIRA"], "a").write(f"capas={v('-ngl')} dev={v('-dev', 'todas')} cuda={os.environ.get('CUDA_VISIBLE_DEVICES', 'libre')}\n")
+open(os.environ["REGISTRO_MENTIRA"], "a").write(f"capas={v('-ngl')} dev={v('-dev', 'todas')} cuda={os.environ.get('CUDA_VISIBLE_DEVICES', 'libre')} ctx={v('-c')} ojos={'--mmproj' in a} "
+    f"tabla={'--defer-ple' in a} ot={'-ot' in a} calienta={'--no-warmup' not in a} copia={'GGML_CUDA_NO_PINNED_WEIGHTS' not in os.environ}\n")
 class S(http.server.BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.0"
     def log_message(self, *x): pass
     def do_GET(self): self.send_response(200); self.end_headers(); self.wfile.write(b"{}")
     def do_POST(self):
-        self.rfile.read(int(self.headers["Content-Length"]))
+        d = json.loads(self.rfile.read(int(self.headers["Content-Length"])) or b"{}")
+        partes = [x for m in d.get("messages", []) if isinstance(m.get("content"), list) for x in m["content"]]
+        dicho = " ".join(x.get("text", "") for x in partes)
+        if any(x.get("type") == "image_url" for x in partes): open(os.environ["REGISTRO_MENTIRA"], "a").write("mira: " + dicho.replace("\n", " ") + "\n")
         self.send_response(200); self.send_header("Content-Type", "text/event-stream"); self.end_headers()
-        for t, fin in (("hola de ", None), ("ik", None), ("", "stop")):
+        for t, fin in ((("un gato ", None), ("azul", None), ("", "stop")) if partes else (("hola de ", None), ("ik", None), ("", "stop"))) if "LENTO" not in dicho else [(f"trozo{i} ", None) for i in range(200)]:
+            if "LENTO" in dicho: time.sleep(0.1)
             self.wfile.write(("data: " + json.dumps({"choices": [{"index": 0, "delta": {"content": t} if t else {}, "finish_reason": fin}]}) + "\n\n").encode())
         self.wfile.write(b"data: [DONE]\n\n")
 http.server.ThreadingHTTPServer(("127.0.0.1", int(v("--port"))), S).serve_forever()
@@ -1498,6 +1503,15 @@ def probar_graficas_ik(modelo):
         comprobar("ik: con las dos, dice que va sin la Radeon", c, s, 0, ["hola de ik", "capas=999 dev=todas cuda=libre", "goes without the AMD Radeon 780M Graphics"])
         c, s = con(RTX + ";" + RADEON, "--gpu", "none")
         comprobar("ik: solo la CPU de verdad", c, s, 0, ["hola de ik", "capas=0 dev=todas cuda=-1"])
+        # 📖 Con una tabla Engram también va la gráfica (la tabla, en su archivo: antes pedía dos cosas que ik_llama.cpp no junta), y lo
+        # que no cabe se lee del disco: ni se copia a la RAM ni se pasa entero antes de empezar.
+        d = pathlib.Path(modelo).read_bytes()
+        nombre = next((x for x in (b"blk.0.ffn_gate_shexp.weight", b"blk.0.ffn_norm_exps.weight\0") if d.count(x)), b"")
+        if nombre:
+            (casa / "tabla.gguf").write_bytes(d.replace(nombre, b"per_layer_token_embd.weight"))
+            reg.write_text("")
+            c, s = prog(["chat", str(casa / "tabla.gguf"), "--motor", "ik", "--pensar", "no", "--sin-revisar", "--max", "8"], env=dict(env, CECE_PRUEBA_GPUS=RTX, CECE_PRUEBA_SIN_SITIO="1"), entrada="hola\n", timeout=300)
+            comprobar("ik: con una tabla Engram usa la gráfica, y lo que no cabe se queda en el disco", c, s + "\n· " + reg.read_text(), 0, ["hola de ik", "capas=999", "tabla=True ot=False calienta=False copia=False"], ["didn't start like that"])
     finally:
         shutil.rmtree(casa, ignore_errors=True)
 
@@ -3369,6 +3383,46 @@ def probar_localmaxxer(modelo):
             uno = json.loads(a_)["choices"][0]["message"]["content"]
             dos = "".join(json.loads(l[6:])["choices"][0]["delta"].get("content") or "" for l in b_.splitlines() if l.startswith("data: {") and json.loads(l[6:]).get("choices"))
         except (ValueError, KeyError, IndexError): uno, dos = "", "x"
+        srv.kill(); srv.wait()
+        # 👁 Una imagen por el servidor: el motor que ve la mira (y nada más), y contesta LocalMaxxer con lo que vio.  La misma pregunta no la
+        # vuelve a mirar; otra pregunta con la misma imagen, sí.
+        if ojos.is_file() and os.name != "nt":
+            falso, reg = casa / "ik-de-mentira", casa / "arranques.txt"
+            falso.write_text(IK_DE_MENTIRA, encoding="utf-8")
+            falso.chmod(0o755)
+            reg.write_text("")
+            con = casa / "ojos" / pathlib.Path(modelo).name
+            with open(casa / "servir.txt", "w", encoding="utf-8") as sale:
+                srv = subprocess.Popen([PROGRAMA, "serve", str(con), "--engine", "gigant", "--port", str(puerto), "--sin-movil", "--sin-revisar", "--sin-color"], stdout=sale, stderr=sale,
+                                       env=dict(auto, CECE_HOME=str(casa / "mira"), CECE_IK_SERVIDOR=str(falso), CECE_SIN_DFLASH="1", REGISTRO_MENTIRA=str(reg)))
+            foto = {"type": "image_url", "image_url": {"url": "data:image/png;base64," + base64_png()}}
+            va = lambda t: pedir(dict(d, model=con.stem, messages=[{"role": "user", "content": [{"type": "text", "text": t}, foto]}]))
+            r1 = pedir(dict(d, model=con.stem))
+            r2, r3 = va("¿Qué animal hay?"), va("¿Qué animal hay?")
+            antes = reg.read_text(encoding="utf-8").count("capas=")
+            r4, sale = va("¿De qué color es?"), (casa / "servir.txt").read_text(encoding="utf-8")
+            apuntado = "\n".join(f.read_text(encoding="utf-8") for f in (casa / "mira").rglob("*.png.txt"))
+            r = reg.read_text(encoding="utf-8")
+            comprobar("👁 LocalMaxxer: el que ve mira la imagen y vuelve el rápido, que contesta", 0,
+                      sale[-2500:] + "\n" + r + apuntado + f"\nbien: {all(chr(34) + 'choices' + chr(34) in x for x in (r1, r2, r3, r4))} · abre LocalMaxxer {sum(x.startswith('✓ ') and 'LocalMaxxer (reads' in x for x in sale.splitlines())} veces · mira {antes} y {r.count('capas=')} · apuntadas {apuntado.count('[👁 What you see in the image: un gato azul]')}", 0,
+                      ["bien: True · abre LocalMaxxer 3 veces · mira 1 y 2 · apuntadas 2", "looks at it with its vision, and then the fast engine answers", "ojos=True", "«¿Qué animal hay?»"], ["didn't start", "couldn't look"])
+            # ⏹ Por el panel se ve lo que va viendo, y el botón de parar lo corta (y no apunta una descripción a medias).
+            raiz, ev, t0 = f"http://127.0.0.1:{puerto}", [], time.time()
+            ficha = re.search(r'TOKEN\s*=\s*"([^"]+)"', urllib.request.urlopen(raiz + "/", timeout=60).read().decode()).group(1)
+            manda = lambda ruta, x: urllib.request.urlopen(urllib.request.Request(raiz + ruta, json.dumps(x).encode(), {"Content-Type": "application/json", "X-Cece-Token": ficha}), timeout=120)
+            png_prueba(casa / "otra.png")
+            otra = "data:image/png;base64," + __import__("base64").b64encode((casa / "otra.png").read_bytes()).decode()
+            for l in manda("/api/chat", {"mensaje": "LENTO ¿qué hay?", "nivel": "no", "imagenes": [otra]}):
+                if not l.startswith(b"data: "): continue
+                ev.append(json.loads(l[6:]))
+                if "trozo5" in ev[-1].get("texto", "") and ev[-1]["tipo"] == "estado" and not any(x == "parado" for x in ev):
+                    manda(f"/api/chats/{next(x['chat'] for x in ev if isinstance(x, dict) and x['tipo'] == 'inicio')}/parar", {}).read()
+                    ev.append("parado")
+            tarda = time.time() - t0
+            sin = [f.name for f in (casa / "mira").rglob("*.png") if not f.with_name(f.name + ".txt").exists()]
+            comprobar("👁 LocalMaxxer: el panel dice lo que va viendo, y al parar se corta y no se apunta a medias", 0,
+                      "\n".join(json.dumps(x, ensure_ascii=False)[:200] for x in ev[-12:]) + f"\nparado: {'parado' in ev} · a tiempo: {tarda < 15} · sin apuntar: {len(sin)}", 0,
+                      ["Looking at the image: ", "parado: True · a tiempo: True · sin apuntar: 1"], ['"tipo": "error"'])
         comprobar("LocalMaxxer: por el servidor de Cece, igual en corriente que sin ella", 0, a_ + "\n" + b_[-1500:] + f"\nigual: {uno.strip() == dos.strip() != ''}", 0, ["igual: True", "[DONE]"], ["HTTP 5"])
     finally:
         if srv: srv.kill(); srv.wait()
