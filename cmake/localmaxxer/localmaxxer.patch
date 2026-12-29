@@ -269,7 +269,7 @@ index 01db517..fa83aa8 100644
      uint blk = row * ((cols >> 8) * bsz) + (j >> 3) * bsz;
      return iq_dot32_r(kind, w, grid, blk, j & 7u, xr);
 diff --git a/engine/src/gmodel.rs b/engine/src/gmodel.rs
-index a1e10bb..925a3c1 100644
+index a1e10bb..122e15c 100644
 --- a/engine/src/gmodel.rs
 +++ b/engine/src/gmodel.rs
 @@ -5,6 +5,9 @@ use std::collections::HashMap;
@@ -433,8 +433,8 @@ index a1e10bb..925a3c1 100644
          let t0 = Instant::now();
          let r = self.forward_inner(sess, toks, want_logits);
          self.t_fwd += t0.elapsed().as_secs_f64();
-+        if toks.len() == 1 && self.writing && self.zs.is_some() && !self.careful {
-+            if let Some(que) = self.ritmo.paso(t0.elapsed().as_secs_f64()) {
++        if toks.len() <= ZT && self.writing && self.zs.is_some() && !self.careful {
++            if let Some(que) = self.ritmo.paso(t0.elapsed().as_secs_f64(), toks.len()) {
 +                crate::ipc::log("info", que);
 +            }
 +        }
@@ -454,6 +454,30 @@ index a1e10bb..925a3c1 100644
      }
  
      fn zs_doomed(&self) -> bool {
+@@ -3482,7 +3506,7 @@ impl GpuModel {
+         }
+         self.warm_stop.store(false, std::sync::atomic::Ordering::Relaxed);
+         let total = crate::os::memory_status().map(|m| m.total).unwrap_or(0);
+-        let reserve = if cfg!(target_os = "linux") { (total / 6).max(3 << 30) } else { (total / 4).max(4 << 30) };
++        let reserve = if cfg!(target_os = "macos") { (total / 4).max(4 << 30) } else { (total / 10).max(1500 << 20) }; // (es memoria del archivo: si otro programa la pide, el sistema la suelta al momento)
+         let next = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+         let workers = std::env::var("LMX_WARMT").ok().and_then(|v| v.parse::<usize>().ok()).unwrap_or(1);
+         let t0 = Instant::now();
+diff --git a/engine/src/gpu.rs b/engine/src/gpu.rs
+index 21827ee..6b08252 100644
+--- a/engine/src/gpu.rs
++++ b/engine/src/gpu.rs
+@@ -956,6 +956,10 @@ impl Gpu {
+             return Ok(());
+         }
+         let t0 = std::time::Instant::now();
++        // (casi siempre acaba en menos de una milésima, y dormirse y despertar cuesta otro tanto en cada capa: primero se mira sin dormirse)
++        while t0.elapsed().as_micros() < 3000 && !self.done() {
++            (0..32).for_each(|_| std::hint::spin_loop());
++        }
+         unsafe {
+             self.dev.wait_for_fences(&[self.fence], true, 60_000_000_000).map_err(|e| e.to_string())?;
+             self.dev.reset_fences(&[self.fence]).map_err(|e| e.to_string())?;
 diff --git a/engine/src/hw/mod.rs b/engine/src/hw/mod.rs
 index 2f24f44..4144712 100644
 --- a/engine/src/hw/mod.rs

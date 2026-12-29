@@ -1,0 +1,39 @@
+# 🧪 Solo el motor de LocalMaxxer con lo de Cece (unos minutos, y no la hora larga de Gigant entero), para medirlo en un PC con gráfica.
+# Se lanza al subir la rama «medir»; deja cece-localmaxxer.exe en la publicación de pruebas «motor-prueba».
+name: Motor solo (para medirlo)
+on:
+  push:
+    branches: [medir]
+permissions:
+  contents: write
+concurrency:
+  group: motor
+  cancel-in-progress: true
+jobs:
+  motor:
+    runs-on: windows-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/cache@v5
+        with:
+          path: |
+            m/hecho
+            m/glslang
+          key: motor-${{ github.sha }}
+          restore-keys: motor-
+      - name: Compilar
+        run: |
+          $l = (Select-String -Path CMakeLists.txt -Pattern 'set\(CECE_LOCALMAXXER_COMMIT ([0-9a-f]{40})\)').Matches[0].Groups[1].Value
+          cmake "-DTRABAJO=$PWD/m" "-DLOCALMAXXER=$l" -P cmake/localmaxxer/suelto/preparar.cmake
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          New-Item -ItemType Directory -Force sal | Out-Null
+          Copy-Item m/hecho/release/cece-localmaxxer.exe sal/
+          (Get-FileHash sal/cece-localmaxxer.exe -Algorithm SHA256).Hash.ToLower() | Out-File sal/cece-localmaxxer.exe.sha256 -Encoding ascii
+      - name: Publicar
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release view motor-prueba 2>$null | Out-Null
+          if ($LASTEXITCODE -ne 0) { gh release create motor-prueba --prerelease --target medir --title "Motor de prueba" --notes "Solo para medir; el de verdad va en el instalador." }
+          gh release upload motor-prueba sal/cece-localmaxxer.exe sal/cece-localmaxxer.exe.sha256 --clobber
