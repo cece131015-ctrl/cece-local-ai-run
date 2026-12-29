@@ -9,3 +9,5 @@ y Linux; esta rama no se descarga al instalar.
 `lmx-qwen35moe-Q4_K_M.gguf`: un `qwen35moe` diminuto y al azar (2 capas, 2 expertos, vocabulario de 128 fichas con ASCII), para comprobar que LocalMaxxer escribe lo mismo que el motor propio. Sale de `test-llama-archs` de llama.cpp, con otro tokenizador y pasado a Q4_K_M.
 
 `lmx-qwen35moe-mezcla.gguf`: como `lmx-qwen35moe-Q4_K_M.gguf`, pero cada parte de un experto con su formato (Q2_K, Q3_K, Q4_K, IQ3_XXS, IQ4_XS e IQ3_S), para lo que Cece le añade a LocalMaxxer.
+
+`lmx-qwen35moe-4bits.gguf`: como `lmx-qwen35moe-mezcla.gguf`, pero con las matrices que no son de expertos en IQ4_XS, para las que se quedan en 4 bits en la gráfica.
