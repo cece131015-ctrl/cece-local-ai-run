@@ -3,7 +3,7 @@
 #   cece_localmaxxer(<carpeta> <commit> <variable: el glslang> <variable: por qué no>)
 # 1) Baja glslang (de Khronos, con su SHA-256 comprobado), que convierte sus shaders de Vulkan.  2) Baja su código en el commit fijado
 # (solo ese commit, con git) y usa solo su carpeta engine/: la hace biblioteca y le deja abrir cualquier .gguf (localmaxxer.patch), y le
-# añade cece.rs, la puerta de Cece (un servidor como el de OpenAI en 127.0.0.1), y lo que lo hace más rápido (cece_cpu.rs y cece_copia.rs).  Queda en <carpeta>/localmaxxer; gigant.patch la enchufa.
+# añade cece.rs, la puerta de Cece (un servidor como el de OpenAI en 127.0.0.1), y lo que lo hace más rápido (cece_cpu.rs, cece_copia.rs y cece_ritmo.rs).  Queda en <carpeta>/localmaxxer; gigant.patch la enchufa.
 # Si algo de esto no se puede, no es un error: Gigant se compila sin esa parte.
 set(_lmx_mio ${CMAKE_CURRENT_LIST_DIR}/localmaxxer)
 
@@ -88,7 +88,7 @@ function(cece_localmaxxer trabajo commit sal_glslang sal_mal)
     endif()
     file(WRITE ${_hecho} "${_quiere}\n")
   endif()
-  foreach(_f cece cece_cpu cece_copia cece_prueba)
+  foreach(_f cece cece_cpu cece_copia cece_ritmo cece_prueba)
     execute_process(COMMAND ${CMAKE_COMMAND} -E copy_if_different ${_lmx_mio}/${_f}.rs ${_src}/engine/src/${_f}.rs RESULT_VARIABLE r)
     if(NOT r EQUAL 0)
       set(${sal_mal} "no pude añadirle ${_f}.rs" PARENT_SCOPE)

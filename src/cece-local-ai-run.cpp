@@ -131,7 +131,7 @@ inline int cpu_take(const CpuBusRates& r, double blob, int n, const std::vector<
 }  // namespace cece::prefill
 // ==================================================================================================================================================
 
-static const char * kVersion = "6.9.1";
+static const char * kVersion = "6.9.2";
 static bool g_verbose = false;
 
 // ------------------------------------------------------------------ argumentos
@@ -1692,7 +1692,7 @@ static void medir_sitio_otra_vez(const Equipo & e) {  // (al abrir cada modelo)
 // ¿Cabe entero (sin la tabla Engram) en la memoria rápida libre (gráfica + RAM), con un 10 % de margen?  Con «por» = 1,7: ¿cabe al menos el 60 %?
 static bool cabe_en_memoria_rapida(const InfoModelo & m, double por = 1.0) {
     if (std::getenv("CECE_PRUEBA_SIN_SITIO")) return false;  // (solo pruebas: como si no cupiera)
-    const std::string clave = (m.archivos.empty() ? m.nombre : ruta_txt(m.archivos[0])) + (por > 1.0 ? "|casi" : "");
+    const std::string clave = (m.archivos.empty() ? m.nombre : ruta_txt(m.archivos[0])) + (por > 1.0 ? "|" + std::to_string((int) (por * 10)) : "");
     std::lock_guard<std::mutex> l(g_mu_sitio);
     if (const auto it = g_sitio.find(clave); it != g_sitio.end()) return it->second;
     uint64_t total = 0, libre = 0;
@@ -1780,7 +1780,7 @@ static bool usar_motor_localmaxxer(const Args & a, const InfoModelo & m, bool av
         if (!por_que.empty() && avisar) std::printf("%s⚠ Cece Gigant Model Motor with LocalMaxxer: %s → going on with another engine.%s\n", AMARILLO, por_que.c_str(), RESET);
         return por_que.empty();
     }
-    if (!por_que.empty() || !MotorLocalmaxxer::no_puede(m, e).empty() || agente_con_vision(a, m) || !cabe_en_memoria_rapida(m, 1.7) || a.num("--paralelo", 1) > 1) return false;
+    if (!por_que.empty() || !MotorLocalmaxxer::no_puede(m, e).empty() || agente_con_vision(a, m) || a.num("--paralelo", 1) > 1) return false;
     if (const Gpu * g = MotorLocalmaxxer::grafica(e); g && (double) (m.bytes_total - m.bytes_tablas) * 1.05 + 1.5e9 < (double) g->libre) return false;  // (cabe entero)
     std::string otro;
     const double mio = velocidad::de(m, "localmaxxer");
@@ -1790,7 +1790,9 @@ static bool usar_motor_localmaxxer(const Args & a, const InfoModelo & m, bool av
         if (avisar) std::printf("%s🏁 With LocalMaxxer this model wrote at %.1f tok/s here, and with %s at %.1f: using that.%s\n", TENUE, mio, cual.c_str(), suyo, RESET);
         return false;
     }
-    return true;
+    // Sin medir aún: si cabe al menos el 60 %.  Si aquí ya es el más rápido, también con menos RAM libre (lee del SSD lo que falte, y a la
+    // otra forma de Gigant le hacen falta varios GB libres solo para abrirse).
+    return cabe_en_memoria_rapida(m, mio > 0 ? 3.0 : 1.7);
 }
 static bool cargar_localmaxxer(MotorLocalmaxxer & motor, const Args & a, const InfoModelo & m, const Equipo & e, const Plan & plan) {
     OpcionesLocalmaxxer o;
@@ -1815,7 +1817,7 @@ static bool cargar_localmaxxer(MotorLocalmaxxer & motor, const Args & a, const I
 // (no pudo: los demás motores, como siempre)
 static void sin_localmaxxer(Args & a) {
     a.v["--localmaxxer"] = "no";
-    if (pide_localmaxxer(a)) a.v["--motor"] = "auto";
+    if (pide_localmaxxer(a)) a.v["--motor"] = a.str("--si-no-localmaxxer", "auto");
 }
 
 // ⚡ El borrador DFlash-2 de este modelo: si no está, se busca y se baja (una vez).  `pedido`: lo pidió el usuario (se busca
@@ -1962,27 +1964,37 @@ static bool usar_motor_cece(const Args & a, const InfoModelo & m) {
 
 // llama.cpp no puede abrir el modelo (arquitectura o tokenizador más nuevos que su versión: Qwen4, por ejemplo): si está
 // ik_llama.cpp, lo ejecuta él.  false: ninguno puede (y `err` dice por qué).
-static bool abrible(Args & a, const InfoModelo & m, std::string & err) {
+static bool abrible(Args & a, const InfoModelo & m, std::string & err, bool avisar = true) {
     if (arquitectura_soportada(m, err)) return true;
     if (arch_de_borrador(m.arch)) return false;
+    // (LocalMaxxer pedido a mano: lo abre él; lo de abajo queda apuntado por si no puede)
+    if (pide_localmaxxer(a) && localmaxxer_sabe(m) && localmaxxer_disponible()) {
+        Args otro = a;
+        otro.v["--motor"] = "auto";
+        std::string nada;
+        if (abrible(otro, m, nada, false)) a.v["--si-no-localmaxxer"] = otro.str("--motor", "auto");
+        std::printf("%s🔀 %s → Cece Gigant Model Motor opens it with LocalMaxxer.%s\n", TENUE, err.c_str(), RESET);
+        err.clear();
+        return true;
+    }
     const std::string q = minus(a.str("--motor", "auto"));
     if (q == "llama" || q == "llama.cpp") return false;
     if (pide_magnitude(a) || (q == "auto" && magnitude_disponible() && magnitude_sabe(m.arch) && minus(a.str("--magnitude", "auto")) != "no")) {
         if (!magnitude_disponible() || !magnitude_sabe(m.arch)) return false;
         if (const std::string por = magnitude_no_cabe(a, m); !por.empty()) {  // (directo al que puede, y dicho una vez)
-            std::printf("%s🔀 %s. %s → ik_llama.cpp runs it, split between the graphics card and the RAM.%s\n", TENUE, err.c_str(), por.c_str(), RESET);
+            if (avisar) std::printf("%s🔀 %s. %s → ik_llama.cpp runs it, split between the graphics card and the RAM.%s\n", TENUE, err.c_str(), por.c_str(), RESET);
             a.v["--motor"] = "ik";
             a.v["--magnitude"] = "no";
             err.clear();
             return true;
         }
-        std::printf("%s🔀 %s → Cece Gigant Model Motor runs it%s.%s\n", TENUE, err.c_str(), ik_servidor_disponible() ? " (or ik_llama.cpp if it can't)" : "", RESET);
+        if (avisar) std::printf("%s🔀 %s → Cece Gigant Model Motor runs it%s.%s\n", TENUE, err.c_str(), ik_servidor_disponible() ? " (or ik_llama.cpp if it can't)" : "", RESET);
         a.v["--motor"] = "magnitude-solo";
         err.clear();
         return true;
     }
     if (!ik_servidor_disponible()) return false;
-    std::printf("%s🔀 %s → ik_llama.cpp runs it.%s\n", TENUE, err.c_str(), RESET);
+    if (avisar) std::printf("%s🔀 %s → ik_llama.cpp runs it.%s\n", TENUE, err.c_str(), RESET);
     a.v["--motor"] = "ik";
     err.clear();
     return true;

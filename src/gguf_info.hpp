@@ -307,6 +307,7 @@ inline bool arquitectura_soportada(const InfoModelo & m, std::string & error) {
     g_silenciar_llama = true;
     llama_model * mod = llama_model_load_from_file(ruta_txt(m.archivos.at(0)).c_str(), p);
     g_silenciar_llama = false;
+    if (mod != nullptr && std::getenv("CECE_PRUEBA_NO_ABRE")) { llama_model_free(mod); mod = nullptr; }  // (solo pruebas: como un modelo más nuevo que llama.cpp)
     if (mod == nullptr) {
         std::string por_que;
         {

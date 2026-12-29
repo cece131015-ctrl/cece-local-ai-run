@@ -174,7 +174,7 @@ impl GpuModel {
             bueno.push(self.forward_batch(&mut s, &[*x], true)?.ok_or("no logits")?);
         }
         let una = t0.elapsed().as_secs_f64() / t.len() as f64;
-        let mut lineas = vec![format!("one word: {:.2} ms", una * 1e3)];
+        let mut lineas = vec![format!("one word, layer by layer: {:.2} ms", una * 1e3)];
         let mut bien = true;
         let mut vuelta = true;
         // (de golpe redondea a 8 bits, y un experto que casi empata puede cambiar: por eso no es clavado)
@@ -183,6 +183,17 @@ impl GpuModel {
             bien &= ok;
             lineas.push(format!("{} {que}: difference {d:.1e} · {:.2} ms", if ok { "ok " } else { "BAD" }, seg * 1e3));
         };
+        if self.zs.is_some() {
+            // (la otra forma: todo en un envío, y la gráfica espera a la CPU dentro)
+            self.careful = false;
+            let mut s = self.session()?;
+            let (mut d, t0) = (0f32, Instant::now());
+            for (i, x) in t.iter().enumerate() {
+                d = d.max(lejos(&self.forward_batch(&mut s, &[*x], true)?.ok_or("no logits")?, &bueno[i]));
+            }
+            mira("one word, in one go", d, t0.elapsed().as_secs_f64() / t.len() as f64, &mut lineas);
+            self.careful = true;
+        }
         let mut s = self.session()?;
         let t0 = Instant::now();
         let r = self.forward_batch(&mut s, &t[..N], true)?.ok_or("no logits")?;
@@ -197,8 +208,9 @@ impl GpuModel {
         if self.sc.get("out").is_none() || !self.leave_trail() {
             lineas.push("proposing words: off".into());
         } else {
-            // Lo que salga después no puede depender de lo que se propuso y se rechazó.  (Lo poco que cambie es redondeo: con otras palabras al
-            // lado, algún experto lo calcula la gráfica en vez de la CPU.)
+            // Lo que salga después no puede depender de lo que se propuso y se rechazó.  Para que se vea, sin mandar a la gráfica los expertos que
+            // piden varias palabras a la vez: calculan sin redondear a 8 bits, y el resultado cambiaría un poco según las palabras de al lado.
+            let aparte = self.stream.take();
             let igual = |a: &[f32], b: &[f32]| lejos(a, b) < 0.01;
             let antes = s.clone();
             let limpio = self.forward_batch(&mut s, &t[N..N + 3], true)?.ok_or("no logits")?;
@@ -229,6 +241,7 @@ impl GpuModel {
                 lineas.push(format!("{} {que}", if ok { "ok " } else { "BAD" }));
             }
             vuelta = atras && una;
+            self.stream = aparte;
         }
         (self.lam, self.counts, self.careful) = (lam, usos, cuidado);
         Ok((lineas, bien && vuelta))

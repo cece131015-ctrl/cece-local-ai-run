@@ -269,7 +269,7 @@ index 01db517..fa83aa8 100644
      uint blk = row * ((cols >> 8) * bsz) + (j >> 3) * bsz;
      return iq_dot32_r(kind, w, grid, blk, j & 7u, xr);
 diff --git a/engine/src/gmodel.rs b/engine/src/gmodel.rs
-index a1e10bb..3cda387 100644
+index a1e10bb..925a3c1 100644
 --- a/engine/src/gmodel.rs
 +++ b/engine/src/gmodel.rs
 @@ -5,6 +5,9 @@ use std::collections::HashMap;
@@ -290,7 +290,15 @@ index a1e10bb..3cda387 100644
      ck_n: u32,
      want_argmax: bool,
      want_all: bool,
-@@ -582,7 +586,7 @@ impl GpuModel {
+@@ -180,6 +184,7 @@ pub struct GpuModel {
+     pub head_all: bool,
+     pub writing: bool,
+     pub careful: bool,
++    ritmo: crate::cece_ritmo::Ritmo, // (cuál de las dos formas de escribir va más rápida aquí)
+     pub prots: u32,
+     pub easy: usize,
+     late_run: bool,
+@@ -582,7 +587,7 @@ impl GpuModel {
          for &(_, n) in &state_bytes {
              snap_bufs.push(g.buffer(n)?.1);
              base_bufs.push(g.buffer(n)?.1);
@@ -299,7 +307,7 @@ index a1e10bb..3cda387 100644
                  trail_bufs.push(g.buffer(n)?.1);
              }
          }
-@@ -602,6 +606,8 @@ impl GpuModel {
+@@ -602,6 +607,8 @@ impl GpuModel {
              8 => Some(12),
              39 => Some(13),
              2 => Some(14),
@@ -308,7 +316,7 @@ index a1e10bb..3cda387 100644
              _ => None,
          };
          let mut exp_sizes = Vec::with_capacity(c.n_layer);
-@@ -612,7 +618,7 @@ impl GpuModel {
+@@ -612,7 +619,7 @@ impl GpuModel {
              exp_sizes.push([ex[0].len(), ex[1].len(), ex[2].len()]);
              let ty = cpu.expert_types(moe_l(l));
              match (gpu_kind(ty[0]), gpu_kind(ty[1]), gpu_kind(ty[2])) {
@@ -317,7 +325,7 @@ index a1e10bb..3cda387 100644
                  _ => {
                      gpu_exp = false;
                      exp_kind.push([0, 0]);
-@@ -647,7 +653,7 @@ impl GpuModel {
+@@ -647,7 +654,7 @@ impl GpuModel {
          let layer_class: Vec<usize> = layer_size.iter().map(|s| class_size.iter().position(|x| x == s).unwrap_or(0)).collect();
          let margin = std::env::var("LMX_MARGIN_MB").ok().and_then(|v| v.parse::<u64>().ok()).unwrap_or(if cfg!(target_os = "macos") { (vram_budget / 5 >> 20).clamp(1200, 2500) } else if cfg!(target_os = "linux") { 800 } else { 400 }) << 20;
          let dfl_plan = draft;
@@ -326,7 +334,7 @@ index a1e10bb..3cda387 100644
          let free = vram_budget.saturating_sub(g.vram_used + margin + mtp_extra);
          let cap = std::env::var("LMX_SLOTS").ok().and_then(|v| v.parse::<usize>().ok()).unwrap_or(usize::MAX);
          let n_attn = kc.iter().filter(|k| k.is_some()).count();
-@@ -742,6 +748,7 @@ impl GpuModel {
+@@ -742,6 +749,7 @@ impl GpuModel {
              mtp,
              ck: HashMap::new(),
              ck_t: u32::MAX,
@@ -334,7 +342,15 @@ index a1e10bb..3cda387 100644
              ck_n: 1,
              want_argmax: false,
              want_all: false,
-@@ -836,7 +843,7 @@ impl GpuModel {
+@@ -757,6 +765,7 @@ impl GpuModel {
+             head_all: false,
+             writing: false,
+             careful: false,
++            ritmo: crate::cece_ritmo::Ritmo::nuevo(std::env::var("LMX_FORMA").ok().and_then(|v| v.parse().ok())),
+             prots: 0,
+             easy: 2,
+             late_run: false,
+@@ -836,7 +845,7 @@ impl GpuModel {
          }
          let dfl = draft;
          let ck_slots = if dfl { DF_CK } else { 1 };
@@ -343,7 +359,7 @@ index a1e10bb..3cda387 100644
              let ksz = (4 * ihd * 4) as u64;
              let mut states: Vec<(B, u64)> = Vec::new();
              for l in 0..gm.conv.len() {
-@@ -1709,7 +1716,7 @@ impl GpuModel {
+@@ -1709,7 +1718,7 @@ impl GpuModel {
              return Err("too many tokens to verify".into());
          }
          self.ck_t = 0;
@@ -352,6 +368,92 @@ index a1e10bb..3cda387 100644
          self.want_all = true;
          self.want_argmax = argmax;
          let r = self.forward_batch(sess, toks, true);
+@@ -2016,8 +2025,9 @@ impl GpuModel {
+             for (i, v) in e.iter().enumerate() {
+                 unsafe { std::ptr::write_volatile(pb.add(64 + i), v.to_bits()) };
+             }
+-            std::sync::atomic::fence(std::sync::atomic::Ordering::Release);
++            crate::cece_ritmo::suelta();
+             unsafe { std::ptr::write_volatile(pb, seq) };
++            crate::cece_ritmo::suelta();
+             self.t_host += th.elapsed().as_secs_f64();
+         }
+         let post = |l: usize, mask: u32, y: &[f32]| {
+@@ -2026,11 +2036,13 @@ impl GpuModel {
+                 unsafe { std::ptr::copy_nonoverlapping(y[t * h..].as_ptr() as *const u32, p.add(LATE_HEAD + t * h), h) };
+             }
+             unsafe { std::ptr::write_volatile(p.add(1), mask) };
+-            std::sync::atomic::fence(std::sync::atomic::Ordering::Release);
++            crate::cece_ritmo::suelta();
+             unsafe { std::ptr::write_volatile(p, seq) };
++            crate::cece_ritmo::suelta();
+         };
+         let mut later: std::collections::VecDeque<Later> = std::collections::VecDeque::new();
+         let mut l = 0;
++        let mut cabeza = vec![0u32; n * 32];
+         let mut idle = Instant::now();
+         let mut spins = 0u32;
+         while l < nl || !later.is_empty() {
+@@ -2071,7 +2083,10 @@ impl GpuModel {
+             std::sync::atomic::fence(std::sync::atomic::Ordering::Acquire);
+             self.t_gpu += idle.elapsed().as_secs_f64();
+             let lp = unsafe { base.add(l * ZT * stride) };
+-            let rd = |t: usize, i: usize| unsafe { std::ptr::read_volatile(lp.add(t * stride + i)) };
++            for t in 0..n {
++                unsafe { crate::cece_ritmo::leer(lp.add(t * stride), &mut cabeza[t * 32..t * 32 + 32]) };
++            }
++            let rd = |t: usize, i: usize| cabeza[t * 32 + i];
+             let mut kinds: [Vec<(usize, Vec<(usize, f32)>)>; 2] = [Vec::new(), Vec::new()];
+             let mut mask = 0u32;
+             let mut picked: Vec<usize> = Vec::with_capacity(n * nu);
+@@ -2117,9 +2132,8 @@ impl GpuModel {
+             if !now.is_empty() || !slow.is_empty() {
+                 ms = vec![0f32; n * h];
+                 for t in 0..n {
+-                    for i in 0..h {
+-                        ms[t * h + i] = f32::from_bits(rd(t, 128 + i));
+-                    }
++                    let ms = &mut ms[t * h..t * h + h]; // (f32 y u32 ocupan lo mismo)
++                    unsafe { crate::cece_ritmo::leer(lp.add(t * stride + 128), std::slice::from_raw_parts_mut(ms.as_mut_ptr() as *mut u32, h)) };
+                 }
+             }
+             if slow.is_empty() {
+@@ -2139,8 +2153,9 @@ impl GpuModel {
+                 for t in 0..n {
+                     unsafe { std::ptr::copy_nonoverlapping(y[t * h..].as_ptr() as *const u32, lp.add(t * stride + 128 + h), h) };
+                 }
+-                std::sync::atomic::fence(std::sync::atomic::Ordering::Release);
++                crate::cece_ritmo::suelta();
+                 unsafe { std::ptr::write_volatile(lp.add(64), seq) };
++                crate::cece_ritmo::suelta();
+             }
+             if let Some(m) = self.marks.get(l) {
+                 self.g.reply(*m);
+@@ -2678,6 +2693,11 @@ impl GpuModel {
+         let t0 = Instant::now();
+         let r = self.forward_inner(sess, toks, want_logits);
+         self.t_fwd += t0.elapsed().as_secs_f64();
++        if toks.len() == 1 && self.writing && self.zs.is_some() && !self.careful {
++            if let Some(que) = self.ritmo.paso(t0.elapsed().as_secs_f64()) {
++                crate::ipc::log("info", que);
++            }
++        }
+         r
+     }
+ 
+@@ -3074,7 +3094,11 @@ impl GpuModel {
+     }
+ 
+     fn zs_live(&self) -> bool {
+-        !self.careful && self.zs.as_ref().map(|z| z.cool == 0).unwrap_or(false)
++        !self.careful && (!self.writing || self.ritmo.forma() == 0) && self.zs.as_ref().map(|z| z.cool == 0).unwrap_or(false)
++    }
++
++    pub fn forma(&self) -> &'static str {
++        if self.zs.is_none() { "layer by layer" } else { self.ritmo.nombre() }
+     }
+ 
+     fn zs_doomed(&self) -> bool {
 diff --git a/engine/src/hw/mod.rs b/engine/src/hw/mod.rs
 index 2f24f44..4144712 100644
 --- a/engine/src/hw/mod.rs
@@ -500,18 +602,19 @@ index f22a988..1355844 100644
      unsafe { dispatch_k!(ty, 1, row, [qx])[0] }
  }
 diff --git a/engine/src/main.rs b/engine/src/main.rs
-index 582a612..de2fa2b 100644
+index 582a612..3f94c50 100644
 --- a/engine/src/main.rs
 +++ b/engine/src/main.rs
-@@ -1,4 +1,7 @@
+@@ -1,4 +1,8 @@
  mod catalog;
 +pub mod cece;
 +mod cece_copia;
 +mod cece_cpu;
++mod cece_ritmo;
  mod desktop;
  mod turbo;
  mod turbodata;
-@@ -1207,7 +1210,7 @@ per verify pass: draft {:.1} ms · verify {:.1} ms · MTP fill {:.1} ms · rollb
+@@ -1207,7 +1211,7 @@ per verify pass: draft {:.1} ms · verify {:.1} ms · MTP fill {:.1} ms · rollb
      Ok((n, tries, acc))
  }
  
@@ -521,7 +624,7 @@ index 582a612..de2fa2b 100644
      let arg_f = |i: usize| args.get(i).and_then(|s| s.parse::<f64>().ok());
      match args.first().map(String::as_str) {
 diff --git a/engine/src/runtime.rs b/engine/src/runtime.rs
-index 653d9a3..3c81ee3 100644
+index 653d9a3..4cc274c 100644
 --- a/engine/src/runtime.rs
 +++ b/engine/src/runtime.rs
 @@ -44,6 +44,12 @@ fn write_usage(path: &Path, n_layer: usize, n_expert: usize, v: &[f32]) {
@@ -675,7 +778,15 @@ index 653d9a3..3c81ee3 100644
      if let Some(d) = &engine.deep {
          return deep_turn(engine, d, id, ids, params, cancel, base_len);
      }
-@@ -1992,6 +2037,7 @@ fn turn_once(engine: &Engine, id: &str, ids: &[u32], params: &GenParams, cancel:
+@@ -1937,6 +1982,7 @@ fn turn_once(engine: &Engine, id: &str, ids: &[u32], params: &GenParams, cancel:
+     let (mut rate_s, mut rate_p, mut tries) = (0f64, 0f64, 0usize);
+     if let Some(st) = gpu_guard.as_mut() {
+         st.model.writing = true;
++        let _ = st.model.take_stats(1); // (lo que se apunte desde aquí es de escribir)
+         st.trail = None;
+         st.stop = Some(Arc::clone(cancel));
+     }
+@@ -1992,6 +2038,7 @@ fn turn_once(engine: &Engine, id: &str, ids: &[u32], params: &GenParams, cancel:
              written.pop();
          }
      }
@@ -683,7 +794,7 @@ index 653d9a3..3c81ee3 100644
      'gen: while !cancelled && out.n < max_tokens {
          if watch && out.strays(params.plain) {
              break;
-@@ -2021,8 +2067,8 @@ fn turn_once(engine: &Engine, id: &str, ids: &[u32], params: &GenParams, cancel:
+@@ -2021,8 +2068,8 @@ fn turn_once(engine: &Engine, id: &str, ids: &[u32], params: &GenParams, cancel:
              written.push(t);
              let guess = if out.call.is_some() { seen_before(&written, left.min(7)) } else { Vec::new() };
              if guess.len() >= 2 {
@@ -694,7 +805,7 @@ index 653d9a3..3c81ee3 100644
                          for &a in &acc {
                              if stops.contains(&a) {
                                  break 'gen;
-@@ -2040,6 +2086,35 @@ fn turn_once(engine: &Engine, id: &str, ids: &[u32], params: &GenParams, cancel:
+@@ -2040,6 +2087,35 @@ fn turn_once(engine: &Engine, id: &str, ids: &[u32], params: &GenParams, cancel:
                  continue;
              }
          }
@@ -730,7 +841,7 @@ index 653d9a3..3c81ee3 100644
          if has_df && cool == 0 {
              let st = gpu_guard.as_mut().unwrap();
              let k = left.min(7);
-@@ -2083,6 +2158,9 @@ fn turn_once(engine: &Engine, id: &str, ids: &[u32], params: &GenParams, cancel:
+@@ -2083,6 +2159,9 @@ fn turn_once(engine: &Engine, id: &str, ids: &[u32], params: &GenParams, cancel:
              lg = lg.map(|l| weary(&l, &heard));
          }
          let dt = ts.elapsed().as_secs_f64();
@@ -740,7 +851,7 @@ index 653d9a3..3c81ee3 100644
          rate_p = if rate_p == 0.0 { 1.0 / dt.max(1e-6) } else { 0.8 * rate_p + 0.2 / dt.max(1e-6) };
          next = lg.as_ref().map(|lg| pick(lg, &mut rng, out.raw.trim().is_empty()));
          if cool > 0 {
-@@ -2092,6 +2170,9 @@ fn turn_once(engine: &Engine, id: &str, ids: &[u32], params: &GenParams, cancel:
+@@ -2092,6 +2171,9 @@ fn turn_once(engine: &Engine, id: &str, ids: &[u32], params: &GenParams, cancel:
              }
          }
      }

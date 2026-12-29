@@ -3312,6 +3312,11 @@ def probar_localmaxxer(modelo):
         comprobar("LocalMaxxer: si no puede usar la gráfica, sigue otro motor", c, s, 0, ["Cece Gigant Model Motor couldn't load the model with LocalMaxxer", "can't use the graphics card", "going on with another engine", "tok/s"], ["LocalMaxxer (reads"])
         c, s = prog(["chat", str(modelo)] + como, env=nada, entrada="hola\n", timeout=300)
         comprobar("LocalMaxxer: y auto no lo vuelve a intentar cada vez", c, s, 0, ["tok/s"], ["LocalMaxxer"])
+        # 🔀 Un modelo que llama.cpp aún no sabe abrir (Qwen4): se respeta el motor pedido, y si LocalMaxxer no puede, va al que sí.
+        nuevo = dict(env, CECE_PRUEBA_NO_ABRE="1")
+        for m, orden in (("chat", ["chat", str(modelo), "--engine", "lmx"] + como), ("bench", ["bench", str(modelo), "--engine", "localmaxxer", "--prompt", "20", "--gen", "20", "--rep", "1"])):
+            c, s = prog(orden, env=nuevo, entrada="hola\n", timeout=300)
+            comprobar(f"LocalMaxxer: {m} con un modelo que llama.cpp no abre", c, s, 0, ["opens it with LocalMaxxer", "LocalMaxxer (reads and writes) · qwen35moe"], ["going on with another engine", "runs it"])
         # 🎮 Con la dedicada y la integrada elegidas a mano: va con la dedicada (la integrada usa la misma RAM que el procesador).
         c, s = prog(["chat", str(modelo), "--engine", "lmx", "--gpu", "both"] + como, env=dict(nada, CECE_PRUEBA_GPUS=RTX + ";" + RADEON), entrada="hola\n", timeout=300)
         comprobar("LocalMaxxer: con la dedicada y la integrada elegidas, con la dedicada", c, s, 0, ["Without the AMD Radeon 780M", "can't use the graphics card", "tok/s"], ["it only works with one"])

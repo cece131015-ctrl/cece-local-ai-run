@@ -352,6 +352,10 @@ fn charlar(motor: &Arc<runtime::Engine>, j: &Json, s: TcpStream) -> std::io::Res
         }
         Err(e) => return contestar(&o.0, "400 Bad Request", &fallo(&e)),
     };
+    // (en qué se fue el tiempo, para el registro: sin nada del texto)
+    if let (true, Some(st)) = (t.n > 16, motor.gpu.lock().unwrap_or_else(|e| e.into_inner()).as_mut()) {
+        eprintln!("[cece] {} words at {:.1} per second, {}: {}", t.n, (t.n - 1) as f64 / t.secs.max(1e-6), st.model.forma(), st.model.take_stats(t.n));
+    }
     let llamadas: Vec<Json> = t
         .calls
         .iter()

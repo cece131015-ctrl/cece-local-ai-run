@@ -2,6 +2,18 @@
 
 Newest first. Back to the [README](../README.md). (Entries before 4.10 are kept in Spanish, as they were written.)
 
+## 🥁 6.9.2: LocalMaxxer's way, without the waits
+
+Measured on a real computer (RTX 5060 Laptop with 8 GB, 16 GB of RAM, Qwen4 35B `IQ3_XXS`), LocalMaxxer's engine wrote at 11 or 12 tokens a second, the same as before. Two reasons:
+
+- **📬 The mailbox.** With each layer, the graphics card leaves the CPU 2048 numbers in its own memory, and the CPU read them one by one over the PCIe cable. Now it reads them in blocks, and what it answers leaves
+  at once.
+- **🥁 It picks the faster of its two ways of writing**, one go or layer by layer, by measuring both while it writes. On that computer, layer by layer already wrote at 17 to 27 tokens a second. It checks again from
+  time to time.
+- **🔀 `--engine localmaxxer` is respected** with a model that llama.cpp can't open yet (Qwen4): another engine took its place without saying so.
+- **💾 When it's already the fastest here, it's also used with little free RAM:** the other way needs several free GB just to open a model this big.
+- **🩺 `--check`** also compares the two ways, and no longer calls a rounding difference an error. The log (`registros/gigant-maxxer.log`) says where the time of each answer goes.
+
 ## 👋 6.9.1: "hi" gets its answer
 
 A big model (Qwen4 35B, on a laptop with 8 GB of VRAM and 16 GB of RAM) took 16 minutes to answer "hola". Three causes, fixed:
