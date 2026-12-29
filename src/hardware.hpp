@@ -446,9 +446,11 @@ inline EleccionGpu elegir_gpus(const std::string & texto, const std::vector<Gpu>
 }
 
 // Por qué no se puede usar y qué hacer, con el número de error que le pone Windows (0: ahora mismo no está).
-inline std::string por_que_parada(int error, const std::string & marca, bool con_bateria) {
+inline std::string por_que_parada(int error, const std::string & marca, bool con_bateria, bool de_portatil) {
     switch (error) {
-        case 0: return con_bateria ? "it's off: many laptops turn it off on battery. Plug in the charger and open Cece again." : "it's off or not connected.";
+        case 0: return con_bateria ? "it's off: many laptops turn it off on battery. Plug in the charger and open Cece again."
+                       : de_portatil ? "it's off, even with the charger plugged in. In your laptop's app (Lenovo Vantage, Armoury Crate, MSI Center…) set the GPU mode to hybrid, not to integrated only, and restart."
+                                     : "it's off or not connected.";
         case 14: return "Windows has to restart before using it. Restart the computer.";
         case 22: return "it's disabled in Windows. Enable it in Device Manager → Display adapters.";
         case 1: case 18: case 28: return "it has no driver. Install the one from " + marca + ".";
@@ -467,9 +469,10 @@ inline std::vector<GpuParada> gpus_paradas(const std::vector<Gpu> & vistas, bool
         GpuParada p;
         p.nombre = nombre_gpu(g);
         p.integrada = g.integrada || (g.fabricante == Fabricante::INTEL && !contiene(minus(nombre), "arc"));
-        p.avisar = !p.integrada && (error != 0 || con_bateria);
-        p.por_que = por_que_parada(error, marca, con_bateria);
-        if (error != 22 && error != 28 && error != 1 && error != 18 && (error != 0 || con_bateria)) p.vram = vram;
+        const bool de_portatil = contiene(minus(nombre), "laptop");  // (una externa sin enchufar es lo normal; la de dentro no)
+        p.avisar = !p.integrada && (error != 0 || con_bateria || de_portatil);
+        p.por_que = por_que_parada(error, marca, con_bateria, de_portatil);
+        if (error != 22 && error != 28 && error != 1 && error != 18 && (error != 0 || con_bateria || de_portatil)) p.vram = vram;
         // (de una que no está pueden quedar varias fichas viejas, o ser la misma que ya se ve)
         const auto misma = [&](const std::string & x) { return desc_normalizada(x) == desc_normalizada(nombre); };
         if (error == 0 && (std::any_of(vistas.begin(), vistas.end(), [&](const Gpu & x) { return misma(x.descripcion); }) ||

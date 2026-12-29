@@ -96,7 +96,7 @@ jobs:
       - name: OCR, voz y vídeo para el agente (tesseract, espeak-ng y ffmpeg en Linux)
         if: runner.os == 'Linux'
         shell: bash
-        run: sudo apt-get install -y tesseract-ocr tesseract-ocr-spa tesseract-ocr-eng espeak-ng ffmpeg || true
+        run: sudo apt-get install -y tesseract-ocr tesseract-ocr-spa tesseract-ocr-eng espeak-ng ffmpeg mesa-vulkan-drivers || true
 
       - name: Vídeo para el agente (ffmpeg en Windows)
         if: runner.os == 'Windows'

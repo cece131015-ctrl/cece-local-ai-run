@@ -42,6 +42,10 @@ pub fn principal() -> i32 {
         println!("{}", hw::probe().to_json());
         return 0;
     }
+    #[cfg(feature = "banco")]
+    if let Some(f) = de("--bench") {
+        return crate::cece_banco::principal(&f).map_err(|e| eprintln!("error: {e}")).is_err() as i32;
+    }
     match servir(&de, &hay) {
         Ok(()) => 0,
         Err(e) => {

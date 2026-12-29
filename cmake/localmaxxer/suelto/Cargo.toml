@@ -4,7 +4,7 @@ version = "0.1.0"
 edition = "2021"
 
 [dependencies]
-lmx-engine = { path = "../localmaxxer/engine" }
+lmx-engine = { path = "../localmaxxer/engine", features = ["banco"] }
 
 [profile.release]
 debug = false

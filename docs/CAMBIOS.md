@@ -2,6 +2,22 @@
 
 Newest first. Back to the [README](../README.md). (Entries before 4.10 are kept in Spanish, as they were written.)
 
+## 🎯 6.9.4: every matrix with the program that suits it best
+
+With 6.9.3 measured with enough free RAM, the same computer (RTX 5060 Laptop, 16 GB of RAM, Qwen4 35B `IQ2_XS`) writes at **43 or 44 tokens a second, and with Turbo at 76 to 89 in code** and 40 to 57 in ordinary text. By then
+everything was in memory, and what was left was the graphics card itself. Looking at where its time went:
+
+- **🎯 Half of it went into matrices that aren't experts,** all done with the same split of the work, whatever their shape. One of them ran at a fifth of what the memory gives. There are now several splits; when the model
+  opens they're timed on its own matrices, for a second at most, and each shape keeps the fastest one that gives the same result. On the RTX 5060, one by one, they are 1.3 to 3 times faster.
+- **🗜️ `IQ4_XS` matrices stay in their 4 bits,** and exact. They used to be turned into 8 bits, rounding them. They take half the memory, so more experts fit in the card.
+- **🧩 Experts in `IQ2_XXS`, `IQ2_XS`, `IQ3_XXS` and `IQ3_S`** have programs of their own in the card (timed and checked in the same way), and `IQ2_XS` also has its AVX-512 version in the CPU.
+- **🏃 The card starts earlier.** It begins the first layers while the CPU is still preparing the rest; before, it waited two or three thousandths of a second on every word. And the big states aren't copied on every word any more.
+- **🥁 Turbo is compared with not using it** from time to time, not only at the start of the answer.
+- **🐛 A model that isn't Gemma 4 but whose file mentions a second position table** used it as if it were part of the first one, and its answers could be a little off.
+- **🔌 The laptop's graphics card is off even though it's plugged in:** Cece says so, and where to look (the GPU mode in the maker's app).
+
+The whole answer hasn't been timed with these changes yet.
+
 ## 📬 6.9.3: the graphics card hears the CPU
 
 Measured on the same computer (RTX 5060 Laptop with 8 GB, 16 GB of RAM and very little of it free, Qwen4 35B in 2 bits, `IQ2_XS`): from 11 tokens a second to **30, and 34 to 39 with the Turbo drafter**.
@@ -9,7 +25,7 @@ Measured on the same computer (RTX 5060 Laptop with 8 GB, 16 GB of RAM and very 
 - **📬 A mailbox that works.** The card and the CPU share the work of each layer through a piece of memory. On that RTX 5060 the card never saw the CPU's answer if it was already waiting for it: it gave up after a
   moment and the word was written again, the slow way. Every single time. Now the engine tries each kind of memory when it starts and uses one that works. If none does, it writes layer by layer.
 - **📦 Its own store of experts in the RAM.** What isn't in the card used to be read through the system, in pieces of a few KB. Now whole experts are read straight from the SSD, several at once; the most used ones stay
-  in the RAM that's free, and it's given back as soon as another program needs it. The card also fills up this way when the model opens. (Checked with small models; its gain on that computer hasn't been measured yet.)
+  in the RAM that's free, and it's given back as soon as another program needs it. The card also fills up this way when the model opens.
 - **⏱️ If the CPU is late, only that step is done again,** on Windows too: before, everything written so far was read again.
 - **🥁 The choice between the two ways of writing also counts with Turbo.**
 

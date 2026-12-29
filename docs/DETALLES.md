@@ -128,7 +128,7 @@ src/lector.hpp · lector_ik.hpp   the prompt reader (ik_llama.cpp)
 src/motor_ik.hpp            the full ik_llama.cpp (cece-ik-servidor), with -mqkv / -muge
 src/motor_magnitude.hpp     Cece Gigant Model Motor (cmake/magnitude.cmake builds it)
 src/motor_localmaxxer.hpp   LocalMaxxer inside Cece Gigant Model Motor (cmake/magnitude.cmake builds them together; cmake/localmaxxer/cece.rs is its server,
-                            cece_cpu.rs its AVX-512 sums, cece_copia.rs the words it copies ahead, cece_ritmo.rs the talk between the card and the CPU, cece_almacen.rs the experts in the RAM, and cece_prueba.rs the --check;
+                            cece_cpu.rs its AVX-512 sums, cece_copia.rs the words it copies ahead, cece_ritmo.rs the talk between the card and the CPU, cece_almacen.rs the experts in the RAM, cece_tarjeta.rs the choice of the fastest program for each matrix in the card, cece_banco.rs a benchmark of those programs (only in the engine built on its own), and cece_prueba.rs the --check;
                             suelto/ builds only this engine, in minutes, to measure it: .github/workflows/motor.yml)
 src/velocidades.hpp         how fast each engine writes each model on this computer
 src/repos.hpp · repos_poner.hpp   plugins and skills from GitHub (the work is in rust/)

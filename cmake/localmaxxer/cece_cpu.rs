@@ -9,7 +9,7 @@
 // sumas de x de 16 en 16 (b16), que es lo que quita el desplazamiento de los formatos que lo tienen.
 #![cfg(target_arch = "x86_64")]
 
-use crate::iqgrid::{IQ2XXS_GRID, IQ3S_GRID, IQ3XXS_GRID};
+use crate::iqgrid::{IQ2XS_GRID, IQ2XXS_GRID, IQ3S_GRID, IQ3XXS_GRID};
 use crate::kernels::Q8K;
 use crate::quant::KVALUES_IQ4NL;
 use std::arch::x86_64::*;
@@ -33,7 +33,7 @@ pub fn hay() -> bool {
     })
 }
 
-const SABE: [u32; 9] = [10, 11, 12, 13, 14, 16, 18, 21, 23];
+const SABE: [u32; 10] = [10, 11, 12, 13, 14, 16, 17, 18, 21, 23];
 
 /// ¿Con AVX-512 este formato, con n vectores a la vez?  Con uno solo no gana en todas las CPU (en las de Intel, Q4_K sale igual o peor):
 /// la primera vez se miden las dos formas, un par de milésimas, y se queda la mejor de cada formato.
@@ -129,6 +129,19 @@ const fn apretar3<const N: usize>(g: &[u32; N], niveles: &[u8; 8]) -> [[u8; N]; 
     t
 }
 static R2XXS: Tabla<[[u8; 256]; 2]> = Tabla(apretar2(&IQ2XXS_GRID));
+static R2XS: Tabla<[u16; 512]> = {
+    let mut t = [0u16; 512];
+    let mut i = 0;
+    while i < 512 {
+        let mut k = 0;
+        while k < 8 {
+            t[i] |= codigo((IQ2XS_GRID[i] >> (8 * k)) as u8, &NIVELES2) << (2 * k);
+            k += 1;
+        }
+        i += 1;
+    }
+    Tabla(t)
+};
 static R3XXS: Tabla<[[u8; 256]; 2]> = Tabla(apretar3(&IQ3XXS_GRID, &NIVELES3));
 static R3S: Tabla<[[u8; 512]; 2]> = Tabla(apretar3(&IQ3S_GRID, &NIVELES3S));
 
@@ -172,13 +185,14 @@ const fn largo(ty: u32) -> usize {
         13 => 176,
         14 => 210,
         16 => 66,
+        17 => 74,
         18 => 98,
         21 => 110,
         _ => 136,
     }
 }
 const fn con_signo(ty: u32) -> bool {
-    matches!(ty, 16 | 18 | 21 | 23)
+    matches!(ty, 16 | 17 | 18 | 21 | 23)
 }
 
 #[inline(always)]
@@ -233,15 +247,22 @@ unsafe fn una_cada_16(e: __m256i) -> [__m512i; 4] {
     std::array::from_fn(|j| _mm512_permutexvar_epi16(_mm512_load_si512(DE_16.0[j].as_ptr() as *const __m512i), v))
 }
 
+/// De los 7 bits de signo de cada 8 pesos, los 8 (el octavo hace que sean pares).
+#[inline]
+#[target_feature(enable = "avx512f,avx512bw,avx512vl,avx512bitalg")]
+unsafe fn signos(siete: __m256i) -> [u64; 4] {
+    let par = _mm256_slli_epi16(_mm256_popcnt_epi8(siete), 7);
+    let mut neg = [0u64; 4];
+    _mm256_storeu_si256(neg.as_mut_ptr() as *mut __m256i, _mm256_ternarylogic_epi32(_mm256_set1_epi8(-128), par, siete, 0xCA));
+    neg
+}
+
 /// Los 7 bits de signo de cada 8 pesos (el octavo hace que sean pares) y la escala, de los 8 u32 de IQ2_XXS e IQ3_XXS.
 #[inline]
 #[target_feature(enable = "avx512f,avx512bw,avx512vl,avx512vbmi,avx512bitalg")]
 unsafe fn signos_y_escalas(s: __m256i) -> ([u64; 4], [__m512i; 4]) {
     let v = _mm256_multishift_epi64_epi8(_mm256_set1_epi64x(0x352E_2720_150E_0700), s);
-    let siete = _mm256_and_si256(v, _mm256_set1_epi8(0x7F));
-    let par = _mm256_slli_epi16(_mm256_popcnt_epi8(siete), 7);
-    let mut neg = [0u64; 4];
-    _mm256_storeu_si256(neg.as_mut_ptr() as *mut __m256i, _mm256_ternarylogic_epi32(_mm256_set1_epi8(-128), par, siete, 0xCA));
+    let neg = signos(_mm256_and_si256(v, _mm256_set1_epi8(0x7F)));
     let e = _mm256_cvtepi32_epi16(_mm256_or_si256(_mm256_srli_epi32(_mm256_and_si256(s, _mm256_set1_epi32(0xF000_0000u32 as i32)), 27), _mm256_set1_epi32(1)));
     (neg, una_cada_32(e))
 }
@@ -257,6 +278,16 @@ unsafe fn mirar256(t: &[[u8; 256]; 2], i: __m512i) -> [__m512i; 2] {
         let b = _mm512_permutex2var_epi8(_mm512_load_si512(p.add(2)), i, _mm512_load_si512(p.add(3)));
         _mm512_mask_blend_epi8(alto, a, b)
     })
+}
+
+/// Los 256 pesos de 32 entradas de dos bytes con 8 códigos de 2 bits.
+#[inline]
+#[target_feature(enable = "avx512f,avx512bw,avx512vbmi")]
+unsafe fn pesos_de_2(p: __m512i) -> [__m512i; 4] {
+    let donde = _mm512_set1_epi64(0x0E0C_0A08_0604_0200);
+    let v = _mm512_load_si512(V2.0.as_ptr() as *const __m512i);
+    let xs = [_mm512_castsi512_si128(p), _mm512_extracti32x4_epi32(p, 1), _mm512_extracti32x4_epi32(p, 2), _mm512_extracti32x4_epi32(p, 3)];
+    std::array::from_fn(|j| _mm512_permutexvar_epi8(_mm512_multishift_epi64_epi8(donde, _mm512_cvtepu16_epi64(xs[j])), v))
 }
 
 /// De 64 entradas de dos bytes con 4 códigos de 3 bits, los 256 pesos.
@@ -335,12 +366,25 @@ unsafe fn abrir<const T: u32>(b: *const u8) -> Bloque {
             let z = _mm512_loadu_si512(b.add(2) as *const __m512i);
             let i = _mm512_permutexvar_epi32(_mm512_setr_epi32(0, 2, 0, 2, 4, 6, 4, 6, 8, 10, 8, 10, 12, 14, 12, 14), z);
             let r = mirar256(&R2XXS.0, i);
-            let p = _mm512_unpacklo_epi8(r[0], r[1]);
-            let donde = _mm512_set1_epi64(0x0E0C_0A08_0604_0200);
-            let v = _mm512_load_si512(V2.0.as_ptr() as *const __m512i);
-            let xs = [_mm512_castsi512_si128(p), _mm512_extracti32x4_epi32(p, 1), _mm512_extracti32x4_epi32(p, 2), _mm512_extracti32x4_epi32(p, 3)];
-            let w = std::array::from_fn(|j| _mm512_permutexvar_epi8(_mm512_multishift_epi64_epi8(donde, _mm512_cvtepu16_epi64(xs[j])), v));
+            let w = pesos_de_2(_mm512_unpacklo_epi8(r[0], r[1]));
             let (neg, sc) = signos_y_escalas(_mm512_cvtepi64_epi32(_mm512_srli_epi64(z, 32)));
+            Bloque { w, neg, sc, d: medio(b) * 0.125, quita: cero, dm: 0.0 }
+        }
+        17 => {
+            // (cada u16: 9 bits de tabla y 7 de signo)
+            let z = _mm512_loadu_si512(b.add(2) as *const __m512i);
+            let t = R2XS.0.as_ptr() as *const __m512i;
+            let bit = |n: u32| _mm512_test_epi16_mask(z, _mm512_set1_epi16(1 << n));
+            let (b6, b7, b8) = (bit(6), bit(7), bit(8));
+            let dos = |n: usize| _mm512_permutex2var_epi16(_mm512_load_si512(t.add(2 * n)), z, _mm512_load_si512(t.add(2 * n + 1)));
+            let cuatro = |n: usize| _mm512_mask_blend_epi16(b6, dos(n), dos(n + 1));
+            let ocho = |n: usize| _mm512_mask_blend_epi16(b7, cuatro(n), cuatro(n + 2));
+            let w = pesos_de_2(_mm512_mask_blend_epi16(b8, ocho(0), ocho(4)));
+            let neg = signos(_mm512_cvtepi16_epi8(_mm512_srli_epi16(z, 9)));
+            let e = _mm_loadl_epi64(b.add(66) as *const __m128i);
+            let n = _mm_set1_epi8(15);
+            let e = _mm256_cvtepu8_epi16(_mm_unpacklo_epi8(_mm_and_si128(e, n), _mm_and_si128(_mm_srli_epi16(e, 4), n)));
+            let sc = una_cada_16(_mm256_or_si256(_mm256_add_epi16(e, e), _mm256_set1_epi16(1)));
             Bloque { w, neg, sc, d: medio(b) * 0.125, quita: cero, dm: 0.0 }
         }
         18 => {
@@ -427,6 +471,7 @@ pub unsafe fn fila_512<const N: usize>(ty: u32, row: &[u8], qx: [&Q8K; N]) -> [f
         13 => fila::<13, N>(row, qx),
         14 => fila::<14, N>(row, qx),
         16 => fila::<16, N>(row, qx),
+        17 => fila::<17, N>(row, qx),
         18 => fila::<18, N>(row, qx),
         21 => fila::<21, N>(row, qx),
         _ => fila::<23, N>(row, qx),

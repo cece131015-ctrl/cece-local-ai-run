@@ -1417,6 +1417,9 @@ def probar_graficas(modelo):
         c, s = con(**parada)
         comprobar("sin elegir ninguna, la dedicada parada se dice al abrir un modelo", c, s, 0,
                   ["⚠ NVIDIA GeForce RTX 5060 Laptop GPU: Windows stopped it (error 43", "Meanwhile, it uses AMD Radeon 780M Graphics", "y responde"])
+        c, s = con(**dict(parada, CECE_PRUEBA_PARADAS="NVIDIA GeForce RTX 5060 Laptop GPU|0|0;NVIDIA GeForce GTX 1060|0|0"))
+        comprobar("la de dentro de un portátil, apagada con el cargador puesto: se dice qué mirar (y una externa que no está, no)", c, s, 0,
+                  ["⚠ NVIDIA GeForce RTX 5060 Laptop GPU: it's off, even with the charger plugged in", "set the GPU mode to hybrid", "y responde"], ["GTX 1060"])
         c, s = prog(["gpu"], env=dict(env, **parada))
         comprobar("cece gpu: también la que no va, con su motivo", c, s, 0, ["▶ 0  AMD Radeon 780M Graphics", "🚫 NVIDIA GeForce RTX 5060 Laptop GPU", "error 43"])
         c, s = prog(["gpu", "both"], env=dict(env, **dict(parada, CECE_PRUEBA_PARADAS="NVIDIA GeForce RTX 5060 Laptop GPU|0|1")))
@@ -3291,6 +3294,15 @@ def probar_localmaxxer(modelo):
             r1, r2, r3 = (prog(["chat", str(mezcla), "--engine", m] + como, env=dict(env, **x), entrada="hola\n", timeout=300) for m, x in (("lmx", {}), ("lmx", {"LMX_NO512": "1"}), ("own", {})))
             comprobar("LocalMaxxer: los expertos con formatos mezclados y con Q2_K o Q3_K, igual que el motor propio", r1[0] or r2[0] or r3[0],
                       r1[1] + r2[1] + r3[1] + f"\niguales: {quedo(r1[1]) == quedo(r2[1]) == quedo(r3[1]) != []}", 0, ["LocalMaxxer (reads and writes) · qwen35moe", "iguales: True"], ["going on with another"])
+        # 🎯 En una gráfica (la que simula Mesa, si está): los programas que elige dan lo mismo que los de siempre, también con las matrices en 4 bits,
+        # y leer de golpe, proponer varias palabras y volver atrás, lo mismo que ir palabra a palabra.
+        r = subprocess.run([str(exe), "maxxer", "--list-devices"], capture_output=True, text=True, timeout=120)
+        cuatro = pathlib.Path(modelo).with_name("lmx-qwen35moe-4bits.gguf")
+        for que, m, mas in (("formatos mezclados", mezcla, {}), ("las matrices en 4 bits", cuatro, {"LMX_C4": "1"})):
+            if "llvmpipe" not in r.stdout or not m.is_file(): continue
+            r1 = subprocess.run([str(exe), "maxxer", "--check", "--port", "0", "--device", "llvmpipe", "--context", "2048", "--model", str(m)], env=dict(env, LMX_ANY_DEVICE="1", LMX_WARMLOG="1", LP_NUM_THREADS="1", **mas),  # (con varios hilos, la de Mesa se cierra sola)
+                                stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, encoding="utf-8", errors="replace", timeout=600)
+            comprobar("LocalMaxxer: en la gráfica, " + que, r1.returncode, r1.stdout, 0, ["the best program for each of", "going back after a wrong proposal", "All the same."] + (["mv_c4 1024x256"] if mas else ["experts on the card, down"]), ["BAD", "NOT the same"])
         # 🎮 En auto: un MoE que no cabe entero en una gráfica dedicada (de mentira: con 1,2 GB libres).
         auto = dict(env, CECE_PRUEBA_GPUS="NVIDIA GeForce RTX 5060 Laptop GPU|Vulkan|1.2|0|0000:01:00.0|aa")
         clave = next(iter(notas), "x")

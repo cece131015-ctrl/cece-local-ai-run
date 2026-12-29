@@ -1,8 +1,8 @@
 diff --git a/engine/Cargo.toml b/engine/Cargo.toml
-index 148260c..e39ea59 100644
+index 148260c..e1fbe0b 100644
 --- a/engine/Cargo.toml
 +++ b/engine/Cargo.toml
-@@ -5,6 +5,12 @@ edition = "2021"
+@@ -5,6 +5,15 @@ edition = "2021"
  publish = false
  authors = ["LocalMaxxer contributors"]
  description = "LocalMaxxer inference engine"
@@ -12,6 +12,9 @@ index 148260c..e39ea59 100644
 +[lib]
 +name = "lmx_engine"
 +path = "src/main.rs"
++
++[features]
++banco = [] # (el banco de pruebas de la tarjeta: solo en el motor suelto)
  
  [dependencies]
  ash = { version = "=0.38.0", default-features = false, features = ["std"] }
@@ -39,6 +42,19 @@ index a999daf..8cc820e 100644
          } else {
              for (uint e = 0u; e < 8u; e++) {
                  v[e] = 0.0;
+diff --git a/engine/shaders/attn_dec.comp b/engine/shaders/attn_dec.comp
+index 78988cd..8c2c0d0 100644
+--- a/engine/shaders/attn_dec.comp
++++ b/engine/shaders/attn_dec.comp
+@@ -75,6 +75,8 @@ void main() {
+         uint kpos = j + p.wk0;
+         if (sparse) kpos = j < p.nsel * 4u ? p.sel.v[j >> 2] * 4u + (j & 3u) : cb * 4u + (j - p.nsel * 4u);
+         kp[t] = kpos;
++    } else {
++        kp[t] = 0u; // (hay tarjetas que miran también en los hilos que no toca: que sea un sitio que exista)
+     }
+     barrier();
+     float s = -3.0e38;
 diff --git a/engine/shaders/buzon.comp b/engine/shaders/buzon.comp
 new file mode 100644
 index 0000000..237ad6c
@@ -79,6 +95,649 @@ index 0000000..237ad6c
 +    memoryBarrierBuffer();
 +    p.b.v[3] = i;
 +    p.b.v[2] = i < p.lim ? p.seq : 0u;
++}
+diff --git a/engine/shaders/cece_ex.glsl b/engine/shaders/cece_ex.glsl
+new file mode 100644
+index 0000000..d5fef5f
+--- /dev/null
++++ b/engine/shaders/cece_ex.glsl
+@@ -0,0 +1,156 @@
++// cece_ex.glsl - los expertos de una palabra en la tarjeta (lo añade cece-local-ai-run): gate y up juntos, o down (ABAJO).
++//
++// Como cece_mv.glsl: LPR hilos por fila, R filas por hilo con los mismos números de x.  Y los signos se ponen de cuatro en cuatro pesos, con una
++// multiplicación, en vez de uno en uno.  TIPO: 4 IQ2_XXS · 5 IQ2_XS · 7 IQ3_XXS · 8 IQ3_S.  Se elige midiendo al abrir el modelo (pick_ex).
++#define BLOQUE (TIPO == 4 ? 66u : TIPO == 5 ? 74u : TIPO == 7 ? 98u : 110u)
++#extension GL_EXT_buffer_reference : require
++#extension GL_EXT_buffer_reference_uvec2 : require
++#extension GL_KHR_shader_subgroup_clustered : require
++#extension GL_KHR_shader_subgroup_basic : require
++#extension GL_EXT_control_flow_attributes : require
++layout(local_size_x = LOCAL) in;
++layout(buffer_reference, std430, buffer_reference_align = 4) readonly buffer U32 { uint v[]; };
++layout(buffer_reference, std430, buffer_reference_align = 8) readonly buffer U2 { uvec2 v[]; };
++layout(buffer_reference, std430, buffer_reference_align = 16) readonly buffer X4 { vec4 v[]; };
++layout(buffer_reference, std430, buffer_reference_align = 4) buffer F32 { float v[]; };
++layout(push_constant) uniform P {
++    U32 tab;
++    X4 x;
++    F32 y;
++    U32 cnt;
++    uint cols;
++    uint rows;
++#if ABAJO
++    uint n_exp;
++#endif
++    uint dyn;
++    U2 grid;
++    uint kind;
++    F32 eb;
++    uint oai;
++    uint lne;
++} p;
++vec4 s4(uint w) { return vec4(float(int(w << 24) >> 24), float(int(w << 16) >> 24), float(int(w << 8) >> 24), float(int(w) >> 24)); }
++uint signo(uint w, uint s) {
++    uint o = ((s & 15u) * 0x204081u) & 0x01010101u;
++    return (w ^ (o * 255u)) + o;
++}
++// Una palabra de 32 bits que puede empezar a mitad de otra (los bloques son de 2 en 2 bytes).
++uint suelta(uint a, uint b, bool mitad) { return mitad ? (a >> 16) | (b << 16) : a; }
++uint con_paridad(uint s) { return s | ((uint(bitCount(s)) & 1u) << 7); }
++float ocho(uint lo, uint hi, uint s, vec4 a, vec4 b) { return dot(s4(signo(lo, s)), a) + dot(s4(signo(hi, s >> 4)), b); }
++
++// Los 32 pesos del trozo b de una fila, por x.
++float treinta(U32 w, uint row, uint b, vec4 x[8]) {
++    uint base = (row * (p.cols >> 8) + (b >> 3)) * BLOQUE;
++    uint ib = b & 7u;
++    uint dw = w.v[base >> 2];
++    float d = unpackHalf2x16((base & 2u) != 0u ? dw >> 16 : dw).x;
++    uint a = base + 2u + 8u * ib;
++    bool m = (a & 2u) != 0u;
++    uint i = a >> 2;
++    uint q1 = w.v[i + 1u];
++    uint q0 = suelta(w.v[i], q1, m);
++    if (m) q1 = suelta(q1, w.v[i + 2u], m);
++#if TIPO == 5
++    uint o = base + 66u + ib;
++    uint sc = w.v[o >> 2] >> (8u * (o & 3u));
++    float s[2];
++    [[unroll]] for (uint l = 0u; l < 4u; l++) {
++        uint q = l < 2u ? q0 : q1;
++        q = (l & 1u) == 0u ? q & 0xFFFFu : q >> 16;
++        uvec2 g = p.grid.v[256u + (q & 511u)];
++        float r = ocho(g.x, g.y, con_paridad(q >> 9), x[2u * l], x[2u * l + 1u]);
++        if ((l & 1u) == 0u) s[l >> 1] = r;
++        else s[l >> 1] += r;
++    }
++    return d * 0.25 * ((0.5 + float(sc & 15u)) * s[0] + (0.5 + float((sc >> 4) & 15u)) * s[1]);
++#elif TIPO == 4
++    float s = 0.0;
++    [[unroll]] for (uint l = 0u; l < 4u; l++) {
++        uvec2 g = p.grid.v[(q0 >> (8u * l)) & 255u];
++        s += ocho(g.x, g.y, con_paridad((q1 >> (7u * l)) & 127u), x[2u * l], x[2u * l + 1u]);
++    }
++    return s * d * (0.5 + float(q1 >> 28)) * 0.25;
++#else
++    // (IQ3: un índice cada 4 pesos)
++    U32 g3 = U32(p.grid);
++#if TIPO == 7
++    uint o = base + 66u + 4u * ib;
++#else
++    uint o = base + 74u + 4u * ib;
++    uint oh = base + 66u + ib;
++    uint h = (w.v[oh >> 2] >> (8u * (oh & 3u))) & 255u;
++#endif
++    bool mo = (o & 2u) != 0u;
++    uint aux = w.v[o >> 2];
++    if (mo) aux = suelta(aux, w.v[(o >> 2) + 1u], mo);
++    float s = 0.0;
++    [[unroll]] for (uint l = 0u; l < 4u; l++) {
++        uint q = (l < 2u ? q0 : q1) >> (16u * (l & 1u));
++#if TIPO == 7
++        s += ocho(g3.v[3584u + (q & 255u)], g3.v[3584u + ((q >> 8) & 255u)], con_paridad((aux >> (7u * l)) & 127u), x[2u * l], x[2u * l + 1u]);
++#else
++        s += ocho(g3.v[3840u + ((q & 255u) | ((h << (8u - 2u * l)) & 256u))], g3.v[3840u + (((q >> 8) & 255u) | ((h << (7u - 2u * l)) & 256u))], (aux >> (8u * l)) & 255u, x[2u * l], x[2u * l + 1u]);
++#endif
++    }
++#if TIPO == 7
++    return s * d * (0.5 + float(aux >> 28)) * 0.5;
++#else
++    uint oc = base + 106u + (ib >> 1);
++    uint sc = (w.v[oc >> 2] >> (8u * (oc & 3u) + 4u * (ib & 1u))) & 15u;
++    return s * d * float(2u * sc + 1u);
++#endif
++#endif
++}
++void main() {
++    uint tid = gl_LocalInvocationID.x;
++#if !ABAJO
++    uint e = gl_WorkGroupID.y;
++    if (p.dyn != 0u && e >= p.cnt.v[0]) return;
++#endif
++    uint lane = tid % LPR;
++    uint r0 = (gl_WorkGroupID.x * (LOCAL / LPR) + tid / LPR) * R;
++    uint nb = p.cols >> 5;
++    if (r0 >= p.rows) return;
++#if ABAJO
++    uint n_exp = min(p.dyn != 0u ? p.cnt.v[0] : p.n_exp, 8u);
++    float a[R];
++    [[unroll]] for (uint r = 0u; r < R; r++) a[r] = 0.0;
++    for (uint f = lane; f < n_exp * nb; f += LPR) {
++        uint e = f / nb;
++        uint b = f - e * nb;
++        U32 w = U32(uvec2(p.tab.v[e * 8u + 4u], p.tab.v[e * 8u + 5u]));
++        float we = uintBitsToFloat(p.tab.v[e * 8u + 7u]);
++        vec4 x[8];
++        [[unroll]] for (uint i = 0u; i < 8u; i++) x[i] = we * p.x.v[f * 8u + i];
++        [[unroll]] for (uint r = 0u; r < R; r++) a[r] += treinta(w, r0 + r, b, x);
++    }
++    [[unroll]] for (uint r = 0u; r < R; r++) {
++        float t = subgroupClusteredAdd(a[r], LPR);
++        if (lane == 0u) p.y.v[r0 + r] = t;
++    }
++#else
++    U32 gw = U32(uvec2(p.tab.v[e * 8u], p.tab.v[e * 8u + 1u]));
++    U32 uw = U32(uvec2(p.tab.v[e * 8u + 2u], p.tab.v[e * 8u + 3u]));
++    float ag[R];
++    float au[R];
++    [[unroll]] for (uint r = 0u; r < R; r++) {
++        ag[r] = 0.0;
++        au[r] = 0.0;
++    }
++    for (uint b = lane; b < nb; b += LPR) {
++        vec4 x[8];
++        [[unroll]] for (uint i = 0u; i < 8u; i++) x[i] = p.x.v[b * 8u + i];
++        [[unroll]] for (uint r = 0u; r < R; r++) {
++            ag[r] += treinta(gw, r0 + r, b, x);
++            au[r] += treinta(uw, r0 + r, b, x);
++        }
++    }
++    [[unroll]] for (uint r = 0u; r < R; r++) {
++        float g = subgroupClusteredAdd(ag[r], LPR);
++        float u = subgroupClusteredAdd(au[r], LPR);
++        if (lane == 0u) p.y.v[e * p.rows + r0 + r] = g / (1.0 + exp(-g)) * u;
++    }
++#endif
++}
+diff --git a/engine/shaders/cece_mt.glsl b/engine/shaders/cece_mt.glsl
+new file mode 100644
+index 0000000..e9b5b12
+--- /dev/null
++++ b/engine/shaders/cece_mt.glsl
+@@ -0,0 +1,85 @@
++// cece_mt.glsl - una matriz por hasta NT vectores a la vez, con x en 8 bits (lo que hace mvi.glsl), repartido como cece_mv.glsl.
++#extension GL_EXT_buffer_reference : require
++#extension GL_EXT_integer_dot_product : require
++#extension GL_KHR_shader_subgroup_clustered : require
++#extension GL_KHR_shader_subgroup_basic : require
++#extension GL_EXT_control_flow_attributes : require
++layout(local_size_x = LOCAL) in;
++layout(buffer_reference, std430, buffer_reference_align = 16) readonly buffer U4 { uvec4 v[]; };
++layout(buffer_reference, std430, buffer_reference_align = 4) readonly buffer S1 { float v[]; };
++layout(buffer_reference, std430, buffer_reference_align = 4) buffer F32 { float v[]; };
++layout(push_constant) uniform P {
++    U4 qs;
++    S1 sc;
++    U4 xq;
++    S1 xd;
++    F32 y;
++    uint cols;
++    uint rows;
++    uint n_tok;
++    uint y_stride;
++} p;
++#if FMT == 4
++const int T[16] = int[16](-127, -104, -83, -65, -49, -35, -22, -10, 1, 13, 25, 38, 53, 69, 89, 113);
++shared uint par[256];
++#endif
++int d4(uvec4 a, uvec4 b) { return dotPacked4x8EXT(int(a.x), int(b.x)) + dotPacked4x8EXT(int(a.y), int(b.y)) + dotPacked4x8EXT(int(a.z), int(b.z)) + dotPacked4x8EXT(int(a.w), int(b.w)); }
++void main() {
++    uint tid = gl_LocalInvocationID.x;
++#if FMT == 4
++    for (uint i = tid; i < 256u; i += LOCAL) par[i] = (uint(T[i & 15u]) & 255u) | ((uint(T[i >> 4]) & 255u) << 16);
++    barrier();
++#endif
++    uint lane = tid % LPR;
++    uint rg = tid / LPR;
++    uint lr0 = (gl_WorkGroupID.x * (LOCAL / LPR) + rg) * R;
++    uint nb = p.cols >> 5;
++    float acc[R][NT];
++    [[unroll]] for (uint r = 0u; r < R; r++) {
++        [[unroll]] for (uint t = 0u; t < NT; t++) acc[r][t] = 0.0;
++    }
++    if (lr0 < p.rows) {
++        for (uint b = lane; b < nb; b += LPR) {
++            uvec4 xa[NT];
++            uvec4 xb[NT];
++            float xd[NT];
++            [[unroll]] for (uint t = 0u; t < NT; t++) {
++                bool si = t < p.n_tok;
++                uint o = t * nb + b;
++                xa[t] = si ? p.xq.v[2u * o] : uvec4(0u);
++                xb[t] = si ? p.xq.v[2u * o + 1u] : uvec4(0u);
++                xd[t] = si ? p.xd.v[o] : 0.0;
++            }
++            [[unroll]] for (uint r = 0u; r < R; r++) {
++                uint at = min(lr0 + r, p.rows - 1u) * nb + b;
++#if FMT == 8
++                uvec4 q = p.qs.v[2u * at];
++                uvec4 z = p.qs.v[2u * at + 1u];
++#else
++                uvec4 w = p.qs.v[at];
++                uvec4 q;
++                uvec4 z;
++                [[unroll]] for (uint j = 0u; j < 4u; j++) {
++                    uint a = par[w[j] & 255u] | (par[(w[j] >> 8) & 255u] << 8);
++                    uint c = par[(w[j] >> 16) & 255u] | (par[w[j] >> 24] << 8);
++                    q[j] = (a & 0xFFFFu) | (c << 16);
++                    z[j] = (a >> 16) | (c & 0xFFFF0000u);
++                }
++#endif
++                float s = p.sc.v[at];
++                [[unroll]] for (uint t = 0u; t < NT; t++) acc[r][t] += float(d4(q, xa[t]) + d4(z, xb[t])) * s * xd[t];
++            }
++        }
++    }
++    [[unroll]] for (uint r = 0u; r < R; r++) {
++        uint lr = lr0 + r;
++        [[unroll]] for (uint t = 0u; t < NT; t++) {
++#if LPR > 1
++            float v = subgroupClusteredAdd(acc[r][t], LPR);
++#else
++            float v = acc[r][t];
++#endif
++            if (lane == 0u && lr < p.rows && t < p.n_tok) p.y.v[t * p.y_stride + lr] = v;
++        }
++    }
++}
+diff --git a/engine/shaders/cece_mv.glsl b/engine/shaders/cece_mv.glsl
+new file mode 100644
+index 0000000..e39620c
+--- /dev/null
++++ b/engine/shaders/cece_mv.glsl
+@@ -0,0 +1,86 @@
++// cece_mv.glsl - una matriz por un vector (lo añade cece-local-ai-run).
++//
++// Los de siempre reparten el trabajo de una forma para todas las matrices: en una RTX 5060 la de 260x8192 iba a un quinto de lo que da la memoria.
++// Aquí cada fila la hacen LPR hilos y cada hilo lleva R filas a la vez (los números de x se leen una vez para todas), de 128 en 128 bits.
++// cece_tarjeta.rs mide unas cuantas combinaciones al abrir el modelo, y cada forma de matriz se queda con la más rápida.  El resultado es el mismo.
++//   FMT 8: pesos de 8 bits · FMT 4: los de 4 bits de IQ4_XS sin convertir (16 valores, por una tabla: ocupan la mitad) · FMT 32: sin comprimir
++#extension GL_EXT_buffer_reference : require
++#extension GL_KHR_shader_subgroup_clustered : require
++#extension GL_KHR_shader_subgroup_basic : require
++#extension GL_EXT_control_flow_attributes : require
++layout(local_size_x = LOCAL) in;
++layout(buffer_reference, std430, buffer_reference_align = 16) readonly buffer U4 { uvec4 v[]; };
++layout(buffer_reference, std430, buffer_reference_align = 16) readonly buffer X4 { vec4 v[]; };
++layout(buffer_reference, std430, buffer_reference_align = 4) readonly buffer S1 { float v[]; };
++layout(buffer_reference, std430, buffer_reference_align = 4) buffer F32 { float v[]; };
++layout(push_constant) uniform P {
++    U4 qs;
++    S1 sc;
++    X4 x;
++    F32 y;
++    uint cols;
++    uint first_row;
++    uint accumulate;
++    float alpha;
++    uint rows;
++} p;
++#if FMT == 4
++const float T[16] = float[16](-127., -104., -83., -65., -49., -35., -22., -10., 1., 13., 25., 38., 53., 69., 89., 113.);
++shared vec2 par[256];
++#endif
++#if FMT == 8
++vec4 s4(uint w) { return vec4(float(int(w << 24) >> 24), float(int(w << 16) >> 24), float(int(w << 8) >> 24), float(int(w) >> 24)); }
++#endif
++void main() {
++    uint tid = gl_LocalInvocationID.x;
++#if FMT == 4
++    for (uint i = tid; i < 256u; i += LOCAL) par[i] = vec2(T[i & 15u], T[i >> 4]);
++    barrier();
++#endif
++    uint lane = tid % LPR;
++    uint rg = tid / LPR;
++    uint lr0 = (gl_WorkGroupID.x * (LOCAL / LPR) + rg) * R;
++    uint nb = p.cols >> 5;
++    float acc[R];
++    [[unroll]] for (uint r = 0u; r < R; r++) acc[r] = 0.0;
++    if (lr0 < p.rows) {
++        for (uint b = lane; b < nb; b += LPR) {
++            vec4 x[8];
++            [[unroll]] for (uint i = 0u; i < 8u; i++) x[i] = p.x.v[b * 8u + i];
++            [[unroll]] for (uint r = 0u; r < R; r++) {
++                uint row = min(lr0 + r, p.rows - 1u) + p.first_row;
++                uint at = row * nb + b;
++                float s = 0.0;
++#if FMT == 8
++                uvec4 q = p.qs.v[2u * at];
++                uvec4 z = p.qs.v[2u * at + 1u];
++                s = dot(s4(q.x), x[0]) + dot(s4(q.y), x[1]) + dot(s4(q.z), x[2]) + dot(s4(q.w), x[3]) + dot(s4(z.x), x[4]) + dot(s4(z.y), x[5]) + dot(s4(z.z), x[6]) + dot(s4(z.w), x[7]);
++#elif FMT == 32
++                [[unroll]] for (uint i = 0u; i < 8u; i++) s += dot(uintBitsToFloat(p.qs.v[8u * at + i]), x[i]);
++#else
++                uvec4 q = p.qs.v[at];
++                [[unroll]] for (uint j = 0u; j < 4u; j++) {
++                    [[unroll]] for (uint e = 0u; e < 4u; e++) {
++                        vec2 l = par[(q[j] >> (8u * e)) & 255u];
++                        s += l.x * x[j][e] + l.y * x[j + 4u][e];
++                    }
++                }
++#endif
++#if FMT == 32
++                acc[r] += s;
++#else
++                acc[r] += p.sc.v[at] * s;
++#endif
++            }
++        }
++    }
++    [[unroll]] for (uint r = 0u; r < R; r++) {
++#if LPR > 1
++        float t = subgroupClusteredAdd(acc[r], LPR);
++#else
++        float t = acc[r];
++#endif
++        uint lr = lr0 + r;
++        if (lane == 0u && lr < p.rows) p.y.v[lr] = (p.accumulate != 0u ? p.y.v[lr] : 0.0) + p.alpha * t;
++    }
++}
+diff --git a/engine/shaders/gdn_step.comp b/engine/shaders/gdn_step.comp
+index 0c95747..249ee53 100644
+--- a/engine/shaders/gdn_step.comp
++++ b/engine/shaders/gdn_step.comp
+@@ -23,6 +23,7 @@ layout(push_constant) uniform P {
+     uint ck_t;
+     uint ck_n;
+     uint ck_stride;
++    F32 salida; // (cece-local-ai-run: donde queda el estado; aparte del de entrada, el de antes sigue entero por si hay que repetir)
+ } p;
+ 
+ const uint R = 32u;
+@@ -80,5 +81,5 @@ void main() {
+             for (uint i = 0u; i < R; i++) p.ck.v[so + sbase + (r0 + i) * d + j] = st[i];
+         }
+     }
+-    for (uint i = 0u; i < R; i++) p.state.v[sbase + (r0 + i) * d + j] = st[i];
++    for (uint i = 0u; i < R; i++) p.salida.v[sbase + (r0 + i) * d + j] = st[i];
+ }
+diff --git a/engine/shaders/mg32_64_32_2.comp b/engine/shaders/mg32_64_32_2.comp
+new file mode 100644
+index 0000000..d92544c
+--- /dev/null
++++ b/engine/shaders/mg32_64_32_2.comp
+@@ -0,0 +1,7 @@
++#version 460
++#extension GL_GOOGLE_include_directive : require
++#define FMT 32
++#define LOCAL 64u
++#define LPR 32
++#define R 2
++#include "cece_mv.glsl"
+diff --git a/engine/shaders/mg32_64_32_4.comp b/engine/shaders/mg32_64_32_4.comp
+new file mode 100644
+index 0000000..866d630
+--- /dev/null
++++ b/engine/shaders/mg32_64_32_4.comp
+@@ -0,0 +1,7 @@
++#version 460
++#extension GL_GOOGLE_include_directive : require
++#define FMT 32
++#define LOCAL 64u
++#define LPR 32
++#define R 4
++#include "cece_mv.glsl"
+diff --git a/engine/shaders/mg32_64_8_2.comp b/engine/shaders/mg32_64_8_2.comp
+new file mode 100644
+index 0000000..b1cc7a0
+--- /dev/null
++++ b/engine/shaders/mg32_64_8_2.comp
+@@ -0,0 +1,7 @@
++#version 460
++#extension GL_GOOGLE_include_directive : require
++#define FMT 32
++#define LOCAL 64u
++#define LPR 8
++#define R 2
++#include "cece_mv.glsl"
+diff --git a/engine/shaders/mg4_128_32_8.comp b/engine/shaders/mg4_128_32_8.comp
+new file mode 100644
+index 0000000..14c3be6
+--- /dev/null
++++ b/engine/shaders/mg4_128_32_8.comp
+@@ -0,0 +1,7 @@
++#version 460
++#extension GL_GOOGLE_include_directive : require
++#define FMT 4
++#define LOCAL 128u
++#define LPR 32
++#define R 8
++#include "cece_mv.glsl"
+diff --git a/engine/shaders/mg4_256_32_4.comp b/engine/shaders/mg4_256_32_4.comp
+new file mode 100644
+index 0000000..05d7a31
+--- /dev/null
++++ b/engine/shaders/mg4_256_32_4.comp
+@@ -0,0 +1,7 @@
++#version 460
++#extension GL_GOOGLE_include_directive : require
++#define FMT 4
++#define LOCAL 256u
++#define LPR 32
++#define R 4
++#include "cece_mv.glsl"
+diff --git a/engine/shaders/mg4_64_32_4.comp b/engine/shaders/mg4_64_32_4.comp
+new file mode 100644
+index 0000000..d45e605
+--- /dev/null
++++ b/engine/shaders/mg4_64_32_4.comp
+@@ -0,0 +1,7 @@
++#version 460
++#extension GL_GOOGLE_include_directive : require
++#define FMT 4
++#define LOCAL 64u
++#define LPR 32
++#define R 4
++#include "cece_mv.glsl"
+diff --git a/engine/shaders/mg4_64_8_4.comp b/engine/shaders/mg4_64_8_4.comp
+new file mode 100644
+index 0000000..505ce29
+--- /dev/null
++++ b/engine/shaders/mg4_64_8_4.comp
+@@ -0,0 +1,7 @@
++#version 460
++#extension GL_GOOGLE_include_directive : require
++#define FMT 4
++#define LOCAL 64u
++#define LPR 8
++#define R 4
++#include "cece_mv.glsl"
+diff --git a/engine/shaders/mg8_128_32_4.comp b/engine/shaders/mg8_128_32_4.comp
+new file mode 100644
+index 0000000..0e67d65
+--- /dev/null
++++ b/engine/shaders/mg8_128_32_4.comp
+@@ -0,0 +1,7 @@
++#version 460
++#extension GL_GOOGLE_include_directive : require
++#define FMT 8
++#define LOCAL 128u
++#define LPR 32
++#define R 4
++#include "cece_mv.glsl"
+diff --git a/engine/shaders/mg8_64_16_2.comp b/engine/shaders/mg8_64_16_2.comp
+new file mode 100644
+index 0000000..6ba171b
+--- /dev/null
++++ b/engine/shaders/mg8_64_16_2.comp
+@@ -0,0 +1,7 @@
++#version 460
++#extension GL_GOOGLE_include_directive : require
++#define FMT 8
++#define LOCAL 64u
++#define LPR 16
++#define R 2
++#include "cece_mv.glsl"
+diff --git a/engine/shaders/mg8_64_1_1.comp b/engine/shaders/mg8_64_1_1.comp
+new file mode 100644
+index 0000000..72d9795
+--- /dev/null
++++ b/engine/shaders/mg8_64_1_1.comp
+@@ -0,0 +1,7 @@
++#version 460
++#extension GL_GOOGLE_include_directive : require
++#define FMT 8
++#define LOCAL 64u
++#define LPR 1
++#define R 1
++#include "cece_mv.glsl"
+diff --git a/engine/shaders/mg8_64_32_2.comp b/engine/shaders/mg8_64_32_2.comp
+new file mode 100644
+index 0000000..fdb891d
+--- /dev/null
++++ b/engine/shaders/mg8_64_32_2.comp
+@@ -0,0 +1,7 @@
++#version 460
++#extension GL_GOOGLE_include_directive : require
++#define FMT 8
++#define LOCAL 64u
++#define LPR 32
++#define R 2
++#include "cece_mv.glsl"
+diff --git a/engine/shaders/mg8_64_32_4.comp b/engine/shaders/mg8_64_32_4.comp
+new file mode 100644
+index 0000000..baba10c
+--- /dev/null
++++ b/engine/shaders/mg8_64_32_4.comp
+@@ -0,0 +1,7 @@
++#version 460
++#extension GL_GOOGLE_include_directive : require
++#define FMT 8
++#define LOCAL 64u
++#define LPR 32
++#define R 4
++#include "cece_mv.glsl"
+diff --git a/engine/shaders/mg8_64_8_2.comp b/engine/shaders/mg8_64_8_2.comp
+new file mode 100644
+index 0000000..4ec92c1
+--- /dev/null
++++ b/engine/shaders/mg8_64_8_2.comp
+@@ -0,0 +1,7 @@
++#version 460
++#extension GL_GOOGLE_include_directive : require
++#define FMT 8
++#define LOCAL 64u
++#define LPR 8
++#define R 2
++#include "cece_mv.glsl"
+diff --git a/engine/shaders/mg8_64_8_4.comp b/engine/shaders/mg8_64_8_4.comp
+new file mode 100644
+index 0000000..f0d2117
+--- /dev/null
++++ b/engine/shaders/mg8_64_8_4.comp
+@@ -0,0 +1,7 @@
++#version 460
++#extension GL_GOOGLE_include_directive : require
++#define FMT 8
++#define LOCAL 64u
++#define LPR 8
++#define R 4
++#include "cece_mv.glsl"
+diff --git a/engine/shaders/mm_c4.comp b/engine/shaders/mm_c4.comp
+new file mode 100644
+index 0000000..56b80c2
+--- /dev/null
++++ b/engine/shaders/mm_c4.comp
+@@ -0,0 +1,91 @@
++#version 460
++#extension GL_EXT_buffer_reference : require
++
++layout(local_size_x = 256) in;
++
++// (mm.comp para los pesos de 4 bits de IQ4_XS sin convertir: lo añade cece-local-ai-run)
++layout(buffer_reference, std430, buffer_reference_align = 16) readonly buffer U4 { uvec4 v[]; };
++layout(buffer_reference, std430, buffer_reference_align = 4) buffer F32 { float v[]; };
++
++layout(push_constant) uniform P {
++    U4 w;
++    F32 sc;
++    F32 x;
++    F32 y;
++    uint cols;
++    uint rows;
++    uint n_tok;
++    uint x_stride;
++    uint y_stride;
++    uint kind;
++    uint accumulate;
++    float alpha;
++} p;
++
++const float T[16] = float[16](-127., -104., -83., -65., -49., -35., -22., -10., 1., 13., 25., 38., 53., 69., 89., 113.);
++shared vec2 par[256];
++shared float ws[2048];
++shared float xs[2048];
++
++void main() {
++    uint tid = gl_LocalInvocationID.x;
++    uint r0 = gl_WorkGroupID.x * 64u;
++    uint t0 = gl_WorkGroupID.y * 64u;
++    uint lr = tid >> 2;
++    uint part = tid & 3u;
++    uint tr = tid & 15u;
++    uint tt = tid >> 4;
++    uint wrow = r0 + lr;
++    uint xtok = t0 + lr;
++    float acc[16];
++    for (uint i = 0u; i < 16u; i++) acc[i] = 0.0;
++    float v[8];
++    par[tid] = vec2(T[tid & 15u], T[tid >> 4]);
++    barrier();
++    uint nb = p.cols >> 5;
++    for (uint k0 = 0u; k0 < p.cols; k0 += 32u) {
++        if (wrow < p.rows) {
++            uint at = wrow * nb + (k0 >> 5);
++            uvec4 q = p.w.v[at];
++            float d = p.sc.v[at];
++            for (uint e = 0u; e < 8u; e++) v[e] = d * par[(q[2u * (part & 1u) + (e >> 2)] >> (8u * (e & 3u))) & 255u][part >> 1];
++        } else {
++            for (uint e = 0u; e < 8u; e++) v[e] = 0.0;
++        }
++        for (uint e = 0u; e < 8u; e++) ws[(part * 8u + e) * 64u + lr] = v[e];
++        if (xtok < p.n_tok) {
++            uint xb = xtok * p.x_stride + k0 + part * 8u;
++            for (uint e = 0u; e < 8u; e++) xs[(part * 8u + e) * 64u + lr] = p.x.v[xb + e];
++        } else {
++            for (uint e = 0u; e < 8u; e++) xs[(part * 8u + e) * 64u + lr] = 0.0;
++        }
++        barrier();
++        for (uint k = 0u; k < 32u; k++) {
++            uint kb = k * 64u;
++            float a0 = ws[kb + tr];
++            float a1 = ws[kb + tr + 16u];
++            float a2 = ws[kb + tr + 32u];
++            float a3 = ws[kb + tr + 48u];
++            float b0 = xs[kb + tt];
++            float b1 = xs[kb + tt + 16u];
++            float b2 = xs[kb + tt + 32u];
++            float b3 = xs[kb + tt + 48u];
++            acc[0] += a0 * b0; acc[1] += a0 * b1; acc[2] += a0 * b2; acc[3] += a0 * b3;
++            acc[4] += a1 * b0; acc[5] += a1 * b1; acc[6] += a1 * b2; acc[7] += a1 * b3;
++            acc[8] += a2 * b0; acc[9] += a2 * b1; acc[10] += a2 * b2; acc[11] += a2 * b3;
++            acc[12] += a3 * b0; acc[13] += a3 * b1; acc[14] += a3 * b2; acc[15] += a3 * b3;
++        }
++        barrier();
++    }
++    for (uint i = 0u; i < 4u; i++) {
++        uint row = r0 + tr + 16u * i;
++        if (row >= p.rows) continue;
++        for (uint j = 0u; j < 4u; j++) {
++            uint tok = t0 + tt + 16u * j;
++            if (tok >= p.n_tok) continue;
++            uint idx = tok * p.y_stride + row;
++            float prev = p.accumulate != 0u ? p.y.v[idx] : 0.0;
++            p.y.v[idx] = prev + p.alpha * acc[i * 4u + j];
++        }
++    }
 +}
 diff --git a/engine/shaders/moe1_gu.comp b/engine/shaders/moe1_gu.comp
 index 3478be9..3428713 100644
@@ -171,6 +830,286 @@ index 09640e2..9f3cad1 100644
              uint xo = k0 + part * 8u;
              for (uint t = 0u; t < pc; t++) {
                  float sg = 0.0;
+diff --git a/engine/shaders/mt4_128_32_2_4.comp b/engine/shaders/mt4_128_32_2_4.comp
+new file mode 100644
+index 0000000..f1c3646
+--- /dev/null
++++ b/engine/shaders/mt4_128_32_2_4.comp
+@@ -0,0 +1,8 @@
++#version 460
++#extension GL_GOOGLE_include_directive : require
++#define FMT 4
++#define LOCAL 128u
++#define LPR 32
++#define R 2
++#define NT 4u
++#include "cece_mt.glsl"
+diff --git a/engine/shaders/mt4_128_32_2_8.comp b/engine/shaders/mt4_128_32_2_8.comp
+new file mode 100644
+index 0000000..0d15ff2
+--- /dev/null
++++ b/engine/shaders/mt4_128_32_2_8.comp
+@@ -0,0 +1,8 @@
++#version 460
++#extension GL_GOOGLE_include_directive : require
++#define FMT 4
++#define LOCAL 128u
++#define LPR 32
++#define R 2
++#define NT 8u
++#include "cece_mt.glsl"
+diff --git a/engine/shaders/mt4_256_32_4_4.comp b/engine/shaders/mt4_256_32_4_4.comp
+new file mode 100644
+index 0000000..4d728ec
+--- /dev/null
++++ b/engine/shaders/mt4_256_32_4_4.comp
+@@ -0,0 +1,8 @@
++#version 460
++#extension GL_GOOGLE_include_directive : require
++#define FMT 4
++#define LOCAL 256u
++#define LPR 32
++#define R 4
++#define NT 4u
++#include "cece_mt.glsl"
+diff --git a/engine/shaders/mt4_256_32_4_8.comp b/engine/shaders/mt4_256_32_4_8.comp
+new file mode 100644
+index 0000000..423ae08
+--- /dev/null
++++ b/engine/shaders/mt4_256_32_4_8.comp
+@@ -0,0 +1,8 @@
++#version 460
++#extension GL_GOOGLE_include_directive : require
++#define FMT 4
++#define LOCAL 256u
++#define LPR 32
++#define R 4
++#define NT 8u
++#include "cece_mt.glsl"
+diff --git a/engine/shaders/mt4_64_32_2_4.comp b/engine/shaders/mt4_64_32_2_4.comp
+new file mode 100644
+index 0000000..2012e37
+--- /dev/null
++++ b/engine/shaders/mt4_64_32_2_4.comp
+@@ -0,0 +1,8 @@
++#version 460
++#extension GL_GOOGLE_include_directive : require
++#define FMT 4
++#define LOCAL 64u
++#define LPR 32
++#define R 2
++#define NT 4u
++#include "cece_mt.glsl"
+diff --git a/engine/shaders/mt4_64_32_2_8.comp b/engine/shaders/mt4_64_32_2_8.comp
+new file mode 100644
+index 0000000..c7852cb
+--- /dev/null
++++ b/engine/shaders/mt4_64_32_2_8.comp
+@@ -0,0 +1,8 @@
++#version 460
++#extension GL_GOOGLE_include_directive : require
++#define FMT 4
++#define LOCAL 64u
++#define LPR 32
++#define R 2
++#define NT 8u
++#include "cece_mt.glsl"
+diff --git a/engine/shaders/mt4_64_8_2_4.comp b/engine/shaders/mt4_64_8_2_4.comp
+new file mode 100644
+index 0000000..7565f0f
+--- /dev/null
++++ b/engine/shaders/mt4_64_8_2_4.comp
+@@ -0,0 +1,8 @@
++#version 460
++#extension GL_GOOGLE_include_directive : require
++#define FMT 4
++#define LOCAL 64u
++#define LPR 8
++#define R 2
++#define NT 4u
++#include "cece_mt.glsl"
+diff --git a/engine/shaders/mt4_64_8_2_8.comp b/engine/shaders/mt4_64_8_2_8.comp
+new file mode 100644
+index 0000000..bdc91a5
+--- /dev/null
++++ b/engine/shaders/mt4_64_8_2_8.comp
+@@ -0,0 +1,8 @@
++#version 460
++#extension GL_GOOGLE_include_directive : require
++#define FMT 4
++#define LOCAL 64u
++#define LPR 8
++#define R 2
++#define NT 8u
++#include "cece_mt.glsl"
+diff --git a/engine/shaders/mt8_128_32_2_4.comp b/engine/shaders/mt8_128_32_2_4.comp
+new file mode 100644
+index 0000000..2544134
+--- /dev/null
++++ b/engine/shaders/mt8_128_32_2_4.comp
+@@ -0,0 +1,8 @@
++#version 460
++#extension GL_GOOGLE_include_directive : require
++#define FMT 8
++#define LOCAL 128u
++#define LPR 32
++#define R 2
++#define NT 4u
++#include "cece_mt.glsl"
+diff --git a/engine/shaders/mt8_128_32_2_8.comp b/engine/shaders/mt8_128_32_2_8.comp
+new file mode 100644
+index 0000000..b26e4ad
+--- /dev/null
++++ b/engine/shaders/mt8_128_32_2_8.comp
+@@ -0,0 +1,8 @@
++#version 460
++#extension GL_GOOGLE_include_directive : require
++#define FMT 8
++#define LOCAL 128u
++#define LPR 32
++#define R 2
++#define NT 8u
++#include "cece_mt.glsl"
+diff --git a/engine/shaders/mt8_64_16_2_4.comp b/engine/shaders/mt8_64_16_2_4.comp
+new file mode 100644
+index 0000000..d052076
+--- /dev/null
++++ b/engine/shaders/mt8_64_16_2_4.comp
+@@ -0,0 +1,8 @@
++#version 460
++#extension GL_GOOGLE_include_directive : require
++#define FMT 8
++#define LOCAL 64u
++#define LPR 16
++#define R 2
++#define NT 4u
++#include "cece_mt.glsl"
+diff --git a/engine/shaders/mt8_64_16_2_8.comp b/engine/shaders/mt8_64_16_2_8.comp
+new file mode 100644
+index 0000000..4e989c6
+--- /dev/null
++++ b/engine/shaders/mt8_64_16_2_8.comp
+@@ -0,0 +1,8 @@
++#version 460
++#extension GL_GOOGLE_include_directive : require
++#define FMT 8
++#define LOCAL 64u
++#define LPR 16
++#define R 2
++#define NT 8u
++#include "cece_mt.glsl"
+diff --git a/engine/shaders/mt8_64_32_1_4.comp b/engine/shaders/mt8_64_32_1_4.comp
+new file mode 100644
+index 0000000..e0fb951
+--- /dev/null
++++ b/engine/shaders/mt8_64_32_1_4.comp
+@@ -0,0 +1,8 @@
++#version 460
++#extension GL_GOOGLE_include_directive : require
++#define FMT 8
++#define LOCAL 64u
++#define LPR 32
++#define R 1
++#define NT 4u
++#include "cece_mt.glsl"
+diff --git a/engine/shaders/mt8_64_32_1_8.comp b/engine/shaders/mt8_64_32_1_8.comp
+new file mode 100644
+index 0000000..09d074e
+--- /dev/null
++++ b/engine/shaders/mt8_64_32_1_8.comp
+@@ -0,0 +1,8 @@
++#version 460
++#extension GL_GOOGLE_include_directive : require
++#define FMT 8
++#define LOCAL 64u
++#define LPR 32
++#define R 1
++#define NT 8u
++#include "cece_mt.glsl"
+diff --git a/engine/shaders/mt8_64_32_2_4.comp b/engine/shaders/mt8_64_32_2_4.comp
+new file mode 100644
+index 0000000..70025b7
+--- /dev/null
++++ b/engine/shaders/mt8_64_32_2_4.comp
+@@ -0,0 +1,8 @@
++#version 460
++#extension GL_GOOGLE_include_directive : require
++#define FMT 8
++#define LOCAL 64u
++#define LPR 32
++#define R 2
++#define NT 4u
++#include "cece_mt.glsl"
+diff --git a/engine/shaders/mt8_64_32_2_8.comp b/engine/shaders/mt8_64_32_2_8.comp
+new file mode 100644
+index 0000000..c3095a1
+--- /dev/null
++++ b/engine/shaders/mt8_64_32_2_8.comp
+@@ -0,0 +1,8 @@
++#version 460
++#extension GL_GOOGLE_include_directive : require
++#define FMT 8
++#define LOCAL 64u
++#define LPR 32
++#define R 2
++#define NT 8u
++#include "cece_mt.glsl"
+diff --git a/engine/shaders/mt8_64_8_1_4.comp b/engine/shaders/mt8_64_8_1_4.comp
+new file mode 100644
+index 0000000..f6f4d9b
+--- /dev/null
++++ b/engine/shaders/mt8_64_8_1_4.comp
+@@ -0,0 +1,8 @@
++#version 460
++#extension GL_GOOGLE_include_directive : require
++#define FMT 8
++#define LOCAL 64u
++#define LPR 8
++#define R 1
++#define NT 4u
++#include "cece_mt.glsl"
+diff --git a/engine/shaders/mt8_64_8_1_8.comp b/engine/shaders/mt8_64_8_1_8.comp
+new file mode 100644
+index 0000000..2b0efbf
+--- /dev/null
++++ b/engine/shaders/mt8_64_8_1_8.comp
+@@ -0,0 +1,8 @@
++#version 460
++#extension GL_GOOGLE_include_directive : require
++#define FMT 8
++#define LOCAL 64u
++#define LPR 8
++#define R 1
++#define NT 8u
++#include "cece_mt.glsl"
+diff --git a/engine/shaders/mt8_64_8_4_4.comp b/engine/shaders/mt8_64_8_4_4.comp
+new file mode 100644
+index 0000000..4ded711
+--- /dev/null
++++ b/engine/shaders/mt8_64_8_4_4.comp
+@@ -0,0 +1,8 @@
++#version 460
++#extension GL_GOOGLE_include_directive : require
++#define FMT 8
++#define LOCAL 64u
++#define LPR 8
++#define R 4
++#define NT 4u
++#include "cece_mt.glsl"
+diff --git a/engine/shaders/mt8_64_8_4_8.comp b/engine/shaders/mt8_64_8_4_8.comp
+new file mode 100644
+index 0000000..5befb26
+--- /dev/null
++++ b/engine/shaders/mt8_64_8_4_8.comp
+@@ -0,0 +1,8 @@
++#version 460
++#extension GL_GOOGLE_include_directive : require
++#define FMT 8
++#define LOCAL 64u
++#define LPR 8
++#define R 4
++#define NT 8u
++#include "cece_mt.glsl"
 diff --git a/engine/shaders/tile.glsl b/engine/shaders/tile.glsl
 index 094d209..7ec3be0 100644
 --- a/engine/shaders/tile.glsl
@@ -314,6 +1253,510 @@ index 903fa12..a05d631 100644
      }
      memoryBarrierBuffer();
      if (i >= lim) {
+diff --git a/engine/shaders/xd4_128_32_4.comp b/engine/shaders/xd4_128_32_4.comp
+new file mode 100644
+index 0000000..91c8d03
+--- /dev/null
++++ b/engine/shaders/xd4_128_32_4.comp
+@@ -0,0 +1,8 @@
++#version 460
++#extension GL_GOOGLE_include_directive : require
++#define TIPO 4
++#define ABAJO 1
++#define LOCAL 128u
++#define LPR 32
++#define R 4
++#include "cece_ex.glsl"
+diff --git a/engine/shaders/xd4_128_32_8.comp b/engine/shaders/xd4_128_32_8.comp
+new file mode 100644
+index 0000000..932ace6
+--- /dev/null
++++ b/engine/shaders/xd4_128_32_8.comp
+@@ -0,0 +1,8 @@
++#version 460
++#extension GL_GOOGLE_include_directive : require
++#define TIPO 4
++#define ABAJO 1
++#define LOCAL 128u
++#define LPR 32
++#define R 8
++#include "cece_ex.glsl"
+diff --git a/engine/shaders/xd4_64_16_2.comp b/engine/shaders/xd4_64_16_2.comp
+new file mode 100644
+index 0000000..2337fd7
+--- /dev/null
++++ b/engine/shaders/xd4_64_16_2.comp
+@@ -0,0 +1,8 @@
++#version 460
++#extension GL_GOOGLE_include_directive : require
++#define TIPO 4
++#define ABAJO 1
++#define LOCAL 64u
++#define LPR 16
++#define R 2
++#include "cece_ex.glsl"
+diff --git a/engine/shaders/xd4_64_32_2.comp b/engine/shaders/xd4_64_32_2.comp
+new file mode 100644
+index 0000000..3815860
+--- /dev/null
++++ b/engine/shaders/xd4_64_32_2.comp
+@@ -0,0 +1,8 @@
++#version 460
++#extension GL_GOOGLE_include_directive : require
++#define TIPO 4
++#define ABAJO 1
++#define LOCAL 64u
++#define LPR 32
++#define R 2
++#include "cece_ex.glsl"
+diff --git a/engine/shaders/xd4_64_8_2.comp b/engine/shaders/xd4_64_8_2.comp
+new file mode 100644
+index 0000000..166f7a4
+--- /dev/null
++++ b/engine/shaders/xd4_64_8_2.comp
+@@ -0,0 +1,8 @@
++#version 460
++#extension GL_GOOGLE_include_directive : require
++#define TIPO 4
++#define ABAJO 1
++#define LOCAL 64u
++#define LPR 8
++#define R 2
++#include "cece_ex.glsl"
+diff --git a/engine/shaders/xd5_128_32_4.comp b/engine/shaders/xd5_128_32_4.comp
+new file mode 100644
+index 0000000..3f8e86f
+--- /dev/null
++++ b/engine/shaders/xd5_128_32_4.comp
+@@ -0,0 +1,8 @@
++#version 460
++#extension GL_GOOGLE_include_directive : require
++#define TIPO 5
++#define ABAJO 1
++#define LOCAL 128u
++#define LPR 32
++#define R 4
++#include "cece_ex.glsl"
+diff --git a/engine/shaders/xd5_128_32_8.comp b/engine/shaders/xd5_128_32_8.comp
+new file mode 100644
+index 0000000..2bab65c
+--- /dev/null
++++ b/engine/shaders/xd5_128_32_8.comp
+@@ -0,0 +1,8 @@
++#version 460
++#extension GL_GOOGLE_include_directive : require
++#define TIPO 5
++#define ABAJO 1
++#define LOCAL 128u
++#define LPR 32
++#define R 8
++#include "cece_ex.glsl"
+diff --git a/engine/shaders/xd5_64_16_2.comp b/engine/shaders/xd5_64_16_2.comp
+new file mode 100644
+index 0000000..39e8600
+--- /dev/null
++++ b/engine/shaders/xd5_64_16_2.comp
+@@ -0,0 +1,8 @@
++#version 460
++#extension GL_GOOGLE_include_directive : require
++#define TIPO 5
++#define ABAJO 1
++#define LOCAL 64u
++#define LPR 16
++#define R 2
++#include "cece_ex.glsl"
+diff --git a/engine/shaders/xd5_64_32_2.comp b/engine/shaders/xd5_64_32_2.comp
+new file mode 100644
+index 0000000..5308c93
+--- /dev/null
++++ b/engine/shaders/xd5_64_32_2.comp
+@@ -0,0 +1,8 @@
++#version 460
++#extension GL_GOOGLE_include_directive : require
++#define TIPO 5
++#define ABAJO 1
++#define LOCAL 64u
++#define LPR 32
++#define R 2
++#include "cece_ex.glsl"
+diff --git a/engine/shaders/xd5_64_8_2.comp b/engine/shaders/xd5_64_8_2.comp
+new file mode 100644
+index 0000000..7558105
+--- /dev/null
++++ b/engine/shaders/xd5_64_8_2.comp
+@@ -0,0 +1,8 @@
++#version 460
++#extension GL_GOOGLE_include_directive : require
++#define TIPO 5
++#define ABAJO 1
++#define LOCAL 64u
++#define LPR 8
++#define R 2
++#include "cece_ex.glsl"
+diff --git a/engine/shaders/xd7_128_32_4.comp b/engine/shaders/xd7_128_32_4.comp
+new file mode 100644
+index 0000000..414d020
+--- /dev/null
++++ b/engine/shaders/xd7_128_32_4.comp
+@@ -0,0 +1,8 @@
++#version 460
++#extension GL_GOOGLE_include_directive : require
++#define TIPO 7
++#define ABAJO 1
++#define LOCAL 128u
++#define LPR 32
++#define R 4
++#include "cece_ex.glsl"
+diff --git a/engine/shaders/xd7_128_32_8.comp b/engine/shaders/xd7_128_32_8.comp
+new file mode 100644
+index 0000000..7aa11b4
+--- /dev/null
++++ b/engine/shaders/xd7_128_32_8.comp
+@@ -0,0 +1,8 @@
++#version 460
++#extension GL_GOOGLE_include_directive : require
++#define TIPO 7
++#define ABAJO 1
++#define LOCAL 128u
++#define LPR 32
++#define R 8
++#include "cece_ex.glsl"
+diff --git a/engine/shaders/xd7_64_16_2.comp b/engine/shaders/xd7_64_16_2.comp
+new file mode 100644
+index 0000000..4f0bd44
+--- /dev/null
++++ b/engine/shaders/xd7_64_16_2.comp
+@@ -0,0 +1,8 @@
++#version 460
++#extension GL_GOOGLE_include_directive : require
++#define TIPO 7
++#define ABAJO 1
++#define LOCAL 64u
++#define LPR 16
++#define R 2
++#include "cece_ex.glsl"
+diff --git a/engine/shaders/xd7_64_32_2.comp b/engine/shaders/xd7_64_32_2.comp
+new file mode 100644
+index 0000000..084373a
+--- /dev/null
++++ b/engine/shaders/xd7_64_32_2.comp
+@@ -0,0 +1,8 @@
++#version 460
++#extension GL_GOOGLE_include_directive : require
++#define TIPO 7
++#define ABAJO 1
++#define LOCAL 64u
++#define LPR 32
++#define R 2
++#include "cece_ex.glsl"
+diff --git a/engine/shaders/xd7_64_8_2.comp b/engine/shaders/xd7_64_8_2.comp
+new file mode 100644
+index 0000000..f0b37d2
+--- /dev/null
++++ b/engine/shaders/xd7_64_8_2.comp
+@@ -0,0 +1,8 @@
++#version 460
++#extension GL_GOOGLE_include_directive : require
++#define TIPO 7
++#define ABAJO 1
++#define LOCAL 64u
++#define LPR 8
++#define R 2
++#include "cece_ex.glsl"
+diff --git a/engine/shaders/xd8_128_32_4.comp b/engine/shaders/xd8_128_32_4.comp
+new file mode 100644
+index 0000000..0ef8f66
+--- /dev/null
++++ b/engine/shaders/xd8_128_32_4.comp
+@@ -0,0 +1,8 @@
++#version 460
++#extension GL_GOOGLE_include_directive : require
++#define TIPO 8
++#define ABAJO 1
++#define LOCAL 128u
++#define LPR 32
++#define R 4
++#include "cece_ex.glsl"
+diff --git a/engine/shaders/xd8_128_32_8.comp b/engine/shaders/xd8_128_32_8.comp
+new file mode 100644
+index 0000000..3f9c203
+--- /dev/null
++++ b/engine/shaders/xd8_128_32_8.comp
+@@ -0,0 +1,8 @@
++#version 460
++#extension GL_GOOGLE_include_directive : require
++#define TIPO 8
++#define ABAJO 1
++#define LOCAL 128u
++#define LPR 32
++#define R 8
++#include "cece_ex.glsl"
+diff --git a/engine/shaders/xd8_64_16_2.comp b/engine/shaders/xd8_64_16_2.comp
+new file mode 100644
+index 0000000..a74b30f
+--- /dev/null
++++ b/engine/shaders/xd8_64_16_2.comp
+@@ -0,0 +1,8 @@
++#version 460
++#extension GL_GOOGLE_include_directive : require
++#define TIPO 8
++#define ABAJO 1
++#define LOCAL 64u
++#define LPR 16
++#define R 2
++#include "cece_ex.glsl"
+diff --git a/engine/shaders/xd8_64_32_2.comp b/engine/shaders/xd8_64_32_2.comp
+new file mode 100644
+index 0000000..325a2e8
+--- /dev/null
++++ b/engine/shaders/xd8_64_32_2.comp
+@@ -0,0 +1,8 @@
++#version 460
++#extension GL_GOOGLE_include_directive : require
++#define TIPO 8
++#define ABAJO 1
++#define LOCAL 64u
++#define LPR 32
++#define R 2
++#include "cece_ex.glsl"
+diff --git a/engine/shaders/xd8_64_8_2.comp b/engine/shaders/xd8_64_8_2.comp
+new file mode 100644
+index 0000000..a638dc6
+--- /dev/null
++++ b/engine/shaders/xd8_64_8_2.comp
+@@ -0,0 +1,8 @@
++#version 460
++#extension GL_GOOGLE_include_directive : require
++#define TIPO 8
++#define ABAJO 1
++#define LOCAL 64u
++#define LPR 8
++#define R 2
++#include "cece_ex.glsl"
+diff --git a/engine/shaders/xg4_128_32_2.comp b/engine/shaders/xg4_128_32_2.comp
+new file mode 100644
+index 0000000..ebe5b09
+--- /dev/null
++++ b/engine/shaders/xg4_128_32_2.comp
+@@ -0,0 +1,8 @@
++#version 460
++#extension GL_GOOGLE_include_directive : require
++#define TIPO 4
++#define ABAJO 0
++#define LOCAL 128u
++#define LPR 32
++#define R 2
++#include "cece_ex.glsl"
+diff --git a/engine/shaders/xg4_128_32_4.comp b/engine/shaders/xg4_128_32_4.comp
+new file mode 100644
+index 0000000..b677ad4
+--- /dev/null
++++ b/engine/shaders/xg4_128_32_4.comp
+@@ -0,0 +1,8 @@
++#version 460
++#extension GL_GOOGLE_include_directive : require
++#define TIPO 4
++#define ABAJO 0
++#define LOCAL 128u
++#define LPR 32
++#define R 4
++#include "cece_ex.glsl"
+diff --git a/engine/shaders/xg4_64_16_2.comp b/engine/shaders/xg4_64_16_2.comp
+new file mode 100644
+index 0000000..2715b94
+--- /dev/null
++++ b/engine/shaders/xg4_64_16_2.comp
+@@ -0,0 +1,8 @@
++#version 460
++#extension GL_GOOGLE_include_directive : require
++#define TIPO 4
++#define ABAJO 0
++#define LOCAL 64u
++#define LPR 16
++#define R 2
++#include "cece_ex.glsl"
+diff --git a/engine/shaders/xg4_64_8_2.comp b/engine/shaders/xg4_64_8_2.comp
+new file mode 100644
+index 0000000..0b61158
+--- /dev/null
++++ b/engine/shaders/xg4_64_8_2.comp
+@@ -0,0 +1,8 @@
++#version 460
++#extension GL_GOOGLE_include_directive : require
++#define TIPO 4
++#define ABAJO 0
++#define LOCAL 64u
++#define LPR 8
++#define R 2
++#include "cece_ex.glsl"
+diff --git a/engine/shaders/xg5_128_32_2.comp b/engine/shaders/xg5_128_32_2.comp
+new file mode 100644
+index 0000000..fe91e3a
+--- /dev/null
++++ b/engine/shaders/xg5_128_32_2.comp
+@@ -0,0 +1,8 @@
++#version 460
++#extension GL_GOOGLE_include_directive : require
++#define TIPO 5
++#define ABAJO 0
++#define LOCAL 128u
++#define LPR 32
++#define R 2
++#include "cece_ex.glsl"
+diff --git a/engine/shaders/xg5_128_32_4.comp b/engine/shaders/xg5_128_32_4.comp
+new file mode 100644
+index 0000000..9f90919
+--- /dev/null
++++ b/engine/shaders/xg5_128_32_4.comp
+@@ -0,0 +1,8 @@
++#version 460
++#extension GL_GOOGLE_include_directive : require
++#define TIPO 5
++#define ABAJO 0
++#define LOCAL 128u
++#define LPR 32
++#define R 4
++#include "cece_ex.glsl"
+diff --git a/engine/shaders/xg5_64_16_2.comp b/engine/shaders/xg5_64_16_2.comp
+new file mode 100644
+index 0000000..9e7f23a
+--- /dev/null
++++ b/engine/shaders/xg5_64_16_2.comp
+@@ -0,0 +1,8 @@
++#version 460
++#extension GL_GOOGLE_include_directive : require
++#define TIPO 5
++#define ABAJO 0
++#define LOCAL 64u
++#define LPR 16
++#define R 2
++#include "cece_ex.glsl"
+diff --git a/engine/shaders/xg5_64_8_2.comp b/engine/shaders/xg5_64_8_2.comp
+new file mode 100644
+index 0000000..69930be
+--- /dev/null
++++ b/engine/shaders/xg5_64_8_2.comp
+@@ -0,0 +1,8 @@
++#version 460
++#extension GL_GOOGLE_include_directive : require
++#define TIPO 5
++#define ABAJO 0
++#define LOCAL 64u
++#define LPR 8
++#define R 2
++#include "cece_ex.glsl"
+diff --git a/engine/shaders/xg7_128_32_2.comp b/engine/shaders/xg7_128_32_2.comp
+new file mode 100644
+index 0000000..ceb1300
+--- /dev/null
++++ b/engine/shaders/xg7_128_32_2.comp
+@@ -0,0 +1,8 @@
++#version 460
++#extension GL_GOOGLE_include_directive : require
++#define TIPO 7
++#define ABAJO 0
++#define LOCAL 128u
++#define LPR 32
++#define R 2
++#include "cece_ex.glsl"
+diff --git a/engine/shaders/xg7_128_32_4.comp b/engine/shaders/xg7_128_32_4.comp
+new file mode 100644
+index 0000000..243717e
+--- /dev/null
++++ b/engine/shaders/xg7_128_32_4.comp
+@@ -0,0 +1,8 @@
++#version 460
++#extension GL_GOOGLE_include_directive : require
++#define TIPO 7
++#define ABAJO 0
++#define LOCAL 128u
++#define LPR 32
++#define R 4
++#include "cece_ex.glsl"
+diff --git a/engine/shaders/xg7_64_16_2.comp b/engine/shaders/xg7_64_16_2.comp
+new file mode 100644
+index 0000000..9e76806
+--- /dev/null
++++ b/engine/shaders/xg7_64_16_2.comp
+@@ -0,0 +1,8 @@
++#version 460
++#extension GL_GOOGLE_include_directive : require
++#define TIPO 7
++#define ABAJO 0
++#define LOCAL 64u
++#define LPR 16
++#define R 2
++#include "cece_ex.glsl"
+diff --git a/engine/shaders/xg7_64_8_2.comp b/engine/shaders/xg7_64_8_2.comp
+new file mode 100644
+index 0000000..c884589
+--- /dev/null
++++ b/engine/shaders/xg7_64_8_2.comp
+@@ -0,0 +1,8 @@
++#version 460
++#extension GL_GOOGLE_include_directive : require
++#define TIPO 7
++#define ABAJO 0
++#define LOCAL 64u
++#define LPR 8
++#define R 2
++#include "cece_ex.glsl"
+diff --git a/engine/shaders/xg8_128_32_2.comp b/engine/shaders/xg8_128_32_2.comp
+new file mode 100644
+index 0000000..10d8b96
+--- /dev/null
++++ b/engine/shaders/xg8_128_32_2.comp
+@@ -0,0 +1,8 @@
++#version 460
++#extension GL_GOOGLE_include_directive : require
++#define TIPO 8
++#define ABAJO 0
++#define LOCAL 128u
++#define LPR 32
++#define R 2
++#include "cece_ex.glsl"
+diff --git a/engine/shaders/xg8_128_32_4.comp b/engine/shaders/xg8_128_32_4.comp
+new file mode 100644
+index 0000000..6fa1ae4
+--- /dev/null
++++ b/engine/shaders/xg8_128_32_4.comp
+@@ -0,0 +1,8 @@
++#version 460
++#extension GL_GOOGLE_include_directive : require
++#define TIPO 8
++#define ABAJO 0
++#define LOCAL 128u
++#define LPR 32
++#define R 4
++#include "cece_ex.glsl"
+diff --git a/engine/shaders/xg8_64_16_2.comp b/engine/shaders/xg8_64_16_2.comp
+new file mode 100644
+index 0000000..1c403c9
+--- /dev/null
++++ b/engine/shaders/xg8_64_16_2.comp
+@@ -0,0 +1,8 @@
++#version 460
++#extension GL_GOOGLE_include_directive : require
++#define TIPO 8
++#define ABAJO 0
++#define LOCAL 64u
++#define LPR 16
++#define R 2
++#include "cece_ex.glsl"
+diff --git a/engine/shaders/xg8_64_8_2.comp b/engine/shaders/xg8_64_8_2.comp
+new file mode 100644
+index 0000000..a830506
+--- /dev/null
++++ b/engine/shaders/xg8_64_8_2.comp
+@@ -0,0 +1,8 @@
++#version 460
++#extension GL_GOOGLE_include_directive : require
++#define TIPO 8
++#define ABAJO 0
++#define LOCAL 64u
++#define LPR 8
++#define R 2
++#include "cece_ex.glsl"
 diff --git a/engine/shaders/xreg.glsl b/engine/shaders/xreg.glsl
 index 01db517..fa83aa8 100644
 --- a/engine/shaders/xreg.glsl
@@ -375,7 +1818,7 @@ index 01db517..fa83aa8 100644
      uint blk = row * ((cols >> 8) * bsz) + (j >> 3) * bsz;
      return iq_dot32_r(kind, w, grid, blk, j & 7u, xr);
 diff --git a/engine/src/gmodel.rs b/engine/src/gmodel.rs
-index a1e10bb..43a25e1 100644
+index a1e10bb..a613432 100644
 --- a/engine/src/gmodel.rs
 +++ b/engine/src/gmodel.rs
 @@ -5,6 +5,9 @@ use std::collections::HashMap;
@@ -388,7 +1831,23 @@ index a1e10bb..43a25e1 100644
  pub const NB: usize = 256;
  const DF_CK: u64 = 7;
  const NBI: usize = 64;
-@@ -118,6 +121,8 @@ pub struct GpuModel {
+@@ -41,6 +44,15 @@ struct Later {
+     mask: u32,
+ }
+ 
++/// Por dónde va la CPU contestando a la tarjeta en este paso.
++struct Servicio {
++    l: usize,
++    later: std::collections::VecDeque<Later>,
++    cabeza: Vec<u32>,
++    spins: u32,
++    ple: bool,
++}
++
+ #[derive(Clone, Copy)]
+ struct B {
+     a: u64,
+@@ -118,6 +130,8 @@ pub struct GpuModel {
      ho: Host,
      pub max_t: usize,
      pub t_gpu: f64,
@@ -397,7 +1856,21 @@ index a1e10bb..43a25e1 100644
      pub t_experts: f64,
      pub t_host: f64,
      t_fwd: f64,
-@@ -165,6 +170,7 @@ pub struct GpuModel {
+@@ -153,18 +167,20 @@ pub struct GpuModel {
+     exp_sizes: Vec<[usize; 3]>,
+     exp_kind: Vec<[u32; 2]>,
+     moe_x: Vec<bool>,
++    ex: [HashMap<u32, (&'static str, u32)>; 2], // (de cada formato, el programa que mejor va para gate y up, y para down: pick_ex)
+     grid: u64,
+     pub hits: u64,
+     pub misses: u64,
+     pub swaps: u64,
+     zs: Option<Zs>,
+     defer_ple: bool,
+-    ple_req: (u32, u32, u32),
++    ple_req: (Vec<u32>, u32, u32),
+     bank: Option<Bank>,
+     pipe: bool,
      pub mtp: bool,
      ck: HashMap<u64, (B, vk::Buffer, u64)>,
      ck_t: u32,
@@ -405,7 +1878,7 @@ index a1e10bb..43a25e1 100644
      ck_n: u32,
      want_argmax: bool,
      want_all: bool,
-@@ -180,6 +186,7 @@ pub struct GpuModel {
+@@ -180,6 +196,7 @@ pub struct GpuModel {
      pub head_all: bool,
      pub writing: bool,
      pub careful: bool,
@@ -413,7 +1886,51 @@ index a1e10bb..43a25e1 100644
      pub prots: u32,
      pub easy: usize,
      late_run: bool,
-@@ -582,7 +589,7 @@ impl GpuModel {
+@@ -193,6 +210,9 @@ pub struct GpuModel {
+     uq: f32,
+     split: bool,
+     dsplit: bool,
++    partes: bool,
++    giran: Vec<Option<usize>>, // (de cada capa, cuál de state_bytes es su estado grande)
++    gira: bool,
+     part_n: usize,
+     view: bool,
+     life: Vec<f32>,
+@@ -230,7 +250,7 @@ struct Zs {
+     total: u32,
+     cool: usize,
+     redo: u64,
+-    guard: Vec<vk::Buffer>,
++    guard: Vec<B>,
+     late: (u64, vk::Buffer, *mut u8),
+     keep: B,
+     both: B,
+@@ -259,6 +279,7 @@ impl GpuModel {
+         }
+         let mut g = Gpu::new(gpu_index)?;
+         let mut w = HashMap::new();
++        let c4 = cpu.weights().any(|(n, t)| t.ty == 23 && !n.contains("_exps.")) && crate::cece_tarjeta::vale_c4(&mut g);
+         let mut names: Vec<&String> = cpu.weights().map(|(n, _)| n).collect();
+         names.sort();
+         let side8: u32 = std::env::var("LMX_SIDE8").ok().and_then(|v| v.parse().ok()).unwrap_or(2);
+@@ -276,6 +297,8 @@ impl GpuModel {
+                 GpuWeight { kind: "mv_f32", qs: addr, sc: 0, rows: wt.rows, cols: wt.cols }
+             } else if name.ends_with("attn_k_b.weight") || name.ends_with("attn_v_b.weight") {
+                 gpu::upload_weight_q8(&mut g, wt.ty, wt.rows, wt.cols, wt.row_bytes(), wt.bytes())?
++            } else if c4 && wt.ty == 23 && wt.cols % 256 == 0 && wt.cols <= 8192 && wt.rows >= 512 {
++                crate::cece_tarjeta::sube_c4(&mut g, wt.rows, wt.cols, wt.row_bytes(), wt.bytes())?
+             } else if wt.cols % 32 == 0 && ((wt.ty == 30 && side8 >= 1) || (wt.ty == 0 && side8 >= 2)) {
+                 gpu::upload_weight_q8(&mut g, wt.ty, wt.rows, wt.cols, wt.row_bytes(), wt.bytes())?
+             } else {
+@@ -573,6 +596,7 @@ impl GpuModel {
+             state_bytes.push((pb, ps));
+             ikpart.push(Some(B { a: pa, b: pb }));
+         }
++        let giran = (0..c.n_layer).map(|l| ssm[l].filter(|_| !c.shortconv[l]).and_then(|s: B| state_bytes.iter().position(|x: &(vk::Buffer, u64)| x.0 == s.b))).collect();
+         let hl = (3 * c.conv_k.saturating_sub(1).max(1) * dm.r * 4) as u64;
+         let (pa, pb) = g.buffer(hl)?;
+         state_bytes.push((pb, hl));
+@@ -582,7 +606,7 @@ impl GpuModel {
          for &(_, n) in &state_bytes {
              snap_bufs.push(g.buffer(n)?.1);
              base_bufs.push(g.buffer(n)?.1);
@@ -422,7 +1939,7 @@ index a1e10bb..43a25e1 100644
                  trail_bufs.push(g.buffer(n)?.1);
              }
          }
-@@ -602,6 +609,8 @@ impl GpuModel {
+@@ -602,6 +626,8 @@ impl GpuModel {
              8 => Some(12),
              39 => Some(13),
              2 => Some(14),
@@ -431,7 +1948,7 @@ index a1e10bb..43a25e1 100644
              _ => None,
          };
          let mut exp_sizes = Vec::with_capacity(c.n_layer);
-@@ -612,7 +621,7 @@ impl GpuModel {
+@@ -612,7 +638,7 @@ impl GpuModel {
              exp_sizes.push([ex[0].len(), ex[1].len(), ex[2].len()]);
              let ty = cpu.expert_types(moe_l(l));
              match (gpu_kind(ty[0]), gpu_kind(ty[1]), gpu_kind(ty[2])) {
@@ -440,7 +1957,7 @@ index a1e10bb..43a25e1 100644
                  _ => {
                      gpu_exp = false;
                      exp_kind.push([0, 0]);
-@@ -647,7 +656,7 @@ impl GpuModel {
+@@ -647,7 +673,7 @@ impl GpuModel {
          let layer_class: Vec<usize> = layer_size.iter().map(|s| class_size.iter().position(|x| x == s).unwrap_or(0)).collect();
          let margin = std::env::var("LMX_MARGIN_MB").ok().and_then(|v| v.parse::<u64>().ok()).unwrap_or(if cfg!(target_os = "macos") { (vram_budget / 5 >> 20).clamp(1200, 2500) } else if cfg!(target_os = "linux") { 800 } else { 400 }) << 20;
          let dfl_plan = draft;
@@ -449,7 +1966,7 @@ index a1e10bb..43a25e1 100644
          let free = vram_budget.saturating_sub(g.vram_used + margin + mtp_extra);
          let cap = std::env::var("LMX_SLOTS").ok().and_then(|v| v.parse::<usize>().ok()).unwrap_or(usize::MAX);
          let n_attn = kc.iter().filter(|k| k.is_some()).count();
-@@ -704,6 +713,8 @@ impl GpuModel {
+@@ -704,6 +730,8 @@ impl GpuModel {
              ho,
              max_t,
              t_gpu: 0.0,
@@ -458,7 +1975,21 @@ index a1e10bb..43a25e1 100644
              t_experts: 0.0,
              t_host: 0.0,
              t_fwd: 0.0,
-@@ -742,6 +753,7 @@ impl GpuModel {
+@@ -730,18 +758,20 @@ impl GpuModel {
+             exp_sizes,
+             exp_kind,
+             moe_x: Vec::new(),
++            ex: Default::default(),
+             grid,
+             hits: 0,
+             misses: 0,
+             swaps: 0,
+             zs: None,
+             defer_ple: false,
+-            ple_req: (0, 0, 0),
++            ple_req: (Vec::new(), 0, 0),
+             bank: None,
+             pipe: false,
              mtp,
              ck: HashMap::new(),
              ck_t: u32::MAX,
@@ -466,7 +1997,7 @@ index a1e10bb..43a25e1 100644
              ck_n: 1,
              want_argmax: false,
              want_all: false,
-@@ -757,6 +769,7 @@ impl GpuModel {
+@@ -757,6 +787,7 @@ impl GpuModel {
              head_all: false,
              writing: false,
              careful: false,
@@ -474,7 +2005,17 @@ index a1e10bb..43a25e1 100644
              prots: 0,
              easy: 2,
              late_run: false,
-@@ -786,12 +799,15 @@ impl GpuModel {
+@@ -770,6 +801,9 @@ impl GpuModel {
+             uq: 1.0,
+             split: false,
+             dsplit: false,
++            partes: std::env::var("LMX_NOPARTES").is_err(),
++            giran,
++            gira: false,
+             part_n,
+             view: false,
+             life: vec![0.0; c.n_layer * c.n_expert],
+@@ -786,15 +820,20 @@ impl GpuModel {
              stream_cap,
              streamed: 0,
          };
@@ -483,15 +2024,22 @@ index a1e10bb..43a25e1 100644
 +        }
          gm.prots = gm.prots_all(gm.prot);
          gm.pick_head()?;
++        crate::cece_tarjeta::elige(&mut gm.g, &gm.w, gm.mtp || draft || crate::cece::copia())?;
          if gpu_exp && n > 0 {
              gm.pick_moe()?;
++            gm.pick_ex()?;
          }
 -        if gpu_exp && n > 0 && std::env::var("LMX_NOZS").is_err() {
 +        if gpu_exp && n > 0 && std::env::var("LMX_NOZS").is_err() && gm.busca_buzon()? {
              let stride = (128 + 2 * dm.h + 63) & !63;
-             let mail = gm.g.mailbox_buffer(((c.n_layer * ZT * stride + 64 + dm.pe) * 4) as u64)?;
-             unsafe { std::ptr::write_bytes(mail.2, 0, (c.n_layer * ZT * stride + 64 + dm.pe) * 4) };
-@@ -803,19 +819,24 @@ impl GpuModel {
+-            let mail = gm.g.mailbox_buffer(((c.n_layer * ZT * stride + 64 + dm.pe) * 4) as u64)?;
+-            unsafe { std::ptr::write_bytes(mail.2, 0, (c.n_layer * ZT * stride + 64 + dm.pe) * 4) };
++            let mail = gm.g.mailbox_buffer(((c.n_layer * ZT * stride + 64 + ZT * dm.pe) * 4) as u64)?;
++            unsafe { std::ptr::write_bytes(mail.2, 0, (c.n_layer * ZT * stride + 64 + ZT * dm.pe) * 4) };
+             let (sa, sb) = gm.g.buffer((c.n_layer * dm.ne * 4) as u64)?;
+             let (aa, ab) = gm.g.buffer((n * 8) as u64)?;
+             let (ta, tb) = gm.g.buffer((ZT * (8 + 8 * dm.nu) * 4) as u64)?;
+@@ -803,26 +842,32 @@ impl GpuModel {
              gm.g.fill_u32(sb, (c.n_layer * dm.ne * 4) as u64, u32::MAX);
              gm.g.submit_wait()?;
              gm.sc.insert("slot_addr", B { a: aa, b: ab });
@@ -527,7 +2075,16 @@ index a1e10bb..43a25e1 100644
                  if let Some(v) = std::env::var("LMX_ZS_POLLS").ok().and_then(|v| v.parse::<u32>().ok()) {
                      iters = v.max(1);
                      total = iters.saturating_mul(4);
-@@ -836,7 +857,7 @@ impl GpuModel {
+                 }
+                 for i in 0..gm.state_bytes.len() {
+                     let n = gm.state_bytes[i].1;
+-                    guard.push(gm.g.buffer(n)?.1);
++                    let (a, b) = gm.g.buffer(n)?;
++                    guard.push(B { a, b });
+                 }
+                 crate::ipc::log("info", format!("gpu wait budget {iters} polls per wait, {total} per step ({:.2} us each)", per * 1e6));
+             }
+@@ -836,7 +881,7 @@ impl GpuModel {
          }
          let dfl = draft;
          let ck_slots = if dfl { DF_CK } else { 1 };
@@ -536,7 +2093,154 @@ index a1e10bb..43a25e1 100644
              let ksz = (4 * ihd * 4) as u64;
              let mut states: Vec<(B, u64)> = Vec::new();
              for l in 0..gm.conv.len() {
-@@ -1709,7 +1730,7 @@ impl GpuModel {
+@@ -1248,7 +1293,11 @@ impl GpuModel {
+             .addr(self.ck_of(ss.a))
+             .u32(self.ck_t)
+             .u32(self.ck_n)
+-            .u32(self.ck_stride(ss.a));
++            .u32(self.ck_stride(ss.a))
++            .addr(self.giran[l].filter(|_| self.gira).and_then(|i| self.zs.as_ref().map(|z| z.guard[i].a)).unwrap_or(ss.a));
++        if self.gira {
++            self.da_la_vuelta(l);
++        }
+         self.g.dispatch("gdn_step", &p, (dm.vh * dm.d / 32) as u32);
+         self.g.barrier();
+         let nw = self.w[&format!("blk.{l}.ssm_norm.weight")].qs;
+@@ -1556,19 +1605,126 @@ impl GpuModel {
+         self.put_host_u32(ho.meta, &tab);
+         self.g.copy(self.hin.1, (ho.meta * 4) as u64, meta.b, 0, (tab.len() * 4) as u64);
+         self.g.barrier();
+-        let x = self.moe_x.get(l).copied().unwrap_or(false);
+         let p = Push::new().addr(meta.a).addr(m).addr(hh.a).addr(meta.a).u32(h as u32).u32(ff as u32).u32(0).addr(self.grid).u32(kg).addr(ext.0).u32(ext.1).u32(ext.2);
+-        if x {
+-            self.g.dispatch2("moe1_gux", &p, ff.div_ceil(8) as u32, hits.len() as u32);
+-        } else {
+-            self.g.dispatch2("moe1_gu", &p, ff as u32, hits.len() as u32);
+-        }
++        let (gu, dn) = (self.prog_ex(l, 0, m), self.prog_ex(l, 1, hh.a));
++        self.g.dispatch2(gu.0, &p, (ff as u32).div_ceil(gu.1), hits.len() as u32);
+         self.g.barrier();
+         let p = Push::new().addr(meta.a).addr(hh.a).addr(yh.a).addr(meta.a).u32(ff as u32).u32(h as u32).u32(hits.len() as u32).u32(0).addr(self.grid).u32(kd).addr(ext.0).u32(ext.1).u32(ext.2);
+-        self.g.dispatch(if x { "moe1_dnx" } else { "moe1_down" }, &p, h.div_ceil(16) as u32);
++        self.g.dispatch(dn.0, &p, (h as u32).div_ceil(dn.1));
+         self.g.barrier();
+     }
+ 
++    /// Con qué programa se calculan los expertos de una palabra en esta capa (0: gate y up; 1: down), y cuántas filas hace cada grupo.
++    fn prog_ex(&self, l: usize, parte: usize, x: u64) -> (&'static str, u32) {
++        if let Some(p) = self.ex[parte].get(&self.exp_kind[l][parte]).filter(|_| x % 16 == 0) {
++            return *p;
++        }
++        match (self.moe_x.get(l).copied().unwrap_or(false), parte) {
++            (true, 0) => ("moe1_gux", 8),
++            (false, 0) => ("moe1_gu", 1),
++            (true, _) => ("moe1_dnx", 16),
++            _ => ("moe1_down", 16),
++        }
++    }
++
++    /// ⚡ Los programas de cece_ex.glsl contra los de siempre, con expertos inventados en los huecos de la tarjeta (aún vacíos): se quedan los que
++    /// den lo mismo y tarden menos.
++    fn pick_ex(&mut self) -> Result<(), String> {
++        let (h, ff, nu) = (self.dm.h, self.dm.ff, self.dm.nu.clamp(1, 8));
++        if self.g.relays() || self.act_mode() != 0 || h % 256 != 0 || ff % 256 != 0 || std::env::var("LMX_NOMEJOR").is_ok() {
++            return Ok(());
++        }
++        for parte in 0..2 {
++            let mut vistos: Vec<u32> = Vec::new();
++            for l in 0..self.exp_kind.len() {
++                let k = self.exp_kind[l][parte];
++                let Some(bloque) = [(4u32, 66usize), (5, 74), (7, 98), (8, 110)].iter().find(|b| b.0 == k).map(|b| b.1) else { continue };
++                if self.exp_kind[l] == [0, 0] || vistos.contains(&k) {
++                    continue;
++                }
++                vistos.push(k);
++                self.pick_ex_de(l, parte, k, bloque, h, ff, nu)?;
++            }
++        }
++        Ok(())
++    }
++
++    fn pick_ex_de(&mut self, l: usize, parte: usize, k: u32, bloque: usize, h: usize, ff: usize, nu: usize) -> Result<(), String> {
++        let [gs, us, ds] = self.exp_sizes[l];
++        let cls = self.layer_class[l];
++        let huecos: Vec<(u64, vk::Buffer, u64)> = self.slots.iter().zip(&self.slot_class).filter(|(_, c)| **c == cls).map(|(s, _)| *s).take(6 * nu).collect();
++        if huecos.len() < nu {
++            return Ok(());
++        }
++        let (desde, cuanto) = if parte == 0 { (0, gs + us) } else { (gs + us, ds) };
++        let mut az = 7u32;
++        for (_, buf, off) in &huecos {
++            let mut d = vec![0u8; cuanto];
++            d.chunks_exact_mut(4).for_each(|b| {
++                az = az.wrapping_mul(1664525).wrapping_add(1013904223);
++                b.copy_from_slice(&(az ^ az >> 15).to_le_bytes());
++            });
++            d.chunks_exact_mut(bloque).for_each(|b| b[1] = 0x10 + (b[1] & 7)); // (la escala de cada bloque, un número normal)
++            self.g.upload(*buf, off + desde as u64, &d)?;
++        }
++        let tandas = huecos.len() / nu;
++        let tab: Vec<u8> = huecos.iter().take(tandas * nu).flat_map(|s| [s.0, s.0 + gs as u64, s.0 + (gs + us) as u64]).collect::<Vec<u64>>().chunks_exact(3).flat_map(|a| [a[0] as u32, (a[0] >> 32) as u32, a[1] as u32, (a[1] >> 32) as u32, a[2] as u32, (a[2] >> 32) as u32, 0, 0.125f32.to_bits()]).flat_map(|v| v.to_le_bytes()).collect();
++        let antes = self.g.vram_used;
++        let (ta, tb) = self.g.buffer(tab.len() as u64)?;
++        self.g.upload(tb, 0, &tab)?;
++        let nx = h.max(nu * ff);
++        let x: Vec<u8> = (0..nx).flat_map(|i| (((i * 37 % 101) as f32 - 50.0) * 0.02).to_le_bytes()).collect();
++        let (xa, xb) = self.g.buffer((nx * 4) as u64)?;
++        self.g.upload(xb, 0, &x)?;
++        let (ya, yb) = self.g.buffer((nx * 4) as u64)?;
++        let (grid, eb) = (self.grid, self.ebias);
++        let pasa = |g: &mut Gpu, pipe: (&'static str, u32), veces: usize| -> Result<f64, String> {
++            let t = Instant::now();
++            for v in 0..veces {
++                let tr = ta + (v % tandas * nu * 32) as u64;
++                if parte == 0 {
++                    let p = Push::new().addr(tr).addr(xa).addr(ya).addr(tr).u32(h as u32).u32(ff as u32).u32(0).addr(grid).u32(k).addr(eb).u32(0).u32(0);
++                    g.dispatch2(pipe.0, &p, (ff as u32).div_ceil(pipe.1), nu as u32);
++                } else {
++                    let p = Push::new().addr(tr).addr(xa).addr(ya).addr(tr).u32(ff as u32).u32(h as u32).u32(nu as u32).u32(0).addr(grid).u32(k).addr(eb).u32(0).u32(0);
++                    g.dispatch(pipe.0, &p, (h as u32).div_ceil(pipe.1));
++                }
++                g.barrier();
++            }
++            g.submit_wait()?;
++            Ok(t.elapsed().as_secs_f64() / veces as f64)
++        };
++        let sale = if parte == 0 { nu * ff } else { h };
++        let viejo = self.prog_ex(l, parte, 1);
++        pasa(&mut self.g, viejo, 1)?;
++        let bueno = self.g.download_f32(yb, 0, sale)?;
++        let mide = |g: &mut Gpu, p| -> Result<f64, String> { Ok((0..3).map(|_| pasa(g, p, 12)).collect::<Result<Vec<_>, _>>()?.into_iter().fold(f64::MAX, f64::min)) };
++        let antes_t = mide(&mut self.g, viejo)?;
++        let mut mejor = (antes_t * 0.97, None);
++        for p in crate::cece_tarjeta::de_expertos(k, parte) {
++            if !crate::cece_tarjeta::pon(&mut self.g, p) {
++                continue;
++            }
++            pasa(&mut self.g, (p.0, p.4), 1)?;
++            if !crate::cece_tarjeta::igual(&bueno, &self.g.download_f32(yb, 0, sale)?, 1e-4) {
++                continue;
++            }
++            let t = mide(&mut self.g, (p.0, p.4))?;
++            if t < mejor.0 {
++                mejor = (t, Some((p.0, p.4)));
++            }
++        }
++        for _ in 0..3 {
++            self.g.suelta_ultimo();
++        }
++        self.g.vram_used = antes;
++        if let Some(p) = mejor.1 {
++            self.ex[parte].insert(k, p);
++        }
++        crate::ipc::log("info", format!("experts on the card, {} (format {k}): {:.1} us now, {:.1} us before{}", ["gate and up", "down"][parte], mejor.0.min(antes_t) * 1e6, antes_t * 1e6, mejor.1.map(|p| format!(", {}", p.0)).unwrap_or_default()));
++        Ok(())
++    }
++
+     pub fn mtp_fill(&mut self, src_tok: Option<usize>, tok: u32, pos: usize) -> Result<(), String> {
+         self.mtp_step(src_tok, tok, pos, false).map(|_| ())
+     }
+@@ -1709,7 +1865,7 @@ impl GpuModel {
              return Err("too many tokens to verify".into());
          }
          self.ck_t = 0;
@@ -545,7 +2249,57 @@ index a1e10bb..43a25e1 100644
          self.want_all = true;
          self.want_argmax = argmax;
          let r = self.forward_batch(sess, toks, true);
-@@ -1932,7 +1953,7 @@ impl GpuModel {
+@@ -1745,6 +1901,18 @@ impl GpuModel {
+         Ok(())
+     }
+ 
++    /// El estado de esta capa pasa a ser el que estaba guardado, y al revés.
++    fn da_la_vuelta(&mut self, l: usize) {
++        let (Some(i), Some(z)) = (self.giran[l], self.zs.as_mut()) else { return };
++        let Some(s) = self.ssm[l].as_mut() else { return };
++        let antes = *s;
++        std::mem::swap(s, &mut z.guard[i]);
++        self.state_bytes[i].0 = s.b;
++        if let Some((ck, _, size)) = self.ck.remove(&antes.a) {
++            self.ck.insert(s.a, (ck, s.b, size));
++        }
++    }
++
+     fn ck_of(&self, state: u64) -> u64 {
+         self.ck.get(&state).map(|c| c.0.a).unwrap_or(state)
+     }
+@@ -1754,7 +1922,7 @@ impl GpuModel {
+         let (m, bh, yx) = (self.s("m"), self.s("bh"), self.s("yexp"));
+         let [kg, kd] = self.exp_kind[l];
+         let grid = self.grid;
+-        let x = self.moe_x.get(l).copied().unwrap_or(false);
++        let (gu, dn) = (self.prog_ex(l, 0, m.a), self.prog_ex(l, 1, bh.a));
+         let ts = 8 + 8 * dm.nu;
+         let tab = self.zs.as_ref().unwrap().tab;
+         if let Some(o) = both {
+@@ -1771,11 +1939,7 @@ impl GpuModel {
+         for t in 0..alone {
+             let tb = tab.a + (t * ts * 4) as u64;
+             let p = Push::new().addr(tb + 32).addr(m.at(t * dm.h)).addr(bh.at(t * dm.nu * dm.ff)).addr(tb).u32(dm.h as u32).u32(dm.ff as u32).u32(1).addr(grid).u32(kg).addr(self.ebias).u32(self.act_mode()).u32((l * dm.ne) as u32);
+-            if x {
+-                self.g.dispatch2("moe1_gux", &p, dm.ff.div_ceil(8) as u32, dm.nu as u32);
+-            } else {
+-                self.g.dispatch2("moe1_gu", &p, dm.ff as u32, dm.nu as u32);
+-            }
++            self.g.dispatch2(gu.0, &p, (dm.ff as u32).div_ceil(gu.1), dm.nu as u32);
+         }
+         if alone > 0 {
+             self.g.barrier();
+@@ -1783,7 +1947,7 @@ impl GpuModel {
+         for t in 0..alone {
+             let tb = tab.a + (t * ts * 4) as u64;
+             let p = Push::new().addr(tb + 32).addr(bh.at(t * dm.nu * dm.ff)).addr(yx.at(t * dm.h)).addr(tb).u32(dm.ff as u32).u32(dm.h as u32).u32(0).u32(1).addr(grid).u32(kd).addr(self.ebias).u32(self.act_mode()).u32((l * dm.ne) as u32);
+-            self.g.dispatch(if x { "moe1_dnx" } else { "moe1_down" }, &p, dm.h.div_ceil(16) as u32);
++            self.g.dispatch(dn.0, &p, (dm.h as u32).div_ceil(dn.1));
+         }
+     }
+ 
+@@ -1932,7 +2096,7 @@ impl GpuModel {
          }
          let from = l.checked_sub(self.lag).filter(|&f| self.late_ok(f));
          let late = self.zs.as_ref().unwrap().late.0 + (from.unwrap_or(0) * (LATE_HEAD + ZT * dm.h) * 4) as u64;
@@ -554,7 +2308,7 @@ index a1e10bb..43a25e1 100644
          self.g.dispatch("wait2", &p, 1);
          self.g.barrier();
          let routed = mail_l + ((128 + dm.h) * 4) as u64;
-@@ -1983,10 +2004,7 @@ impl GpuModel {
+@@ -1983,10 +2147,7 @@ impl GpuModel {
      fn work_out(&mut self, l: usize, ms: &[f32], n: usize, groups: &[(usize, Vec<(usize, f32)>)]) -> Vec<f32> {
          let cpu = Arc::clone(&self.cpu);
          let t = Instant::now();
@@ -566,7 +2320,34 @@ index a1e10bb..43a25e1 100644
          let y = if n == 1 {
              let idx: Vec<usize> = groups.iter().map(|g| g.0).collect();
              let wts: Vec<f32> = groups.iter().map(|g| g.1[0].1).collect();
-@@ -2016,8 +2034,9 @@ impl GpuModel {
+@@ -2000,24 +2161,31 @@ impl GpuModel {
+         y
+     }
+ 
+-    fn serve_zs(&mut self, n: usize) -> Result<(), String> {
++    fn con_zs(&self, n: usize) -> bool {
++        n == 1 || n <= ZT && std::env::var("LMX_NOZSN").is_err()
++    }
++
++    /// Lo que la tarjeta le pide a la CPU en este paso.  Con `espera`, hasta la última capa; sin ella, solo lo que ya haya pedido (la CPU
++    /// sigue apuntando las capas que faltan mientras la tarjeta empieza con las primeras).
++    fn serve_zs(&mut self, n: usize, s: &mut Servicio, espera: bool) -> Result<(), String> {
+         let cpu = Arc::clone(&self.cpu);
+         let (h, ne, nl, nu) = (self.dm.h, self.dm.ne, cpu.cfg.n_layer, self.dm.nu);
+         let (base, stride, seq, land) = {
+             let z = self.zs.as_ref().unwrap();
+             (z.mail.2 as *mut u32, z.stride, z.seq, z.late.2 as *mut u32)
+         };
+-        if self.defer_ple {
+-            self.defer_ple = false;
++        if s.ple {
++            s.ple = false;
+             let th = Instant::now();
+-            let (t, h1, h2) = self.ple_req;
+-            let e = cpu.ple_embed_batch(&[t], h1, h2);
++            let (ts, h1, h2) = std::mem::take(&mut self.ple_req);
++            let e = cpu.ple_embed_batch(&ts, h1, h2);
+             let pb = unsafe { base.add(nl * ZT * stride) };
              for (i, v) in e.iter().enumerate() {
                  unsafe { std::ptr::write_volatile(pb.add(64 + i), v.to_bits()) };
              }
@@ -577,7 +2358,7 @@ index a1e10bb..43a25e1 100644
              self.t_host += th.elapsed().as_secs_f64();
          }
          let post = |l: usize, mask: u32, y: &[f32]| {
-@@ -2026,11 +2045,13 @@ impl GpuModel {
+@@ -2026,26 +2194,34 @@ impl GpuModel {
                  unsafe { std::ptr::copy_nonoverlapping(y[t * h..].as_ptr() as *const u32, p.add(LATE_HEAD + t * h), h) };
              }
              unsafe { std::ptr::write_volatile(p.add(1), mask) };
@@ -586,13 +2367,16 @@ index a1e10bb..43a25e1 100644
              unsafe { std::ptr::write_volatile(p, seq) };
 +            crate::cece_ritmo::suelta();
          };
-         let mut later: std::collections::VecDeque<Later> = std::collections::VecDeque::new();
-         let mut l = 0;
-+        let mut cabeza = vec![0u32; n * 32];
+-        let mut later: std::collections::VecDeque<Later> = std::collections::VecDeque::new();
+-        let mut l = 0;
++        let Servicio { l: capa, later, cabeza, spins, .. } = s;
++        let mut l = *capa;
++        cabeza.resize(n * 32, 0);
          let mut idle = Instant::now();
-         let mut spins = 0u32;
+-        let mut spins = 0u32;
          while l < nl || !later.is_empty() {
-@@ -2039,6 +2060,10 @@ impl GpuModel {
+             if l < nl && self.dense[l] {
+                 l += 1;
                  continue;
              }
              if unsafe { std::ptr::read_volatile(base.add(ZS_DOOM)) } == seq {
@@ -603,7 +2387,27 @@ index a1e10bb..43a25e1 100644
                  return Ok(());
              }
              let ready = l < nl && self.marks.get(l).map(|m| self.g.told(*m)).unwrap_or(true) && (0..n).all(|t| unsafe { std::ptr::read_volatile(base.add((l * ZT + t) * stride)) } == seq);
-@@ -2071,7 +2096,10 @@ impl GpuModel {
+             if !ready {
+                 let Some(mut job) = later.pop_front() else {
+-                    spins = spins.wrapping_add(1);
+-                    if spins % 4096 == 0 && idle.elapsed().as_secs_f64() > if cfg!(target_os = "macos") { 45.0 } else { 10.0 } {
++                    if !espera {
++                        break;
++                    }
++                    *spins = spins.wrapping_add(1);
++                    if *spins % 4096 == 0 && idle.elapsed().as_secs_f64() > if cfg!(target_os = "macos") { 45.0 } else { 10.0 } {
+                         return Err("the GPU stopped responding".into());
+                     }
+                     std::hint::spin_loop();
+@@ -2066,12 +2242,18 @@ impl GpuModel {
+                     later.push_front(job);
+                 }
+                 idle = Instant::now();
++                if !espera {
++                    break;
++                }
+                 continue;
+             }
              std::sync::atomic::fence(std::sync::atomic::Ordering::Acquire);
              self.t_gpu += idle.elapsed().as_secs_f64();
              let lp = unsafe { base.add(l * ZT * stride) };
@@ -615,7 +2419,7 @@ index a1e10bb..43a25e1 100644
              let mut kinds: [Vec<(usize, Vec<(usize, f32)>)>; 2] = [Vec::new(), Vec::new()];
              let mut mask = 0u32;
              let mut picked: Vec<usize> = Vec::with_capacity(n * nu);
-@@ -2117,9 +2145,8 @@ impl GpuModel {
+@@ -2117,9 +2299,8 @@ impl GpuModel {
              if !now.is_empty() || !slow.is_empty() {
                  ms = vec![0f32; n * h];
                  for t in 0..n {
@@ -627,7 +2431,7 @@ index a1e10bb..43a25e1 100644
                  }
              }
              if slow.is_empty() {
-@@ -2128,9 +2155,8 @@ impl GpuModel {
+@@ -2128,9 +2309,8 @@ impl GpuModel {
                  }
              } else {
                  slow.sort_by_key(|g| g.0);
@@ -639,7 +2443,7 @@ index a1e10bb..43a25e1 100644
                  }
              }
              if !now.is_empty() {
-@@ -2139,8 +2165,9 @@ impl GpuModel {
+@@ -2139,8 +2319,9 @@ impl GpuModel {
                  for t in 0..n {
                      unsafe { std::ptr::copy_nonoverlapping(y[t * h..].as_ptr() as *const u32, lp.add(t * stride + 128 + h), h) };
                  }
@@ -650,7 +2454,19 @@ index a1e10bb..43a25e1 100644
              }
              if let Some(m) = self.marks.get(l) {
                  self.g.reply(*m);
-@@ -2292,8 +2319,13 @@ impl GpuModel {
+@@ -2149,9 +2330,10 @@ impl GpuModel {
+                 later.push_back(Later { l, ms, groups: slow, at: 0, y: Vec::new(), mask });
+             }
+             l += 1;
+-            spins = 0;
++            *spins = 0;
+             idle = Instant::now();
+         }
++        *capa = l;
+         Ok(())
+     }
+ 
+@@ -2292,8 +2474,13 @@ impl GpuModel {
              }
              ahead.push(key);
          }
@@ -666,7 +2482,7 @@ index a1e10bb..43a25e1 100644
          if cfg!(target_os = "macos") {
              let moves: Vec<(vk::Buffer, u64, Vec<&[u8]>)> = picks.iter().map(|&(key, slot)| (self.slots[slot].1, self.slots[slot].2, cpu.expert_bytes(key / ne, key % ne).to_vec())).collect();
              self.g.stage_all(&moves)?;
-@@ -2317,7 +2349,7 @@ impl GpuModel {
+@@ -2317,7 +2504,7 @@ impl GpuModel {
      pub fn take_stats(&mut self, tokens: usize) -> String {
          let n = tokens.max(1) as f64;
          let s = format!(
@@ -675,7 +2491,7 @@ index a1e10bb..43a25e1 100644
              self.t_fwd * 1000.0 / n,
              self.g.t_submit * 1000.0 / n,
              self.g.t_fence * 1000.0 / n,
-@@ -2325,9 +2357,11 @@ impl GpuModel {
+@@ -2325,9 +2512,11 @@ impl GpuModel {
              self.t_experts * 1000.0 / n,
              self.slow_calls,
              self.t_slow * 1000.0,
@@ -688,7 +2504,7 @@ index a1e10bb..43a25e1 100644
              self.slot_of.len(),
              self.slots.len(),
              100.0 * self.hits as f64 / (self.hits + self.misses).max(1) as f64,
-@@ -2343,6 +2377,7 @@ impl GpuModel {
+@@ -2343,6 +2532,7 @@ impl GpuModel {
          self.n_pick = 0;
          self.n_uniq = 0;
          self.t_gpu = 0.0;
@@ -696,7 +2512,7 @@ index a1e10bb..43a25e1 100644
          self.t_experts = 0.0;
          self.t_host = 0.0;
          self.t_fwd = 0.0;
-@@ -2394,6 +2429,16 @@ impl GpuModel {
+@@ -2394,6 +2584,16 @@ impl GpuModel {
          cand.truncate(most);
          let ne = self.dm.ne;
          let cpu = Arc::clone(&self.cpu);
@@ -713,7 +2529,7 @@ index a1e10bb..43a25e1 100644
          let mut moves: Vec<(vk::Buffer, u64, Vec<&[u8]>)> = Vec::new();
          for (i, (cnt, key)) in cand.into_iter().enumerate() {
              let kc = self.layer_class[key / ne];
-@@ -2479,10 +2524,7 @@ impl GpuModel {
+@@ -2479,10 +2679,7 @@ impl GpuModel {
              heavy.truncate(room);
              if !heavy.is_empty() {
                  let t0 = Instant::now();
@@ -725,7 +2541,7 @@ index a1e10bb..43a25e1 100644
                  let dst = RawPtr(sptr);
                  let cpu2 = Arc::clone(&cpu);
                  crate::pool::get().run(heavy.len(), |k| {
-@@ -2538,10 +2580,7 @@ impl GpuModel {
+@@ -2538,10 +2735,7 @@ impl GpuModel {
                  }
              }
          }
@@ -737,7 +2553,7 @@ index a1e10bb..43a25e1 100644
          let items = tab.len() / 8;
          let (m, meta, bh, yexp) = (self.s("m"), self.s("meta"), self.s("bh"), self.s("yexp"));
          let hb = self.hin.1;
-@@ -2609,6 +2648,36 @@ impl GpuModel {
+@@ -2609,6 +2803,36 @@ impl GpuModel {
          Ok(())
      }
  
@@ -774,7 +2590,7 @@ index a1e10bb..43a25e1 100644
      fn mark_cold(&mut self, dt: f64, experts: usize) {
          if experts == 0 {
              return;
-@@ -2645,10 +2714,7 @@ impl GpuModel {
+@@ -2645,10 +2869,7 @@ impl GpuModel {
          }
          self.hits += hit_list.len() as u64;
          self.misses += miss_idx.len() as u64;
@@ -786,7 +2602,7 @@ index a1e10bb..43a25e1 100644
          let (m, yh) = (self.s("m"), self.s("yh"));
          if !hit_list.is_empty() {
              self.experts_gpu(l, &hit_list, m.a, yh);
-@@ -2678,6 +2744,11 @@ impl GpuModel {
+@@ -2678,6 +2899,11 @@ impl GpuModel {
          let t0 = Instant::now();
          let r = self.forward_inner(sess, toks, want_logits);
          self.t_fwd += t0.elapsed().as_secs_f64();
@@ -798,7 +2614,24 @@ index a1e10bb..43a25e1 100644
          r
      }
  
-@@ -2779,7 +2850,7 @@ impl GpuModel {
+@@ -2692,13 +2918,14 @@ impl GpuModel {
+             return Err(format!("context limit of {} tokens reached", self.max_t));
+         }
+         self.ensure_kv(pos0 + n)?;
++        self.gira = false;
+         if n > NB || (n >= PIPE_MIN && self.bank.is_some() && std::env::var("LMX_NOPIPE").is_err()) {
+             return self.forward_pipe(sess, toks, want_logits);
+         }
+-        let defer = n == 1 && self.zs_live() && self.cpu.cfg.ple_layer.is_some() && self.may_defer() && std::env::var("LMX_NODEFER").is_err();
++        let defer = self.con_zs(n) && self.zs_live() && self.cpu.cfg.ple_layer.is_some() && self.may_defer() && std::env::var("LMX_NODEFER").is_err();
+         self.prologue_ex(toks, pos0, sess.h1, sess.h2, defer);
+         self.defer_ple = defer;
+-        self.ple_req = (toks[0], sess.h1, sess.h2);
++        self.ple_req = (toks.to_vec(), sess.h1, sess.h2);
+         let x = self.s("x");
+         self.forward_layers(sess, toks, want_logits, x)
+     }
+@@ -2779,7 +3006,7 @@ impl GpuModel {
                  let z = self.zs.as_ref().unwrap();
                  let off = (c.n_layer * ZT * z.stride * 4) as u64;
                  let (mail_a, mail_b, seq) = (z.mail.0 + off, z.mail.1, z.seq);
@@ -807,7 +2640,75 @@ index a1e10bb..43a25e1 100644
                  self.g.dispatch("waitf", &p, 1);
                  self.g.barrier();
                  let eb = self.s("e");
-@@ -3074,7 +3145,94 @@ impl GpuModel {
+@@ -2974,7 +3201,7 @@ impl GpuModel {
+         let n = toks.len();
+         let pos0 = sess.pos;
+         let before = (sess.pos, sess.h1, sess.h2);
+-        let zs = n <= ZT && self.zs_live() && (n == 1 || std::env::var("LMX_NOZSN").is_err());
++        let zs = self.con_zs(n) && self.zs_live();
+         let mut guarded = false;
+         let relayed = zs && self.relayed();
+         self.marks = if relayed { vec![0; c.n_layer] } else { Vec::new() };
+@@ -2995,14 +3222,30 @@ impl GpuModel {
+             }
+         }
+         if guarded {
++            // (los estados grandes no se copian: el paso los deja escritos aparte, ver gdn_step)
+             let guard = self.zs.as_ref().map(|z| z.guard.clone()).unwrap_or_default();
+             for i in 0..self.state_bytes.len().min(guard.len()) {
+                 let (src, size) = self.state_bytes[i];
+-                self.g.copy(src, 0, guard[i], 0, size);
++                if !self.giran.contains(&Some(i)) {
++                    self.g.copy(src, 0, guard[i].b, 0, size);
++                }
+             }
+             self.g.barrier();
+         }
++        // La tarjeta empieza con las primeras capas mientras se le apuntan las demás: si no, estaba parada esas dos o tres milésimas en cada palabra.
++        let mut serv = Servicio { l: 0, later: Default::default(), cabeza: Vec::new(), spins: 0, ple: self.defer_ple };
++        let parte = zs && !relayed && !self.g.timing() && self.partes;
++        let ple = c.ple_layer.filter(|_| self.defer_ple).unwrap_or(0);
++        let mut puesta = false;
++        self.gira = guarded;
+         for l in 0..c.n_layer {
++            if parte && l > ple && (l == ple + 1 || l == ple + 8) {
++                self.g.parte()?;
++                puesta = true;
++            }
++            if puesta {
++                self.serve_zs(n, &mut serv, false)?;
++            }
+             let al = self.layer_pre(l, pos0, n);
+             if zs && self.dense[l] {
+                 self.dense_out(n);
+@@ -3030,6 +3273,8 @@ impl GpuModel {
+             }
+             self.ffn_back(l, al, n);
+         }
++        self.defer_ple = false;
++        self.gira = false;
+         let _ = (dm, x);
+         if self.drafter.is_some() {
+             self.tap_row = 0;
+@@ -3043,7 +3288,7 @@ impl GpuModel {
+         if !want_logits {
+             if zs {
+                 self.g.submit()?;
+-                let served = self.serve_zs(n);
++                let served = self.serve_zs(n, &mut serv, true);
+                 self.g.reply_all();
+                 served?;
+             }
+@@ -3059,7 +3304,7 @@ impl GpuModel {
+         let k = self.record_head(n);
+         if zs {
+             self.g.submit()?;
+-            let served = self.serve_zs(n);
++            let served = self.serve_zs(n, &mut serv, true);
+             self.g.reply_all();
+             served?;
+         }
+@@ -3074,7 +3319,94 @@ impl GpuModel {
      }
  
      fn zs_live(&self) -> bool {
@@ -903,7 +2804,29 @@ index a1e10bb..43a25e1 100644
      }
  
      fn zs_doomed(&self) -> bool {
-@@ -3482,7 +3640,7 @@ impl GpuModel {
+@@ -3097,7 +3429,12 @@ impl GpuModel {
+         self.g.barrier();
+         for i in 0..self.state_bytes.len().min(guard.len()) {
+             let (dst, size) = self.state_bytes[i];
+-            self.g.copy(guard[i], 0, dst, 0, size);
++            if !self.giran.contains(&Some(i)) {
++                self.g.copy(guard[i].b, 0, dst, 0, size);
++            }
++        }
++        for l in 0..self.giran.len() {
++            self.da_la_vuelta(l);
+         }
+         self.g.submit_wait()?;
+         sess.pos = before.0;
+@@ -3188,6 +3525,7 @@ impl GpuModel {
+         self.tap_buf = Some(B { a: d.s["taps"].a, b: d.s["taps"].b });
+         let (nb, dims) = (d.cfg.block, [d.cfg.nh, d.cfg.nkv, d.cfg.hd, d.cfg.window]);
+         let a = [d.s["qn"].a, d.ring_k[0], d.ring_v[0], d.s["att"].a];
++        crate::cece_tarjeta::elige(&mut self.g, &d.w, true)?;
+         self.drafter = Some(d);
+         let need = nb * dims[0] * dims[3].div_ceil(ATTN_SPLIT) * (dims[2] + 2);
+         if dims[2] == 128 && dims[0] / dims[1] <= 8 && need <= self.part_n && a.iter().all(|v| v % 16 == 0) {
+@@ -3482,7 +3820,7 @@ impl GpuModel {
          }
          self.warm_stop.store(false, std::sync::atomic::Ordering::Relaxed);
          let total = crate::os::memory_status().map(|m| m.total).unwrap_or(0);
@@ -912,7 +2835,7 @@ index a1e10bb..43a25e1 100644
          let next = Arc::new(std::sync::atomic::AtomicUsize::new(0));
          let workers = std::env::var("LMX_WARMT").ok().and_then(|v| v.parse::<usize>().ok()).unwrap_or(1);
          let t0 = Instant::now();
-@@ -3503,12 +3661,19 @@ impl GpuModel {
+@@ -3503,12 +3841,19 @@ impl GpuModel {
                          if i >= order.len() || stop.load(std::sync::atomic::Ordering::Relaxed) {
                              break;
                          }
@@ -935,28 +2858,33 @@ index a1e10bb..43a25e1 100644
                              WARM_DONE.fetch_max(i + 1, std::sync::atomic::Ordering::Relaxed);
                          }
 diff --git a/engine/src/gpu.rs b/engine/src/gpu.rs
-index 21827ee..3fe5e94 100644
+index 21827ee..9b3d647 100644
 --- a/engine/src/gpu.rs
 +++ b/engine/src/gpu.rs
-@@ -63,6 +63,8 @@ pub struct Gpu {
+@@ -63,6 +63,13 @@ pub struct Gpu {
      wave: u32,
      porter: Option<Porter>,
      relay: Option<Relay>,
 +    pub buzon: Option<u32>, // (qué memoria usa el buzón con la CPU: la que se ha visto que funciona)
 +    pub atomica: u32,       // (y si hay que mirarlo con operaciones atómicas)
++    pub mejores: HashMap<(&'static str, usize, usize, usize), (&'static str, u32)>, // (cece_tarjeta.rs: por tipo, filas, columnas y palabras a la vez, qué programa y cuántas filas hace cada grupo)
++    pub mejor_c4: HashMap<usize, (&'static str, u32)>,
++    pub malos: Vec<&'static str>,
++    partes: Vec<vk::CommandBuffer>, // (las que ya están en marcha de este paso, y las que sobran de otros)
++    en_marcha: usize,
      share: Vec<u32>,
      _vkc: Vk,
  }
-@@ -243,7 +245,7 @@ impl Gpu {
+@@ -243,7 +250,7 @@ impl Gpu {
          let share = std::iter::once(qfam).chain(tfam).collect();
          let range = [vk::PushConstantRange { stage_flags: vk::ShaderStageFlags::COMPUTE, offset: 0, size: 128 }];
          let layout = unsafe { dev.create_pipeline_layout(&vk::PipelineLayoutCreateInfo::default().push_constant_ranges(&range), None) }.map_err(|e| e.to_string())?;
 -        let mut g = Gpu { dev, queue, pool, cmd, fence, alt, slot: 0, mem, layout, pipes: HashMap::new(), forms: HashMap::new(), staging: None, owned: Vec::new(), arena: Vec::new(), name, vram_used: 0, chunk: ARENA_CHUNK, held: None, recording: false, pending: false, stage_used: 0, t_submit: 0.0, t_fence: 0.0, sync_all: std::env::var("LMX_SYNC").is_ok(), coherent_amd, dot8, prof: None, mm_part: 0, mvi_q: 0, mvi_d: 0, mvi_s: 0, mvi_next: 0, tag: None, wave, porter, relay, share, _vkc: vkc };
-+        let mut g = Gpu { dev, queue, pool, cmd, fence, alt, slot: 0, mem, layout, pipes: HashMap::new(), forms: HashMap::new(), staging: None, owned: Vec::new(), arena: Vec::new(), name, vram_used: 0, chunk: ARENA_CHUNK, held: None, recording: false, pending: false, stage_used: 0, t_submit: 0.0, t_fence: 0.0, sync_all: std::env::var("LMX_SYNC").is_ok(), coherent_amd, dot8, prof: None, mm_part: 0, mvi_q: 0, mvi_d: 0, mvi_s: 0, mvi_next: 0, tag: None, wave, porter, relay, buzon: None, atomica: 0, share, _vkc: vkc };
++        let mut g = Gpu { dev, queue, pool, cmd, fence, alt, slot: 0, mem, layout, pipes: HashMap::new(), forms: HashMap::new(), staging: None, owned: Vec::new(), arena: Vec::new(), name, vram_used: 0, chunk: ARENA_CHUNK, held: None, recording: false, pending: false, stage_used: 0, t_submit: 0.0, t_fence: 0.0, sync_all: std::env::var("LMX_SYNC").is_ok(), coherent_amd, dot8, prof: None, mm_part: 0, mvi_q: 0, mvi_d: 0, mvi_s: 0, mvi_next: 0, tag: None, wave, porter, relay, buzon: None, atomica: 0, mejores: HashMap::new(), mejor_c4: HashMap::new(), malos: Vec::new(), partes: Vec::new(), en_marcha: 0, share, _vkc: vkc };
          g.staging = Some(g.alloc_raw(STAGING, Mem::Upload)?);
          g.mm_part = g.buffer(MM_PART)?.0;
          if std::env::var("LMX_PROF").is_ok() && fams[qfam as usize].timestamp_valid_bits > 0 {
-@@ -289,6 +291,7 @@ impl Gpu {
+@@ -289,6 +296,7 @@ impl Gpu {
              ("attn_mla", ATTN_MLA),
              ("mvn", MVN),
              ("waitf", WAITF),
@@ -964,7 +2892,18 @@ index 21827ee..3fe5e94 100644
              ("mvr_q8", MVR_Q8),
              ("mvr_q8x", MVR_Q8X),
              ("mvr_q4k", MVR_Q4K),
-@@ -386,6 +389,7 @@ impl Gpu {
+@@ -358,6 +366,10 @@ impl Gpu {
+         Ok(())
+     }
+ 
++    pub fn tiene(&self, name: &str) -> bool {
++        self.pipes.contains_key(name)
++    }
++
+     fn pipeline(&self, name: &str, spv: &[u8], with: &[(u32, u32)], full: bool) -> Result<vk::Pipeline, String> {
+         let at: Vec<vk::SpecializationMapEntry> = with.iter().enumerate().map(|(i, w)| vk::SpecializationMapEntry { constant_id: w.0, offset: i as u32 * 4, size: 4 }).collect();
+         let data: Vec<u8> = with.iter().flat_map(|w| w.1.to_le_bytes()).collect();
+@@ -386,6 +398,7 @@ impl Gpu {
              let req = self.dev.get_buffer_memory_requirements(buf);
              let coherent = vk::MemoryPropertyFlags::HOST_VISIBLE | vk::MemoryPropertyFlags::HOST_COHERENT;
              let ti = match kind {
@@ -972,7 +2911,7 @@ index 21827ee..3fe5e94 100644
                  Mem::Device => find_type(&self.mem, req.memory_type_bits, vk::MemoryPropertyFlags::DEVICE_LOCAL, vk::MemoryPropertyFlags::HOST_VISIBLE),
                  Mem::Upload => find_type(&self.mem, req.memory_type_bits, coherent, vk::MemoryPropertyFlags::DEVICE_LOCAL),
                  Mem::Post if !self.coherent_amd && self.has_type(req.memory_type_bits, coherent | vk::MemoryPropertyFlags::HOST_CACHED) => find_type(&self.mem, req.memory_type_bits, coherent | vk::MemoryPropertyFlags::HOST_CACHED, vk::MemoryPropertyFlags::DEVICE_LOCAL),
-@@ -534,6 +538,21 @@ impl Gpu {
+@@ -534,6 +547,21 @@ impl Gpu {
          Ok(out)
      }
  
@@ -994,7 +2933,37 @@ index 21827ee..3fe5e94 100644
      pub fn readback_buffer(&mut self, size: u64) -> Result<(u64, vk::Buffer, *mut u8), String> {
          let b = self.alloc_raw(size.max(256), Mem::Readback)?;
          let out = (b.addr, b.buf, b.ptr);
-@@ -956,6 +975,10 @@ impl Gpu {
+@@ -898,6 +926,29 @@ impl Gpu {
+         Ok(())
+     }
+ 
++    /// Lo apuntado hasta aquí, en marcha ya; y se sigue apuntando.  Lo cierra submit(), que espera a todo.
++    pub fn parte(&mut self) -> Result<(), String> {
++        if !self.recording {
++            return Ok(());
++        }
++        let t0 = std::time::Instant::now();
++        unsafe {
++            if self.en_marcha == self.partes.len() {
++                let mas = self.dev.allocate_command_buffers(&vk::CommandBufferAllocateInfo::default().command_pool(self.pool).level(vk::CommandBufferLevel::PRIMARY).command_buffer_count(1)).map_err(|e| e.to_string())?;
++                self.partes.extend(mas);
++            }
++            self.dev.end_command_buffer(self.cmd).map_err(|e| e.to_string())?;
++            let cbs = [self.cmd];
++            self.dev.queue_submit(self.queue, &[vk::SubmitInfo::default().command_buffers(&cbs)], vk::Fence::null()).map_err(|e| e.to_string())?;
++            std::mem::swap(&mut self.cmd, &mut self.partes[self.en_marcha]);
++            self.en_marcha += 1;
++            self.dev.reset_command_buffer(self.cmd, vk::CommandBufferResetFlags::empty()).map_err(|e| e.to_string())?;
++            self.dev.begin_command_buffer(self.cmd, &vk::CommandBufferBeginInfo::default().flags(vk::CommandBufferUsageFlags::ONE_TIME_SUBMIT)).map_err(|e| e.to_string())?;
++        }
++        self.t_submit += t0.elapsed().as_secs_f64();
++        Ok(())
++    }
++
+     pub fn relays(&self) -> bool {
+         self.relay.is_some()
+     }
+@@ -956,12 +1007,17 @@ impl Gpu {
              return Ok(());
          }
          let t0 = std::time::Instant::now();
@@ -1005,6 +2974,92 @@ index 21827ee..3fe5e94 100644
          unsafe {
              self.dev.wait_for_fences(&[self.fence], true, 60_000_000_000).map_err(|e| e.to_string())?;
              self.dev.reset_fences(&[self.fence]).map_err(|e| e.to_string())?;
+         }
+         self.t_fence += t0.elapsed().as_secs_f64();
+         self.pending = false;
++        self.en_marcha = 0; // (la señal del último llega cuando han acabado también los de antes)
+         self.collect();
+         Ok(())
+     }
+@@ -1137,12 +1193,25 @@ impl RawOut {
+     }
+ }
+ 
++/// El programa que mejor le va a esta matriz con n palabras a la vez, si se ha medido (n: 1, 4 u 8).
++fn mejor(g: &Gpu, w: &GpuWeight, n: usize, x: u64) -> Option<(&'static str, u32)> {
++    if x % 16 != 0 {
++        return None;
++    }
++    g.mejores.get(&(w.kind, w.rows, w.cols, n)).or_else(|| if w.kind == "mv_c4" { g.mejor_c4.get(&n) } else { None }).copied()
++}
++
+ pub static MVX: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+ 
+ pub fn mv(g: &mut Gpu, w: &GpuWeight, x: u64, y: u64, first_row: usize, rows: usize, accumulate: bool, alpha: f32) {
+     static OLD: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+     let q = matches!(w.kind, "mv_q8" | "mv_q4k");
+     let push = Push::new().addr(w.qs).addr(w.sc).addr(x).addr(y).u32(w.cols as u32).u32(first_row as u32).u32(accumulate as u32).f32(alpha);
++    if let Some((pipe, filas)) = mejor(g, w, 1, x) {
++        g.tag_shape(pipe, w.rows, w.cols);
++        g.dispatch(pipe, &push.u32(rows as u32), (rows as u32).div_ceil(filas));
++        return;
++    }
+     if !q || *OLD.get_or_init(|| std::env::var("LMX_OLDMV").is_ok()) {
+         g.dispatch(w.kind, &push, rows as u32);
+     } else if w.cols <= 512 {
+@@ -1199,7 +1268,9 @@ fn kind_id(kind: &str) -> u32 {
+ }
+ 
+ pub fn mm_int8(g: &mut Gpu, w: &GpuWeight, x: u64, y: u64, n: usize, x_stride: usize) -> bool {
++    let nuevo = mejor(g, w, if n <= 4 { 4 } else { 8 }, 0).filter(|_| w.cols <= 8192);
+     let pipe = match w.cols {
++        _ if nuevo.is_some() => "",
+         256 => "mvi_l8",
+         512 => "mvi_l16",
+         1024 => "mvi_l32",
+@@ -1208,7 +1279,7 @@ pub fn mm_int8(g: &mut Gpu, w: &GpuWeight, x: u64, y: u64, n: usize, x_stride: u
+         8192 => "mvi_l256",
+         _ => return false,
+     };
+-    if g.mvi_q == 0 || w.kind != "mv_q8" || n > 8 || x_stride != w.cols {
++    if g.mvi_q == 0 || nuevo.map(|p| p.0.is_empty()).unwrap_or(w.kind != "mv_q8") || n > 8 || x_stride != w.cols {
+         return false;
+     }
+     let nb = w.cols / 32;
+@@ -1220,6 +1291,11 @@ pub fn mm_int8(g: &mut Gpu, w: &GpuWeight, x: u64, y: u64, n: usize, x_stride: u
+     g.dispatch("q8rows", &p, (n * nb).div_ceil(64) as u32);
+     g.barrier();
+     let p = Push::new().addr(w.qs).addr(w.sc).addr(q).addr(d).addr(y).u32(w.cols as u32).u32(w.rows as u32).u32(n as u32).u32(w.rows as u32);
++    if let Some((pipe, filas)) = nuevo {
++        g.tag_shape(pipe, w.rows, w.cols);
++        g.dispatch(pipe, &p, (w.rows as u32).div_ceil(filas));
++        return true;
++    }
+     g.tag_shape(pipe, w.rows, w.cols);
+     g.dispatch(pipe, &p, w.rows.div_ceil(rps).min(224) as u32);
+     true
+@@ -1256,7 +1332,7 @@ pub fn mm_tiled(g: &mut Gpu, w: &GpuWeight, x: u64, y: u64, n: usize, x_stride:
+             .u32(kind_id(w.kind))
+             .u32(accumulate as u32)
+             .f32(1.0);
+-        g.dispatch2(if w.kind == "mv_q4r" { "ds_mm" } else { "mm" }, if y0 == 0 && cnt == gy { &push } else { &p }, gx as u32, cnt as u32);
++        g.dispatch2(match w.kind { "mv_q4r" => "ds_mm", "mv_c4" => "mm_c4", _ => "mm" }, if y0 == 0 && cnt == gy { &push } else { &p }, gx as u32, cnt as u32);
+         y0 += cnt;
+     }
+ }
+@@ -1273,7 +1349,11 @@ pub fn mm(g: &mut Gpu, w: &GpuWeight, x: u64, y: u64, n: usize, x_stride: usize)
+     static OLDN: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+     static OLDB: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+     let kid = kind_id(w.kind);
+-    if kid == 0 && mm_int8(g, w, x, y, n, x_stride) {
++    if (kid == 0 || w.kind == "mv_c4") && mm_int8(g, w, x, y, n, x_stride) {
++        return;
++    }
++    if w.kind == "mv_c4" {
++        mm_tiled(g, w, x, y, n, x_stride, w.rows, false);
+         return;
+     }
+     if n <= 8 && w.cols % 256 == 0 && !*OLDB.get_or_init(|| std::env::var("LMX_OLDMVB").is_ok()) {
 diff --git a/engine/src/hw/mod.rs b/engine/src/hw/mod.rs
 index 2f24f44..4144712 100644
 --- a/engine/src/hw/mod.rs
@@ -1153,20 +3208,23 @@ index f22a988..1355844 100644
      unsafe { dispatch_k!(ty, 1, row, [qx])[0] }
  }
 diff --git a/engine/src/main.rs b/engine/src/main.rs
-index 582a612..f65a331 100644
+index 582a612..3d89e6a 100644
 --- a/engine/src/main.rs
 +++ b/engine/src/main.rs
-@@ -1,4 +1,9 @@
+@@ -1,4 +1,12 @@
  mod catalog;
 +pub mod cece;
 +mod cece_copia;
 +mod cece_cpu;
 +mod cece_almacen;
++#[cfg(feature = "banco")]
++mod cece_banco;
 +mod cece_ritmo;
++mod cece_tarjeta;
  mod desktop;
  mod turbo;
  mod turbodata;
-@@ -1207,7 +1212,7 @@ per verify pass: draft {:.1} ms · verify {:.1} ms · MTP fill {:.1} ms · rollb
+@@ -1207,7 +1215,7 @@ per verify pass: draft {:.1} ms · verify {:.1} ms · MTP fill {:.1} ms · rollb
      Ok((n, tries, acc))
  }
  
@@ -1176,7 +3234,7 @@ index 582a612..f65a331 100644
      let arg_f = |i: usize| args.get(i).and_then(|s| s.parse::<f64>().ok());
      match args.first().map(String::as_str) {
 diff --git a/engine/src/model.rs b/engine/src/model.rs
-index 670fd4a..b2abb73 100644
+index 670fd4a..cb750b1 100644
 --- a/engine/src/model.rs
 +++ b/engine/src/model.rs
 @@ -125,6 +125,9 @@ pub struct Model {
@@ -1207,7 +3265,15 @@ index 670fd4a..b2abb73 100644
                  t.insert(ti.name.clone(), W { ptr, ty: ti.ggml_type, cols, rows, row_bytes, grp: 0, gstride: 0 });
              }
              maps.push(map);
-@@ -321,7 +328,8 @@ impl Model {
+@@ -226,6 +233,7 @@ impl Model {
+         let exp_scale: Vec<Option<Vec<f32>>> = (0..n_blocks).map(|l| t.get(&format!("blk.{l}.ffn_down_exps.scale")).map(|w| w.to_vec())).collect();
+         let swa_base = meta.get(&format!("{a}.rope.freq_base_swa")).and_then(|v| v.as_f64()).unwrap_or(10000.0);
+         let swa_rd = meta_u(meta, a, "rope.dimension_count_swa").unwrap_or(0);
++        let swa_rd = if a == "gemma4" { swa_rd } else { 0 }; // (solo ese modelo usa dos tablas: con otro, la segunda se tomaba por parte de la primera)
+         let rope_freqs_swa: Vec<f64> = (0..swa_rd / 2).map(|i| swa_base.powf(-2.0 * i as f64 / swa_rd as f64)).collect();
+         let rope_base = meta.get(&format!("{a}.rope.freq_base")).and_then(|v| v.as_f64()).unwrap_or(1e7);
+         let rd = meta_u(meta, a, "rope.dimension_count").unwrap_or(head_dim);
+@@ -321,7 +329,8 @@ impl Model {
              softcap: meta.get(&format!("{a}.final_logit_softcapping")).and_then(|v| v.as_f64()).unwrap_or(0.0) as f32,
              embed_scale: if a == "gemma4" { bf16_round((hidden as f32).sqrt()) } else { 1.0 },
          };
@@ -1217,7 +3283,7 @@ index 670fd4a..b2abb73 100644
      }
  
      pub fn attach(&mut self, path: &Path) -> Result<usize, String> {
-@@ -495,7 +503,30 @@ impl Model {
+@@ -495,7 +504,30 @@ impl Model {
          [self.wl(l, "ffn_gate_exps.weight").ty, self.wl(l, "ffn_up_exps.weight").ty, self.wl(l, "ffn_down_exps.weight").ty]
      }
  
@@ -1248,7 +3314,7 @@ index 670fd4a..b2abb73 100644
          let ff = self.cfg.expert_ff;
          let hid = self.cfg.hidden;
          let g = self.wl(l, "ffn_gate_exps.weight");
-@@ -515,6 +546,9 @@ impl Model {
+@@ -515,6 +547,9 @@ impl Model {
          if ne == 0 {
              return vec![0f32; hid];
          }
@@ -1258,7 +3324,7 @@ index 670fd4a..b2abb73 100644
          let pool = pool::get();
          let qm = if kernels::needs_q8(gate_w.ty) && !kernels::k_path(gate_w.ty, hid) { Some(kernels::quantize(m)) } else { None };
          let qk = if kernels::k_path(gate_w.ty, hid) && kernels::k_path(up_w.ty, hid) { Some(kernels::quantize_k(m)) } else { None };
-@@ -525,14 +559,13 @@ impl Model {
+@@ -525,14 +560,13 @@ impl Model {
          let mid_ptr = OutPtr(mid.as_mut_ptr());
          pool.run(ne * per1, |t| {
              let k = t / per1;
@@ -1275,7 +3341,7 @@ index 670fd4a..b2abb73 100644
                  };
                  let (g, u) = match &eb[k] {
                      Some(b) => (g + b[0][r], u + b[1][r]),
-@@ -550,15 +583,14 @@ impl Model {
+@@ -550,15 +584,14 @@ impl Model {
          let out_ptr = OutPtr(outs.as_mut_ptr());
          pool.run(ne * per2, |t| {
              let k = t / per2;
@@ -1293,7 +3359,7 @@ index 670fd4a..b2abb73 100644
                  };
                  let v = v + eb[k].as_ref().map(|b| b[2][r]).unwrap_or(0.0);
                  unsafe { out_ptr.write(k * hid + r, v) };
-@@ -584,6 +616,9 @@ impl Model {
+@@ -584,6 +617,9 @@ impl Model {
          let gate_w = self.wl(l, "ffn_gate_exps.weight");
          let up_w = self.wl(l, "ffn_up_exps.weight");
          let down_w = self.wl(l, "ffn_down_exps.weight");
@@ -1303,7 +3369,7 @@ index 670fd4a..b2abb73 100644
          let pool = pool::get();
          let mut used = vec![false; n_tok];
          for (_, list) in groups {
-@@ -607,7 +642,7 @@ impl Model {
+@@ -607,7 +643,7 @@ impl Model {
          let mid_ptr = OutPtr(mid.as_mut_ptr());
          pool.run(groups.len() * per1, |task| {
              let gi = task / per1;
@@ -1312,7 +3378,7 @@ index 670fd4a..b2abb73 100644
              let start = (task % per1) * chunk1;
              let end = (start + chunk1).min(ff);
              let mut scratch = Vec::new();
-@@ -618,11 +653,11 @@ impl Model {
+@@ -618,11 +654,11 @@ impl Model {
              let mut uv = vec![0f32; list.len()];
              for r in start..end {
                  if kp {
@@ -1328,7 +3394,7 @@ index 670fd4a..b2abb73 100644
                  }
                  let (bg, bu) = eb[gi].as_ref().map(|b| (b[0][r], b[1][r])).unwrap_or((0.0, 0.0));
                  for pi in 0..list.len() {
-@@ -639,7 +674,7 @@ impl Model {
+@@ -639,7 +675,7 @@ impl Model {
          let out_ptr = OutPtr(outs.as_mut_ptr());
          pool.run(groups.len() * per2, |task| {
              let gi = task / per2;
@@ -1337,7 +3403,7 @@ index 670fd4a..b2abb73 100644
              let start = (task % per2) * chunk2;
              let end = (start + chunk2).min(hid);
              let mut scratch = Vec::new();
-@@ -649,9 +684,9 @@ impl Model {
+@@ -649,9 +685,9 @@ impl Model {
              let mut dv = vec![0f32; list.len()];
              for r in start..end {
                  if dkp {
@@ -1350,7 +3416,7 @@ index 670fd4a..b2abb73 100644
                  let bd = eb[gi].as_ref().map(|b| b[2][r]).unwrap_or(0.0);
                  for pi in 0..list.len() {
 diff --git a/engine/src/runtime.rs b/engine/src/runtime.rs
-index 653d9a3..e2b5525 100644
+index 653d9a3..64a596c 100644
 --- a/engine/src/runtime.rs
 +++ b/engine/src/runtime.rs
 @@ -44,6 +44,12 @@ fn write_usage(path: &Path, n_layer: usize, n_expert: usize, v: &[f32]) {
@@ -1533,15 +3599,18 @@ index 653d9a3..e2b5525 100644
      if let Some(d) = &engine.deep {
          return deep_turn(engine, d, id, ids, params, cancel, base_len);
      }
-@@ -1937,6 +1984,7 @@ fn turn_once(engine: &Engine, id: &str, ids: &[u32], params: &GenParams, cancel:
+@@ -1935,8 +1982,10 @@ fn turn_once(engine: &Engine, id: &str, ids: &[u32], params: &GenParams, cancel:
+     let (mut ema, mut cool) = (3.0f32, if has_df { 3usize } else { 0 });
+     let mut rest = 8usize;
      let (mut rate_s, mut rate_p, mut tries) = (0f64, 0f64, 0usize);
++    let mut seguidas = 0usize; // (cuántas veces seguidas se ha propuesto: de vez en cuando se mira otra vez cuánto se tarda sin proponer)
      if let Some(st) = gpu_guard.as_mut() {
          st.model.writing = true;
 +        let _ = st.model.take_stats(1); // (lo que se apunte desde aquí es de escribir)
          st.trail = None;
          st.stop = Some(Arc::clone(cancel));
      }
-@@ -1992,6 +2040,7 @@ fn turn_once(engine: &Engine, id: &str, ids: &[u32], params: &GenParams, cancel:
+@@ -1992,6 +2041,7 @@ fn turn_once(engine: &Engine, id: &str, ids: &[u32], params: &GenParams, cancel:
              written.pop();
          }
      }
@@ -1549,7 +3618,7 @@ index 653d9a3..e2b5525 100644
      'gen: while !cancelled && out.n < max_tokens {
          if watch && out.strays(params.plain) {
              break;
-@@ -2021,8 +2070,8 @@ fn turn_once(engine: &Engine, id: &str, ids: &[u32], params: &GenParams, cancel:
+@@ -2021,8 +2071,8 @@ fn turn_once(engine: &Engine, id: &str, ids: &[u32], params: &GenParams, cancel:
              written.push(t);
              let guess = if out.call.is_some() { seen_before(&written, left.min(7)) } else { Vec::new() };
              if guess.len() >= 2 {
@@ -1560,7 +3629,7 @@ index 653d9a3..e2b5525 100644
                          for &a in &acc {
                              if stops.contains(&a) {
                                  break 'gen;
-@@ -2040,6 +2089,35 @@ fn turn_once(engine: &Engine, id: &str, ids: &[u32], params: &GenParams, cancel:
+@@ -2040,6 +2090,35 @@ fn turn_once(engine: &Engine, id: &str, ids: &[u32], params: &GenParams, cancel:
                  continue;
              }
          }
@@ -1596,7 +3665,18 @@ index 653d9a3..e2b5525 100644
          if has_df && cool == 0 {
              let st = gpu_guard.as_mut().unwrap();
              let k = left.min(7);
-@@ -2083,6 +2161,9 @@ fn turn_once(engine: &Engine, id: &str, ids: &[u32], params: &GenParams, cancel:
+@@ -2057,6 +2136,10 @@ fn turn_once(engine: &Engine, id: &str, ids: &[u32], params: &GenParams, cancel:
+                         tries = 0;
+                     } else if tries >= 6 {
+                         rest = 8;
++                        seguidas += 1;
++                        if seguidas >= 20 {
++                            (cool, seguidas) = (2, 0);
++                        }
+                     }
+                     for &a in &acc {
+                         if stops.contains(&a) {
+@@ -2083,6 +2166,9 @@ fn turn_once(engine: &Engine, id: &str, ids: &[u32], params: &GenParams, cancel:
              lg = lg.map(|l| weary(&l, &heard));
          }
          let dt = ts.elapsed().as_secs_f64();
@@ -1606,7 +3686,7 @@ index 653d9a3..e2b5525 100644
          rate_p = if rate_p == 0.0 { 1.0 / dt.max(1e-6) } else { 0.8 * rate_p + 0.2 / dt.max(1e-6) };
          next = lg.as_ref().map(|lg| pick(lg, &mut rng, out.raw.trim().is_empty()));
          if cool > 0 {
-@@ -2092,6 +2173,9 @@ fn turn_once(engine: &Engine, id: &str, ids: &[u32], params: &GenParams, cancel:
+@@ -2092,6 +2178,9 @@ fn turn_once(engine: &Engine, id: &str, ids: &[u32], params: &GenParams, cancel:
              }
          }
      }

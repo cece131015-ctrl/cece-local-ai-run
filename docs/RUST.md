@@ -12,6 +12,7 @@ Cece never stops working in the meantime.
 | ⚡ What makes that engine faster: the sums with AVX-512, and copying ahead from the chat | `cmake/localmaxxer/cece_cpu.rs`, `cece_copia.rs` | 6.9.0 |
 | 🥁 The graphics card and the CPU without waiting for each other | `cmake/localmaxxer/cece_ritmo.rs` | 6.9.2 |
 | 📦 The experts that aren't in the card, in a RAM store of its own | `cmake/localmaxxer/cece_almacen.rs` | 6.9.3 |
+| 🎯 Which program suits each matrix best in this graphics card | `cmake/localmaxxer/cece_tarjeta.rs` | 6.9.4 |
 | 🔁 GPU/RAM turns of the own engine | `nucleo/rust/turnos` | 5.x |
 
 Cece Gigant Model Motor is a Rust program of its own, with two engines inside: Magnitude and LocalMaxxer.

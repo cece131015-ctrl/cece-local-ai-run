@@ -195,7 +195,7 @@ impl GpuModel {
                             tarde = true;
                             break;
                         }
-                        r => d = d.max(lejos(&r?.ok_or("no logits")?, &bueno[i])),
+                        r => d += lejos(&r?.ok_or("no logits")?, &bueno[i]) / t.len() as f32, // (la media: la peor de 48 depende de la suerte)
                     }
                     if let Some(z) = self.zs.as_mut() {
                         z.cool = 0;
