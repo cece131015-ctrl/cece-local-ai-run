@@ -61,7 +61,7 @@ inline const Proveedor & proveedor_localmaxxer() {
     return p;
 }
 
-inline constexpr const char * kLocalmaxxerVersion = "9e79fe7-4";  // (el commit de CMakeLists.txt y cuántas veces ha cambiado lo que puede)
+inline constexpr const char * kLocalmaxxerVersion = "9e79fe7-5";  // (el commit de CMakeLists.txt y cuántas veces ha cambiado lo que puede)
 
 // ⚡ Su borrador («Turbo», un DFlash2 en safetensors): solo existe para Qwen4 35B A3B.  Se baja con «cece dflash MODELO».
 namespace turbo {

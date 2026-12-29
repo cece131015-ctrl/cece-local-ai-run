@@ -1,0 +1,13 @@
+# cmake -DTRABAJO=<carpeta> -DLOCALMAXXER=<commit> -P preparar.cmake : deja en <carpeta> el motor de LocalMaxxer con lo de Cece, y lo compila solo
+include(${CMAKE_CURRENT_LIST_DIR}/../../localmaxxer.cmake)
+cece_localmaxxer(${TRABAJO} ${LOCALMAXXER} _glslang _mal)
+if(_mal)
+  message(FATAL_ERROR "${_mal}")
+endif()
+file(MAKE_DIRECTORY ${TRABAJO}/suelto/src)
+file(COPY ${CMAKE_CURRENT_LIST_DIR}/Cargo.toml DESTINATION ${TRABAJO}/suelto)
+file(COPY ${CMAKE_CURRENT_LIST_DIR}/main.rs DESTINATION ${TRABAJO}/suelto/src)
+execute_process(COMMAND ${CMAKE_COMMAND} -E env LMX_GLSLANG=${_glslang} CARGO_TARGET_DIR=${TRABAJO}/hecho cargo build --release WORKING_DIRECTORY ${TRABAJO}/suelto RESULT_VARIABLE r)
+if(NOT r EQUAL 0)
+  message(FATAL_ERROR "cargo: ${r}")
+endif()

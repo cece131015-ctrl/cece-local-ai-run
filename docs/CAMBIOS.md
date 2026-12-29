@@ -2,11 +2,22 @@
 
 Newest first. Back to the [README](../README.md). (Entries before 4.10 are kept in Spanish, as they were written.)
 
+## 📬 6.9.3: the graphics card hears the CPU
+
+Measured on the same computer (RTX 5060 Laptop with 8 GB, 16 GB of RAM and very little of it free, Qwen4 35B in 2 bits, `IQ2_XS`): from 11 tokens a second to **30, and 34 to 39 with the Turbo drafter**.
+
+- **📬 A mailbox that works.** The card and the CPU share the work of each layer through a piece of memory. On that RTX 5060 the card never saw the CPU's answer if it was already waiting for it: it gave up after a
+  moment and the word was written again, the slow way. Every single time. Now the engine tries each kind of memory when it starts and uses one that works. If none does, it writes layer by layer.
+- **📦 Its own store of experts in the RAM.** What isn't in the card used to be read through the system, in pieces of a few KB. Now whole experts are read straight from the SSD, several at once; the most used ones stay
+  in the RAM that's free, and it's given back as soon as another program needs it. The card also fills up this way when the model opens. (Checked with small models; its gain on that computer hasn't been measured yet.)
+- **⏱️ If the CPU is late, only that step is done again,** on Windows too: before, everything written so far was read again.
+- **🥁 The choice between the two ways of writing also counts with Turbo.**
+
 ## 🥁 6.9.2: LocalMaxxer's way, without the waits
 
 Measured on a real computer (RTX 5060 Laptop with 8 GB, 16 GB of RAM, Qwen4 35B `IQ3_XXS`), LocalMaxxer's engine wrote at 11 or 12 tokens a second, the same as before. Two reasons:
 
-- **📬 The mailbox.** With each layer, the graphics card leaves the CPU 2048 numbers in its own memory, and the CPU read them one by one over the PCIe cable. Now it reads them in blocks, and what it answers leaves
+- **📬 The mailbox.** With each layer, the graphics card leaves the CPU 2048 numbers in a piece of memory without a cache, and the CPU read them one by one. Now it reads them in blocks, and what it answers leaves
   at once.
 - **🥁 It picks the faster of its two ways of writing**, one go or layer by layer, by measuring both while it writes. On that computer, layer by layer already wrote at 17 to 27 tokens a second. It checks again from
   time to time.

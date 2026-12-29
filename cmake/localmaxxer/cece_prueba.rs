@@ -184,14 +184,31 @@ impl GpuModel {
             lineas.push(format!("{} {que}: difference {d:.1e} · {:.2} ms", if ok { "ok " } else { "BAD" }, seg * 1e3));
         };
         if self.zs.is_some() {
-            // (la otra forma: todo en un envío, y la gráfica espera a la CPU dentro)
+            // (la otra forma: todo en un envío, y la gráfica espera a la CPU dentro.  Si la CPU llega tarde, por leer del SSD, se empieza otra vez)
             self.careful = false;
-            let mut s = self.session()?;
-            let (mut d, t0) = (0f32, Instant::now());
-            for (i, x) in t.iter().enumerate() {
-                d = d.max(lejos(&self.forward_batch(&mut s, &[*x], true)?.ok_or("no logits")?, &bueno[i]));
+            for vez in 1..=5 {
+                let mut s = self.session()?;
+                let (mut d, mut tarde, t0) = (0f32, false, Instant::now());
+                for (i, x) in t.iter().enumerate() {
+                    match self.forward_batch(&mut s, &[*x], true) {
+                        Err(e) if e == LATE => {
+                            tarde = true;
+                            break;
+                        }
+                        r => d = d.max(lejos(&r?.ok_or("no logits")?, &bueno[i])),
+                    }
+                    if let Some(z) = self.zs.as_mut() {
+                        z.cool = 0;
+                    }
+                }
+                if !tarde {
+                    mira("one word, in one go", d, t0.elapsed().as_secs_f64() / t.len() as f64, &mut lineas);
+                    break;
+                }
+                if vez == 5 {
+                    lineas.push("one word, in one go: the CPU was always late (not enough free RAM)".into());
+                }
             }
-            mira("one word, in one go", d, t0.elapsed().as_secs_f64() / t.len() as f64, &mut lineas);
             self.careful = true;
         }
         let mut s = self.session()?;

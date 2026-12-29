@@ -39,6 +39,47 @@ index a999daf..8cc820e 100644
          } else {
              for (uint e = 0u; e < 8u; e++) {
                  v[e] = 0.0;
+diff --git a/engine/shaders/buzon.comp b/engine/shaders/buzon.comp
+new file mode 100644
+index 0000000..237ad6c
+--- /dev/null
++++ b/engine/shaders/buzon.comp
+@@ -0,0 +1,35 @@
++#version 460
++#extension GL_EXT_buffer_reference : require
++
++// (de Cece: ver cece_ritmo.rs) ¿Se ven la tarjeta y la CPU mientras este programa corre?  Avisa a la CPU y espera a que ella conteste.
++layout(local_size_x = 1) in;
++
++layout(buffer_reference, std430, buffer_reference_align = 4) volatile coherent buffer Mail { uint v[]; };
++
++layout(push_constant) uniform P {
++    Mail b;
++    uint seq;
++    uint lim;
++    uint atomica;
++} p;
++
++void main() {
++    // (como de verdad: primero se ha mirado, y lo que había era lo de antes)
++    uint antes = p.b.v[64];
++    p.b.v[1] = antes;
++    memoryBarrierBuffer();
++    p.b.v[0] = p.seq;
++    uint i = 0u;
++    if (p.atomica != 0u) {
++        for (; i < p.lim; i++) {
++            if (atomicCompSwap(p.b.v[64], 0xFFFFFFFFu, 0xFFFFFFFFu) == p.seq) break;
++        }
++    } else {
++        for (; i < p.lim; i++) {
++            if (p.b.v[64] == p.seq) break;
++        }
++    }
++    memoryBarrierBuffer();
++    p.b.v[3] = i;
++    p.b.v[2] = i < p.lim ? p.seq : 0u;
++}
 diff --git a/engine/shaders/moe1_gu.comp b/engine/shaders/moe1_gu.comp
 index 3478be9..3428713 100644
 --- a/engine/shaders/moe1_gu.comp
@@ -208,6 +249,71 @@ index 094d209..7ec3be0 100644
      if (kind >= 10u && kind <= 12u) {
          float tot = 0.0;
          for (uint part = 0u; part < 4u; part++) {
+diff --git a/engine/shaders/wait2.comp b/engine/shaders/wait2.comp
+index abb5f3b..3d032c2 100644
+--- a/engine/shaders/wait2.comp
++++ b/engine/shaders/wait2.comp
+@@ -17,8 +17,13 @@ layout(push_constant) uniform P {
+     uint tab_stride;
+     uint max_total;
+     uint land;
++    uint layer;
++    uint atomica;
+ } p;
+ 
++// Con una lectura normal o con una operación atómica: lo que en esta tarjeta vea lo que escribe la CPU (lo prueba el motor al arrancar).
++uint ahora(Mail b, uint k) { return p.atomica != 0u ? atomicCompSwap(b.v[k], 0xFFFFFFFFu, 0xFFFFFFFFu) : b.v[k]; }
++
+ void main() {
+     uint total = 0u;
+     for (uint t = 0u; t < p.n_tok; t++) total += p.tab.v[t * p.tab_stride + 1u];
+@@ -29,16 +34,21 @@ void main() {
+     uint i = 0u;
+     if (total != 0u) {
+         for (; i < lim; i++) {
+-            if (p.mail.v[64] == p.seq) break;
++            if (ahora(p.mail, 64u) == p.seq) break;
+         }
+     }
+     if (p.land != 0u) {
+         for (; i < lim; i++) {
+-            if (p.late.v[0] == p.seq) break;
++            if (ahora(p.late, 0u) == p.seq) break;
+         }
+     }
+     memoryBarrierBuffer();
+     if (i >= lim) {
++        p.doom.v[3] = p.layer;
++        p.doom.v[4] = total;
++        p.doom.v[5] = total != 0u ? p.mail.v[64] : 0u;
++        p.doom.v[6] = p.land != 0u ? p.late.v[0] : 0u;
++        p.doom.v[7] = p.land | (lim << 1);
+         p.doom.v[0] = p.seq;
+         return;
+     }
+diff --git a/engine/shaders/waitf.comp b/engine/shaders/waitf.comp
+index 903fa12..a05d631 100644
+--- a/engine/shaders/waitf.comp
++++ b/engine/shaders/waitf.comp
+@@ -11,15 +11,17 @@ layout(push_constant) uniform P {
+     uint max_iter;
+     Mail doom;
+     uint max_total;
++    uint atomica;
+ } p;
+ 
++// (ver wait2.comp)
+ void main() {
+     if (p.doom.v[0] == p.seq) return;
+     uint spent = p.doom.v[2] == p.seq ? p.doom.v[1] : 0u;
+     uint lim = spent < p.max_total ? min(p.max_iter, p.max_total - spent) : 0u;
+     uint i = 0u;
+     for (; i < lim; i++) {
+-        if (p.mail.v[0] == p.seq) break;
++        if ((p.atomica != 0u ? atomicCompSwap(p.mail.v[0], 0xFFFFFFFFu, 0xFFFFFFFFu) : p.mail.v[0]) == p.seq) break;
+     }
+     memoryBarrierBuffer();
+     if (i >= lim) {
 diff --git a/engine/shaders/xreg.glsl b/engine/shaders/xreg.glsl
 index 01db517..fa83aa8 100644
 --- a/engine/shaders/xreg.glsl
@@ -269,7 +375,7 @@ index 01db517..fa83aa8 100644
      uint blk = row * ((cols >> 8) * bsz) + (j >> 3) * bsz;
      return iq_dot32_r(kind, w, grid, blk, j & 7u, xr);
 diff --git a/engine/src/gmodel.rs b/engine/src/gmodel.rs
-index a1e10bb..925a3c1 100644
+index a1e10bb..43a25e1 100644
 --- a/engine/src/gmodel.rs
 +++ b/engine/src/gmodel.rs
 @@ -5,6 +5,9 @@ use std::collections::HashMap;
@@ -282,7 +388,16 @@ index a1e10bb..925a3c1 100644
  pub const NB: usize = 256;
  const DF_CK: u64 = 7;
  const NBI: usize = 64;
-@@ -165,6 +168,7 @@ pub struct GpuModel {
+@@ -118,6 +121,8 @@ pub struct GpuModel {
+     ho: Host,
+     pub max_t: usize,
+     pub t_gpu: f64,
++    t_ssd: f64,
++    repaso: u32,
+     pub t_experts: f64,
+     pub t_host: f64,
+     t_fwd: f64,
+@@ -165,6 +170,7 @@ pub struct GpuModel {
      pub mtp: bool,
      ck: HashMap<u64, (B, vk::Buffer, u64)>,
      ck_t: u32,
@@ -290,7 +405,7 @@ index a1e10bb..925a3c1 100644
      ck_n: u32,
      want_argmax: bool,
      want_all: bool,
-@@ -180,6 +184,7 @@ pub struct GpuModel {
+@@ -180,6 +186,7 @@ pub struct GpuModel {
      pub head_all: bool,
      pub writing: bool,
      pub careful: bool,
@@ -298,7 +413,7 @@ index a1e10bb..925a3c1 100644
      pub prots: u32,
      pub easy: usize,
      late_run: bool,
-@@ -582,7 +587,7 @@ impl GpuModel {
+@@ -582,7 +589,7 @@ impl GpuModel {
          for &(_, n) in &state_bytes {
              snap_bufs.push(g.buffer(n)?.1);
              base_bufs.push(g.buffer(n)?.1);
@@ -307,7 +422,7 @@ index a1e10bb..925a3c1 100644
                  trail_bufs.push(g.buffer(n)?.1);
              }
          }
-@@ -602,6 +607,8 @@ impl GpuModel {
+@@ -602,6 +609,8 @@ impl GpuModel {
              8 => Some(12),
              39 => Some(13),
              2 => Some(14),
@@ -316,7 +431,7 @@ index a1e10bb..925a3c1 100644
              _ => None,
          };
          let mut exp_sizes = Vec::with_capacity(c.n_layer);
-@@ -612,7 +619,7 @@ impl GpuModel {
+@@ -612,7 +621,7 @@ impl GpuModel {
              exp_sizes.push([ex[0].len(), ex[1].len(), ex[2].len()]);
              let ty = cpu.expert_types(moe_l(l));
              match (gpu_kind(ty[0]), gpu_kind(ty[1]), gpu_kind(ty[2])) {
@@ -325,7 +440,7 @@ index a1e10bb..925a3c1 100644
                  _ => {
                      gpu_exp = false;
                      exp_kind.push([0, 0]);
-@@ -647,7 +654,7 @@ impl GpuModel {
+@@ -647,7 +656,7 @@ impl GpuModel {
          let layer_class: Vec<usize> = layer_size.iter().map(|s| class_size.iter().position(|x| x == s).unwrap_or(0)).collect();
          let margin = std::env::var("LMX_MARGIN_MB").ok().and_then(|v| v.parse::<u64>().ok()).unwrap_or(if cfg!(target_os = "macos") { (vram_budget / 5 >> 20).clamp(1200, 2500) } else if cfg!(target_os = "linux") { 800 } else { 400 }) << 20;
          let dfl_plan = draft;
@@ -334,7 +449,16 @@ index a1e10bb..925a3c1 100644
          let free = vram_budget.saturating_sub(g.vram_used + margin + mtp_extra);
          let cap = std::env::var("LMX_SLOTS").ok().and_then(|v| v.parse::<usize>().ok()).unwrap_or(usize::MAX);
          let n_attn = kc.iter().filter(|k| k.is_some()).count();
-@@ -742,6 +749,7 @@ impl GpuModel {
+@@ -704,6 +713,8 @@ impl GpuModel {
+             ho,
+             max_t,
+             t_gpu: 0.0,
++            t_ssd: 0.0,
++            repaso: 0,
+             t_experts: 0.0,
+             t_host: 0.0,
+             t_fwd: 0.0,
+@@ -742,6 +753,7 @@ impl GpuModel {
              mtp,
              ck: HashMap::new(),
              ck_t: u32::MAX,
@@ -342,7 +466,7 @@ index a1e10bb..925a3c1 100644
              ck_n: 1,
              want_argmax: false,
              want_all: false,
-@@ -757,6 +765,7 @@ impl GpuModel {
+@@ -757,6 +769,7 @@ impl GpuModel {
              head_all: false,
              writing: false,
              careful: false,
@@ -350,7 +474,60 @@ index a1e10bb..925a3c1 100644
              prots: 0,
              easy: 2,
              late_run: false,
-@@ -836,7 +845,7 @@ impl GpuModel {
+@@ -786,12 +799,15 @@ impl GpuModel {
+             stream_cap,
+             streamed: 0,
+         };
++        if gpu_exp && n > 0 && !cfg!(target_os = "macos") && std::env::var("LMX_NOALMACEN").is_err() && !gm.dense.iter().any(|d| *d) {
++            cpu.abre_almacen();
++        }
+         gm.prots = gm.prots_all(gm.prot);
+         gm.pick_head()?;
+         if gpu_exp && n > 0 {
+             gm.pick_moe()?;
+         }
+-        if gpu_exp && n > 0 && std::env::var("LMX_NOZS").is_err() {
++        if gpu_exp && n > 0 && std::env::var("LMX_NOZS").is_err() && gm.busca_buzon()? {
+             let stride = (128 + 2 * dm.h + 63) & !63;
+             let mail = gm.g.mailbox_buffer(((c.n_layer * ZT * stride + 64 + dm.pe) * 4) as u64)?;
+             unsafe { std::ptr::write_bytes(mail.2, 0, (c.n_layer * ZT * stride + 64 + dm.pe) * 4) };
+@@ -803,19 +819,24 @@ impl GpuModel {
+             gm.g.fill_u32(sb, (c.n_layer * dm.ne * 4) as u64, u32::MAX);
+             gm.g.submit_wait()?;
+             gm.sc.insert("slot_addr", B { a: aa, b: ab });
+-            let mut iters = 1_000_000u32;
+-            let mut total = u32::MAX;
++            let (mut iters, mut total);
+             let mut guard = Vec::new();
+-            if !cfg!(windows) {
++            // (también en Windows: con un millón de miradas fijas, una RTX 5060 se cansaba de esperar a la CPU en unas centésimas y había que
++            // repetir el paso, 26 a 77 veces por respuesta.  Y con «guard» repetirlo es volver a poner cómo estaba, no leer otra vez lo escrito)
++            {
+                 let probe = mail.0 + 400;
+-                let calib = 20_000u32;
+-                let p = Push::new().addr(probe).u32(u32::MAX).u32(calib).addr(probe + 8).u32(u32::MAX);
+-                let t0 = Instant::now();
+-                gm.g.dispatch("waitf", &p, 1);
+-                gm.g.submit_wait()?;
+-                let per = t0.elapsed().as_secs_f64() / calib as f64;
+-                iters = ((0.25 / per.max(1e-9)) as u64).clamp(20_000, 1_000_000) as u32;
+-                total = ((1.0 / per.max(1e-9)) as u64).clamp(80_000, 4_000_000) as u32;
++                let calib = 200_000u32;
++                let mut per = f64::MAX;
++                for k in 0..6 {
++                    // (la más rápida: recién encendida, la tarjeta aún va a media velocidad.  Cada vez con otro número: el último deja dicho que no llegó)
++                    let p = Push::new().addr(probe).u32(u32::MAX - k).u32(calib).addr(probe + 8).u32(u32::MAX).u32(gm.g.atomica);
++                    let t0 = Instant::now();
++                    gm.g.dispatch("waitf", &p, 1);
++                    gm.g.submit_wait()?;
++                    per = per.min(t0.elapsed().as_secs_f64() / calib as f64);
++                }
++                iters = ((0.25 / per.max(1e-9)) as u64).clamp(20_000, 50_000_000) as u32;
++                total = ((1.0 / per.max(1e-9)) as u64).clamp(80_000, 200_000_000) as u32;
+                 if let Some(v) = std::env::var("LMX_ZS_POLLS").ok().and_then(|v| v.parse::<u32>().ok()) {
+                     iters = v.max(1);
+                     total = iters.saturating_mul(4);
+@@ -836,7 +857,7 @@ impl GpuModel {
          }
          let dfl = draft;
          let ck_slots = if dfl { DF_CK } else { 1 };
@@ -359,7 +536,7 @@ index a1e10bb..925a3c1 100644
              let ksz = (4 * ihd * 4) as u64;
              let mut states: Vec<(B, u64)> = Vec::new();
              for l in 0..gm.conv.len() {
-@@ -1709,7 +1718,7 @@ impl GpuModel {
+@@ -1709,7 +1730,7 @@ impl GpuModel {
              return Err("too many tokens to verify".into());
          }
          self.ck_t = 0;
@@ -368,7 +545,28 @@ index a1e10bb..925a3c1 100644
          self.want_all = true;
          self.want_argmax = argmax;
          let r = self.forward_batch(sess, toks, true);
-@@ -2016,8 +2025,9 @@ impl GpuModel {
+@@ -1932,7 +1953,7 @@ impl GpuModel {
+         }
+         let from = l.checked_sub(self.lag).filter(|&f| self.late_ok(f));
+         let late = self.zs.as_ref().unwrap().late.0 + (from.unwrap_or(0) * (LATE_HEAD + ZT * dm.h) * 4) as u64;
+-        let p = Push::new().addr(mail_l).addr(tab.a).addr(doom).addr(late).u32(seq).u32(iters).u32(n as u32).u32(ts as u32).u32(total).u32(from.is_some() as u32);
++        let p = Push::new().addr(mail_l).addr(tab.a).addr(doom).addr(late).u32(seq).u32(iters).u32(n as u32).u32(ts as u32).u32(total).u32(from.is_some() as u32).u32(l as u32).u32(self.g.atomica);
+         self.g.dispatch("wait2", &p, 1);
+         self.g.barrier();
+         let routed = mail_l + ((128 + dm.h) * 4) as u64;
+@@ -1983,10 +2004,7 @@ impl GpuModel {
+     fn work_out(&mut self, l: usize, ms: &[f32], n: usize, groups: &[(usize, Vec<(usize, f32)>)]) -> Vec<f32> {
+         let cpu = Arc::clone(&self.cpu);
+         let t = Instant::now();
+-        if self.cold > 0 {
+-            let bytes: Vec<&[u8]> = groups.iter().flat_map(|g| cpu.expert_bytes(l, g.0)).collect();
+-            crate::os::prefetch(&bytes);
+-        }
++        self.trae(l, groups.iter().map(|g| g.0));
+         let y = if n == 1 {
+             let idx: Vec<usize> = groups.iter().map(|g| g.0).collect();
+             let wts: Vec<f32> = groups.iter().map(|g| g.1[0].1).collect();
+@@ -2016,8 +2034,9 @@ impl GpuModel {
              for (i, v) in e.iter().enumerate() {
                  unsafe { std::ptr::write_volatile(pb.add(64 + i), v.to_bits()) };
              }
@@ -379,7 +577,7 @@ index a1e10bb..925a3c1 100644
              self.t_host += th.elapsed().as_secs_f64();
          }
          let post = |l: usize, mask: u32, y: &[f32]| {
-@@ -2026,11 +2036,13 @@ impl GpuModel {
+@@ -2026,11 +2045,13 @@ impl GpuModel {
                  unsafe { std::ptr::copy_nonoverlapping(y[t * h..].as_ptr() as *const u32, p.add(LATE_HEAD + t * h), h) };
              }
              unsafe { std::ptr::write_volatile(p.add(1), mask) };
@@ -394,7 +592,18 @@ index a1e10bb..925a3c1 100644
          let mut idle = Instant::now();
          let mut spins = 0u32;
          while l < nl || !later.is_empty() {
-@@ -2071,7 +2083,10 @@ impl GpuModel {
+@@ -2039,6 +2060,10 @@ impl GpuModel {
+                 continue;
+             }
+             if unsafe { std::ptr::read_volatile(base.add(ZS_DOOM)) } == seq {
++                if self.zs.as_ref().map(|z| z.redo).unwrap_or(9) < 3 {
++                    let d = |i: usize| unsafe { std::ptr::read_volatile(base.add(ZS_DOOM + i)) };
++                    crate::ipc::log("info", format!("the card gave up at layer {} (experts to wait for {}, flags {} and {}, step {seq}); the CPU was at layer {l}, {:.1} ms after the last message", d(3), d(4), d(5), d(6), idle.elapsed().as_secs_f64() * 1e3));
++                }
+                 return Ok(());
+             }
+             let ready = l < nl && self.marks.get(l).map(|m| self.g.told(*m)).unwrap_or(true) && (0..n).all(|t| unsafe { std::ptr::read_volatile(base.add((l * ZT + t) * stride)) } == seq);
+@@ -2071,7 +2096,10 @@ impl GpuModel {
              std::sync::atomic::fence(std::sync::atomic::Ordering::Acquire);
              self.t_gpu += idle.elapsed().as_secs_f64();
              let lp = unsafe { base.add(l * ZT * stride) };
@@ -406,7 +615,7 @@ index a1e10bb..925a3c1 100644
              let mut kinds: [Vec<(usize, Vec<(usize, f32)>)>; 2] = [Vec::new(), Vec::new()];
              let mut mask = 0u32;
              let mut picked: Vec<usize> = Vec::with_capacity(n * nu);
-@@ -2117,9 +2132,8 @@ impl GpuModel {
+@@ -2117,9 +2145,8 @@ impl GpuModel {
              if !now.is_empty() || !slow.is_empty() {
                  ms = vec![0f32; n * h];
                  for t in 0..n {
@@ -418,7 +627,19 @@ index a1e10bb..925a3c1 100644
                  }
              }
              if slow.is_empty() {
-@@ -2139,8 +2153,9 @@ impl GpuModel {
+@@ -2128,9 +2155,8 @@ impl GpuModel {
+                 }
+             } else {
+                 slow.sort_by_key(|g| g.0);
+-                if self.cold > 0 {
+-                    let bytes: Vec<&[u8]> = slow.iter().flat_map(|g| cpu.expert_bytes(l, g.0)).collect();
+-                    crate::os::prefetch(&bytes);
++                if cpu.almacen.get().is_none() {
++                    self.trae(l, slow.iter().map(|g| g.0));
+                 }
+             }
+             if !now.is_empty() {
+@@ -2139,8 +2165,9 @@ impl GpuModel {
                  for t in 0..n {
                      unsafe { std::ptr::copy_nonoverlapping(y[t * h..].as_ptr() as *const u32, lp.add(t * stride + 128 + h), h) };
                  }
@@ -429,19 +650,164 @@ index a1e10bb..925a3c1 100644
              }
              if let Some(m) = self.marks.get(l) {
                  self.g.reply(*m);
-@@ -2678,6 +2693,11 @@ impl GpuModel {
+@@ -2292,8 +2319,13 @@ impl GpuModel {
+             }
+             ahead.push(key);
+         }
+-        let bytes: Vec<&[u8]> = picks.iter().map(|p| p.0).chain(ahead.iter().copied()).flat_map(|k| cpu.expert_bytes(k / ne, k % ne)).collect();
+-        crate::os::prefetch(&bytes);
++        if cpu.almacen.get().is_some() {
++            let ks: Vec<usize> = picks.iter().map(|p| p.0).collect();
++            self.trae_estos(&ks);
++        } else {
++            let bytes: Vec<&[u8]> = picks.iter().map(|p| p.0).chain(ahead.iter().copied()).flat_map(|k| cpu.expert_bytes(k / ne, k % ne)).collect();
++            crate::os::prefetch(&bytes);
++        }
+         if cfg!(target_os = "macos") {
+             let moves: Vec<(vk::Buffer, u64, Vec<&[u8]>)> = picks.iter().map(|&(key, slot)| (self.slots[slot].1, self.slots[slot].2, cpu.expert_bytes(key / ne, key % ne).to_vec())).collect();
+             self.g.stage_all(&moves)?;
+@@ -2317,7 +2349,7 @@ impl GpuModel {
+     pub fn take_stats(&mut self, tokens: usize) -> String {
+         let n = tokens.max(1) as f64;
+         let s = format!(
+-            "forward {:.1} ms (submit {:.1} · fence {:.1} · GPU wait {:.1} · CPU experts {:.1} [{} slow calls, {:.0} ms] · host {:.1} · other {:.1}) · cache upkeep {:.1} ms per token · cache {}/{} · hit rate {:.0}% ({} hits, {} misses, {} streamed) · {} swaps · {} redone · {} answers late · {:.0}% of experts shared between words",
++            "forward {:.1} ms (submit {:.1} · fence {:.1} · GPU wait {:.1} · CPU experts {:.1} [{} slow calls, {:.0} ms] · ssd {:.1} · host {:.1} · other {:.1}) · cache upkeep {:.1} ms per token · RAM {} · cache {}/{} · hit rate {:.0}% ({} hits, {} misses, {} streamed) · {} swaps · {} redone · {} answers late · {:.0}% of experts shared between words",
+             self.t_fwd * 1000.0 / n,
+             self.g.t_submit * 1000.0 / n,
+             self.g.t_fence * 1000.0 / n,
+@@ -2325,9 +2357,11 @@ impl GpuModel {
+             self.t_experts * 1000.0 / n,
+             self.slow_calls,
+             self.t_slow * 1000.0,
++            self.t_ssd * 1000.0 / n,
+             self.t_host * 1000.0 / n,
+-            (self.t_fwd - self.t_gpu - self.t_experts - self.t_host) * 1000.0 / n,
++            (self.t_fwd - self.t_gpu - self.t_experts - self.t_host - self.t_ssd) * 1000.0 / n,
+             self.t_maint * 1000.0 / n,
++            self.cpu.almacen.get().map(|a| { let (n, gb) = a.cuantos(); format!("{n} experts, {gb:.1} GB, {:.2} GB read", a.leidos.swap(0, std::sync::atomic::Ordering::Relaxed) as f64 / 1e9) }).unwrap_or_else(|| "system".into()),
+             self.slot_of.len(),
+             self.slots.len(),
+             100.0 * self.hits as f64 / (self.hits + self.misses).max(1) as f64,
+@@ -2343,6 +2377,7 @@ impl GpuModel {
+         self.n_pick = 0;
+         self.n_uniq = 0;
+         self.t_gpu = 0.0;
++        self.t_ssd = 0.0;
+         self.t_experts = 0.0;
+         self.t_host = 0.0;
+         self.t_fwd = 0.0;
+@@ -2394,6 +2429,16 @@ impl GpuModel {
+         cand.truncate(most);
+         let ne = self.dm.ne;
+         let cpu = Arc::clone(&self.cpu);
++        if self.writing {
++            // (escribiendo, solo se suben los que ya están en la RAM: no se para a leer del SSD para esto)
++            if let Some(a) = cpu.almacen.get() {
++                cand.retain(|c| a.hay(c.1));
++                self.repaso += 1;
++                if self.repaso % 32 == 0 {
++                    a.repasa(&|k| self.nota(k));
++                }
++            }
++        }
+         let mut moves: Vec<(vk::Buffer, u64, Vec<&[u8]>)> = Vec::new();
+         for (i, (cnt, key)) in cand.into_iter().enumerate() {
+             let kc = self.layer_class[key / ne];
+@@ -2479,10 +2524,7 @@ impl GpuModel {
+             heavy.truncate(room);
+             if !heavy.is_empty() {
+                 let t0 = Instant::now();
+-                if self.cold > 0 {
+-                    let bytes: Vec<&[u8]> = heavy.iter().flat_map(|&(_, e)| cpu.expert_bytes(l, e)).collect();
+-                    crate::os::prefetch(&bytes);
+-                }
++                self.trae(l, heavy.iter().map(|h| h.1));
+                 let dst = RawPtr(sptr);
+                 let cpu2 = Arc::clone(&cpu);
+                 crate::pool::get().run(heavy.len(), |k| {
+@@ -2538,10 +2580,7 @@ impl GpuModel {
+                 }
+             }
+         }
+-        if self.cold > 0 && !miss.is_empty() {
+-            let bytes: Vec<&[u8]> = miss.iter().flat_map(|(e, _)| cpu.expert_bytes(l, *e)).collect();
+-            crate::os::prefetch(&bytes);
+-        }
++        self.trae(l, miss.iter().map(|m| m.0));
+         let items = tab.len() / 8;
+         let (m, meta, bh, yexp) = (self.s("m"), self.s("meta"), self.s("bh"), self.s("yexp"));
+         let hb = self.hin.1;
+@@ -2609,6 +2648,36 @@ impl GpuModel {
+         Ok(())
+     }
+ 
++    /// Que estén en la RAM los expertos que va a calcular la CPU (o a subir a la tarjeta).
++    fn trae(&mut self, l: usize, es: impl Iterator<Item = usize>) {
++        let ne = self.dm.ne;
++        let ks: Vec<usize> = es.map(|e| l * ne + e).collect();
++        self.trae_estos(&ks);
++    }
++
++    fn trae_estos(&mut self, ks: &[usize]) {
++        if ks.is_empty() {
++            return;
++        }
++        let ts = Instant::now();
++        let ne = self.dm.ne;
++        let cpu = Arc::clone(&self.cpu);
++        match cpu.almacen.get() {
++            Some(a) => a.trae(ks, &|k| self.nota(k)),
++            None if self.cold > 0 => {
++                let bytes: Vec<&[u8]> = ks.iter().flat_map(|k| cpu.expert_bytes(k / ne, k % ne)).collect();
++                crate::os::prefetch(&bytes);
++            }
++            None => {}
++        }
++        self.t_ssd += ts.elapsed().as_secs_f64();
++    }
++
++    /// Lo que se usa un experto: ahora, y en general.  Los de la tarjeta no hacen falta en la RAM.
++    fn nota(&self, k: usize) -> f32 {
++        if self.slot_of.contains_key(&k) { -1.0 } else { self.counts[k] + 0.3 * self.life[k] }
++    }
++
+     fn mark_cold(&mut self, dt: f64, experts: usize) {
+         if experts == 0 {
+             return;
+@@ -2645,10 +2714,7 @@ impl GpuModel {
+         }
+         self.hits += hit_list.len() as u64;
+         self.misses += miss_idx.len() as u64;
+-        if self.cold > 0 && !miss_idx.is_empty() {
+-            let bytes: Vec<&[u8]> = miss_idx.iter().flat_map(|&e| cpu.expert_bytes(l, e)).collect();
+-            crate::os::prefetch(&bytes);
+-        }
++        self.trae(l, miss_idx.iter().copied());
+         let (m, yh) = (self.s("m"), self.s("yh"));
+         if !hit_list.is_empty() {
+             self.experts_gpu(l, &hit_list, m.a, yh);
+@@ -2678,6 +2744,11 @@ impl GpuModel {
          let t0 = Instant::now();
          let r = self.forward_inner(sess, toks, want_logits);
          self.t_fwd += t0.elapsed().as_secs_f64();
-+        if toks.len() == 1 && self.writing && self.zs.is_some() && !self.careful {
-+            if let Some(que) = self.ritmo.paso(t0.elapsed().as_secs_f64()) {
++        if toks.len() <= ZT && self.writing && self.zs.is_some() && !self.careful {
++            if let Some(que) = self.ritmo.paso(t0.elapsed().as_secs_f64(), toks.len()) {
 +                crate::ipc::log("info", que);
 +            }
 +        }
          r
      }
  
-@@ -3074,7 +3094,11 @@ impl GpuModel {
+@@ -2779,7 +2850,7 @@ impl GpuModel {
+                 let z = self.zs.as_ref().unwrap();
+                 let off = (c.n_layer * ZT * z.stride * 4) as u64;
+                 let (mail_a, mail_b, seq) = (z.mail.0 + off, z.mail.1, z.seq);
+-                let p = Push::new().addr(mail_a).u32(seq).u32(z.iters).addr(z.mail.0 + (ZS_DOOM * 4) as u64).u32(z.total);
++                let p = Push::new().addr(mail_a).u32(seq).u32(z.iters).addr(z.mail.0 + (ZS_DOOM * 4) as u64).u32(z.total).u32(self.g.atomica);
+                 self.g.dispatch("waitf", &p, 1);
+                 self.g.barrier();
+                 let eb = self.s("e");
+@@ -3074,7 +3145,94 @@ impl GpuModel {
      }
  
      fn zs_live(&self) -> bool {
@@ -449,11 +815,196 @@ index a1e10bb..925a3c1 100644
 +        !self.careful && (!self.writing || self.ritmo.forma() == 0) && self.zs.as_ref().map(|z| z.cool == 0).unwrap_or(false)
 +    }
 +
++    /// 📬 ¿Con qué memoria se entienden aquí la tarjeta y la CPU mientras la tarjeta trabaja?  Con la que tocaba, una RTX 5060 no ve lo que
++    /// contesta la CPU si ya estaba mirando: agotaba la espera en cada palabra.  Se prueban todas, y se queda la primera que va siempre bien
++    /// (la que tocaba, si puede ser).  false: con ninguna; se escribe capa a capa.
++    fn busca_buzon(&mut self) -> Result<bool, String> {
++        if self.g.relays() {
++            return Ok(true); // (en Mac no se hablan así)
++        }
++        let mut memorias: Vec<Option<u32>> = vec![None];
++        memorias.extend(self.g.memorias().into_iter().map(|m| Some(m.0)));
++        if let Some(v) = std::env::var("LMX_BUZON").ok().and_then(|v| v.parse::<u32>().ok()) {
++            memorias = vec![Some(v)];
++        }
++        let nombres: HashMap<u32, u32> = self.g.memorias().into_iter().collect();
++        let mut mejor: Option<(f64, Option<u32>, u32)> = None;
++        let mut visto = String::new();
++        for m in memorias {
++            for atomica in [0u32, 1] {
++                self.g.buzon = m;
++                let b = self.g.mailbox_buffer(4096)?;
++                let r = self.prueba_buzon(b, atomica);
++                self.g.suelta_ultimo();
++                let r = r?;
++                let que = m.map(|t| format!("{t}:{:#x}", nombres.get(&t).copied().unwrap_or(0))).unwrap_or_else(|| "default".into());
++                visto += &format!(" {que}{} {}", if atomica == 1 { "+atomic" } else { "" }, r.map(|t| format!("{:.1} us", t * 1e6)).unwrap_or_else(|| "no".into()));
++                if let Some(t) = r {
++                    // (la de siempre se queda si va; si no, la que antes contesta)
++                    if mejor.map(|x| x.1.is_some() && t < x.0).unwrap_or(true) {
++                        mejor = Some((t, m, atomica));
++                    }
++                }
++            }
++        }
++        crate::ipc::log("info", format!("mailbox between the card and the CPU:{visto}"));
++        let (m, a) = mejor.map(|x| (x.1, x.2)).unwrap_or((None, 0));
++        (self.g.buzon, self.g.atomica) = (m, a);
++        if mejor.is_none() {
++            crate::ipc::log("info", "no memory lets this card see what the CPU answers while it works: writing layer by layer");
++        }
++        Ok(mejor.is_some())
++    }
++
++    /// Cuánto tarda la tarjeta en ver lo que escribe la CPU (la mediana de varias veces), o None si alguna no lo ve en 60 ms.
++    fn prueba_buzon(&mut self, b: (u64, vk::Buffer, *mut u8), atomica: u32) -> Result<Option<f64>, String> {
++        let p = b.2 as *mut u32;
++        unsafe { std::ptr::write_bytes(b.2, 0, 4096) };
++        crate::cece_ritmo::suelta();
++        let lee = |i: usize| unsafe { std::ptr::read_volatile(p.add(i)) };
++        let mut lim = 20_000u32;
++        let mut tiempos = Vec::new();
++        for seq in 1..=9u32 {
++            let push = Push::new().addr(b.0).u32(seq).u32(lim).u32(atomica);
++            self.g.dispatch("buzon", &push, 1);
++            let t0 = Instant::now();
++            self.g.submit()?;
++            // La primera vez no se contesta: es para saber cuántas miradas son 60 ms.
++            if seq == 1 {
++                self.g.wait()?;
++                let t = t0.elapsed().as_secs_f64();
++                lim = (lim as f64 * (0.06 / t.max(1e-6)).clamp(1.0, 2000.0)) as u32;
++                continue;
++            }
++            // (¿la CPU ve lo que escribe la tarjeta sin que haya acabado?)
++            while lee(0) != seq && t0.elapsed().as_millis() < 200 && !self.g.done() {
++                std::hint::spin_loop();
++            }
++            let vio = lee(0) == seq && !self.g.done();
++            let t1 = Instant::now();
++            while vio && t1.elapsed().as_micros() < 300 {
++                std::hint::spin_loop(); // (que se quede mirando un rato, como cuando la CPU calcula)
++            }
++            let t2 = Instant::now();
++            unsafe { std::ptr::write_volatile(p.add(64), seq) };
++            crate::cece_ritmo::suelta();
++            self.g.wait()?;
++            if !vio || lee(2) != seq {
++                return Ok(None);
++            }
++            tiempos.push(t2.elapsed().as_secs_f64());
++        }
++        tiempos.sort_by(f64::total_cmp);
++        Ok(Some(tiempos[tiempos.len() / 2]))
++    }
++
 +    pub fn forma(&self) -> &'static str {
 +        if self.zs.is_none() { "layer by layer" } else { self.ritmo.nombre() }
      }
  
      fn zs_doomed(&self) -> bool {
+@@ -3482,7 +3640,7 @@ impl GpuModel {
+         }
+         self.warm_stop.store(false, std::sync::atomic::Ordering::Relaxed);
+         let total = crate::os::memory_status().map(|m| m.total).unwrap_or(0);
+-        let reserve = if cfg!(target_os = "linux") { (total / 6).max(3 << 30) } else { (total / 4).max(4 << 30) };
++        let reserve = if cfg!(target_os = "macos") { (total / 4).max(4 << 30) } else { (total / 10).max(1500 << 20) }; // (es memoria del archivo: si otro programa la pide, el sistema la suelta al momento)
+         let next = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+         let workers = std::env::var("LMX_WARMT").ok().and_then(|v| v.parse::<usize>().ok()).unwrap_or(1);
+         let t0 = Instant::now();
+@@ -3503,12 +3661,19 @@ impl GpuModel {
+                         if i >= order.len() || stop.load(std::sync::atomic::Ordering::Relaxed) {
+                             break;
+                         }
+-                        if i % 16 == 0 && crate::os::memory_status().map(|m| m.avail < reserve).unwrap_or(true) {
++                        if cpu.almacen.get().is_none() && i % 16 == 0 && crate::os::memory_status().map(|m| m.avail < reserve).unwrap_or(true) {
+                             stop.store(true, std::sync::atomic::Ordering::Relaxed);
+                             break;
+                         }
+                         let k = order[i];
+-                        std::hint::black_box(crate::os::warm(&cpu.expert_bytes(k / ne, k % ne)));
++                        match cpu.almacen.get() {
++                            Some(a) if !a.precarga(&[k]) => {
++                                stop.store(true, std::sync::atomic::Ordering::Relaxed);
++                                break;
++                            }
++                            Some(_) => {}
++                            None => drop(std::hint::black_box(crate::os::warm(&cpu.expert_bytes(k / ne, k % ne)))),
++                        }
+                         if report {
+                             WARM_DONE.fetch_max(i + 1, std::sync::atomic::Ordering::Relaxed);
+                         }
+diff --git a/engine/src/gpu.rs b/engine/src/gpu.rs
+index 21827ee..3fe5e94 100644
+--- a/engine/src/gpu.rs
++++ b/engine/src/gpu.rs
+@@ -63,6 +63,8 @@ pub struct Gpu {
+     wave: u32,
+     porter: Option<Porter>,
+     relay: Option<Relay>,
++    pub buzon: Option<u32>, // (qué memoria usa el buzón con la CPU: la que se ha visto que funciona)
++    pub atomica: u32,       // (y si hay que mirarlo con operaciones atómicas)
+     share: Vec<u32>,
+     _vkc: Vk,
+ }
+@@ -243,7 +245,7 @@ impl Gpu {
+         let share = std::iter::once(qfam).chain(tfam).collect();
+         let range = [vk::PushConstantRange { stage_flags: vk::ShaderStageFlags::COMPUTE, offset: 0, size: 128 }];
+         let layout = unsafe { dev.create_pipeline_layout(&vk::PipelineLayoutCreateInfo::default().push_constant_ranges(&range), None) }.map_err(|e| e.to_string())?;
+-        let mut g = Gpu { dev, queue, pool, cmd, fence, alt, slot: 0, mem, layout, pipes: HashMap::new(), forms: HashMap::new(), staging: None, owned: Vec::new(), arena: Vec::new(), name, vram_used: 0, chunk: ARENA_CHUNK, held: None, recording: false, pending: false, stage_used: 0, t_submit: 0.0, t_fence: 0.0, sync_all: std::env::var("LMX_SYNC").is_ok(), coherent_amd, dot8, prof: None, mm_part: 0, mvi_q: 0, mvi_d: 0, mvi_s: 0, mvi_next: 0, tag: None, wave, porter, relay, share, _vkc: vkc };
++        let mut g = Gpu { dev, queue, pool, cmd, fence, alt, slot: 0, mem, layout, pipes: HashMap::new(), forms: HashMap::new(), staging: None, owned: Vec::new(), arena: Vec::new(), name, vram_used: 0, chunk: ARENA_CHUNK, held: None, recording: false, pending: false, stage_used: 0, t_submit: 0.0, t_fence: 0.0, sync_all: std::env::var("LMX_SYNC").is_ok(), coherent_amd, dot8, prof: None, mm_part: 0, mvi_q: 0, mvi_d: 0, mvi_s: 0, mvi_next: 0, tag: None, wave, porter, relay, buzon: None, atomica: 0, share, _vkc: vkc };
+         g.staging = Some(g.alloc_raw(STAGING, Mem::Upload)?);
+         g.mm_part = g.buffer(MM_PART)?.0;
+         if std::env::var("LMX_PROF").is_ok() && fams[qfam as usize].timestamp_valid_bits > 0 {
+@@ -289,6 +291,7 @@ impl Gpu {
+             ("attn_mla", ATTN_MLA),
+             ("mvn", MVN),
+             ("waitf", WAITF),
++            ("buzon", BUZON),
+             ("mvr_q8", MVR_Q8),
+             ("mvr_q8x", MVR_Q8X),
+             ("mvr_q4k", MVR_Q4K),
+@@ -386,6 +389,7 @@ impl Gpu {
+             let req = self.dev.get_buffer_memory_requirements(buf);
+             let coherent = vk::MemoryPropertyFlags::HOST_VISIBLE | vk::MemoryPropertyFlags::HOST_COHERENT;
+             let ti = match kind {
++                Mem::Mailbox if self.buzon.map(|t| req.memory_type_bits >> t & 1 == 1).unwrap_or(false) => self.buzon,
+                 Mem::Device => find_type(&self.mem, req.memory_type_bits, vk::MemoryPropertyFlags::DEVICE_LOCAL, vk::MemoryPropertyFlags::HOST_VISIBLE),
+                 Mem::Upload => find_type(&self.mem, req.memory_type_bits, coherent, vk::MemoryPropertyFlags::DEVICE_LOCAL),
+                 Mem::Post if !self.coherent_amd && self.has_type(req.memory_type_bits, coherent | vk::MemoryPropertyFlags::HOST_CACHED) => find_type(&self.mem, req.memory_type_bits, coherent | vk::MemoryPropertyFlags::HOST_CACHED, vk::MemoryPropertyFlags::DEVICE_LOCAL),
+@@ -534,6 +538,21 @@ impl Gpu {
+         Ok(out)
+     }
+ 
++    /// Las memorias que ven las dos, por lo que son: (número, propiedades).
++    pub fn memorias(&self) -> Vec<(u32, u32)> {
++        let ve = vk::MemoryPropertyFlags::HOST_VISIBLE | vk::MemoryPropertyFlags::HOST_COHERENT;
++        (0..self.mem.memory_type_count).map(|i| (i, self.mem.memory_types[i as usize].property_flags)).filter(|m| m.1.contains(ve)).map(|m| (m.0, m.1.as_raw())).collect()
++    }
++
++    pub fn suelta_ultimo(&mut self) {
++        if let Some(b) = self.owned.pop() {
++            unsafe {
++                self.dev.destroy_buffer(b.buf, None);
++                self.dev.free_memory(b.mem, None);
++            }
++        }
++    }
++
+     pub fn readback_buffer(&mut self, size: u64) -> Result<(u64, vk::Buffer, *mut u8), String> {
+         let b = self.alloc_raw(size.max(256), Mem::Readback)?;
+         let out = (b.addr, b.buf, b.ptr);
+@@ -956,6 +975,10 @@ impl Gpu {
+             return Ok(());
+         }
+         let t0 = std::time::Instant::now();
++        // (casi siempre acaba en menos de una milésima, y dormirse y despertar cuesta otro tanto en cada capa: primero se mira sin dormirse)
++        while t0.elapsed().as_micros() < 3000 && !self.done() {
++            (0..32).for_each(|_| std::hint::spin_loop());
++        }
+         unsafe {
+             self.dev.wait_for_fences(&[self.fence], true, 60_000_000_000).map_err(|e| e.to_string())?;
+             self.dev.reset_fences(&[self.fence]).map_err(|e| e.to_string())?;
 diff --git a/engine/src/hw/mod.rs b/engine/src/hw/mod.rs
 index 2f24f44..4144712 100644
 --- a/engine/src/hw/mod.rs
@@ -602,19 +1153,20 @@ index f22a988..1355844 100644
      unsafe { dispatch_k!(ty, 1, row, [qx])[0] }
  }
 diff --git a/engine/src/main.rs b/engine/src/main.rs
-index 582a612..3f94c50 100644
+index 582a612..f65a331 100644
 --- a/engine/src/main.rs
 +++ b/engine/src/main.rs
-@@ -1,4 +1,8 @@
+@@ -1,4 +1,9 @@
  mod catalog;
 +pub mod cece;
 +mod cece_copia;
 +mod cece_cpu;
++mod cece_almacen;
 +mod cece_ritmo;
  mod desktop;
  mod turbo;
  mod turbodata;
-@@ -1207,7 +1211,7 @@ per verify pass: draft {:.1} ms · verify {:.1} ms · MTP fill {:.1} ms · rollb
+@@ -1207,7 +1212,7 @@ per verify pass: draft {:.1} ms · verify {:.1} ms · MTP fill {:.1} ms · rollb
      Ok((n, tries, acc))
  }
  
@@ -623,8 +1175,182 @@ index 582a612..3f94c50 100644
      let args: Vec<String> = std::env::args().skip(1).collect();
      let arg_f = |i: usize| args.get(i).and_then(|s| s.parse::<f64>().ok());
      match args.first().map(String::as_str) {
+diff --git a/engine/src/model.rs b/engine/src/model.rs
+index 670fd4a..b2abb73 100644
+--- a/engine/src/model.rs
++++ b/engine/src/model.rs
+@@ -125,6 +125,9 @@ pub struct Model {
+     router_bias: Vec<Option<Vec<f32>>>,
+     router_scale: Vec<Option<Vec<f32>>>,
+     exp_scale: Vec<Option<Vec<f32>>>,
++    rutas: Vec<std::path::PathBuf>,
++    desde: HashMap<String, (usize, u64)>, // (cada tensor de expertos: en qué archivo y dónde)
++    pub almacen: std::sync::OnceLock<crate::cece_almacen::Almacen>,
+ }
+ 
+ fn meta_u(g: &gguf::Gguf, arch: &str, key: &str) -> Result<usize, String> {
+@@ -149,6 +152,7 @@ impl Model {
+         let plain = arch != "qwen4exp";
+         let mut maps = Vec::new();
+         let mut t = HashMap::new();
++        let mut desde = HashMap::new();
+         for s in &gm.shards {
+             let map = MappedFile::open(&s.path)?;
+             for ti in &s.tensors {
+@@ -161,6 +165,9 @@ impl Model {
+                 let row_bytes = (ti.dims[0] / blk * bsz) as usize;
+                 let start = (s.data_offset + ti.offset) as usize;
+                 let ptr = unsafe { map.bytes().as_ptr().add(start) };
++                if ti.name.ends_with("_exps.weight") {
++                    desde.insert(ti.name.clone(), (maps.len(), start as u64));
++                }
+                 t.insert(ti.name.clone(), W { ptr, ty: ti.ggml_type, cols, rows, row_bytes, grp: 0, gstride: 0 });
+             }
+             maps.push(map);
+@@ -321,7 +328,8 @@ impl Model {
+             softcap: meta.get(&format!("{a}.final_logit_softcapping")).and_then(|v| v.as_f64()).unwrap_or(0.0) as f32,
+             embed_scale: if a == "gemma4" { bf16_round((hidden as f32).sqrt()) } else { 1.0 },
+         };
+-        Ok(Model { _maps: maps, _owned: owned, cfg, t, threads: threads.max(1), exp_bias, router_bias, router_scale, exp_scale })
++        let rutas = gm.shards.iter().map(|s| s.path.clone()).collect();
++        Ok(Model { _maps: maps, _owned: owned, cfg, t, threads: threads.max(1), exp_bias, router_bias, router_scale, exp_scale, rutas, desde, almacen: Default::default() })
+     }
+ 
+     pub fn attach(&mut self, path: &Path) -> Result<usize, String> {
+@@ -495,7 +503,30 @@ impl Model {
+         [self.wl(l, "ffn_gate_exps.weight").ty, self.wl(l, "ffn_up_exps.weight").ty, self.wl(l, "ffn_down_exps.weight").ty]
+     }
+ 
++    /// 📦 Los expertos que no están en la tarjeta, en una RAM propia (cece_almacen.rs).  Si no se puede, como siempre.
++    pub fn abre_almacen(&self) {
++        let c = &self.cfg;
++        let sitios = (0..c.n_layer)
++            .map(|l| {
++                let de = |que: &str, filas: usize| {
++                    let nombre = format!("blk.{l}.ffn_{que}_exps.weight");
++                    let (w, d) = (self.t.get(&nombre)?, self.desde.get(&nombre)?);
++                    (w.grp == 0).then(|| crate::cece_almacen::Sitio { archivo: d.0, desde: d.1, cada: filas * w.row_bytes })
++                };
++                Some([de("gate", c.expert_ff)?, de("up", c.expert_ff)?, de("down", c.hidden)?])
++            })
++            .collect();
++        let mapas = self._maps.iter().map(|m| (m.bytes().as_ptr() as usize, m.bytes().len())).collect();
++        match crate::cece_almacen::Almacen::abre(&self.rutas, mapas, sitios, c.n_expert) {
++            Ok(a) => drop(self.almacen.set(a)),
++            Err(e) => crate::ipc::log("info", format!("experts read through the system's cache: {e}")),
++        }
++    }
++
+     pub fn expert_bytes(&self, l: usize, e: usize) -> [&[u8]; 3] {
++        if let Some(b) = self.almacen.get().and_then(|a| a.bytes(l * self.cfg.n_expert + e)) {
++            return b;
++        }
+         let ff = self.cfg.expert_ff;
+         let hid = self.cfg.hidden;
+         let g = self.wl(l, "ffn_gate_exps.weight");
+@@ -515,6 +546,9 @@ impl Model {
+         if ne == 0 {
+             return vec![0f32; hid];
+         }
++        let pesos: Vec<[&[u8]; 3]> = idx.iter().map(|&e| self.expert_bytes(l, e)).collect();
++        let largo = [gate_w.row_bytes, up_w.row_bytes, down_w.row_bytes];
++        let fila = |parte: usize, k: usize, r: usize| &pesos[k][parte][r * largo[parte]..(r + 1) * largo[parte]];
+         let pool = pool::get();
+         let qm = if kernels::needs_q8(gate_w.ty) && !kernels::k_path(gate_w.ty, hid) { Some(kernels::quantize(m)) } else { None };
+         let qk = if kernels::k_path(gate_w.ty, hid) && kernels::k_path(up_w.ty, hid) { Some(kernels::quantize_k(m)) } else { None };
+@@ -525,14 +559,13 @@ impl Model {
+         let mid_ptr = OutPtr(mid.as_mut_ptr());
+         pool.run(ne * per1, |t| {
+             let k = t / per1;
+-            let e = idx[k];
+             let start = (t % per1) * chunk1;
+             let end = (start + chunk1).min(ff);
+             let mut scratch = Vec::new();
+             for r in start..end {
+                 let (g, u) = match qk.as_ref() {
+-                    Some(q) => (kernels::dot_k(gate_w.ty, gate_w.row(e * ff + r), q), kernels::dot_k(up_w.ty, up_w.row(e * ff + r), q)),
+-                    None => (kernels::dot_row(gate_w.ty, gate_w.row(e * ff + r), m, qm.as_ref(), &mut scratch), kernels::dot_row(up_w.ty, up_w.row(e * ff + r), m, qm.as_ref(), &mut scratch)),
++                    Some(q) => (kernels::dot_k(gate_w.ty, fila(0, k, r), q), kernels::dot_k(up_w.ty, fila(1, k, r), q)),
++                    None => (kernels::dot_row(gate_w.ty, fila(0, k, r), m, qm.as_ref(), &mut scratch), kernels::dot_row(up_w.ty, fila(1, k, r), m, qm.as_ref(), &mut scratch)),
+                 };
+                 let (g, u) = match &eb[k] {
+                     Some(b) => (g + b[0][r], u + b[1][r]),
+@@ -550,15 +583,14 @@ impl Model {
+         let out_ptr = OutPtr(outs.as_mut_ptr());
+         pool.run(ne * per2, |t| {
+             let k = t / per2;
+-            let e = idx[k];
+             let start = (t % per2) * chunk2;
+             let end = (start + chunk2).min(hid);
+             let x = &mid[k * ff..(k + 1) * ff];
+             let mut scratch = Vec::new();
+             for r in start..end {
+                 let v = match qmidk[k].as_ref() {
+-                    Some(q) => kernels::dot_k(down_w.ty, down_w.row(e * hid + r), q),
+-                    None => kernels::dot_row(down_w.ty, down_w.row(e * hid + r), x, qmid[k].as_ref(), &mut scratch),
++                    Some(q) => kernels::dot_k(down_w.ty, fila(2, k, r), q),
++                    None => kernels::dot_row(down_w.ty, fila(2, k, r), x, qmid[k].as_ref(), &mut scratch),
+                 };
+                 let v = v + eb[k].as_ref().map(|b| b[2][r]).unwrap_or(0.0);
+                 unsafe { out_ptr.write(k * hid + r, v) };
+@@ -584,6 +616,9 @@ impl Model {
+         let gate_w = self.wl(l, "ffn_gate_exps.weight");
+         let up_w = self.wl(l, "ffn_up_exps.weight");
+         let down_w = self.wl(l, "ffn_down_exps.weight");
++        let pesos: Vec<[&[u8]; 3]> = groups.iter().map(|g| self.expert_bytes(l, g.0)).collect();
++        let largo = [gate_w.row_bytes, up_w.row_bytes, down_w.row_bytes];
++        let fila = |parte: usize, k: usize, r: usize| &pesos[k][parte][r * largo[parte]..(r + 1) * largo[parte]];
+         let pool = pool::get();
+         let mut used = vec![false; n_tok];
+         for (_, list) in groups {
+@@ -607,7 +642,7 @@ impl Model {
+         let mid_ptr = OutPtr(mid.as_mut_ptr());
+         pool.run(groups.len() * per1, |task| {
+             let gi = task / per1;
+-            let (e, list) = &groups[gi];
++            let (_, list) = &groups[gi];
+             let start = (task % per1) * chunk1;
+             let end = (start + chunk1).min(ff);
+             let mut scratch = Vec::new();
+@@ -618,11 +653,11 @@ impl Model {
+             let mut uv = vec![0f32; list.len()];
+             for r in start..end {
+                 if kp {
+-                    kernels::dot_k_multi(gate_w.ty, gate_w.row(e * ff + r), &qks, &mut gv);
+-                    kernels::dot_k_multi(up_w.ty, up_w.row(e * ff + r), &qks, &mut uv);
++                    kernels::dot_k_multi(gate_w.ty, fila(0, gi, r), &qks, &mut gv);
++                    kernels::dot_k_multi(up_w.ty, fila(1, gi, r), &qks, &mut uv);
+                 } else {
+-                    kernels::dot_rows_multi(gate_w.ty, gate_w.row(e * ff + r), &xs, &qs, &mut gv, &mut scratch);
+-                    kernels::dot_rows_multi(up_w.ty, up_w.row(e * ff + r), &xs, &qs, &mut uv, &mut scratch);
++                    kernels::dot_rows_multi(gate_w.ty, fila(0, gi, r), &xs, &qs, &mut gv, &mut scratch);
++                    kernels::dot_rows_multi(up_w.ty, fila(1, gi, r), &xs, &qs, &mut uv, &mut scratch);
+                 }
+                 let (bg, bu) = eb[gi].as_ref().map(|b| (b[0][r], b[1][r])).unwrap_or((0.0, 0.0));
+                 for pi in 0..list.len() {
+@@ -639,7 +674,7 @@ impl Model {
+         let out_ptr = OutPtr(outs.as_mut_ptr());
+         pool.run(groups.len() * per2, |task| {
+             let gi = task / per2;
+-            let (e, list) = &groups[gi];
++            let (_, list) = &groups[gi];
+             let start = (task % per2) * chunk2;
+             let end = (start + chunk2).min(hid);
+             let mut scratch = Vec::new();
+@@ -649,9 +684,9 @@ impl Model {
+             let mut dv = vec![0f32; list.len()];
+             for r in start..end {
+                 if dkp {
+-                    kernels::dot_k_multi(down_w.ty, down_w.row(e * hid + r), &qks, &mut dv);
++                    kernels::dot_k_multi(down_w.ty, fila(2, gi, r), &qks, &mut dv);
+                 } else {
+-                    kernels::dot_rows_multi(down_w.ty, down_w.row(e * hid + r), &xs, &qs, &mut dv, &mut scratch);
++                    kernels::dot_rows_multi(down_w.ty, fila(2, gi, r), &xs, &qs, &mut dv, &mut scratch);
+                 }
+                 let bd = eb[gi].as_ref().map(|b| b[2][r]).unwrap_or(0.0);
+                 for pi in 0..list.len() {
 diff --git a/engine/src/runtime.rs b/engine/src/runtime.rs
-index 653d9a3..4cc274c 100644
+index 653d9a3..e2b5525 100644
 --- a/engine/src/runtime.rs
 +++ b/engine/src/runtime.rs
 @@ -44,6 +44,12 @@ fn write_usage(path: &Path, n_layer: usize, n_expert: usize, v: &[f32]) {
@@ -640,7 +1366,36 @@ index 653d9a3..4cc274c 100644
      pub fn save_usage(&self) {
          let snapshot = match &self.deep {
              Some(d) => Some(d.lock().unwrap_or_else(|e| e.into_inner()).usage()),
-@@ -497,7 +503,32 @@ impl GpuState {
+@@ -85,7 +91,7 @@ pub fn await_warm(cancel: &AtomicBool) {
+ 
+ pub fn start_ram_warm(e: &Engine) {
+     let mut gpu = e.gpu.lock().unwrap_or_else(|p| p.into_inner());
+-    if let Some(st) = gpu.as_mut() {
++    if let Some(st) = gpu.as_mut().filter(|st| st.model.cpu.almacen.get().is_none()) {
+         st.model.start_warm_reported();
+     }
+ }
+@@ -167,7 +173,7 @@ pub fn warm(engine: std::sync::Weak<Engine>) {
+             let (held, all) = st.model.cached_experts();
+             crate::gmodel::warm_report_begin(all.saturating_sub(held));
+         }
+-        let filled = st.model.warm_step(if mac { 64 } else { 24 }).unwrap_or(0);
++        let filled = st.model.warm_step(if mac { 64 } else { 48 }).unwrap_or(0);
+         total += filled;
+         if mac {
+             crate::gmodel::warm_report_at(total);
+@@ -175,7 +181,9 @@ pub fn warm(engine: std::sync::Weak<Engine>) {
+         if filled == 0 {
+             if mac {
+                 drop(bar);
+-                st.model.start_warm(false);
++            }
++            if mac || st.model.cpu.almacen.get().is_some() {
++                st.model.start_warm(false); // (con la tarjeta ya llena: así no se guardan en la RAM los que van en ella)
+             }
+             ipc::log("info", format!("gpu cache filled with {total} experts in {:.1}s", t0.elapsed().as_secs_f64()));
+             return;
+@@ -497,7 +505,32 @@ impl GpuState {
          Ok((d[..acc].to_vec(), next))
      }
  
@@ -674,7 +1429,7 @@ index 653d9a3..4cc274c 100644
          let (s, c) = self.live.as_mut().ok_or("no active session")?;
          let mut toks = Vec::with_capacity(guess.len() + 1);
          toks.push(anchor);
-@@ -506,25 +537,33 @@ impl GpuState {
+@@ -506,25 +539,33 @@ impl GpuState {
          let lg = match self.model.forward_verify(s, &toks, false) {
              Ok(v) => v,
              Err(e) => {
@@ -711,7 +1466,7 @@ index 653d9a3..4cc274c 100644
      }
  
      fn mark(&mut self) -> Result<(), String> {
-@@ -563,6 +602,9 @@ pub fn find_model_file(id: &str) -> Option<PathBuf> {
+@@ -563,6 +604,9 @@ pub fn find_model_file(id: &str) -> Option<PathBuf> {
  }
  
  pub fn find_variant(id: &str, prefer: Option<&str>) -> Option<PathBuf> {
@@ -721,7 +1476,7 @@ index 653d9a3..4cc274c 100644
      let root = models_dir().join(id);
      let mut dirs = Vec::new();
      if let Some(p) = prefer.filter(|p| !p.is_empty() && !p.contains(['/', '\\', ':']) && p != &"..") {
-@@ -602,6 +644,9 @@ pub fn drafter_dir(id: &str) -> Option<PathBuf> {
+@@ -602,6 +646,9 @@ pub fn drafter_dir(id: &str) -> Option<PathBuf> {
      if std::env::var("LMX_NOTURBO").is_ok() {
          return None;
      }
@@ -731,7 +1486,7 @@ index 653d9a3..4cc274c 100644
      let rd = std::fs::read_dir(models_dir().join(id)).ok()?;
      rd.flatten().map(|e| e.path()).find(|p| p.is_dir() && p.file_name().and_then(|n| n.to_str()).map(|n| n == "turbo").unwrap_or(false) && p.join("model.safetensors").is_file() && p.join("config.json").is_file())
  }
-@@ -621,7 +666,7 @@ pub fn load(id: &str, threads: usize, context: usize, prefer: Option<&str>, turb
+@@ -621,7 +668,7 @@ pub fn load(id: &str, threads: usize, context: usize, prefer: Option<&str>, turb
      let path = find_variant(id, prefer).ok_or(format!("{id} is not downloaded yet"))?;
      let used = variant_at(id, &path);
      ipc::log("info", format!("loading {}", path.display()));
@@ -740,7 +1495,7 @@ index 653d9a3..4cc274c 100644
      let head = gguf::Gguf::open(&path)?;
      let tok = tokenizer::Tokenizer::from_gguf(&head)?;
      if head.get("general.architecture").and_then(|v| v.as_str()) == Some(deepseek::ARCH) {
-@@ -758,17 +803,17 @@ impl AgentMsg {
+@@ -758,17 +805,17 @@ impl AgentMsg {
      }
  }
  
@@ -769,7 +1524,7 @@ index 653d9a3..4cc274c 100644
  }
  
  fn seen_before(all: &[u32], most: usize) -> Vec<u32> {
-@@ -1835,7 +1880,7 @@ fn redo(id: &str) {
+@@ -1835,7 +1882,7 @@ fn redo(id: &str) {
      ipc::send(&Json::obj().set("type", "tokens").set("id", id).set("text", "").set("count", 0usize).set("think", false).set("redo", true));
  }
  
@@ -778,7 +1533,7 @@ index 653d9a3..4cc274c 100644
      if let Some(d) = &engine.deep {
          return deep_turn(engine, d, id, ids, params, cancel, base_len);
      }
-@@ -1937,6 +1982,7 @@ fn turn_once(engine: &Engine, id: &str, ids: &[u32], params: &GenParams, cancel:
+@@ -1937,6 +1984,7 @@ fn turn_once(engine: &Engine, id: &str, ids: &[u32], params: &GenParams, cancel:
      let (mut rate_s, mut rate_p, mut tries) = (0f64, 0f64, 0usize);
      if let Some(st) = gpu_guard.as_mut() {
          st.model.writing = true;
@@ -786,7 +1541,7 @@ index 653d9a3..4cc274c 100644
          st.trail = None;
          st.stop = Some(Arc::clone(cancel));
      }
-@@ -1992,6 +2038,7 @@ fn turn_once(engine: &Engine, id: &str, ids: &[u32], params: &GenParams, cancel:
+@@ -1992,6 +2040,7 @@ fn turn_once(engine: &Engine, id: &str, ids: &[u32], params: &GenParams, cancel:
              written.pop();
          }
      }
@@ -794,7 +1549,7 @@ index 653d9a3..4cc274c 100644
      'gen: while !cancelled && out.n < max_tokens {
          if watch && out.strays(params.plain) {
              break;
-@@ -2021,8 +2068,8 @@ fn turn_once(engine: &Engine, id: &str, ids: &[u32], params: &GenParams, cancel:
+@@ -2021,8 +2070,8 @@ fn turn_once(engine: &Engine, id: &str, ids: &[u32], params: &GenParams, cancel:
              written.push(t);
              let guess = if out.call.is_some() { seen_before(&written, left.min(7)) } else { Vec::new() };
              if guess.len() >= 2 {
@@ -805,7 +1560,7 @@ index 653d9a3..4cc274c 100644
                          for &a in &acc {
                              if stops.contains(&a) {
                                  break 'gen;
-@@ -2040,6 +2087,35 @@ fn turn_once(engine: &Engine, id: &str, ids: &[u32], params: &GenParams, cancel:
+@@ -2040,6 +2089,35 @@ fn turn_once(engine: &Engine, id: &str, ids: &[u32], params: &GenParams, cancel:
                  continue;
              }
          }
@@ -841,7 +1596,7 @@ index 653d9a3..4cc274c 100644
          if has_df && cool == 0 {
              let st = gpu_guard.as_mut().unwrap();
              let k = left.min(7);
-@@ -2083,6 +2159,9 @@ fn turn_once(engine: &Engine, id: &str, ids: &[u32], params: &GenParams, cancel:
+@@ -2083,6 +2161,9 @@ fn turn_once(engine: &Engine, id: &str, ids: &[u32], params: &GenParams, cancel:
              lg = lg.map(|l| weary(&l, &heard));
          }
          let dt = ts.elapsed().as_secs_f64();
@@ -851,7 +1606,7 @@ index 653d9a3..4cc274c 100644
          rate_p = if rate_p == 0.0 { 1.0 / dt.max(1e-6) } else { 0.8 * rate_p + 0.2 / dt.max(1e-6) };
          next = lg.as_ref().map(|lg| pick(lg, &mut rng, out.raw.trim().is_empty()));
          if cool > 0 {
-@@ -2092,6 +2171,9 @@ fn turn_once(engine: &Engine, id: &str, ids: &[u32], params: &GenParams, cancel:
+@@ -2092,6 +2173,9 @@ fn turn_once(engine: &Engine, id: &str, ids: &[u32], params: &GenParams, cancel:
              }
          }
      }

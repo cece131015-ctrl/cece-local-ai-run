@@ -84,11 +84,13 @@ impl Ritmo {
         ["in one go", "layer by layer"][self.mejor]
     }
 
-    /// Lo que tardó una palabra.  Devuelve la frase para el registro si cambia de forma.
-    pub fn paso(&mut self, seg: f64) -> Option<String> {
-        if self.fija || !seg.is_finite() {
+    /// Lo que tardó una pasada con n palabras (con Turbo o copiando van varias a la vez: cada una de más cuesta como un tercio de la primera).
+    /// Devuelve la frase para el registro si cambia de forma.
+    pub fn paso(&mut self, seg: f64, n: usize) -> Option<String> {
+        if self.fija || !seg.is_finite() || n == 0 {
             return None;
         }
+        let seg = seg / (1.0 + 0.35 * (n - 1) as f64);
         self.van += 1;
         let Some(turno) = self.midiendo else {
             if self.van >= self.cada {
@@ -139,7 +141,7 @@ mod pruebas {
     }
 
     fn corre(r: &mut Ritmo, n: usize, ms: [f64; 2]) -> f64 {
-        (0..n).map(|_| { let t = ms[r.forma()] / 1e3; r.paso(t); t }).sum::<f64>() * 1e3 / n as f64
+        (0..n).map(|_| { let t = ms[r.forma()] / 1e3; r.paso(t, 1); t }).sum::<f64>() * 1e3 / n as f64
     }
 
     #[test]
@@ -156,7 +158,14 @@ mod pruebas {
         assert!(media < 32.0, "{media}");
         // Empatadas, no baila.
         let mut r = Ritmo::nuevo(None);
-        assert!((0..3000).all(|i| r.paso(0.030 + 0.0005 * (i % 3) as f64).is_none()));
+        assert!((0..3000).all(|i| r.paso(0.030 + 0.0005 * (i % 3) as f64, 1).is_none()));
+        // Con varias palabras a la vez también se decide, aunque no sean siempre las mismas.
+        let mut r = Ritmo::nuevo(None);
+        for i in 0..200usize {
+            let n = 2 + i * 7 % 6;
+            r.paso([0.080, 0.050][r.forma()] * (1.0 + 0.3 * (n - 1) as f64), n);
+        }
+        assert_eq!(r.forma(), 1);
         let mut r = Ritmo::nuevo(Some(1));
         corre(&mut r, 500, [1.0, 90.0]);
         assert_eq!(r.forma(), 1);
