@@ -1,4 +1,4 @@
-// cece_cpu.rs - ⚡ los expertos que calcula la CPU, más rápidos que en LocalMaxxer (lo añade cmake/localmaxxer.cmake a su motor).
+// cece_cpu.rs - ⚡ los expertos que calcula la CPU, más rápidos que en Fast Motor (lo añade cmake/fast.cmake a su motor).
 //
 // Su motor hace estas cuentas de 32 en 32 pesos (AVX2), y con Q2_K y Q3_K los descomprime uno a uno.  Aquí:
 //   · con AVX-512 (Ryzen 7000 y siguientes, Intel de 11ª, Xeon) van de 64 en 64, y las tablas de los IQ se consultan de 64 en 64 (VBMI);

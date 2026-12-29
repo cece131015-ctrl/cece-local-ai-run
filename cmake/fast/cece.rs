@@ -1,6 +1,6 @@
-//! 🏁 La puerta de Cece al motor de LocalMaxxer (github.com/LocalMaxxer/LocalMaxxer, MIT): su motor de inferencia, sin su aplicación.
+//! 🏁 La puerta de Cece al motor de Fast Motor (de quién es: nucleo/AVISOS.md): su motor de inferencia, sin su aplicación.
 //!
-//! Este archivo es de Cece: cmake/localmaxxer.cmake lo añade a su código al compilar «cece-localmaxxer».  Abre UN modelo (el .gguf
+//! Este archivo es de Cece: cmake/fast.cmake lo añade a su código al compilar «cece-fast».  Abre UN modelo (el .gguf
 //! que se le diga, no solo los de su catálogo) y habla como la API de OpenAI en 127.0.0.1, igual que los otros motores de Cece.
 //! No usa nada más de lo suyo: ni sus herramientas, ni el control del ordenador, ni sus instrucciones, ni sus retoques del texto.
 
@@ -35,7 +35,7 @@ pub fn principal() -> i32 {
     let de = |k: &str| a.iter().position(|x| x == k).and_then(|i| a.get(i + 1)).cloned();
     let hay = |k: &str| a.iter().any(|x| x == k);
     if hay("--version") {
-        println!("cece-localmaxxer {}", env!("CARGO_PKG_VERSION"));
+        println!("cece-fast {}", env!("CARGO_PKG_VERSION"));
         return 0;
     }
     if hay("--list-devices") {
@@ -66,7 +66,7 @@ pub fn copiadas(propuestas: usize, aciertos: usize) {
 }
 
 fn servir(de: &dyn Fn(&str) -> Option<String>, hay: &dyn Fn(&str) -> bool) -> Result<(), String> {
-    let modelo = de("--model").ok_or("usage: cece-localmaxxer --model FILE.gguf --port N [--context N] [--draft FOLDER] [--usage FILE] [--exact] [--no-copy] [--any-card] [--check] [--cpu]")?;
+    let modelo = de("--model").ok_or("usage: cece-fast --model FILE.gguf --port N [--context N] [--draft FOLDER] [--usage FILE] [--exact] [--no-copy] [--any-card] [--check] [--cpu]")?;
     let puerto: u16 = de("--port").and_then(|p| p.parse().ok()).ok_or("--port is missing")?;
     let contexto = de("--context").and_then(|c| c.parse::<usize>().ok()).unwrap_or(32768).clamp(2048, 1 << 20);
     let g = gguf::Model::open(std::path::Path::new(&modelo))?;

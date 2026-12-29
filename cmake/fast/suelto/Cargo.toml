@@ -1,10 +1,10 @@
 [package]
-name = "cece-localmaxxer"
+name = "cece-fast"
 version = "0.1.0"
 edition = "2021"
 
 [dependencies]
-lmx-engine = { path = "../localmaxxer/engine", features = ["banco"] }
+lmx-engine = { path = "../fast/engine", features = ["banco"] }
 
 [profile.release]
 debug = false

@@ -1,6 +1,6 @@
 // cece_banco.rs - ⏱️ banco de pruebas de los programas de la tarjeta (solo en el motor suelto de medir: cargo --features banco).
 //
-//   cece-localmaxxer --bench <archivo>
+//   cece-fast --bench <archivo>
 //
 // El archivo trae los programas y los casos, uno por línea:
 //   spv <nombre> <base64>

@@ -289,6 +289,7 @@
         $x64 = ($env:PROCESSOR_ARCHITECTURE -eq "AMD64") -and ($env:PROCESSOR_ARCHITEW6432 -ne "ARM64")
         if ($x64 -and -not ($env:CECE_COMPILAR -or $env:CECE_BACKENDS -or $env:CECE_NATIVO -or $env:CECE_RAMA)) {
             if (InstalarHecho) { if ($estado.instalado) { PreguntarUso }; return }
+            if ($env:CECE_EN_SILENCIO) { Write-Host "✗ Couldn't get the ready-made version: another time."; return }   # (compilar por detrás, no)
             Write-Host "⚠ Couldn't use the ready-made version: building it here instead (this takes much longer)." -ForegroundColor Yellow
         }
 

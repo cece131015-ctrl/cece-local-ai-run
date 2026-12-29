@@ -246,6 +246,7 @@ a.btn{text-decoration:none;color:inherit}a.btn.prim{color:#000}
   <div class="pie" id="pie">…</div>
 </nav>
 <main>
+<div id="al-dia" class="tarjeta fila" role="status" style="display:none;justify-content:space-between;margin-bottom:12px"><span></span><span class="fila"><button class="btn peq prim">Update now</button><button class="btn peq cerrar">Later</button></span></div>
 
 <section class="vista" id="v-inicio">
   <h1>Monitor</h1>
@@ -398,7 +399,8 @@ a.btn{text-decoration:none;color:inherit}a.btn.prim{color:#000}
 <section class="vista" id="v-ajustes">
   <h1>Settings</h1>
   <p class="sub">The same as <code>cece-local-ai-run config</code>. They apply from your next message: if a model is open and the change is about the engine, it opens again by itself.</p>
-  <div class="tarjeta fila" style="justify-content:space-between"><div><b>🔄 Update cece</b><div class="tenue">Brings the latest engine, app and panel (and your coding tools stay connected). Your models, chats and settings aren't touched.</div></div>
+  <div class="tarjeta fila" style="justify-content:space-between"><div><b>🔄 Update cece</b><div class="tenue">Brings the latest engines, app and panel (and your coding tools stay connected). Your models, chats and settings aren't touched.</div>
+    <label class="fila" id="aj-sola" style="margin-top:8px;display:none"><input type="checkbox" class="inter" role="switch" id="aj-sola-si"> New versions install by themselves, in the background</label></div>
     <button class="btn prim" id="b-actualizar" onclick="actualizar()">Update now</button></div>
   <div class="tarjeta fila" style="justify-content:space-between;margin-top:12px"><div><b>🎯 What you use Cece for</b><div class="tenue" id="aj-uso"></div></div>
     <button class="btn" onclick="abrirUso()">Change</button></div>
@@ -498,6 +500,14 @@ async function estado() {
   try {
     const j = await api("/api/estado"), m = j.monitor, a = m.ahora || {};
     if (!MOVIL) $("#ver").textContent = j.programa;
+    const d = j.al_dia || {}, lista = d.puesta ? "Cece " + d.puesta + " is ready. It's used the next time you open Cece." : d.hay ? "Cece " + d.hay + " is out." : "";
+    if (!MOVIL && lista && lista !== guardado("al-dia")) {
+      const c = $("#al-dia"); c.style.display = ""; c.querySelector("span").textContent = "🔄 " + lista; 
+      const b = c.querySelector(".prim"); b.textContent = d.puesta ? "Open it again now" : "Update now";
+      b.onclick = async () => { if (!d.puesta) return actualizar(); try { toast((await api("/api/reabrir", {})).mensaje, false, 15000); } catch (e) { toast(e.message, true); } };
+      c.querySelector(".cerrar").onclick = () => { c.style.display = "none"; guardado("al-dia", lista); };
+    } else $("#al-dia").style.display = "none";
+    $("#aj-sola").style.display = d.sola ? "" : "none";
     $("#pie").innerHTML = "Default model<br><b>" + esc(j.modelo_defecto || "none") + "</b>";
     $("#m-cpu").textContent = (a.cpu ?? 0).toFixed(0) + " %"; $("#m-cpu-s").textContent = j.equipo.cpu + " · " + j.equipo.nucleos + " cores";
     const ramU = (a.ram_total || 0) - (a.ram_libre || 0);
@@ -1146,7 +1156,8 @@ const MOTORES = [
   ["cece", "cece engine", "The cece engine writes; who reads the prompt is chosen below."],
   ["ik", "ik_llama.cpp", "ik_llama.cpp reads and writes everything (its own server)."],
   ["magnitude", "Cece Gigant Model Motor mode", "Three engines: ik_llama.cpp reads and cece writes what fits in the graphics card; Cece Gigant Model Motor runs the MoE models that don't, and the ones with Engram tables or vision. (What doesn't fit in VRAM + RAM goes to it with any engine.)"],
-  ["magnitude-solo", "Cece Gigant Model Motor only", "Cece Gigant Model Motor reads and writes everything. It picks its own way: LocalMaxxer if the MoE fits in GPU + RAM, or GPU + RAM + SSD."],
+  ["magnitude-solo", "Cece Gigant Model Motor only", "Cece Gigant Model Motor reads and writes everything. It picks its own way: the fast one if the MoE fits in GPU + RAM, or GPU + RAM + SSD."],
+  ["gigant-fast", "Cece Gigant Model Fast Motor", "Only the fast engine, nothing else: the most used experts live in the graphics card and the rest in the RAM and the SSD. For big MoE models (Qwen3.6, Qwen4…). If it can't open a model, it says so instead of using another engine.", "fastest"],
   ["llama", "llama.cpp (backup)", "Only for models ik_llama.cpp can't open."],
   ["externo", "External engine", "Your own engine server, if you set one up."]];
 const LECTORES = [
@@ -1223,6 +1234,8 @@ async function cargarAjustes() {
   opciones("#aj-backend", "backend", BACKENDS, val("backend") === "auto" ? "" : val("backend"));
   api("/api/graficas").then(pintarGraficas).catch(e => toast(e.message, true));
   api("/api/discos").then(pintarDiscos).catch(e => toast(e.message, true));
+  const sola = $("#aj-sola-si"); sola.checked = !["avisar", "no"].includes(a.find(x => x.clave === "actualizar")?.valor);
+  sola.onchange = async () => { try { await api("/api/config", {clave: "actualizar", valor: sola.checked ? "" : "avisar"}); toast(sola.checked ? "✓ Cece keeps itself up to date" : "✓ It only tells you when there's a new version"); } catch (e) { toast(e.message, true); } };
   $("#aj-backend-nota").textContent = "nvdriver: install it from the installer (Linux) or with ./instalar.sh nvdriver.";
   $("#ajustes").innerHTML = "<table><tr><th>Setting</th><th>Value</th><th>What it does</th></tr>" + a.filter(x => !EN_CARTAS.includes(x.clave)).map(x => {
     const ops = x.valores.includes("|") || x.valores === "si/no" ? x.valores.split(/[|/]/) : null;

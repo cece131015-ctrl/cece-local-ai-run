@@ -1,4 +1,4 @@
-// cece_ritmo.rs - 🥁 que la gráfica y la CPU se entiendan sin esperas (lo añade cmake/localmaxxer.cmake al motor de LocalMaxxer).
+// cece_ritmo.rs - 🥁 que la gráfica y la CPU se entiendan sin esperas (lo añade cmake/fast.cmake al motor de Fast Motor).
 //
 // 1) El buzón.  Con cada capa, la gráfica deja en un buzón qué expertos faltan y el vector con el que se calculan, y la CPU deja ahí el resultado.
 //    En las NVIDIA el buzón está en la memoria de la tarjeta, y leerlo desde la CPU número a número es un viaje por el cable PCIe por cada número:

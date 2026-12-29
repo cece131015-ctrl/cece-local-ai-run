@@ -21,7 +21,17 @@ inline nlohmann::json leer() {
     std::string t;
     if (leer_archivo(archivo(), t)) try {
         auto j = nlohmann::json::parse(t);
-        if (j.is_object()) return j;
+        if (!j.is_object()) return nlohmann::json::object();
+        for (auto & [modelo, x] : j.items())  // (el motor rápido tuvo otro nombre hasta la 6.9: su medida es la misma)
+            if (x.is_object())
+                for (auto it = x.begin(); it != x.end(); ++it)
+                    if (it.key().find("maxxer") != std::string::npos) {
+                        const auto v = it.value();
+                        x.erase(it);
+                        if (!x.contains("fast")) x["fast"] = v;
+                        break;
+                    }
+        return j;
     } catch (const std::exception &) {}
     return nlohmann::json::object();
 }

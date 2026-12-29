@@ -1,4 +1,4 @@
-// cece_tarjeta.rs - 🎯 cada matriz con el programa que mejor le va en esta tarjeta (lo añade cmake/localmaxxer.cmake al motor de LocalMaxxer).
+// cece_tarjeta.rs - 🎯 cada matriz con el programa que mejor le va en esta tarjeta (lo añade cmake/fast.cmake al motor de Fast Motor).
 //
 // Más de la mitad de lo que hace la tarjeta por palabra son matrices por vectores que no son de expertos.  Tienen formas muy distintas (de 12288x2048 a
 // 260x8192), y con un reparto del trabajo igual para todas, unas iban a lo que da la memoria y otras a un quinto.  Aquí:

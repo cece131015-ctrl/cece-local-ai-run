@@ -3272,87 +3272,87 @@ def probar_videos(modelo_ojos=None):
         shutil.rmtree(casa, ignore_errors=True)
 
 
-def probar_localmaxxer(modelo):
-    """🏁 LocalMaxxer, dentro de Cece Gigant Model Motor, con un MoE diminuto y la CPU (aquí no hay gráfica): escribe lo mismo que el
+def probar_fast(modelo):
+    """🏁 Fast Motor, dentro de Cece Gigant Model Motor, con un MoE diminuto y la CPU (aquí no hay gráfica): escribe lo mismo que el
     motor propio, por el chat y por el servidor; auto y gigant lo eligen cuando toca y se quedan con lo más rápido; si no puede, sigue otro."""
     import urllib.error, urllib.request
     exe = pathlib.Path(PROGRAMA).with_name("cece-gigant" + (".exe" if os.name == "nt" else ""))
     falta = f"falta {exe}" if not exe.is_file() else f"falta {modelo}" if not pathlib.Path(modelo).is_file() else ""
     if not falta:
-        r = subprocess.run([str(exe), "maxxer", "--version"], capture_output=True, text=True, timeout=60)
-        if "cece-localmaxxer" not in r.stdout: falta = "este cece-gigant no lo lleva dentro"
+        r = subprocess.run([str(exe), "fast", "--version"], capture_output=True, text=True, timeout=60)
+        if "cece-fast" not in r.stdout: falta = "este cece-gigant no lo lleva dentro"
     if falta:
-        print(f"LocalMaxxer: sin probar ({falta})")
+        print(f"Fast Motor: sin probar ({falta})")
         return
     casa = pathlib.Path(tempfile.mkdtemp(prefix="cece-lmx-"))
-    env = dict(ENV, CECE_HOME=str(casa), CECE_PRUEBA_LOCALMAXXER="1", NO_PROXY="127.0.0.1", no_proxy="127.0.0.1")
+    env = dict(ENV, CECE_HOME=str(casa), CECE_PRUEBA_FAST="1", NO_PROXY="127.0.0.1", no_proxy="127.0.0.1")
     como = ["--max", "24", "--temp", "0", "--pensar", "no", "--sin-revisar", "--sin-plugins", "--sin-memoria"]
     quedo = lambda t: [x for x in t.split("AI ›", 1)[-1].split("\n") if x.strip()][:1]
     srv = None
     try:
-        c, s = prog(["chat", str(modelo), "--engine", "lmx"] + como, env=env, entrada="hola\n", timeout=300)
+        c, s = prog(["chat", str(modelo), "--engine", "gigant-fast"] + como, env=env, entrada="hola\n", timeout=300)
         c2, s2 = prog(["chat", str(modelo), "--engine", "own"] + como, env=env, entrada="hola\n", timeout=300)
-        comprobar("LocalMaxxer: escribe lo mismo que el motor propio", c or c2, s + s2 + f"\nigual: {quedo(s) == quedo(s2) != []}", 0,
-                  ["Cece Gigant Model Motor · 🏁 LocalMaxxer (reads and writes) · qwen35moe", "the text can change a little (exact: --precision strict)", "tok/s", "igual: True"], ["going on with another engine"])
-        c, s = prog(["bench", str(modelo), "--engine", "localmaxxer", "--precision", "strict", "--prompt", "120", "--gen", "64", "--rep", "2"], env=env, timeout=300)
-        comprobar("LocalMaxxer: bench (lee el prompt entero cada vez), con los expertos exactos", c, s, 0, ["🎯 exact experts", "mean"], ["the text can change a little"])
+        comprobar("Fast Motor: escribe lo mismo que el motor propio", c or c2, s + s2 + f"\nigual: {quedo(s) == quedo(s2) != []}", 0,
+                  ["🏁 Cece Gigant Model Fast Motor (reads and writes) · qwen35moe", "the text can change a little (exact: --precision strict)", "tok/s", "igual: True"], ["going on with another engine"])
+        c, s = prog(["bench", str(modelo), "--engine", "gigant-fast", "--precision", "strict", "--prompt", "120", "--gen", "64", "--rep", "2"], env=env, timeout=300)
+        comprobar("Fast Motor: bench (lee el prompt entero cada vez), con los expertos exactos", c, s, 0, ["🎯 exact experts", "mean"], ["the text can change a little"])
         # (la primera respuesta larga no cuenta: aún está llenando la gráfica)
         apunte, largo = casa / "perfiles" / "velocidades.json", [x if x != "24" else "64" for x in como]
         apunte.unlink(missing_ok=True)
-        c, s = prog(["chat", str(modelo), "--engine", "lmx"] + largo, env=env, entrada="uno\ndos\ntres\nmar\nsol\nuno dos tres\n", timeout=300)
+        c, s = prog(["chat", str(modelo), "--engine", "gigant-fast"] + largo, env=env, entrada="uno\ndos\ntres\nmar\nsol\nuno dos tres\n", timeout=300)
         notas = json.loads(apunte.read_text(encoding="utf-8")) if apunte.is_file() else {}
-        comprobar("LocalMaxxer: se apunta la velocidad con la que escribe", c, s + "\n" + json.dumps(notas), 0, ['"localmaxxer"'])
+        comprobar("Fast Motor: se apunta la velocidad con la que escribe", c, s + "\n" + json.dumps(notas), 0, ['"fast"'])
         # ⚡ Un modelo que mezcla formatos en cada experto (Q2_K, Q3_K, Q4_K, IQ3_XXS, IQ3_S e IQ4_XS), con AVX-512 (si lo hay) y sin él.
         mezcla = pathlib.Path(modelo).with_name("lmx-qwen35moe-mezcla.gguf")
         if mezcla.is_file():
             r1, r2, r3 = (prog(["chat", str(mezcla), "--engine", m] + como, env=dict(env, **x), entrada="hola\n", timeout=300) for m, x in (("lmx", {}), ("lmx", {"LMX_NO512": "1"}), ("own", {})))
-            comprobar("LocalMaxxer: los expertos con formatos mezclados y con Q2_K o Q3_K, igual que el motor propio", r1[0] or r2[0] or r3[0],
-                      r1[1] + r2[1] + r3[1] + f"\niguales: {quedo(r1[1]) == quedo(r2[1]) == quedo(r3[1]) != []}", 0, ["LocalMaxxer (reads and writes) · qwen35moe", "iguales: True"], ["going on with another"])
+            comprobar("Fast Motor: los expertos con formatos mezclados y con Q2_K o Q3_K, igual que el motor propio", r1[0] or r2[0] or r3[0],
+                      r1[1] + r2[1] + r3[1] + f"\niguales: {quedo(r1[1]) == quedo(r2[1]) == quedo(r3[1]) != []}", 0, ["Fast Motor (reads and writes) · qwen35moe", "iguales: True"], ["going on with another"])
         # 🎯 En una gráfica (la que simula Mesa, si está): los programas que elige dan lo mismo que los de siempre, también con las matrices en 4 bits,
         # y leer de golpe, proponer varias palabras y volver atrás, lo mismo que ir palabra a palabra.
-        r = subprocess.run([str(exe), "maxxer", "--list-devices"], capture_output=True, text=True, timeout=120)
+        r = subprocess.run([str(exe), "fast", "--list-devices"], capture_output=True, text=True, timeout=120)
         cuatro = pathlib.Path(modelo).with_name("lmx-qwen35moe-4bits.gguf")
         for que, m, mas in (("formatos mezclados", mezcla, {}), ("las matrices en 4 bits", cuatro, {"LMX_C4": "1"})):
             if "llvmpipe" not in r.stdout or not m.is_file(): continue
-            r1 = subprocess.run([str(exe), "maxxer", "--check", "--port", "0", "--device", "llvmpipe", "--context", "2048", "--model", str(m)], env=dict(env, LMX_ANY_DEVICE="1", LMX_WARMLOG="1", LP_NUM_THREADS="1", **mas),  # (con varios hilos, la de Mesa se cierra sola)
+            r1 = subprocess.run([str(exe), "fast", "--check", "--port", "0", "--device", "llvmpipe", "--context", "2048", "--model", str(m)], env=dict(env, LMX_ANY_DEVICE="1", LMX_WARMLOG="1", LP_NUM_THREADS="1", **mas),  # (con varios hilos, la de Mesa se cierra sola)
                                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, encoding="utf-8", errors="replace", timeout=600)
-            comprobar("LocalMaxxer: en la gráfica, " + que, r1.returncode, r1.stdout, 0, ["the best program for each of", "going back after a wrong proposal", "All the same."] + (["mv_c4 1024x256"] if mas else ["experts on the card, down"]), ["BAD", "NOT the same"])
+            comprobar("Fast Motor: en la gráfica, " + que, r1.returncode, r1.stdout, 0, ["the best program for each of", "going back after a wrong proposal", "All the same."] + (["mv_c4 1024x256"] if mas else ["experts on the card, down"]), ["BAD", "NOT the same"])
         # 🎮 En auto: un MoE que no cabe entero en una gráfica dedicada (de mentira: con 1,2 GB libres).
         auto = dict(env, CECE_PRUEBA_GPUS="NVIDIA GeForce RTX 5060 Laptop GPU|Vulkan|1.2|0|0000:01:00.0|aa")
         clave = next(iter(notas), "x")
         c, s = prog(["chat", str(modelo)] + como, env=auto, entrada="hola\n", timeout=300)
-        c2, s2 = prog(["chat", str(modelo), "--localmaxxer", "no"] + como, env=auto, entrada="hola\n", timeout=300)
+        c2, s2 = prog(["chat", str(modelo), "--fast-motor", "no"] + como, env=auto, entrada="hola\n", timeout=300)
         c3, s3 = prog(["chat", str(modelo), "--engine", "gigant"] + como, env=auto, entrada="hola\n", timeout=300)
         c4, s4 = prog(["chat", str(modelo), "--gigant", "no"] + como, env=auto, entrada="hola\n", timeout=300)
-        comprobar("LocalMaxxer: auto lo elige si el modelo no cabe entero en la gráfica (y «--localmaxxer no» lo apaga)", c or c2, s + "\n=== 2.ª\n" + s2 + f"\nuno: {'LocalMaxxer (reads' in s} · otro: {'LocalMaxxer (reads' in s2}", 0,
+        comprobar("Fast Motor: auto lo elige si el modelo no cabe entero en la gráfica (y «--fast-motor no» lo apaga)", c or c2, s + "\n=== 2.ª\n" + s2 + f"\nuno: {'Fast Motor (reads' in s} · otro: {'Fast Motor (reads' in s2}", 0,
                   ["uno: True · otro: False"])
-        comprobar("LocalMaxxer: «--engine gigant» también, y «--gigant no» lo apaga todo", c3 or c4, s3 + "\n=== 2.ª\n" + s4 + f"\nuno: {'LocalMaxxer (reads' in s3} · otro: {'LocalMaxxer (reads' in s4}", 0,
+        comprobar("Fast Motor: «--engine gigant» también, y «--gigant no» lo apaga todo", c3 or c4, s3 + "\n=== 2.ª\n" + s4 + f"\nuno: {'Fast Motor (reads' in s3} · otro: {'Fast Motor (reads' in s4}", 0,
                   ["uno: True · otro: False"])
-        (casa / "perfiles" / "velocidades.json").write_text(json.dumps({clave: {"localmaxxer": {"tok_s": 10, "cuando": time.time() // 1}, "ik": {"tok_s": 20, "cuando": time.time() // 1}}}))
+        (casa / "perfiles" / "velocidades.json").write_text(json.dumps({clave: {"fast": {"tok_s": 10, "cuando": time.time() // 1}, "ik": {"tok_s": 20, "cuando": time.time() // 1}}}))
         c, s = prog(["chat", str(modelo)] + como, env=auto, entrada="hola\n", timeout=300)
-        comprobar("LocalMaxxer: si aquí otro motor va más rápido, auto usa ese y dice por qué", c, s, 0, ["With LocalMaxxer this model wrote at 10.0 tok/s here, and with ik_llama.cpp at 20.0", "tok/s"], ["LocalMaxxer (reads"])
+        comprobar("Fast Motor: si aquí otro motor va más rápido, auto usa ese y dice por qué", c, s, 0, ["With Cece Gigant Model Fast Motor this model wrote at 10.0 tok/s here, and with ik_llama.cpp at 20.0", "tok/s"], ["Fast Motor (reads"])
         # Sin gráfica de verdad (o con un modelo que no es para él): lo dice y sigue otro.
-        nada = {k: v for k, v in auto.items() if k != "CECE_PRUEBA_LOCALMAXXER"}
+        nada = {k: v for k, v in auto.items() if k != "CECE_PRUEBA_FAST"}
         (casa / "perfiles" / "velocidades.json").unlink()
         c, s = prog(["chat", str(modelo)] + como, env=nada, entrada="hola\n", timeout=300)
-        comprobar("LocalMaxxer: si no puede usar la gráfica, sigue otro motor", c, s, 0, ["Cece Gigant Model Motor couldn't load the model with LocalMaxxer", "can't use the graphics card", "going on with another engine", "tok/s"], ["LocalMaxxer (reads"])
+        comprobar("Fast Motor: si no puede usar la gráfica, sigue otro motor", c, s, 0, ["Cece Gigant Model Fast Motor couldn't load the model", "can't use the graphics card", "going on with another engine", "tok/s"], ["Fast Motor (reads"])
         c, s = prog(["chat", str(modelo)] + como, env=nada, entrada="hola\n", timeout=300)
-        comprobar("LocalMaxxer: y auto no lo vuelve a intentar cada vez", c, s, 0, ["tok/s"], ["LocalMaxxer"])
-        # 🔀 Un modelo que llama.cpp aún no sabe abrir (Qwen4): se respeta el motor pedido, y si LocalMaxxer no puede, va al que sí.
+        comprobar("Fast Motor: y auto no lo vuelve a intentar cada vez", c, s, 0, ["tok/s"], ["Fast Motor"])
+        # 🔀 Un modelo que llama.cpp aún no sabe abrir (Qwen4): lo abre él.
         nuevo = dict(env, CECE_PRUEBA_NO_ABRE="1")
-        for m, orden in (("chat", ["chat", str(modelo), "--engine", "lmx"] + como), ("bench", ["bench", str(modelo), "--engine", "localmaxxer", "--prompt", "20", "--gen", "20", "--rep", "1"])):
+        for m, orden in (("chat", ["chat", str(modelo), "--engine", "gigant-fast"] + como), ("bench", ["bench", str(modelo), "--engine", "gigant-fast", "--prompt", "20", "--gen", "20", "--rep", "1"])):
             c, s = prog(orden, env=nuevo, entrada="hola\n", timeout=300)
-            comprobar(f"LocalMaxxer: {m} con un modelo que llama.cpp no abre", c, s, 0, ["opens it with LocalMaxxer", "LocalMaxxer (reads and writes) · qwen35moe"], ["going on with another engine", "runs it"])
+            comprobar(f"Fast Motor: {m} con un modelo que llama.cpp no abre", c, s, 0, ["Fast Motor (reads and writes) · qwen35moe"], ["going on with another engine", "runs it", "can't open"])
         # 🎮 Con la dedicada y la integrada elegidas a mano: va con la dedicada (la integrada usa la misma RAM que el procesador).
-        c, s = prog(["chat", str(modelo), "--engine", "lmx", "--gpu", "both"] + como, env=dict(nada, CECE_PRUEBA_GPUS=RTX + ";" + RADEON), entrada="hola\n", timeout=300)
-        comprobar("LocalMaxxer: con la dedicada y la integrada elegidas, con la dedicada", c, s, 0, ["Without the AMD Radeon 780M", "can't use the graphics card", "tok/s"], ["it only works with one"])
+        c, s = prog(["chat", str(modelo), "--engine", "gigant-fast", "--gpu", "both"] + como, env=dict(nada, CECE_PRUEBA_GPUS=RTX + ";" + RADEON), entrada="hola\n", timeout=300)
+        comprobar("Fast Motor: con la dedicada y la integrada elegidas, con la dedicada", c, s, 1, ["Without the AMD Radeon 780M", "can't use the graphics card", "nothing else runs it"], ["it only works with one", "tok/s", "going on with"])
         # 🔋 Un portátil sin el cargador: la dedicada, apagada.  Va con la integrada (y sin una dedicada que esté apagada, no).
         sola = dict(auto, CECE_PRUEBA_GPUS=RADEON)
         apagada = dict(sola, CECE_PRUEBA_PARADAS="NVIDIA GeForce RTX 5060 Laptop GPU|0|1")
-        c, s = prog(["chat", str(modelo), "--engine", "lmx"] + como, env=apagada, entrada="hola\n", timeout=300)
-        comprobar("LocalMaxxer: con la dedicada apagada, la integrada, y lo dice", c, s, 0, ["Your dedicated graphics card is off, so it uses the AMD Radeon 780M", "LocalMaxxer (reads and writes)", "tok/s"], ["going on with another"])
-        c, s = prog(["chat", str(modelo), "--engine", "lmx"] + como, env={k: v for k, v in sola.items() if k != "CECE_PRUEBA_LOCALMAXXER"}, entrada="hola\n", timeout=300)
-        comprobar("LocalMaxxer: un equipo que solo tiene la integrada, como antes", c, s, 0, ["it needs a dedicated graphics card", "tok/s"], ["LocalMaxxer (reads", "is off, so"])
+        c, s = prog(["chat", str(modelo), "--engine", "gigant-fast"] + como, env=apagada, entrada="hola\n", timeout=300)
+        comprobar("Fast Motor: con la dedicada apagada, la integrada, y lo dice", c, s, 0, ["Your dedicated graphics card is off, so it uses the AMD Radeon 780M", "Fast Motor (reads and writes)", "tok/s"], ["going on with another"])
+        c, s = prog(["chat", str(modelo), "--engine", "gigant-fast"] + como, env={k: v for k, v in sola.items() if k != "CECE_PRUEBA_FAST"}, entrada="hola\n", timeout=300)
+        comprobar("Fast Motor: él y nada más: si no puede (solo hay una integrada), dice por qué y no sigue otro", c, s, 1, ["Cece Gigant Model Fast Motor can't open", "it needs a dedicated graphics card", "nothing else runs it", "--engine gigant"], ["tok/s", "is off, so", "ik_llama.cpp", "own engine"])
         # 👁 Con una imagen que mirar, un motor que ve (este no): antes se volvía a abrir este, y la imagen no se miraba.
         ojos = pathlib.Path(modelo).parent / "vision" / "mmproj-prueba-F32.gguf"
         if ojos.is_file():
@@ -3360,14 +3360,15 @@ def probar_localmaxxer(modelo):
             shutil.copy(ojos, casa / "ojos"); shutil.copy(modelo, casa / "ojos")
             con = str(casa / "ojos" / pathlib.Path(modelo).name)
             (c, s), (c2, s2) = (prog(["chat", con, "--engine", "gigant", "--vision", v] + como, env=dict(auto, CECE_HOME=str(casa / "otra")), entrada="hola\n", timeout=300) for v in ("yes", "always"))
-            comprobar("LocalMaxxer: el texto, con él; con una imagen, con un motor que ve", c or c2, s + "\n=== 2.ª\n" + s2 + f"\nuno: {'LocalMaxxer (reads' in s} · otro: {'LocalMaxxer (reads' in s2}", 0, ["uno: True · otro: False"])
+            comprobar("Fast Motor: el texto, con él; con una imagen, con un motor que ve", c or c2, s + "\n=== 2.ª\n" + s2 + f"\nuno: {'Fast Motor (reads' in s} · otro: {'Fast Motor (reads' in s2}", 0, ["uno: True · otro: False"])
         denso = pathlib.Path(modelo).with_name("llama-dense.gguf")
         if denso.is_file():
-            c, s = prog(["chat", str(denso), "--engine", "lmx"] + como, env=env, entrada="hola\n", timeout=300)
-            comprobar("LocalMaxxer: con un modelo sin expertos, lo dice y sigue otro", c, s, 0, ["it only makes sense with MoE models", "tok/s"], ["LocalMaxxer (reads"])
+            c, s = prog(["chat", str(denso), "--engine", "gigant-fast"] + como, env=env, entrada="hola\n", timeout=300)
+            c2, s2 = prog(["bench", str(denso), "--engine", "fast", "--prompt", "8", "--gen", "4", "--rep", "1"], env=env, timeout=300)
+            comprobar("Fast Motor: con un modelo sin expertos, lo dice (chat y bench)", c, s + "\n=== bench\n" + s2 + f"\nbench: {c2}", 1, ["it only makes sense with MoE models", "nothing else runs it", "bench: 1"], ["tok/s"])
         # 🌐 Por la API de Cece: en corriente, sin ella y con dos seguidas.
         with socket.socket() as x: x.bind(("127.0.0.1", 0)); puerto = x.getsockname()[1]
-        srv = subprocess.Popen([PROGRAMA, "serve", str(modelo), "--engine", "lmx", "--port", str(puerto), "--sin-movil", "--sin-revisar", "--sin-color"], env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        srv = subprocess.Popen([PROGRAMA, "serve", str(modelo), "--engine", "gigant-fast", "--port", str(puerto), "--sin-movil", "--sin-revisar", "--sin-color"], env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         def pedir(d, espera=60):
             for _ in range(espera * 5):
                 try:
@@ -3384,7 +3385,7 @@ def probar_localmaxxer(modelo):
             dos = "".join(json.loads(l[6:])["choices"][0]["delta"].get("content") or "" for l in b_.splitlines() if l.startswith("data: {") and json.loads(l[6:]).get("choices"))
         except (ValueError, KeyError, IndexError): uno, dos = "", "x"
         srv.kill(); srv.wait()
-        # 👁 Una imagen por el servidor: el motor que ve la mira (y nada más), y contesta LocalMaxxer con lo que vio.  La misma pregunta no la
+        # 👁 Una imagen por el servidor: el motor que ve la mira (y nada más), y contesta Fast Motor con lo que vio.  La misma pregunta no la
         # vuelve a mirar; otra pregunta con la misma imagen, sí.
         if ojos.is_file() and os.name != "nt":
             falso, reg = casa / "ik-de-mentira", casa / "arranques.txt"
@@ -3393,7 +3394,7 @@ def probar_localmaxxer(modelo):
             reg.write_text("")
             con = casa / "ojos" / pathlib.Path(modelo).name
             with open(casa / "servir.txt", "w", encoding="utf-8") as sale:
-                srv = subprocess.Popen([PROGRAMA, "serve", str(con), "--engine", "gigant", "--port", str(puerto), "--sin-movil", "--sin-revisar", "--sin-color"], stdout=sale, stderr=sale,
+                srv = subprocess.Popen([PROGRAMA, "serve", str(con), "--engine", "gigant-fast", "--port", str(puerto), "--sin-movil", "--sin-revisar", "--sin-color"], stdout=sale, stderr=sale,
                                        env=dict(auto, CECE_HOME=str(casa / "mira"), CECE_IK_SERVIDOR=str(falso), CECE_SIN_DFLASH="1", REGISTRO_MENTIRA=str(reg)))
             foto = {"type": "image_url", "image_url": {"url": "data:image/png;base64," + base64_png()}}
             va = lambda t: pedir(dict(d, model=con.stem, messages=[{"role": "user", "content": [{"type": "text", "text": t}, foto]}]))
@@ -3403,9 +3404,9 @@ def probar_localmaxxer(modelo):
             r4, sale = va("¿De qué color es?"), (casa / "servir.txt").read_text(encoding="utf-8")
             apuntado = "\n".join(f.read_text(encoding="utf-8") for f in (casa / "mira").rglob("*.png.txt"))
             r = reg.read_text(encoding="utf-8")
-            comprobar("👁 LocalMaxxer: el que ve mira la imagen y vuelve el rápido, que contesta", 0,
-                      sale[-2500:] + "\n" + r + apuntado + f"\nbien: {all(chr(34) + 'choices' + chr(34) in x for x in (r1, r2, r3, r4))} · abre LocalMaxxer {sum(x.startswith('✓ ') and 'LocalMaxxer (reads' in x for x in sale.splitlines())} veces · mira {antes} y {r.count('capas=')} · apuntadas {apuntado.count('[👁 What you see in the image: un gato azul]')}", 0,
-                      ["bien: True · abre LocalMaxxer 3 veces · mira 1 y 2 · apuntadas 2", "looks at it with its vision, and then the fast engine answers", "ojos=True", "«¿Qué animal hay?»"], ["didn't start", "couldn't look"])
+            comprobar("👁 Fast Motor: el que ve mira la imagen y vuelve el rápido, que contesta", 0,
+                      sale[-2500:] + "\n" + r + apuntado + f"\nbien: {all(chr(34) + 'choices' + chr(34) in x for x in (r1, r2, r3, r4))} · abre Fast Motor {sum(x.startswith('✓ ') and 'Fast Motor (reads' in x for x in sale.splitlines())} veces · mira {antes} y {r.count('capas=')} · apuntadas {apuntado.count('[👁 What you see in the image: un gato azul]')}", 0,
+                      ["bien: True · abre Fast Motor 3 veces · mira 1 y 2 · apuntadas 2", "looks at it with its vision, and then the fast engine answers", "ojos=True", "«¿Qué animal hay?»"], ["didn't start", "couldn't look"])
             # ⏹ Por el panel se ve lo que va viendo, y el botón de parar lo corta (y no apunta una descripción a medias).
             raiz, ev, t0 = f"http://127.0.0.1:{puerto}", [], time.time()
             ficha = re.search(r'TOKEN\s*=\s*"([^"]+)"', urllib.request.urlopen(raiz + "/", timeout=60).read().decode()).group(1)
@@ -3420,13 +3421,113 @@ def probar_localmaxxer(modelo):
                     ev.append("parado")
             tarda = time.time() - t0
             sin = [f.name for f in (casa / "mira").rglob("*.png") if not f.with_name(f.name + ".txt").exists()]
-            comprobar("👁 LocalMaxxer: el panel dice lo que va viendo, y al parar se corta y no se apunta a medias", 0,
+            comprobar("👁 Fast Motor: el panel dice lo que va viendo, y al parar se corta y no se apunta a medias", 0,
                       "\n".join(json.dumps(x, ensure_ascii=False)[:200] for x in ev[-12:]) + f"\nparado: {'parado' in ev} · a tiempo: {tarda < 15} · sin apuntar: {len(sin)}", 0,
                       ["Looking at the image: ", "parado: True · a tiempo: True · sin apuntar: 1"], ['"tipo": "error"'])
-        comprobar("LocalMaxxer: por el servidor de Cece, igual en corriente que sin ella", 0, a_ + "\n" + b_[-1500:] + f"\nigual: {uno.strip() == dos.strip() != ''}", 0, ["igual: True", "[DONE]"], ["HTTP 5"])
+        comprobar("Fast Motor: por el servidor de Cece, igual en corriente que sin ella", 0, a_ + "\n" + b_[-1500:] + f"\nigual: {uno.strip() == dos.strip() != ''}", 0, ["igual: True", "[DONE]"], ["HTTP 5"])
     finally:
         if srv: srv.kill(); srv.wait()
         shutil.rmtree(casa, ignore_errors=True)
+
+
+def probar_al_dia(repo):
+    """🔄 Cece se pone al día sola (aquí, sin instalar nada: no está en su carpeta) y el robot que trae las versiones del motor rápido."""
+    import http.client
+    casa = pathlib.Path(tempfile.mkdtemp(prefix="cece-al-dia-"))
+    env = dict(ENV, CECE_HOME=str(casa), CECE_PRUEBA_VERSION="999.0.0", NO_PROXY="127.0.0.1", no_proxy="127.0.0.1")
+    nota = lambda: json.loads((casa / "al-dia.json").read_text(encoding="utf-8")) if (casa / "al-dia.json").is_file() else {}
+    srv = None
+    try:
+        c, s = prog(["__al-dia"], env=env)
+        c2, s2 = prog(["__al-dia"], env=env)
+        comprobar("al día: hay una versión nueva, lo dice, y no vuelve a mirar enseguida", c or c2, s + f"\nhay: {nota().get('hay')} · otra vez: [{s2.strip()}]", 0, ["Cece 999.0.0 is out", "cece update program", "hay: 999.0.0 · otra vez: []"], ["Installing"])
+        c, s = prog(["__al-dia", "--ya"], env=dict(env, CECE_PRUEBA_VERSION="1.0.0"))
+        c2, s2 = prog(["__al-dia", "--ya"], env=dict(env, CECE_PRUEBA_VERSION="<html>99.9.9"))
+        comprobar("al día: una más vieja, o algo que no es una versión, no", c or c2, s + s2 + f"\nhay: [{nota().get('hay')}]", 0, ["it's the latest version", "hay: []"], ["is out"])
+        c, s = prog(["settings", "update", "notify"], env=env)
+        c2, s2 = prog(["settings", "actualizar", "no"], env=env)
+        (casa / "al-dia.json").unlink()
+        c3, s3 = prog(["__al-dia"], env=env)
+        comprobar("al día: el ajuste, y apagado no mira", c or c2 or c3, s + s2 + f"\napagado: [{s3.strip()}] {nota()}", 0, ["actualizar = avisar", "actualizar = no", "apagado: [] {}"])
+        prog(["settings", "actualizar", "auto"], env=env)
+        prog(["__al-dia", "--ya"], env=env)
+        with socket.socket() as x: x.bind(("127.0.0.1", 0)); puerto = x.getsockname()[1]
+        srv = subprocess.Popen([PROGRAMA, "serve", "--port", str(puerto), "--sin-movil", "--sin-revisar", "--sin-color"], env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        def pide(ruta, token=""):
+            for _ in range(120):
+                try:
+                    h = http.client.HTTPConnection("127.0.0.1", puerto, timeout=60)
+                    h.request("GET", ruta, headers={"X-Cece-Token": token})
+                    return h.getresponse().read().decode("utf-8", "replace")
+                except OSError: time.sleep(0.25)
+            return ""
+        web = pide("/")
+        estado = json.loads(pide("/api/estado", re.search(r'TOKEN\s*=\s*"([^"]+)"', web).group(1)))
+        comprobar("al día: el panel lo sabe", 0, json.dumps(estado.get("al_dia")), 0, ['"hay": "999.0.0"', '"puesta": ""'])
+        # 🏁 El modo nuevo está en el panel y en la terminal, y el nombre del proyecto en el que se basa solo sale en los créditos.
+        c, s = prog(["help"], env=env)
+        c2, s2 = prog(["settings"], env=env)
+        textos = {"panel": web, "ayuda": s, "ajustes": s2} | {f: (repo / f).read_text(encoding="utf-8") for f in ("README.md", "docs/CAMBIOS.md", "docs/SERVIDOR.md", "docs/DETALLES.md", "docs/RUST.md")}
+        otro = "local" + "maxxer"
+        comprobar("Cece Gigant Model Fast Motor: en el panel, en la ayuda y en los ajustes, con su nombre y ningún otro", c or c2,
+                  f"sale en: {[k for k, t in textos.items() if otro in t.lower()]} · créditos: {otro in (repo / 'nucleo' / 'AVISOS.md').read_text(encoding='utf-8').lower()} · falta en: {[k for k in ('panel', 'ayuda', 'README.md') if 'gigant-fast' not in textos[k] or 'Cece Gigant Model Fast Motor' not in textos[k]]}", 0,
+                  ["sale en: [] · créditos: True · falta en: []"])
+    finally:
+        if srv: srv.kill(); srv.wait()
+        shutil.rmtree(casa, ignore_errors=True)
+    # 🤖 El robot (scripts/fast_al_dia.py), con dos repositorios de juguete.
+    if not shutil.which("git"):
+        return
+    casa = pathlib.Path(tempfile.mkdtemp(prefix="cece-robot-"))
+    try:
+        motor, suyo = casa / "motor", lambda *a, **k: subprocess.run(["git", "-C", str(casa / "motor"), "-c", "user.name=x", "-c", "user.email=x@x", "-c", "commit.gpgsign=false", "-c", "core.autocrlf=false", *a],
+                                                                      capture_output=True, text=True, encoding="utf-8", check=True, **k).stdout
+        def pon(ruta, texto):
+            f = motor / ruta
+            f.parent.mkdir(parents=True, exist_ok=True)
+            f.write_text(texto, encoding="utf-8", newline="\n")
+        cuerpo = "".join(f"fn linea{i}() {{}}\n" for i in range(30))
+        motor.mkdir()
+        subprocess.run(["git", "init", "-q", "-b", "main", str(motor)], check=True)
+        pon("engine/src/a.rs", cuerpo); pon("engine/Cargo.toml", "[package]\n"); pon("README.md", "x\n")
+        suyo("add", "-A"); suyo("commit", "-q", "-m", "uno")
+        base = suyo("rev-parse", "HEAD").strip()
+        pon("engine/src/a.rs", cuerpo.replace("fn linea20() {}", "fn linea20() { de_cece() }"))
+        parche = suyo("diff", "HEAD", "--", "engine")
+        suyo("checkout", "-q", "--", ".")
+        def robot(que, texto=None, fecha="2020-01-01T00:00:00Z"):
+            copia = casa / "repo"
+            shutil.rmtree(copia, ignore_errors=True)
+            for f in ("CMakeLists.txt", "README.md", "src/cece-local-ai-run.cpp", "src/motor_fast.hpp", "docs/CAMBIOS.md"):
+                (copia / f).parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy(repo / f, copia / f)
+            cm = copia / "CMakeLists.txt"
+            cm.write_text(re.sub(r"CECE_FAST_COMMIT [0-9a-f]{40}", "CECE_FAST_COMMIT " + base, cm.read_text(encoding="utf-8")), encoding="utf-8")
+            (copia / "cmake" / "fast").mkdir(parents=True)
+            (copia / "cmake" / "fast" / "fast.patch").write_text(parche, encoding="utf-8", newline="\n")
+            suyo("checkout", "-q", "--force", "-B", "main", base)
+            if texto is not None:
+                pon(que, texto)
+                suyo("add", "-A"); suyo("commit", "-q", "-m", "dos", env=dict(os.environ, GIT_COMMITTER_DATE=fecha))
+            suyo("update-ref", "refs/remotes/origin/main", "HEAD")
+            r = subprocess.run([sys.executable, "-I", str(repo / "scripts" / "fast_al_dia.py"), "--repo", str(copia), "--motor", str(motor)], capture_output=True, text=True, encoding="utf-8", env=dict(os.environ, PYTHONIOENCODING="utf-8"))
+            return (r.stdout.strip().splitlines() or [r.stderr[-300:]])[-1], copia
+        nada = robot("")[0]
+        fuera = robot("README.md", "otra cosa\n")[0]
+        hoy = robot("engine/src/a.rs", "// nueva\n" + cuerpo, time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()))[0]
+        abre = robot("engine/src/a.rs", cuerpo + 'fn x() { std::process::Command::new("cmd"); }\n')[0]
+        dep = robot("engine/Cargo.toml", '[package]\nureq = "2"\n')[0]
+        choca = robot("engine/src/a.rs", cuerpo.replace("fn linea20() {}", "fn otra() {}"))[0]
+        bien, copia = robot("engine/src/a.rs", "// nueva\n" + cuerpo)
+        hecho = (copia / "cmake/fast/fast.patch").read_text(encoding="utf-8")
+        comprobar("🤖 el robot del motor rápido: lo que no toca su motor o es de hoy, no", 0, f"nada: {nada} · fuera: {fuera} · hoy: {hoy}", 0, ["nada: igual · fuera: igual · hoy: igual"])
+        comprobar("🤖 el robot: lo que abre programas, trae dependencias o ya no encaja lo mira una persona", 0, f"{abre}\n{dep}\n{choca}", 0, ["abre otros programas", "cambia engine/Cargo.toml", "ya no encaja (engine/src/a.rs)"], ["listo"])
+        comprobar("🤖 el robot: una nueva que encaja, con lo de Cece encima y su número de versión", 0,
+                  bien + f"\nparche: {'de_cece()' in hecho and '// nueva' not in hecho} · commit: {base not in (copia / 'CMakeLists.txt').read_text(encoding='utf-8')} · versión: {bien.split()[-1] in (copia / 'src/cece-local-ai-run.cpp').read_text(encoding='utf-8')} "
+                  f"· apuntado: {(copia / 'docs/CAMBIOS.md').read_text(encoding='utf-8').count(bien.split()[-1])}", 0, ["listo ", "parche: True · commit: True · versión: True · apuntado: 1"])
+    finally:
+        def soltar(f, ruta, _): os.chmod(ruta, 0o700); f(ruta)   # (Windows: los archivos de git son de solo lectura)
+        shutil.rmtree(casa, onerror=soltar)
 
 
 def probar_plugins_github():
@@ -3923,6 +4024,7 @@ def main():
     probar_usos()
     probar_descarga_multi()
     probar_comprimir()
+    probar_al_dia(repo)
     probar_plugins_github()
     # (sin relevo, para ver lo que dice cada empresa: con él contestaría otra)
     p("nube: quitar el relevo", ["keys", "auto", "failover", "off"], ["failover"])
@@ -4098,7 +4200,7 @@ def main():
         probar_panel_elegir(moe)
         if (m / "prueba-moe-F16.gguf").is_file():
             probar_dflash(m / "prueba-moe-F16.gguf")
-            probar_localmaxxer(m / "lmx-qwen35moe-Q4_K_M.gguf")
+            probar_fast(m / "lmx-qwen35moe-Q4_K_M.gguf")
             probar_enlaces(m / "prueba-moe-F16.gguf")
             probar_tuneles(m / "prueba-moe-F16.gguf")
         probar_voz()

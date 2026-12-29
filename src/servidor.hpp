@@ -21,6 +21,7 @@
 #include "mcp_cliente.hpp"
 #include "integrar.hpp"
 #include "internet.hpp"
+#include "al_dia.hpp"
 #include "monitor.hpp"
 #include "hechos.hpp"
 #include "movil.hpp"
@@ -406,6 +407,8 @@ class Servidor {
                     srv_.stop();
                     break;
                 }
+                // 🔄 ¿Hay versión nueva?  A los tres minutos y luego cada media hora (de verdad se mira cada seis), si no hay nadie esperando nada.
+                if (vueltas % 12000 == 1200 && monitor_.activas == 0) al_dia::quizas(minus(ajustes().str("--actualizar", "auto")));
                 if (++vueltas % 200 == 0) { oido_.soltar(std::chrono::minutes(10)); habla_.soltar(std::chrono::minutes(10)); }  // 🎤 la memoria de la voz, si no se usa
                 std::this_thread::sleep_for(std::chrono::milliseconds(150));
             }
@@ -716,7 +719,7 @@ class Servidor {
         if (con_ojos) {  // 👁 hay una imagen que mirar: con un motor que ve (el propio aún no)
             a.v["--vision"] = "siempre";
             const std::string m = minus(a.str("--motor", "auto"));
-            if (solo_mirar || m == "cece" || m == "mixto" || m == "localmaxxer") a.v["--motor"] = "ik";
+            if (solo_mirar || m == "cece" || m == "mixto" || m == "gigant-fast") a.v["--motor"] = "ik";
             if (solo_mirar) {  // (la imagen y su descripción: con poco contexto y sin adivinos, se abre antes y deja sitio a los pesos)
                 a.v["--contexto"] = "8192";
                 a.v["--especulativa"] = "no";
@@ -755,11 +758,12 @@ class Servidor {
                 return x;
             }
         }
-        if (usar_motor_localmaxxer(a, m) && (o_.paralelo <= 1 || pide_localmaxxer(a))) {  // 🏁 MoE que no cabe entero en la gráfica
-            auto y = std::make_unique<Adaptador<MotorLocalmaxxer>>("localmaxxer");
-            if (cargar_localmaxxer(y->m, a, m, e_ahora_, plan)) { y->desc = y->m.descripcion(); y->fijar_base(); return y; }
-            sin_localmaxxer(a);
-        } else if (pide_localmaxxer(a)) sin_localmaxxer(a);
+        if (usar_motor_fast(a, m) && (o_.paralelo <= 1 || pide_fast(a))) {  // 🏁 MoE que no cabe entero en la gráfica
+            auto y = std::make_unique<Adaptador<MotorFast>>("fast");
+            if (cargar_fast(y->m, a, m, e_ahora_, plan)) { y->desc = y->m.descripcion(); y->fijar_base(); return y; }
+            sin_fast(a);
+        }
+        if (pide_fast(a)) { err = solo_fast(m); return nullptr; }
         if (magnitude_por_sitio(a, m, true)) {  // 🌋 no cabe en la gráfica y la RAM
             auto y = std::make_unique<Adaptador<MotorMagnitude>>("magnitude");
             if (cargar_magnitude(y->m, a, m, e_ahora_, plan)) { y->desc = y->m.descripcion(); y->fijar_base(); return y; }
@@ -898,7 +902,7 @@ class Servidor {
     // ⚙️ Un ajuste cambiado en el panel vale desde ya, sin reiniciar Cece: los argumentos se rehacen (en lo demás, lo que se
     // escribió al arrancar sigue mandando), las gráficas se vuelven a mirar y, si es del motor, el modelo se vuelve a abrir con el siguiente mensaje.
     void recargar_ajustes(const std::string & clave) {
-        static const std::set<std::string> del_motor = {"motor", "magnitude", "localmaxxer", "leer", "vision", "precision", "contexto", "hilos", "adivino", "adivino-extra", "expertos-gpu", "expertos-ram",
+        static const std::set<std::string> del_motor = {"motor", "magnitude", "fast-motor", "leer", "vision", "precision", "contexto", "hilos", "adivino", "adivino-extra", "expertos-gpu", "expertos-ram",
                                                         "ram-expertos", "vram", "gpu", "cpu", "backend", "kv", "especulativa", "dflash", "borrador", "lote", "carga", "perfil"};
         const bool graficas = clave == "gpu" || clave == "cpu" || clave == "backend";
         Args a;
@@ -1203,7 +1207,7 @@ class Servidor {
         for (const auto & m : p.mensajes) hay = hay || !m.imagenes.empty();
         if (!hay || !mc || mc->motor->ve_imagenes()) return;
         const auto nota = [](const std::string & f) { return ruta(f + ".txt"); };
-        const bool rapido = std::string(mc->motor->tipo()) == "localmaxxer";  // 🏁 (varias veces más que el que ve)
+        const bool rapido = std::string(mc->motor->tipo()) == "fast";  // 🏁 (varias veces más que el que ve)
         // Lo que se pregunta ahora, y las imágenes que vienen con ello: si ya se miraron, pero para otra pregunta, se vuelven a mirar.
         std::string pregunta;
         std::set<std::string> de_ahora;
@@ -1649,6 +1653,7 @@ class Servidor {
         eq["paradas"] = paradas_json();
         j["equipo"] = eq;
         j["monitor"] = monitor_.json(120);
+        j["al_dia"] = al_dia::estado(kVersion);
         j["modelo_defecto"] = modelo_defecto();
         j["cargados"] = jsonv::array();
         {
@@ -3618,6 +3623,22 @@ class Servidor {
 #else
             responder_json(r, {{"ok", true}, {"mensaje", "Updating in the background (log: registros/actualizar.log); the app restarts when it's done."}});
 #endif
+        });
+        // 🔄 La versión nueva ya está puesta (al_dia.hpp): se cierra la app y se vuelve a abrir con ella.
+        srv_.Post("/api/reabrir", [](const httplib::Request &, httplib::Response & r) {
+#if defined(_WIN32)
+            const fs::path app = carpeta_del_programa() / "cece-app.exe";
+            std::string donde = ruta_txt(app);
+            for (size_t p = 0; (p = donde.find('\'', p)) != std::string::npos; p += 2) donde.insert(p, 1, '\'');
+            if (al_dia::lanzar_suelto({"powershell", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command",
+                                       "Get-Process cece-app -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq '" + donde + "' } | ForEach-Object { [void]$_.CloseMainWindow() }; "
+                                       "Wait-Process -Id " + std::to_string((unsigned long) GetCurrentProcessId()) + " -Timeout 40 -ErrorAction SilentlyContinue; Start-Process '" + donde + "'"})) {
+                responder_json(r, {{"ok", true}, {"mensaje", "Closing: it opens again with the new version."}});
+                std::thread([] { std::this_thread::sleep_for(std::chrono::milliseconds(1500)); g_salir_servidor = true; }).detach();
+                return;
+            }
+#endif
+            error_openai(r, 409, "Close Cece and open it again to use the new version.");
         });
         srv_.Post("/api/permiso", [this](const httplib::Request & q, httplib::Response & r) {
             jsonv j;

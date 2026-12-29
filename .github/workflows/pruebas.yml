@@ -8,10 +8,15 @@ on:
     paths: ["src/**", "rust/**", "nucleo/**", "lector-ik/**", "ik-servidor/**", "app/**", "panel/**", "plugins/**", "plantillas/**", "cmake/**", "CMakeLists.txt", "instalar*", "pruebas/**",
             ".github/workflows/pruebas.yml"]
   workflow_dispatch:
+  workflow_call:  # (fast-al-dia.yml: probar otro commit antes de que llegue a main)
+    inputs:
+      commit:
+        type: string
+        default: ""
 permissions:
   contents: read
 concurrency:
-  group: pruebas-${{ github.ref }}
+  group: pruebas-${{ inputs.commit || github.ref }}
   cancel-in-progress: true
 jobs:
   probar:
@@ -31,7 +36,7 @@ jobs:
         shell: bash
         run: |
           git clone "https://github.com/${{ github.repository }}" repo
-          git -C repo checkout --detach "${{ github.sha }}"
+          git -C repo checkout --detach "${{ inputs.commit || github.sha }}"
           git clone --depth 1 --branch datos-pruebas "https://github.com/${{ github.repository }}" datos
       - uses: actions/setup-python@v6
         with:

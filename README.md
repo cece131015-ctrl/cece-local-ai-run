@@ -9,7 +9,7 @@
 Own C++ engine · OpenAI- and Anthropic-compatible API · web panel · agent that drives the computer · Windows, macOS, Linux, ARM64 and Android
 
 [![Tests](https://github.com/cece131015-ctrl/cece-local-ai-run/actions/workflows/pruebas.yml/badge.svg)](https://github.com/cece131015-ctrl/cece-local-ai-run/actions/workflows/pruebas.yml)
-![Version](https://img.shields.io/badge/version-6.9.6-blue)
+![Version](https://img.shields.io/badge/version-6.10.0-blue)
 ![Systems](https://img.shields.io/badge/Windows%20%7C%20macOS%20%7C%20Linux%20%7C%20ARM64%20%7C%20Android-informational)
 [![License](https://img.shields.io/badge/license-MIT-green)](LICENSE)
 
@@ -41,7 +41,8 @@ graphics card: `$env:CECE_COMPILAR = "1"` before the command.
 
 > [!TIP]
 > 🔄 **Updating updates everything:** `cece update program` (or **Settings → Update now** in the panel) updates the
-> engine, the app and the web panel, then reopens the app.
+> engine, the app and the web panel, then reopens the app. On Windows you don't even have to: Cece looks for new versions by itself and
+> installs them in the background, without closing anything (`cece settings actualizar no` turns it off).
 
 ### 🪟🐧🍎 The app: Cece
 
@@ -98,6 +99,7 @@ flowchart LR
 | **`mixto`** ⭐ (mixed) | ⚡ ik_llama.cpp | 🧠 own engine |
 | **`gigant`** 🌋 | The three engines: like `mixto`, plus 🌋 Cece Gigant Model Motor for MoE models that don't fit in the graphics card and models with an Engram table or vision | |
 | **`gigant-only`** | 🌋 Cece Gigant Model Motor (GPU + RAM, or GPU + RAM + SSD; Engram table on the SSD) | 🌋 Cece Gigant Model Motor |
+| **`gigant-fast`** 🏁 | Cece Gigant Model Fast Motor, and nothing else | Cece Gigant Model Fast Motor |
 | **`ik`** | ⚡ full ik_llama.cpp | ⚡ full ik_llama.cpp |
 | **`cece`** | ⚡ ik_llama.cpp (🧠 own engine with `--reader cece`) | 🧠 own engine |
 
@@ -110,14 +112,15 @@ flowchart LR
 
 `cece settings gigant no` turns it off. It works, but the SSD is much slower than the RAM: expect fewer tok/s.
 
-**🏁 It fits in GPU + RAM (or almost), but not in the graphics card alone?** Cece Gigant Model Motor has [LocalMaxxer](https://github.com/LocalMaxxer/LocalMaxxer)
-inside for that: the most used experts live in the card and the rest in the RAM. Cece makes it faster than the original: it uses the card also with
+**🏁 It fits in GPU + RAM (or almost), but not in the graphics card alone?** That's what **Cece Gigant Model Fast Motor** is for:
+the most used experts live in the card and the rest in the RAM. It uses the card also with
 files that mix formats, `Q2_K` and `Q3_K`, it does its sums with AVX-512, and it writes several words at once when it repeats something. It works with Qwen4 35B A3B, Qwen3.5/3.6 MoE, Qwen3 MoE and
 LFM2.5 MoE, and a dedicated graphics card. `auto` and `gigant` try it by themselves; Cece notes how fast each way writes on your computer,
 and from then on uses the fastest.
 
 - When two experts are almost tied, it picks the one already in the card, so the text can change a little. Exact: `--precision strict`.
-- Turn it off: `cece settings localmaxxer no`. Windows and Linux on x64.
+- Only this engine, with every model: `cece settings motor gigant-fast` (or Settings → Engine). If it can't open one, it says why instead of going on with another.
+- Never this engine: `cece settings fast-motor no`. Windows and Linux on x64.
 
 Models the own engine can't run yet (Gemma 4, Phi…) go to the full ik_llama.cpp (`cece-ik-servidor`). **llama.cpp is
 only a backup** for a model nobody else can open.
@@ -145,7 +148,7 @@ Panel → **Settings** (or `cece settings`):
 
 | Setting | Options |
 |---|---|
-| 🧠 Engine | `auto` · `mixto` (ik reads + own writes) · `gigant` · `gigant-only` · `ik` · `cece` · `llama` (backup) |
+| 🧠 Engine | `auto` · `mixto` (ik reads + own writes) · `gigant` · `gigant-only` · `gigant-fast` · `ik` · `cece` · `llama` (backup) |
 | 📖 Reader | `ik` · `cece` · `auto` |
 | 🎮 Graphics card | one, the other or both: `cece gpu` (`cece gpu both`) |
 | 💽 Disk | where the models live and run from: `cece disk D:` · `cece disk move MODEL D:` |

@@ -1,13 +1,13 @@
-# 🏁 Prepara el motor de LocalMaxxer (github.com/LocalMaxxer/LocalMaxxer, MIT) para compilarlo DENTRO de Cece Gigant Model Motor.  Lo usa
+# 🏁 Prepara el motor de Fast Motor (de quién es: nucleo/AVISOS.md) para compilarlo DENTRO de Cece Gigant Model Motor.  Lo usa
 # magnitude.cmake:
-#   cece_localmaxxer(<carpeta> <commit> <variable: el glslang> <variable: por qué no>)
+#   cece_fast(<carpeta> <commit> <variable: el glslang> <variable: por qué no>)
 # 1) Baja glslang (de Khronos, con su SHA-256 comprobado), que convierte sus shaders de Vulkan.  2) Baja su código en el commit fijado
-# (solo ese commit, con git) y usa solo su carpeta engine/: la hace biblioteca y le deja abrir cualquier .gguf (localmaxxer.patch), y le
-# añade cece.rs, la puerta de Cece (un servidor como el de OpenAI en 127.0.0.1), y lo que lo hace más rápido (cece_cpu.rs, cece_copia.rs, cece_ritmo.rs y cece_almacen.rs).  Queda en <carpeta>/localmaxxer; gigant.patch la enchufa.
+# (solo ese commit, con git) y usa solo su carpeta engine/: la hace biblioteca y le deja abrir cualquier .gguf (fast.patch), y le
+# añade cece.rs, la puerta de Cece (un servidor como el de OpenAI en 127.0.0.1), y lo que lo hace más rápido (cece_cpu.rs, cece_copia.rs, cece_ritmo.rs y cece_almacen.rs).  Queda en <carpeta>/fast; gigant.patch la enchufa.
 # Si algo de esto no se puede, no es un error: Gigant se compila sin esa parte.
-set(_lmx_mio ${CMAKE_CURRENT_LIST_DIR}/localmaxxer)
+set(_lmx_mio ${CMAKE_CURRENT_LIST_DIR}/fast)
 
-function(cece_localmaxxer trabajo commit sal_glslang sal_mal)
+function(cece_fast trabajo commit sal_glslang sal_mal)
   set(${sal_mal} "" PARENT_SCOPE)
   # --- glslang (el de Ubuntu 24.04 es viejo para sus shaders).  $LMX_GLSLANG = otro que ya se tenga.
   set(_glslang "$ENV{LMX_GLSLANG}")
@@ -55,9 +55,9 @@ function(cece_localmaxxer trabajo commit sal_glslang sal_mal)
 
   # --- su código
   find_program(_git git)
-  set(_src ${trabajo}/localmaxxer)
+  set(_src ${trabajo}/fast)
   set(_hecho ${_src}/.cece-commit)
-  file(SHA256 ${_lmx_mio}/localmaxxer.patch _suma)
+  file(SHA256 ${_lmx_mio}/fast.patch _suma)
   string(SUBSTRING ${_suma} 0 12 _suma)
   set(_quiere "${commit}+${_suma}")
   set(_tiene "")
@@ -66,7 +66,7 @@ function(cece_localmaxxer trabajo commit sal_glslang sal_mal)
     string(STRIP "${_tiene}" _tiene)
   endif()
   if(NOT _tiene STREQUAL _quiere)
-    message(STATUS "🏁 Bajando LocalMaxxer ${commit}…")
+    message(STATUS "🏁 Bajando Fast Motor ${commit}…")
     file(REMOVE_RECURSE ${_src})
     file(MAKE_DIRECTORY ${_src})
     execute_process(COMMAND ${_git} init -q WORKING_DIRECTORY ${_src} RESULT_VARIABLE r)
@@ -80,10 +80,10 @@ function(cece_localmaxxer trabajo commit sal_glslang sal_mal)
     execute_process(COMMAND ${_git} -c advice.detachedHead=false -c core.autocrlf=false -c core.eol=lf checkout -q FETCH_HEAD -- engine LICENSE
                     WORKING_DIRECTORY ${_src} RESULT_VARIABLE r)
     if(r EQUAL 0)
-      execute_process(COMMAND ${_git} apply --whitespace=nowarn --ignore-whitespace ${_lmx_mio}/localmaxxer.patch WORKING_DIRECTORY ${_src} RESULT_VARIABLE r)
+      execute_process(COMMAND ${_git} apply --whitespace=nowarn --ignore-whitespace ${_lmx_mio}/fast.patch WORKING_DIRECTORY ${_src} RESULT_VARIABLE r)
     endif()
     if(NOT r EQUAL 0)
-      set(${sal_mal} "no pude aplicarle localmaxxer.patch" PARENT_SCOPE)
+      set(${sal_mal} "no pude aplicarle fast.patch" PARENT_SCOPE)
       return()
     endif()
     file(WRITE ${_hecho} "${_quiere}\n")

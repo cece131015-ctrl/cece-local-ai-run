@@ -28,7 +28,10 @@ $plataforma = if ($esArm) { "ARM64" } else { "x64" }
 $componenteVc = if ($esArm) { "Microsoft.VisualStudio.Component.VC.Tools.ARM64" } else { "Microsoft.VisualStudio.Component.VC.Tools.x86.x64" }
 
 function Falta($que, $como) { Write-Host "✗ Missing $que. $como" -ForegroundColor Red; exit 1 }
+# 🤫 Cece se está poniendo al día sola, por detrás (src/al_dia.hpp): no cierra nada, no pregunta, no abre ventanas ni pide permisos.
+$silencio = [bool]$env:CECE_EN_SILENCIO
 function Pregunta($q) {
+    if ($silencio) { return $false }
     # Sin teclado (tareas automáticas, CI) o con CECE_SI=1 se responde que sí en vez de quedarse esperando.
     if ($env:CECE_SI -or [Console]::IsInputRedirected) { Write-Host "$q [Y/n] y"; return $true }
     $r = Read-Host "$q [Y/n]"; return ($r -eq "" -or $r -match "^[sSyY]")
@@ -277,7 +280,7 @@ function ConseguirCMake {
     Bien "CMake ready in $bin"
 }
 
-# 🦀 Rust (opcional): Magnitude, con LocalMaxxer dentro, va en Rust, y también los plugins de GitHub y los turnos de la
+# 🦀 Rust (opcional): Magnitude, con Fast Motor dentro, va en Rust, y también los plugins de GitHub y los turnos de la
 # gráfica y la RAM (sin cargo: los turnos, en C++, y los plugins de GitHub no van).
 function ConseguirRust {
     RecargarPath
@@ -536,7 +539,7 @@ else { Write-Host "⚠ The full ik_llama.cpp couldn't be built: llama.cpp (the b
 
 # 🌋 Magnitude (github.com/magnitudedev/magnitude, Apache 2.0): su motor en Rust.  Reparte el modelo entre la gráfica,
 # la RAM y el SSD, deja la tabla Engram de Qwen4 y DeepSeek V4.1 en el SSD y usa la NVIDIA sin el CUDA Toolkit.  Lleva dentro el
-# motor de LocalMaxxer (MIT), para los MoE que caben en la gráfica y la RAM.
+# motor de Fast Motor (MIT), para los MoE que caben en la gráfica y la RAM.
 RecargarPath
 $cargoDir = Join-Path $env:USERPROFILE ".cargo\bin"
 if ((Test-Path "$cargoDir\cargo.exe") -and -not (Existe cargo)) { $env:Path = "$cargoDir;$env:Path" }
@@ -589,12 +592,12 @@ New-Item -ItemType Directory -Force -Path $destino | Out-Null
 # Si el programa aún se está cerrando (actualizar programa), se espera un poco antes de reemplazarlo.
 # La app (cece-app.exe) se cierra sola si se lo pide el instalador: al salir para su motor de forma ordenada.
 # (si estaba abierta, se vuelve a abrir al acabar: la app, el código y el panel quedan al día de una vez)
-$appAbierta = [bool](Get-Process cece-app -ErrorAction SilentlyContinue | Where-Object { $_.Path -like "$destino\*" })
-Get-Process cece-app -ErrorAction SilentlyContinue | Where-Object { $_.Path -like "$destino\*" } | ForEach-Object { $_.CloseMainWindow() | Out-Null }
+$appAbierta = -not $silencio -and [bool](Get-Process cece-app -ErrorAction SilentlyContinue | Where-Object { $_.Path -like "$destino\*" })
+if (-not $silencio) { Get-Process cece-app -ErrorAction SilentlyContinue | Where-Object { $_.Path -like "$destino\*" } | ForEach-Object { $_.CloseMainWindow() | Out-Null } }
 # Si se está cerrando (se actualiza a sí mismo), se le da un momento.  Si está abierto (una terminal, «cece serve»…), da igual.
 foreach ($i in 1..15) {
-    $abiertos = @(Get-Process cece-local-ai-run, cece, cece-app, cece-ik-servidor, cece-ik-servidor-cuda, cece-gigant, cece-localmaxxer, cece-magnitude -ErrorAction SilentlyContinue | Where-Object { $_.Path -like "$destino\*" })
-    if ($abiertos.Count -eq 0) { break }
+    $abiertos = @(Get-Process cece-local-ai-run, cece, cece-app, cece-ik-servidor, cece-ik-servidor-cuda, cece-gigant, cece-magnitude -ErrorAction SilentlyContinue | Where-Object { $_.Path -like "$destino\*" })
+    if ($abiertos.Count -eq 0 -or $silencio) { break }
     Start-Sleep 1
 }
 # 📦 Todo o nada.  Windows no deja borrar ni escribir un programa abierto, pero sí cambiarle el nombre: los archivos nuevos se
@@ -629,7 +632,7 @@ function Colocar($de, $a) {
     } finally { Remove-Item -Recurse -Force $nuevos, $viejos -ErrorAction SilentlyContinue }
 }
 try {
-    Remove-Item -Force "$destino\cece-magnitude.exe", "$destino\cece-localmaxxer.exe" -ErrorAction SilentlyContinue   # (ahora van en cece-gigant.exe)
+    Remove-Item -Force "$destino\cece-magnitude.exe", "$destino\*maxxer*.exe", "$destino\LICENSE-*maxxer.txt" -ErrorAction SilentlyContinue   # (ahora van en cece-gigant.exe)
     if ($Hecho) {
         # Si aquí se compiló ik_llama.cpp con CUDA y el paquete no trae el suyo, se conserva (aparte: el nuevo va con la CPU).
         if ((Test-Path "$destino\cece-ik-servidor.gpu") -and (Test-Path "$destino\cece-ik-servidor.exe")) {
@@ -690,7 +693,7 @@ if (Test-Path "$destino\cece-app.exe") {
 }
 # 🎬 ffmpeg: para los vídeos que crea el agente, la cámara y ver en el móvil películas en cualquier formato (convertidas
 # al vuelo con la gráfica).  Con winget, sin preguntar; si ya está, se pone al día.
-if (-not $env:CI) {
+if (-not $env:CI -and -not $silencio) {
     if (Existe ffmpeg) { ActualizarWinget "Gyan.FFmpeg" "ffmpeg" }
     elseif (Existe winget) {
         Paso "Installing ffmpeg with winget (agent videos and movies on the phone)…"
@@ -712,7 +715,7 @@ try {
 # en redes privadas y públicas (un móvil haciendo de punto de acceso suele ser «pública»).  Sin vincular el móvil con
 # su código, ese puerto no deja hacer nada.  Pide permiso de administrador una vez.
 $reglaMovil = "Cece (móvil por la Wi-Fi)"
-if (-not $env:CI -and -not (Get-NetFirewallRule -DisplayName $reglaMovil -ErrorAction SilentlyContinue | Where-Object { $_.Enabled -eq "True" })) {
+if (-not $env:CI -and -not $silencio -and -not (Get-NetFirewallRule -DisplayName $reglaMovil -ErrorAction SilentlyContinue | Where-Object { $_.Enabled -eq "True" })) {
     Paso "Letting the phone reach Cece over Wi-Fi: firewall rule for port 8090 (accept the administrator prompt)…"
     $orden = "Remove-NetFirewallRule -DisplayName '$reglaMovil' -ErrorAction SilentlyContinue; " +
              "New-NetFirewallRule -DisplayName '$reglaMovil' -Direction Inbound -Action Allow -Protocol TCP -LocalPort 8090 " +

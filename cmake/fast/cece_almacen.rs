@@ -1,4 +1,4 @@
-// cece_almacen.rs - 📦 los expertos que no están en la tarjeta, en una RAM propia (lo añade cmake/localmaxxer.cmake al motor de LocalMaxxer).
+// cece_almacen.rs - 📦 los expertos que no están en la tarjeta, en una RAM propia (lo añade cmake/fast.cmake al motor de Fast Motor).
 //
 // El motor lee el modelo como un archivo proyectado en memoria: si un experto no está en la RAM, lo trae el sistema a trozos de 4 a 64 KB, de uno en
 // uno, y el sistema decide qué tira.  Con un modelo que no cabe, en un PC de 16 GB, se iban ahí 8 a 19 ms por palabra.  Aquí:

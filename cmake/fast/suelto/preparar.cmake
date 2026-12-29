@@ -1,6 +1,6 @@
-# cmake -DTRABAJO=<carpeta> -DLOCALMAXXER=<commit> -P preparar.cmake : deja en <carpeta> el motor de LocalMaxxer con lo de Cece, y lo compila solo
-include(${CMAKE_CURRENT_LIST_DIR}/../../localmaxxer.cmake)
-cece_localmaxxer(${TRABAJO} ${LOCALMAXXER} _glslang _mal)
+# cmake -DTRABAJO=<carpeta> -DFAST=<commit> -P preparar.cmake : deja en <carpeta> el motor de Fast Motor con lo de Cece, y lo compila solo
+include(${CMAKE_CURRENT_LIST_DIR}/../../fast.cmake)
+cece_fast(${TRABAJO} ${FAST} _glslang _mal)
 if(_mal)
   message(FATAL_ERROR "${_mal}")
 endif()

@@ -8,14 +8,14 @@ Cece never stops working in the meantime.
 | Piece | Where | Since |
 |---|---|---|
 | 🐙 Plugins and skills from GitHub: reading the repository, the safe `.tar.gz` reader, installing, searching skills | `rust/` | 6.7.0 |
-| 🏁 The door to LocalMaxxer's engine: an HTTP server with the OpenAI format | `cmake/localmaxxer/cece.rs` | 6.7.0 |
-| ⚡ What makes that engine faster: the sums with AVX-512, and copying ahead from the chat | `cmake/localmaxxer/cece_cpu.rs`, `cece_copia.rs` | 6.9.0 |
-| 🥁 The graphics card and the CPU without waiting for each other | `cmake/localmaxxer/cece_ritmo.rs` | 6.9.2 |
-| 📦 The experts that aren't in the card, in a RAM store of its own | `cmake/localmaxxer/cece_almacen.rs` | 6.9.3 |
-| 🎯 Which program suits each matrix best in this graphics card | `cmake/localmaxxer/cece_tarjeta.rs` | 6.9.4 |
+| 🏁 The door to Cece Gigant Model Fast Motor: an HTTP server with the OpenAI format | `cmake/fast/cece.rs` | 6.7.0 |
+| ⚡ What makes that engine faster: the sums with AVX-512, and copying ahead from the chat | `cmake/fast/cece_cpu.rs`, `cece_copia.rs` | 6.9.0 |
+| 🥁 The graphics card and the CPU without waiting for each other | `cmake/fast/cece_ritmo.rs` | 6.9.2 |
+| 📦 The experts that aren't in the card, in a RAM store of its own | `cmake/fast/cece_almacen.rs` | 6.9.3 |
+| 🎯 Which program suits each matrix best in this graphics card | `cmake/fast/cece_tarjeta.rs` | 6.9.4 |
 | 🔁 GPU/RAM turns of the own engine | `nucleo/rust/turnos` | 5.x |
 
-Cece Gigant Model Motor is a Rust program of its own, with two engines inside: Magnitude and LocalMaxxer.
+Cece Gigant Model Motor is a Rust program of its own, with two engines inside: Magnitude's and the one Cece Gigant Model Fast Motor is based on (credits: `nucleo/AVISOS.md`).
 
 ## How the two halves talk
 

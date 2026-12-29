@@ -1,0 +1,98 @@
+name: Cece Gigant Model Fast Motor, al día
+# 🏁 Cada día mira si el código en el que se basa el motor rápido tiene una versión nueva (la que lleve dos días publicada), le pone encima lo
+# que Cece le añade, pasa TODAS las pruebas en los cinco sistemas y, solo si salen bien, la sube a main y publica el paquete.  Los Cece
+# instalados se ponen al día solos con él (src/al_dia.hpp).  Lo que no encaja, trae dependencias nuevas, toca la red o abre programas no
+# entra solo: se abre un aviso (issue) para que lo mire una persona.  La lógica: scripts/fast_al_dia.py.
+on:
+  schedule:
+    - cron: "23 5 * * *"
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: fast-al-dia
+  cancel-in-progress: false
+env:
+  GH_TOKEN: ${{ github.token }}
+  REPO: ${{ github.repository }}
+jobs:
+  traer:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+      issues: write
+    outputs:
+      que: ${{ steps.mira.outputs.que }}
+      version: ${{ steps.mira.outputs.version }}
+      commit: ${{ steps.sube.outputs.commit }}
+    steps:
+      # (the repository uses SHA-256 hashes, which actions/checkout can't read: it's cloned with git)
+      - run: |
+          git clone --depth 1 "https://github.com/$REPO" repo
+          url=$(grep -o 'https://github.com/[^ ]*\.git' repo/cmake/fast.cmake | head -1)
+          git clone --quiet "$url" motor
+      - id: mira
+        run: |
+          python3 -I repo/scripts/fast_al_dia.py --repo repo --motor motor | tee salida.txt
+          r=$(tail -1 salida.txt)
+          echo "que=${r%% *}" >> "$GITHUB_OUTPUT"
+          case "$r" in "listo "*) echo "version=${r#listo }" >> "$GITHUB_OUTPUT";; esac
+          printf '%s\n' "${r#a-mano }" > motivo.txt
+      - id: sube
+        if: steps.mira.outputs.que == 'listo'
+        run: |
+          cd repo
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          git commit -q -m "${{ steps.mira.outputs.version }}: Cece Gigant Model Fast Motor, al día"
+          git push -q --force "https://x-access-token:$GH_TOKEN@github.com/$REPO" HEAD:refs/heads/fast-al-dia
+          echo "commit=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+      - name: Avisar, si hay que mirarlo a mano (una vez por versión)
+        if: steps.mira.outputs.que == 'a-mano'
+        run: |
+          cual=$(cut -c1-7 motivo.txt)
+          titulo="Cece Gigant Model Fast Motor: a new version needs a hand ($cual)"
+          if [ "$(gh issue list -R "$REPO" --state all --search "in:title $cual" --json number --jq length)" = 0 ]; then
+            { echo "The engine it's based on has a new version, and it can't come in by itself:"; echo; echo '```'; cat motivo.txt; echo '```'; echo; echo "Cece goes on with the one it has. The checks are in \`scripts/fast_al_dia.py\`."; } > cuerpo.md
+            gh issue create -R "$REPO" --title "$titulo" --body-file cuerpo.md
+          fi
+
+  probar:
+    needs: traer
+    if: needs.traer.outputs.que == 'listo'
+    uses: ./.github/workflows/pruebas.yml
+    with:
+      commit: ${{ needs.traer.outputs.commit }}
+
+  publicar:
+    needs: [traer, probar]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      actions: write
+    steps:
+      - run: |
+          git clone --quiet "https://github.com/$REPO" repo
+          cd repo
+          # (si main ha cambiado mientras tanto, esto no entra: mañana se intenta otra vez, encima de lo nuevo)
+          git push "https://x-access-token:$GH_TOKEN@github.com/$REPO" "${{ needs.traer.outputs.commit }}:refs/heads/main"
+          git push -q "https://x-access-token:$GH_TOKEN@github.com/$REPO" --delete fast-al-dia || true
+          # (lo que se sube con este permiso no lanza los demás flujos: el del paquete, a mano)
+          gh workflow run paquetes.yml -R "$REPO" --ref main
+
+  avisar:
+    needs: [traer, probar, publicar]
+    if: ${{ failure() && needs.traer.outputs.que == 'listo' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      issues: write
+    steps:
+      - run: |
+          titulo="Cece Gigant Model Fast Motor: the new version didn't pass (${{ needs.traer.outputs.version }})"
+          if [ "$(gh issue list -R "$REPO" --state open --search "in:title \"didn't pass\"" --json number --jq length)" = 0 ]; then
+            gh issue create -R "$REPO" --title "$titulo" --body "It failed the tests or couldn't be published, so nothing has changed: https://github.com/$REPO/actions/runs/${{ github.run_id }}"
+          fi

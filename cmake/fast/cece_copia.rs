@@ -1,8 +1,8 @@
-// cece_copia.rs - ✍ escribir varias palabras de golpe sin un modelo borrador (lo añade cmake/localmaxxer.cmake al motor de LocalMaxxer).
+// cece_copia.rs - ✍ escribir varias palabras de golpe sin un modelo borrador (lo añade cmake/fast.cmake al motor de Fast Motor).
 //
 // Al corregir un programa, resumir o citar, lo siguiente casi siempre está ya escrito en la conversación.  Aquí se busca dónde aparecieron
 // antes las últimas fichas y se le proponen al modelo las que venían detrás: las comprueba todas en una sola pasada y se queda las que
-// habría escrito él (el texto es el mismo que sin esto).  LocalMaxxer solo lo hace con su borrador y al llamar a herramientas.
+// habría escrito él (el texto es el mismo que sin esto).  Fast Motor solo lo hace con su borrador y al llamar a herramientas.
 //
 // Cada pasada con propuestas cuesta algo más, así que se lleva la cuenta de cuánto cuestan y cuántas se aciertan, según lo largo que
 // sea el trozo que coincide, y solo se propone lo que sale a cuenta.

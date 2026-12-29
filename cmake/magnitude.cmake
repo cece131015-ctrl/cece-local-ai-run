@@ -1,12 +1,12 @@
 # 🌋 Compila Magnitude (github.com/magnitudedev/magnitude, Apache 2.0) en el momento de construir «cece-gigant» (Cece Gigant Model Motor)
-#   cmake -DCOMMIT=… [-DLOCALMAXXER=<commit>] -DTRABAJO=<carpeta> -DSALIDA=<carpeta del programa> -P magnitude.cmake
+#   cmake -DCOMMIT=… [-DFAST=<commit>] -DTRABAJO=<carpeta> -DSALIDA=<carpeta del programa> -P magnitude.cmake
 # 1) Baja su código en el commit fijado (solo ese commit, con git) y le añade magnitude.patch: elegir varias gráficas a la vez
 # (su motor ya sabe repartir un modelo entre ellas, pero su programa suelto no lo dejaba pedir), decir cuáles ve y contar lo que pesa de
 # verdad la parte de cada una.  2) Lo compila
 # con cargo (su motor, magnitude-engine).  3) Lo deja junto al programa como cece-gigant(.exe), con su licencia
 # (LICENSE-magnitude.txt).
-# 🏁 Con -DLOCALMAXXER lleva dentro, en el mismo programa, el motor de LocalMaxxer («cece-gigant maxxer …»): para los modelos MoE que
-# caben en la gráfica y la RAM pero no en la gráfica sola (localmaxxer.cmake).  Si esa parte no se puede compilar, va sin ella.
+# 🏁 Con -DFAST lleva dentro, en el mismo programa, el motor de Fast Motor («cece-gigant fast …»): para los modelos MoE que
+# caben en la gráfica y la RAM pero no en la gráfica sola (fast.cmake).  Si esa parte no se puede compilar, va sin ella.
 cmake_minimum_required(VERSION 3.18)
 
 foreach(v COMMIT TRABAJO SALIDA)
@@ -26,14 +26,14 @@ if(NOT _cargo)
   message(FATAL_ERROR "Magnitude: hace falta Rust (cargo).  Instálalo con rustup (https://rustup.rs) y vuelve a compilar")
 endif()
 
-# 🏁 LocalMaxxer, si se puede.
+# 🏁 Fast Motor, si se puede.
 set(_lmx FALSE)
-set(_lmx_parche ${CMAKE_CURRENT_LIST_DIR}/localmaxxer/gigant.patch)
-if(LOCALMAXXER AND NOT DEFINED ENV{CECE_SIN_LOCALMAXXER})
-  include(${CMAKE_CURRENT_LIST_DIR}/localmaxxer.cmake)
-  cece_localmaxxer(${TRABAJO} ${LOCALMAXXER} _lmx_glslang _lmx_mal)
+set(_lmx_parche ${CMAKE_CURRENT_LIST_DIR}/fast/gigant.patch)
+if(FAST AND NOT DEFINED ENV{CECE_SIN_FAST})
+  include(${CMAKE_CURRENT_LIST_DIR}/fast.cmake)
+  cece_fast(${TRABAJO} ${FAST} _lmx_glslang _lmx_mal)
   if(_lmx_mal)
-    message(STATUS "🏁 LocalMaxxer: ${_lmx_mal}.  Gigant va sin esa parte")
+    message(STATUS "🏁 Fast Motor: ${_lmx_mal}.  Gigant va sin esa parte")
   else()
     set(_lmx TRUE)
   endif()
@@ -78,7 +78,7 @@ if(NOT _tiene STREQUAL _quiere)
   if(_lmx)
     execute_process(COMMAND ${_git} apply --whitespace=nowarn --ignore-whitespace ${_lmx_parche} WORKING_DIRECTORY ${_src} RESULT_VARIABLE r)
     if(NOT r EQUAL 0)
-      message(WARNING "Magnitude: no pude aplicar gigant.patch; va sin LocalMaxxer")
+      message(WARNING "Magnitude: no pude aplicar gigant.patch; va sin Fast Motor")
       set(_lmx FALSE)
       set(_quiere "${_quiere}-sin")  # (la próxima vez se vuelve a intentar)
     endif()
@@ -130,14 +130,14 @@ endmacro()
 set(_con "")
 set(_maxx "")
 if(_lmx)
-  set(_con " con LocalMaxxer dentro")
+  set(_con " con Fast Motor dentro")
   list(APPEND _entorno LMX_GLSLANG=${_lmx_glslang})
   set(_maxx --config "profile.release.package.lmx-engine.codegen-units=1")  # (como lo compilan ellos: optimizado entero)
 endif()
 message(STATUS "🌋 Compilando Magnitude${_con} (cargo build --release, ${_trabajos} a la vez; la primera vez tarda)…")
 _compilar()
 if(NOT r EQUAL 0 AND _lmx)
-  message(WARNING "Magnitude: con LocalMaxxer dentro no compila; lo intento sin él")
+  message(WARNING "Magnitude: con Fast Motor dentro no compila; lo intento sin él")
   set(_lmx FALSE)
   execute_process(COMMAND ${_git} apply -R --whitespace=nowarn --ignore-whitespace ${_lmx_parche} WORKING_DIRECTORY ${_src})
   file(WRITE ${_hecho} "${_quiere}-sin\n")
@@ -167,8 +167,8 @@ foreach(l LICENSE LICENSE.md LICENSE.txt)
   endif()
 endforeach()
 if(_lmx)
-  execute_process(COMMAND ${CMAKE_COMMAND} -E copy_if_different ${TRABAJO}/localmaxxer/LICENSE ${SALIDA}/LICENSE-localmaxxer.txt)
+  execute_process(COMMAND ${CMAKE_COMMAND} -E copy_if_different ${TRABAJO}/fast/LICENSE ${SALIDA}/LICENSE-fast.txt)
 else()
-  file(REMOVE ${SALIDA}/LICENSE-localmaxxer.txt)
+  file(REMOVE ${SALIDA}/LICENSE-fast.txt)
 endif()
 message(STATUS "🌋 Magnitude listo${_con}: ${SALIDA}/cece-gigant${_exe}")

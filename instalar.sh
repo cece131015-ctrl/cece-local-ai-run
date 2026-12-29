@@ -426,7 +426,7 @@ fi
 
 # 🌋 Magnitude (github.com/magnitudedev/magnitude, Apache 2.0): su motor en Rust.  Reparte el modelo entre la gráfica,
 # la RAM y el SSD, deja la tabla Engram de Qwen4 y DeepSeek V4.1 en el SSD y usa la gráfica (CUDA, Vulkan o Metal).  En Linux x64
-# lleva dentro el motor de LocalMaxxer (MIT), para los MoE que caben en la gráfica y la RAM.
+# lleva dentro el motor de Fast Motor (MIT), para los MoE que caben en la gráfica y la RAM.
 if [[ -n "${CECE_SIN_MAGNITUDE:-}" ]]; then
   echo "  (CECE_SIN_MAGNITUDE: no Cece Gigant Model Motor)"
 elif command -v cargo >/dev/null 2>&1; then
@@ -566,7 +566,7 @@ if [[ $nvdriver_pedido == 1 ]]; then
   instalar_nvdriver
 fi
 # 📲 Cece para Android: la app del móvil (versión «android-latest» de GitHub), para dársela al móvil desde Cece → 📱 Móvil.
-rm -f "$destino/cece-magnitude" "$destino/cece-localmaxxer"  # (ahora van en cece-gigant)
+rm -f "$destino/cece-magnitude" "$destino"/cece-*maxxer "$destino"/LICENSE-*maxxer.txt  # (ahora van en cece-gigant)
 if [[ $termux == 0 ]] && curl -fsSL -o "$destino/cece.apk.nuevo" https://github.com/cece131015-ctrl/cece-local-ai-run/releases/download/android-latest/cece.apk 2>/dev/null; then
   mv -f "$destino/cece.apk.nuevo" "$destino/cece.apk" && echo "✓ Android app ready for the phone (Cece → 📱 Phone)"
 else

@@ -295,7 +295,7 @@ struct Motor {
             job = CreateJobObjectW(nullptr, nullptr);
             if (job) {  // si la app se cierra de golpe, el motor también
                 JOBOBJECT_EXTENDED_LIMIT_INFORMATION li{};
-                li.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+                li.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE | JOB_OBJECT_LIMIT_BREAKAWAY_OK;  // (el que pone a Cece al día puede salirse)
                 SetInformationJobObject(job, JobObjectExtendedLimitInformation, &li, sizeof li);
             }
         }

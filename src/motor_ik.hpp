@@ -391,8 +391,8 @@ class MotorLocal : public MotorRemoto {
         revivir();
         auto r = MotorRemoto::responder(std::forward<A>(a)...);
         vigilar_borrador(r.propuestos, r.aceptados);
-        // (LocalMaxxer va llenando la gráfica durante la primera respuesta: esa no cuenta)
-        if (prov_ && r.error.empty() && (std::string(prov_->id) != "localmaxxer" || r.tokens < 48 || ++medidas_ > 1)) velocidad::apuntar(clave_vel_, prov_->id, r.tok_s, r.tokens);
+        // (Fast Motor va llenando la gráfica durante la primera respuesta: esa no cuenta)
+        if (prov_ && r.error.empty() && (std::string(prov_->id) != "fast" || r.tokens < 48 || ++medidas_ > 1)) velocidad::apuntar(clave_vel_, prov_->id, r.tok_s, r.tokens);
         return r;
     }
     // 📈 Lo que escriba desde ahora cuenta para saber qué motor va más rápido con este modelo.

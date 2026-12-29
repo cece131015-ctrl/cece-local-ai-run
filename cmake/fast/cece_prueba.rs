@@ -1,5 +1,5 @@
-// cece_prueba.rs - 🩺 «cece-gigant maxxer --check --model X»: los mismos expertos calculados en la gráfica, en la CPU y peso a peso, comparados
-// y medidos.  Es para comprobar en una gráfica de verdad lo que Cece le ha añadido a LocalMaxxer (cada parte de un experto con su formato,
+// cece_prueba.rs - 🩺 «cece-gigant fast --check --model X»: los mismos expertos calculados en la gráfica, en la CPU y peso a peso, comparados
+// y medidos.  Es para comprobar en una gráfica de verdad lo que Cece le ha añadido a Fast Motor (cada parte de un experto con su formato,
 // Q2_K y Q3_K, y las cuentas de cece_cpu.rs).  Se hace antes de usar el modelo, así que no estropea nada.
 use super::*;
 use crate::{pool, quant};

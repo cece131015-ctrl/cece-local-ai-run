@@ -2,9 +2,18 @@
 
 Newest first. Back to the [README](../README.md). (Entries before 4.10 are kept in Spanish, as they were written.)
 
+## 🏁 6.10.0: Cece Gigant Model Fast Motor, and Cece keeps itself up to date
+
+- **🏁 A mode of its own.** Settings → Engine → **Cece Gigant Model Fast Motor** (`--engine gigant-fast`): the fast engine and nothing else, with every model. If it can't open one, it says why instead of going on with another engine
+  without telling you. With an image, the engine that sees looks at it, and this one answers. The other modes still use it by themselves when it's the fastest.
+- **🔄 Cece updates itself** on Windows: every few hours it looks for a new version and, if there's one, installs it in the background, without closing anything or asking. It's used the next time you open Cece, and the panel
+  offers to do it right away. On Linux and Mac it tells you. To choose: Settings → Update, or `cece settings actualizar auto|avisar|no`.
+- **🤖 The fast engine too.** Every day GitHub looks for a new version of the code it's based on, puts on top what Cece adds, runs all the tests on the five systems and, only if they pass, publishes a new Cece. What
+  doesn't fit, or brings new dependencies, network access or anything else an engine doesn't need, waits for someone to look at it.
+
 ## 👁 6.9.6: a look at the image, and back to the fast engine
 
-LocalMaxxer's engine, the fast one for big MoE models, can't see. With an image, Cece opened the model again with another engine and stayed with it: on an RTX 5060 Laptop with 16 GB of RAM, Qwen4 35B took two and a half minutes
+Cece's fast engine for big MoE models can't see. With an image, Cece opened the model again with another engine and stayed with it: on an RTX 5060 Laptop with 16 GB of RAM, Qwen4 35B took two and a half minutes
 to answer, and from then on it wrote at 5 or 6 tokens a second instead of 80.
 
 - **👁 It looks, and comes back.** The engine that sees opens only to look at the image, with your question in mind, and writes down what it sees. Then the fast engine opens again and answers with that, thinking included. The panel
@@ -54,17 +63,17 @@ Measured on the same computer (RTX 5060 Laptop with 8 GB, 16 GB of RAM and very 
 - **⏱️ If the CPU is late, only that step is done again,** on Windows too: before, everything written so far was read again.
 - **🥁 The choice between the two ways of writing also counts with Turbo.**
 
-## 🥁 6.9.2: LocalMaxxer's way, without the waits
+## 🥁 6.9.2: the fast engine, without the waits
 
-Measured on a real computer (RTX 5060 Laptop with 8 GB, 16 GB of RAM, Qwen4 35B `IQ3_XXS`), LocalMaxxer's engine wrote at 11 or 12 tokens a second, the same as before. Two reasons:
+Measured on a real computer (RTX 5060 Laptop with 8 GB, 16 GB of RAM, Qwen4 35B `IQ3_XXS`), the fast engine wrote at 11 or 12 tokens a second, the same as before. Two reasons:
 
 - **📬 The mailbox.** With each layer, the graphics card leaves the CPU 2048 numbers in a piece of memory without a cache, and the CPU read them one by one. Now it reads them in blocks, and what it answers leaves
   at once.
 - **🥁 It picks the faster of its two ways of writing**, one go or layer by layer, by measuring both while it writes. On that computer, layer by layer already wrote at 17 to 27 tokens a second. It checks again from
   time to time.
-- **🔀 `--engine localmaxxer` is respected** with a model that llama.cpp can't open yet (Qwen4): another engine took its place without saying so.
+- **🔀 `--engine gigant-fast` is respected** with a model that llama.cpp can't open yet (Qwen4): another engine took its place without saying so.
 - **💾 When it's already the fastest here, it's also used with little free RAM:** the other way needs several free GB just to open a model this big.
-- **🩺 `--check`** also compares the two ways, and no longer calls a rounding difference an error. The log (`registros/gigant-maxxer.log`) says where the time of each answer goes.
+- **🩺 `--check`** also compares the two ways, and no longer calls a rounding difference an error. The log (`registros/gigant-fast.log`) says where the time of each answer goes.
 
 ## 👋 6.9.1: "hi" gets its answer
 
@@ -72,13 +81,13 @@ A big model (Qwen4 35B, on a laptop with 8 GB of VRAM and 16 GB of RAM) took 16 
 
 - **🪜 It no longer repeats what doesn't fit.** Cece Gigant Model Motor opens a model with everything (vision, speculative decoding) and removes things until it fits; each try takes minutes with a big one. Now it
   remembers how much free memory each try needs and goes straight to the one that fits, also if you change a setting or close Cece halfway. With more free memory, it tries again with more.
-- **🏁 LocalMaxxer's way also with both graphics cards chosen** (the dedicated one and the one inside the processor): before, that choice left it out. It goes with the dedicated one; the other uses the same RAM as the
+- **🏁 The fast way also with both graphics cards chosen** (the dedicated one and the one inside the processor): before, that choice left it out. It goes with the dedicated one; the other uses the same RAM as the
   processor. It's also tried from 60 % of the model in free GPU + RAM (before, two thirds).
 - **👋 A greeting that opens a chat in the panel or the phone is answered without reasoning.** With `max` or `xmax`, a model could think for minutes before saying hi. Everything else reasons with the level you chose.
 
-## ⚡ 6.9.0: LocalMaxxer's engine, faster than the original
+## ⚡ 6.9.0: the fast engine, faster
 
-Cece Gigant Model Motor already had LocalMaxxer's engine inside. This is what Cece adds to it:
+What Cece adds to its fast engine:
 
 - **🎮 Models that mix formats use the graphics card.** Many good downloads (the ones made with an imatrix: `IQ3_XXS`, `UD-Q…`) give each part of an expert its own format. With one of those the original puts **no
   expert at all** in the card, and the CPU does everything. Now each part goes with its own.
@@ -87,17 +96,17 @@ Cece Gigant Model Motor already had LocalMaxxer's engine inside. This is what Ce
 - **✍ It writes several words at once when it's repeating something** (fixing code, summing up, quoting), without a drafter model: it proposes what's already in the chat, the model checks it in one go and only what
   it would have written itself stays. It learns when it pays off, and stops when it doesn't. `--no-speculative` turns it off.
 - **💾 It's also tried when the model almost fits** (at least two thirds of it, in GPU + RAM): the experts hardly ever used are read from the SSD. As always, if another engine turns out faster on your computer, that one stays.
-- **🩺 `cece-gigant maxxer --check --port 0 --model FILE.gguf`** computes the same experts in your card, in your CPU and number by number, compares them, and says how long each one takes.
+- **🩺 `cece-gigant fast --check --port 0 --model FILE.gguf`** computes the same experts in your card, in your CPU and number by number, compares them, and says how long each one takes.
 
-These times are from the CPU of the test machine; how much faster a whole answer is depends on your card, your RAM and the model: `cece bench MODEL --engine localmaxxer`.
+These times are from the CPU of the test machine; how much faster a whole answer is depends on your card, your RAM and the model: `cece bench MODEL --engine gigant-fast`.
 
-## 🌋 6.8.0: LocalMaxxer goes inside Cece Gigant Model Motor
+## 🌋 6.8.0: the fast engine goes inside Cece Gigant Model Motor
 
-- **🌋 One engine instead of two.** Cece Gigant Model Motor has LocalMaxxer inside, in the same program, and picks its own way for each model:
-  - An MoE that fits in GPU + RAM but not in the graphics card alone: 🏁 LocalMaxxer (the most used experts in the card, the rest in the RAM).
+- **🌋 One engine instead of two.** Cece Gigant Model Motor has the fast one inside, in the same program, and picks its own way for each model:
+  - An MoE that fits in GPU + RAM but not in the graphics card alone: 🏁 the fast engine (the most used experts in the card, the rest in the RAM).
   - What doesn't fit in the RAM either, has an Engram table or sees images: GPU + RAM + SSD, as before.
 - **📈 It keeps the fastest.** If on your computer one way writes slower than the other, it stops using it with that model.
-- `auto`, `gigant` and `gigant-only` choose by themselves. `--engine localmaxxer` still works, to force it; `cece settings localmaxxer no` turns off only that part.
+- `auto`, `gigant` and `gigant-only` choose by themselves. `--engine gigant-fast` still works, to force it; `cece settings fast-motor no` turns off only that part.
 - One program less to install and update. On Mac and ARM, Cece Gigant Model Motor goes without this part.
 
 ## 🐙 6.7.0: plugins from GitHub, one more engine, and the first piece in Rust
@@ -107,12 +116,12 @@ These times are from the CPU of the test machine; how much faster a whole answer
   - The AI finds and reads by itself the skill that fits what you ask. To choose it yourself: `/name what you want` in the chat (the panel suggests them as you type).
   - Nothing of theirs runs when installing. If a plugin brings programs, they stay off until you allow them.
   - Update, switch off and remove, from the panel or with `cece plugins update | off | remove`.
-- **🏁 LocalMaxxer, a new engine** for MoE models that fit in GPU + RAM but not in the graphics card alone: the most used experts live in the card, the rest in the RAM. `auto` tries it when it makes sense
-  (Windows and Linux on x64, with a dedicated graphics card); by hand, `--engine localmaxxer`.
+- **🏁 A new engine** for MoE models that fit in GPU + RAM but not in the graphics card alone: the most used experts live in the card, the rest in the RAM. `auto` tries it when it makes sense
+  (Windows and Linux on x64, with a dedicated graphics card); by hand, `--engine gigant-fast`.
   - To go faster, when two experts are almost tied it picks the one already in the card: the text can change a little. `--precision strict` makes it exact.
   - With small test models it gives the same numbers as llama.cpp. **The speeds its authors give haven't been checked here:** we have no real graphics card to test with. Compare on yours with
-    `cece bench MODEL --engine localmaxxer`.
-- **📈 Cece notes how fast each engine writes each model on your computer,** and `auto` uses it: if LocalMaxxer turns out slower than the one you had, it goes back.
+    `cece bench MODEL --engine gigant-fast`.
+- **📈 Cece notes how fast each engine writes each model on your computer,** and `auto` uses it: if the new one turns out slower than the one you had, it goes back.
 - **🦀 Cece starts moving to Rust,** piece by piece: the plugins from GitHub are the first. The plan: [RUST.md](RUST.md).
 
 ## 🌍 6.6.1: the tunnels to the Internet work again

@@ -1,5 +1,5 @@
 name: Paquetes ya compilados (instalador rápido)
-# Compila Cece para Windows x64, le mete Magnitude (con LocalMaxxer dentro) y Vulkan, lo prueba y lo publica en la versión «prebuilt».  De ahí lo baja
+# Compila Cece para Windows x64, le mete Magnitude (con Fast Motor dentro) y Vulkan, lo prueba y lo publica en la versión «prebuilt».  De ahí lo baja
 # instalar-web.ps1 en vez de compilarlo.  La parte de CUDA de llama.cpp la publican sus autores (paquete/windows.json) y la
 # de ik_llama.cpp sale de ik-cuda.yml (tarda horas y va aparte: sin ella, ese motor va con la CPU).
 on:
@@ -24,7 +24,7 @@ env:
   GH_TOKEN: ${{ github.token }}
   REPO: ${{ github.repository }}
 jobs:
-  # 🌋 Magnitude, con LocalMaxxer dentro: solo cambia cuando cambian sus commits fijados o lo que Cece les añade, así que se compila una vez y se guarda en la caché.
+  # 🌋 Magnitude, con Fast Motor dentro: solo cambia cuando cambian sus commits fijados o lo que Cece les añade, así que se compila una vez y se guarda en la caché.
   magnitude:
     if: ${{ !inputs.run }}
     runs-on: windows-latest
@@ -36,27 +36,27 @@ jobs:
           git -C repo checkout --detach "${{ github.sha }}"
           $c = (Select-String -Path repo/CMakeLists.txt -Pattern 'set\(CECE_MAGNITUDE_COMMIT ([0-9a-f]{40})\)').Matches[0].Groups[1].Value
           "commit=$c" >> $env:GITHUB_OUTPUT
-          $l = (Select-String -Path repo/CMakeLists.txt -Pattern 'set\(CECE_LOCALMAXXER_COMMIT ([0-9a-f]{40})\)').Matches[0].Groups[1].Value
-          "localmaxxer=$l" >> $env:GITHUB_OUTPUT
+          $l = (Select-String -Path repo/CMakeLists.txt -Pattern 'set\(CECE_FAST_COMMIT ([0-9a-f]{40})\)').Matches[0].Groups[1].Value
+          "fast=$l" >> $env:GITHUB_OUTPUT
         id: codigo
       - uses: actions/cache@v5
         id: cache
         with:
           path: magnitude-hecho
-          key: magnitude-windows-x64-${{ steps.codigo.outputs.commit }}-${{ steps.codigo.outputs.localmaxxer }}-${{ hashFiles('repo/cmake/magnitude.patch', 'repo/cmake/magnitude.cmake', 'repo/cmake/localmaxxer.cmake', 'repo/cmake/localmaxxer/**') }}-v2
+          key: magnitude-windows-x64-${{ steps.codigo.outputs.commit }}-${{ steps.codigo.outputs.fast }}-${{ hashFiles('repo/cmake/magnitude.patch', 'repo/cmake/magnitude.cmake', 'repo/cmake/fast.cmake', 'repo/cmake/fast/**') }}-v2
       - name: Compilar Magnitude
         if: steps.cache.outputs.cache-hit != 'true'
         env:
           CARGO_PROFILE_RELEASE_STRIP: symbols
         run: |
-          cmake "-DCOMMIT=${{ steps.codigo.outputs.commit }}" "-DLOCALMAXXER=${{ steps.codigo.outputs.localmaxxer }}" "-DTRABAJO=$PWD/m" "-DSALIDA=$PWD/magnitude-hecho" -P repo/cmake/magnitude.cmake
+          cmake "-DCOMMIT=${{ steps.codigo.outputs.commit }}" "-DFAST=${{ steps.codigo.outputs.fast }}" "-DTRABAJO=$PWD/m" "-DSALIDA=$PWD/magnitude-hecho" -P repo/cmake/magnitude.cmake
           if ($LASTEXITCODE -ne 0) { exit 1 }
-          if (-not (Test-Path magnitude-hecho/LICENSE-localmaxxer.txt)) { throw "se compiló sin LocalMaxxer" }  # (que no se guarde así en la caché)
-      - name: Lo que Cece le añade a LocalMaxxer, comprobado (las cuentas de la CPU contra las de peso a peso)
+          if (-not (Test-Path magnitude-hecho/LICENSE-fast.txt)) { throw "se compiló sin Fast Motor" }  # (que no se guarde así en la caché)
+      - name: Lo que Cece le añade a Fast Motor, comprobado (las cuentas de la CPU contra las de peso a peso)
         if: steps.cache.outputs.cache-hit != 'true'
         run: |
           $env:LMX_GLSLANG = (Get-ChildItem m/glslang -Recurse -Filter glslang.exe | Select-Object -First 1).FullName
-          cargo +1.91.1 test --release --locked --manifest-path m/localmaxxer/engine/Cargo.toml cece
+          cargo +1.91.1 test --release --locked --manifest-path m/fast/engine/Cargo.toml cece
           if ($LASTEXITCODE -ne 0) { exit 1 }
       - run: Get-ChildItem magnitude-hecho | Format-Table Name, Length
       - uses: actions/upload-artifact@v5
@@ -164,11 +164,11 @@ jobs:
           github-token: ${{ github.token }}
       - name: El paquete arranca y pasa las pruebas
         run: |
-          foreach ($f in "cece-local-ai-run.exe", "cece-app.exe", "cece-gigant.exe", "cece_ik.dll", "cece-ik-servidor.exe", "avx512/cece_ik.dll", "avx512/cece-ik-servidor.exe", "LICENSE-magnitude.txt", "LICENSE-localmaxxer.txt") {
+          foreach ($f in "cece-local-ai-run.exe", "cece-app.exe", "cece-gigant.exe", "cece_ik.dll", "cece-ik-servidor.exe", "avx512/cece_ik.dll", "avx512/cece-ik-servidor.exe", "LICENSE-magnitude.txt", "LICENSE-fast.txt") {
             if (-not (Test-Path "p/bin/$f")) { throw "falta $f en el paquete" }
           }
           & p/bin/cece-local-ai-run.exe --version
-          if ("$(& p/bin/cece-gigant.exe maxxer --version)" -notmatch "cece-localmaxxer") { throw "cece-gigant no lleva LocalMaxxer dentro" }
+          if ("$(& p/bin/cece-gigant.exe fast --version)" -notmatch "cece-fast") { throw "cece-gigant no lleva Fast Motor dentro" }
           "CPU: $(& p/bin/cece-local-ai-run.exe __cpu-ik)"
           python repo/pruebas/probar.py --programa "$PWD/p/bin/cece-local-ai-run.exe" --repo repo --modelos datos
           if ($LASTEXITCODE -ne 0) { exit 1 }
@@ -188,6 +188,12 @@ jobs:
             gh release create prebuilt -R $env:REPO --prerelease --title "Cece, ready to use" --notes "What the Windows installer downloads. To install: irm https://raw.githubusercontent.com/$env:REPO/main/instalar-web.ps1 | iex"
           }
           gh release upload prebuilt cece-windows-x64.zip cece-windows-x64.zip.sha256 -R $env:REPO --clobber
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          # 🔄 Lo último: qué versión es.  Es lo que miran los Cece instalados para ponerse al día solos (src/al_dia.hpp).
+          $n = [regex]::Match("$v", '\d+\.\d+\.\d+').Value
+          if (-not $n) { throw "no sé qué versión es: $v" }
+          [IO.File]::WriteAllText("$PWD/cece-version.txt", $n)
+          gh release upload prebuilt cece-version.txt -R $env:REPO --clobber
           if ($LASTEXITCODE -ne 0) { exit 1 }
           gh release edit prebuilt -R $env:REPO --title "Cece, ready to use · $v"
           exit 0
@@ -215,7 +221,7 @@ jobs:
             if (-not (Test-Path "$b\$f")) { throw "falta $f" }
           }
           & "$b\cece-gigant.exe" --list-devices
-          & "$b\cece-gigant.exe" maxxer --list-devices
+          & "$b\cece-gigant.exe" fast --list-devices
           if ($LASTEXITCODE -ne 0) { exit 1 }
           & "$b\cece.exe" --version
           if ($LASTEXITCODE -ne 0) { exit 1 }
@@ -225,3 +231,16 @@ jobs:
           Write-Host $s
           if ($s -notmatch "is already here") { throw "volvió a bajar CUDA" }
           if (-not (Test-Path "$b\ggml-cuda.dll")) { throw "falta ggml-cuda.dll" }
+          # 🔄 Y sola, por detrás: con un Cece abierto, que sigue abierto, y sin dejar nada a medias.
+          $env:CECE_PRUEBA_VERSION = "999.0.0"
+          Remove-Item Env:CI, Env:CECE_SI -ErrorAction SilentlyContinue
+          $abierto = Start-Process "$b\cece.exe" -ArgumentList "serve", "--port", "18999", "--sin-movil" -PassThru -WindowStyle Hidden
+          Start-Sleep 5
+          $s = & "$b\cece-local-ai-run.exe" __al-dia --ya | Out-String
+          Write-Host $s
+          Get-Content "$env:LOCALAPPDATA\cece-local-ai\registros\actualizar.log" | Select-Object -Last 30
+          if ((Get-Content "$env:LOCALAPPDATA\cece-local-ai\registros\actualizar.log" -Raw) -notmatch "Installed in") { throw "no se instaló" }
+          if ($abierto.HasExited) { throw "se cerró el Cece que estaba abierto" }
+          Stop-Process $abierto -Force
+          & "$b\cece.exe" --version
+          if ($LASTEXITCODE -ne 0) { exit 1 }

@@ -187,18 +187,18 @@ endif()
 # la tabla Engram de Qwen4 y DeepSeek V4.1 en el SSD.  Programa aparte (cece-gigant) compilado con Rust (cargo) del
 # commit fijado; los instaladores lo compilan con «--target cece-gigant» y, si falla, esos modelos los ejecuta
 # ik_llama.cpp.
-# 🏁 Lleva dentro el motor de LocalMaxxer (github.com/LocalMaxxer/LocalMaxxer, MIT), con un servidor de Cece delante: es con lo que ejecuta
+# 🏁 Lleva dentro el motor de Fast Motor (de quién es: nucleo/AVISOS.md), con un servidor de Cece delante: es con lo que ejecuta
 # los modelos MoE que caben en la gráfica y la RAM pero no en la gráfica sola (guarda en ella los expertos que más se usan).  Solo en
 # Windows y Linux de x64.
 set(CECE_MAGNITUDE_COMMIT ca1c1d1ef9172a93983874cf508f54f064b391d8)
-set(CECE_LOCALMAXXER_COMMIT 9e79fe7884d0c8d0e74fcb51e85db691d7022f88)
+set(CECE_FAST_COMMIT 9e79fe7884d0c8d0e74fcb51e85db691d7022f88)
 if(CMAKE_CONFIGURATION_TYPES)
   set(_mag_salida ${CMAKE_BINARY_DIR}/bin/Release)
 else()
   set(_mag_salida ${CMAKE_BINARY_DIR}/bin)
 endif()
 add_custom_target(cece-gigant
-  COMMAND ${CMAKE_COMMAND} -DCOMMIT=${CECE_MAGNITUDE_COMMIT} -DLOCALMAXXER=${CECE_LOCALMAXXER_COMMIT} -DTRABAJO=${CMAKE_BINARY_DIR}/magnitude -DSALIDA=${_mag_salida}
+  COMMAND ${CMAKE_COMMAND} -DCOMMIT=${CECE_MAGNITUDE_COMMIT} -DFAST=${CECE_FAST_COMMIT} -DTRABAJO=${CMAKE_BINARY_DIR}/magnitude -DSALIDA=${_mag_salida}
           -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/magnitude.cmake
   USES_TERMINAL VERBATIM)
 add_custom_target(cece-magnitude DEPENDS cece-gigant)  # (su nombre hasta la 6.2)
