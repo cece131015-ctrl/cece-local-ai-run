@@ -100,6 +100,7 @@ pub struct Almacen {
     e: Mutex<Estado>,
     max: Option<usize>, // (LMX_RAM_MB: para probar con menos)
     pub leidos: AtomicU64,
+    pub tardan: [AtomicU64; 4], // (µs: esperar turno, tirar, pedir memoria y leer)
 }
 
 unsafe impl Send for Almacen {}
@@ -129,7 +130,7 @@ impl Almacen {
         let archivos = rutas.iter().map(|r| crate::os::open_wide(r)).collect::<Result<Vec<_>, _>>().map_err(|e| e.to_string())?;
         let base = memoria::reserva(total).ok_or("no address space")?;
         let hay = (0..partes.len() * ne).map(|_| AtomicBool::new(false)).collect();
-        Ok(Almacen { ne, partes, base, total, archivos, mapas, hay, e: Mutex::new(Estado { bytes: 0, tope: 0, victimas: Vec::new(), turno: 0, soltado: std::time::Instant::now() - std::time::Duration::from_secs(1) }), max: std::env::var("LMX_RAM_MB").ok().and_then(|v| v.parse::<usize>().ok()).map(|v| v << 20), leidos: AtomicU64::new(0) })
+        Ok(Almacen { ne, partes, base, total, archivos, mapas, hay, e: Mutex::new(Estado { bytes: 0, tope: 0, victimas: Vec::new(), turno: 0, soltado: std::time::Instant::now() - std::time::Duration::from_secs(1) }), max: std::env::var("LMX_RAM_MB").ok().and_then(|v| v.parse::<usize>().ok()).map(|v| v << 20), leidos: AtomicU64::new(0), tardan: Default::default() })
     }
 
     pub fn hay(&self, k: usize) -> bool {
@@ -212,7 +213,9 @@ impl Almacen {
         if ks.iter().all(|&k| self.hay(k)) {
             return;
         }
+        let t = std::time::Instant::now();
         let mut s = self.e.lock().unwrap_or_else(|e| e.into_inner());
+        self.tarda(0, t);
         s.turno = s.turno.wrapping_add(1);
         if s.turno % 16 == 1 {
             self.ajusta(&mut s);
@@ -221,8 +224,20 @@ impl Almacen {
         faltan.sort_unstable();
         faltan.dedup();
         let pide: usize = faltan.iter().map(|&k| self.cuanto(k)).sum();
+        let t = std::time::Instant::now();
         self.recorta(&mut s, pide, ks, nota);
+        self.tarda(1, t);
         self.lee(&mut s, &faltan);
+    }
+
+    fn tarda(&self, que: usize, desde: std::time::Instant) {
+        self.tardan[que].fetch_add(desde.elapsed().as_micros() as u64, Ordering::Relaxed);
+    }
+
+    /// En qué se fue el tiempo desde la última vez, en milésimas (para el registro).
+    pub fn tardo(&self) -> String {
+        let t: Vec<f64> = self.tardan.iter().map(|x| x.swap(0, Ordering::Relaxed) as f64 / 1e3).collect();
+        format!("wait {:.0} ms, make room {:.0}, memory {:.0}, read {:.0}", t[0], t[1], t[2], t[3])
     }
 
     /// De vez en cuando, aunque no falte ninguno: si otro programa necesita la RAM, se le devuelve.
@@ -265,6 +280,7 @@ impl Almacen {
     fn lee(&self, s: &mut Estado, faltan: &[usize]) {
         let mut trozos: Vec<(usize, u64, usize, usize)> = Vec::new(); // (archivo, dónde en él, dónde en la reserva, cuánto)
         let mut van = Vec::new();
+        let t = std::time::Instant::now();
         for &k in faltan {
             let cuanto = self.cuanto(k);
             if s.bytes + cuanto > s.tope {
@@ -295,6 +311,8 @@ impl Almacen {
                 _ => juntos.push(t),
             }
         }
+        self.tarda(2, t);
+        let t = std::time::Instant::now();
         let mut bien = true;
         for (i, f) in self.archivos.iter().enumerate() {
             let lista: Vec<(u64, usize, usize)> = juntos.iter().filter(|t| t.0 == i).flat_map(|t| (0..t.3).step_by(512 << 10).map(|o| (t.1 + o as u64, t.2 + o, (t.3 - o).min(512 << 10)))).collect();
@@ -303,6 +321,7 @@ impl Almacen {
                 self.leidos.fetch_add(lista.iter().map(|x| x.2 as u64).sum(), Ordering::Relaxed);
             }
         }
+        self.tarda(3, t);
         for k in van {
             if bien {
                 self.hay[k].store(true, Ordering::Release);
