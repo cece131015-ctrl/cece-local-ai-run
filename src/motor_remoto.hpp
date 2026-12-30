@@ -64,6 +64,16 @@ inline int escala_nivel(const NivelPensar & n) {
     return p <= NivelPensar::kBajo ? 0 : p <= NivelPensar::kMedio ? 1 : p <= NivelPensar::kAlto ? 2 : p <= NivelPensar::kExtra ? 3 : 4;
 }
 
+// 📌 Para que el motor rápido no lea dos veces lo mismo: cuántas letras del principio de las instrucciones no cambian nunca (las guarda ya
+// leídas en el disco), de qué charla es, si es un recado (el título, las notas) y el nivel de la charla: el nivel va escrito al principio
+// de todo, así que un recado sin pensar lleva el de su charla, o habría que leerla entera otra vez.
+struct YaLeido {
+    size_t fijas = 0;
+    std::string charla, nivel;
+    bool recado = false;
+};
+inline thread_local const YaLeido * g_ya_leido = nullptr;
+
 // ☁️ Sin elegir nivel, un modelo por API piensa lo justo (ajuste «pensar-nube»).  El de los modelos de este equipo («pensar») no vale
 // aquí: con «xmax» cada respuesta tardaría minutos y se comería los tokens por minuto del plan.
 inline NivelPensar nivel_nube(const std::string & ajuste) {
@@ -307,7 +317,20 @@ inline json cuerpo_openai(const Proveedor & p, const Peticion & q) {
     } else if (id == "magnitude" || id == "fast") {
         // 🌋 🏁 Los servidores locales de Magnitude y Fast Motor: el razonamiento con su «reasoning_effort» normalizado (none, low, medium, high,
         // xhigh, max) y sin interruptores de la plantilla (los rechaza si van los dos).  Muestreo del modelo.
-        const std::string e = piensa ? esfuerzo_para(p, q, q.modelo) : q.ret.sin_esfuerzo ? "" : "none";
+        std::string e = piensa ? esfuerzo_para(p, q, q.modelo) : q.ret.sin_esfuerzo ? "" : "none";
+        if (id == "fast" && g_ya_leido) {
+            if (g_ya_leido->fijas > 0) j["cece_base"] = std::min(g_ya_leido->fijas, q.sistema.size());
+            if (!g_ya_leido->charla.empty()) j["cece_chat"] = g_ya_leido->charla;
+            if (g_ya_leido->recado) j["cece_errand"] = true;
+            NivelPensar suyo;
+            suyo.nombre = g_ya_leido->nivel;
+            if (!piensa && !e.empty() && !suyo.nombre.empty() && suyo.activo()) {
+                Peticion otra;
+                otra.escala = escala_nivel(suyo);
+                otra.esfuerzos = q.esfuerzos;
+                if (const std::string x = esfuerzo_para(p, otra, q.modelo); !x.empty() && x != "none") { e = x; j["cece_no_think"] = true; }
+            }
+        }
         if (!e.empty()) j["reasoning_effort"] = e;
         j["temperature"] = q.temp;
         j["top_p"] = q.top_p;
@@ -497,6 +520,7 @@ struct Salida {
     std::vector<std::pair<std::string, std::string>> llamadas;  // 🧰 las que llegan aparte: nombre y argumentos (a trozos)
     int propuestos = 0, aceptados = 0;        // tokens del borrador (DFlash, MTP, diccionario) y los que acertó
     double espera = 0;                        // ⏳ los segundos que pide esperar (retry-after o el texto del error)
+    int tok_cache = 0;  // (de los de entrada, los que ya tenía leídos)
     double lee_tok_s = 0, escribe_tok_s = 0;  // ⚡ las que mide el servidor local (ik_llama.cpp: «timings»)
 };
 
@@ -808,7 +832,9 @@ class MotorRemoto {
         const std::string sistema = hn && !q.herramientas && !hn->en_texto.empty() ? sistema_in + (sistema_in.empty() ? "" : "\n\n") + hn->en_texto : sistema_in;
         const size_t letras_sistema = sistema.size() + (q.herramientas ? hn->letras : 0);
         q.sistema = sistema;
-        if (nivel.xmax()) q.sistema = sistema.empty() ? NivelPensar::kInstruccionXmax : sistema + "\n\n" + NivelPensar::kInstruccionXmax;
+        // (un recado de una charla en xmax lleva las mismas instrucciones: así no hay que leerla otra vez)
+        const bool como_xmax = nivel.xmax() || (g_ya_leido && g_ya_leido->nivel == "xmax" && d_.prov && std::string(d_.prov->id) == "fast");
+        if (como_xmax) q.sistema = sistema.empty() ? NivelPensar::kInstruccionXmax : sistema + "\n\n" + NivelPensar::kInstruccionXmax;
         q.escala = escala_nivel(nivel);
         q.pensar = nivel.activo();
         q.presupuesto = nivel.activo() ? nivel.presupuesto() : 0;
@@ -992,6 +1018,10 @@ class MotorRemoto {
         r.parada = s.parada;
         r.error = s.error;
         r.leidos = tok_in > 0 ? tok_in : 0;
+        if (aqui && s.tok_cache > 0) {  // (lo que ya tenía leído)
+            r.reutilizados = std::min(s.tok_cache, r.leidos);
+            r.leidos -= r.reutilizados;
+        }
         r.tokens = tok_out >= 0 ? tok_out : est_tokens(texto.size() + razon.size());
         r.tokens_razon = tok_razon >= 0 ? tok_razon : est_tokens(razon.size());
         r.tok_s = r.segundos > 0 ? r.tokens / r.segundos : 0;
@@ -1459,6 +1489,8 @@ class MotorRemoto {
     }
     static void usar_openai(const json & u, Salida & s) {
         if (u.contains("prompt_tokens") && u["prompt_tokens"].is_number()) s.tok_in = u["prompt_tokens"].get<int>();
+        if (u.contains("prompt_tokens_details") && u["prompt_tokens_details"].is_object())
+            if (const json & d = u["prompt_tokens_details"]; d.contains("cached_tokens") && d["cached_tokens"].is_number()) s.tok_cache = d["cached_tokens"].get<int>();
         if (u.contains("completion_tokens") && u["completion_tokens"].is_number()) s.tok_out = u["completion_tokens"].get<int>();
         if (u.contains("completion_tokens_details") && u["completion_tokens_details"].is_object()) {
             const json & d = u["completion_tokens_details"];

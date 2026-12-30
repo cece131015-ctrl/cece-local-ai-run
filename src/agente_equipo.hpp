@@ -234,6 +234,11 @@ class AgenteEquipo {
         return s;
     }
 
+    // Lo que cambia de una charla a otra: va detrás de las instrucciones y las herramientas, que así se leen una sola vez (cece_leido.rs).
+    std::string donde() const {
+        return "Working folder: " + ruta_txt(carpeta) + " (what you create goes there, unless the user says another place) · the user's home: " + ruta_txt(casa()) + ".";
+    }
+
     // Las instrucciones del modo agente (van en el mensaje de sistema, con las herramientas).
     std::string instrucciones() const {
         int w = 0, h = 0;
@@ -281,8 +286,7 @@ class AgenteEquipo {
             "- Only the latest screen and page views are kept ([Pantalla] / [Página]); older ones were removed on purpose. A "
             "[Tarea] note repeats the user's task so you don't lose it.\n"
             "- When the task is finished, answer with a short summary of what you did and what you checked, without calling tools.\n"
-            "- Answer the user in their language.\n"
-            "Working folder: " + ruta_txt(carpeta) + " (what you create goes there, unless the user says another place) · the user's home: " + ruta_txt(casa()) + " · today: " + ahora("%Y-%m-%d") + ".";
+            "- Answer the user in their language.";
         if (vivo && ve_imagenes) {
             s += "\nYou are watching the screen live, like a video call: every message you get carries what is on the screen at that very "
                  "moment, and after each action you see the result by yourself. Never ask for screenshots: act, look at what you see now, and go "

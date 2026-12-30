@@ -12,7 +12,9 @@ Cece never stops working in the meantime.
 | ⚡ What makes that engine faster: the sums with AVX-512, and copying ahead from the chat | `cmake/fast/cece_cpu.rs`, `cece_copia.rs` | 6.9.0 |
 | 🥁 The graphics card and the CPU without waiting for each other | `cmake/fast/cece_ritmo.rs` | 6.9.2 |
 | 📦 The experts that aren't in the card, in a RAM store of its own | `cmake/fast/cece_almacen.rs` | 6.9.3 |
+| 📌 What the model has already read, kept on the disk | `cmake/fast/cece_leido.rs`, `cece_estado.rs` | 6.11.0 |
 | 🎯 Which program suits each matrix best in this graphics card | `cmake/fast/cece_tarjeta.rs` | 6.9.4 |
+| 📚 Reading many words at once in the graphics card | `cmake/fast/cece_lote.rs` | 6.11.0 |
 | 🔁 GPU/RAM turns of the own engine | `nucleo/rust/turnos` | 5.x |
 
 Cece Gigant Model Motor is a Rust program of its own, with two engines inside: Magnitude's and the one Cece Gigant Model Fast Motor is based on (credits: `nucleo/AVISOS.md`).

@@ -101,6 +101,10 @@ Before changing a file it keeps a copy (`….before-cece`). Running it twice cha
   approximations and repairs the text afterwards.
   - **What makes it fast** (`cmake/fast/`): a format for each part of an expert, `Q2_K` and `Q3_K` in the card and in the CPU, AVX-512 (`cece_cpu.rs`; `LMX_NO512=1` turns it off) and
     copying ahead from the chat without a drafter (`cece_copia.rs`; `timings` brings `draft_n` and `draft_n_accepted`). `cece-gigant fast --check --port 0 --model FILE.gguf` checks it on your card.
+  - **📌 What's already read** (`cece_leido.rs`; `--keep FOLDER`, which is `fast/leido`): the state of the model after the fixed part of the instructions (`i-….bin`, up to 8) and after each chat (`c-CHAT.bin`, up to 12, 4 GB in all). It's
+    used only if the new prompt starts with exactly the same tokens. Cece sends `cece_base` (how many bytes of the system message never change; without it, all of it), `cece_chat`, `cece_errand` (the title or the notes: afterwards the chat
+    goes on from where it was) and `cece_no_think` (answer without thinking, with the same effort line). `POST /forget {"chat": "…"}` deletes one («*»: all). `cache_prompt: false` uses none of it. Requests of other programs keep only their
+    instructions, never the conversation.
 - **📈 Which engine is faster here:** `perfiles/velocidades.json`, noted with every answer and with `bench`.
 - **📝 Logs:** `registros/ik-servidor.log`, `registros/gigant.log`, `registros/gigant-fast.log`.
 - **📖 Engram dictionary.** What clients write, the model's answers, agent tool results and documents are learned in

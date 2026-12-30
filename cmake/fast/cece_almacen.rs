@@ -14,9 +14,79 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Mutex;
 
 const PAG: usize = 4096;
+const TROZO: usize = 512 << 10; // (de cuánto en cuánto se lee)
 const PIDE: usize = 1100 << 20; // (lo que se deja libre para los demás programas)
 const DEVUELVE: usize = 700 << 20; // (si queda menos, se devuelve)
 const MINIMO: usize = 384 << 20; // (aunque no sobre RAM: lo que se está usando ahora mismo)
+
+/// Los hilos que leen: duermen mientras no hay nada que leer.
+fn lectores() -> &'static crate::pool::Pool {
+    static L: std::sync::OnceLock<crate::pool::Pool> = std::sync::OnceLock::new();
+    L.get_or_init(|| crate::pool::Pool::keen(12, std::time::Duration::ZERO))
+}
+
+/// (hasta el final del archivo, si se acaba antes: la última página del modelo puede no estar entera)
+fn lee_entero(f: &File, de: u64, b: &mut [u8]) -> bool {
+    let mut n = 0;
+    while n < b.len() {
+        match crate::os::lee_en(f, de + n as u64, &mut b[n..]) {
+            Ok(0) => return n > 0,
+            Ok(k) => n += k,
+            Err(_) => return false,
+        }
+    }
+    true
+}
+
+/// Que el sistema vaya trayendo estos trozos del archivo proyectado: cada hilo pide el suyo.
+pub fn pide(trozos: &[(usize, usize)]) {
+    lectores().run(trozos.len(), |i| crate::os::prefetch(&[unsafe { std::slice::from_raw_parts(trozos[i].0 as *const u8, trozos[i].1) }]));
+}
+
+/// 💨 Los pesos que van a la tarjeta al abrir, traídos del disco por delante de quien los sube (si no, se leen a trozos según se tocan).
+pub struct Delante {
+    van: std::sync::Arc<AtomicU64>,
+}
+
+impl Delante {
+    /// `trozos`: los bytes del modelo, en el orden en que se van a usar.  `de_quien` los mantiene vivos.
+    pub fn empieza<T: Send + 'static>(trozos: Vec<(usize, usize)>, de_quien: T) -> Delante {
+        const LLEVA: u64 = 384 << 20; // (cuánto se adelanta: que no se tire lo que aún no se ha usado)
+        let van = std::sync::Arc::new(AtomicU64::new(0));
+        let v = std::sync::Arc::clone(&van);
+        std::thread::spawn(move || {
+            let _vivo = de_quien;
+            let mut puestos = 0u64;
+            const TANDA: usize = 48 << 20;
+            const TROZO: usize = 2 << 20;
+            for (p, n) in trozos {
+                for o in (0..n).step_by(TANDA) {
+                    while puestos > v.load(Ordering::Acquire).saturating_add(LLEVA) {
+                        std::thread::sleep(std::time::Duration::from_micros(500));
+                    }
+                    if v.load(Ordering::Acquire) == u64::MAX {
+                        return;
+                    }
+                    let c = (n - o).min(TANDA);
+                    // (cada hilo pide un trozo: pidiéndolo todo desde uno, 1 GB por segundo; así, casi 4)
+                    pide(&(0..c).step_by(TROZO).map(|a| (p + o + a, TROZO.min(c - a))).collect::<Vec<_>>());
+                    puestos += c as u64;
+                }
+            }
+        });
+        Delante { van }
+    }
+
+    pub fn hecho(&self, n: usize) {
+        self.van.fetch_add(n as u64, Ordering::AcqRel);
+    }
+}
+
+impl Drop for Delante {
+    fn drop(&mut self) {
+        self.van.store(u64::MAX, Ordering::Release);
+    }
+}
 
 /// Un tensor de expertos: en qué archivo, dónde empieza, y cuánto ocupa cada experto.
 pub struct Sitio {
@@ -47,11 +117,14 @@ pub struct Almacen {
     base: *mut u8,
     total: usize,
     archivos: Vec<File>,
+    rutas: Vec<PathBuf>,
+    sueltos: Vec<Mutex<Vec<File>>>, // (Windows: abiertos otra vez, uno por hilo que lee)
     mapas: Vec<(usize, usize)>, // (el modelo proyectado en memoria: dónde y cuánto)
     hay: Vec<AtomicBool>,
     e: Mutex<Estado>,
     max: Option<usize>, // (LMX_RAM_MB: para probar con menos)
     pub leidos: AtomicU64,
+    pub tardan: [AtomicU64; 4], // (µs: esperar turno, tirar, pedir memoria y leer)
 }
 
 unsafe impl Send for Almacen {}
@@ -78,10 +151,10 @@ impl Almacen {
         if total == 0 {
             return Err("no experts".into());
         }
-        let archivos = rutas.iter().map(|r| crate::os::open_wide(r)).collect::<Result<Vec<_>, _>>().map_err(|e| e.to_string())?;
+        let archivos = rutas.iter().map(|r| if cfg!(windows) { File::open(r) } else { crate::os::open_wide(r) }).collect::<Result<Vec<_>, _>>().map_err(|e| e.to_string())?;
         let base = memoria::reserva(total).ok_or("no address space")?;
         let hay = (0..partes.len() * ne).map(|_| AtomicBool::new(false)).collect();
-        Ok(Almacen { ne, partes, base, total, archivos, mapas, hay, e: Mutex::new(Estado { bytes: 0, tope: 0, victimas: Vec::new(), turno: 0, soltado: std::time::Instant::now() - std::time::Duration::from_secs(1) }), max: std::env::var("LMX_RAM_MB").ok().and_then(|v| v.parse::<usize>().ok()).map(|v| v << 20), leidos: AtomicU64::new(0) })
+        Ok(Almacen { ne, partes, base, total, archivos, rutas: rutas.to_vec(), sueltos: rutas.iter().map(|_| Mutex::new(Vec::new())).collect(), mapas, hay, e: Mutex::new(Estado { bytes: 0, tope: 0, victimas: Vec::new(), turno: 0, soltado: std::time::Instant::now() - std::time::Duration::from_secs(1) }), max: std::env::var("LMX_RAM_MB").ok().and_then(|v| v.parse::<usize>().ok()).map(|v| v << 20), leidos: AtomicU64::new(0), tardan: Default::default() })
     }
 
     pub fn hay(&self, k: usize) -> bool {
@@ -164,7 +237,9 @@ impl Almacen {
         if ks.iter().all(|&k| self.hay(k)) {
             return;
         }
+        let t = std::time::Instant::now();
         let mut s = self.e.lock().unwrap_or_else(|e| e.into_inner());
+        self.tarda(0, t);
         s.turno = s.turno.wrapping_add(1);
         if s.turno % 16 == 1 {
             self.ajusta(&mut s);
@@ -173,8 +248,20 @@ impl Almacen {
         faltan.sort_unstable();
         faltan.dedup();
         let pide: usize = faltan.iter().map(|&k| self.cuanto(k)).sum();
+        let t = std::time::Instant::now();
         self.recorta(&mut s, pide, ks, nota);
+        self.tarda(1, t);
         self.lee(&mut s, &faltan);
+    }
+
+    fn tarda(&self, que: usize, desde: std::time::Instant) {
+        self.tardan[que].fetch_add(desde.elapsed().as_micros() as u64, Ordering::Relaxed);
+    }
+
+    /// En qué se fue el tiempo desde la última vez, en milésimas (para el registro).
+    pub fn tardo(&self) -> String {
+        let t: Vec<f64> = self.tardan.iter().map(|x| x.swap(0, Ordering::Relaxed) as f64 / 1e3).collect();
+        format!("wait {:.0} ms, make room {:.0}, memory {:.0}, read {:.0}", t[0], t[1], t[2], t[3])
     }
 
     /// De vez en cuando, aunque no falte ninguno: si otro programa necesita la RAM, se le devuelve.
@@ -217,6 +304,7 @@ impl Almacen {
     fn lee(&self, s: &mut Estado, faltan: &[usize]) {
         let mut trozos: Vec<(usize, u64, usize, usize)> = Vec::new(); // (archivo, dónde en él, dónde en la reserva, cuánto)
         let mut van = Vec::new();
+        let t = std::time::Instant::now();
         for &k in faltan {
             let cuanto = self.cuanto(k);
             if s.bytes + cuanto > s.tope {
@@ -247,15 +335,17 @@ impl Almacen {
                 _ => juntos.push(t),
             }
         }
+        self.tarda(2, t);
+        let t = std::time::Instant::now();
         let mut bien = true;
-        for (i, f) in self.archivos.iter().enumerate() {
-            let lista: Vec<(u64, usize, usize)> = juntos.iter().filter(|t| t.0 == i).flat_map(|t| (0..t.3).step_by(512 << 10).map(|o| (t.1 + o as u64, t.2 + o, (t.3 - o).min(512 << 10)))).collect();
+        for i in 0..self.archivos.len() {
+            let lista: Vec<(u64, usize, usize)> = juntos.iter().filter(|t| t.0 == i).flat_map(|t| (0..t.3).step_by(TROZO).map(|o| (t.1 + o as u64, t.2 + o, (t.3 - o).min(TROZO)))).collect();
             if !lista.is_empty() {
-                let todo = unsafe { std::slice::from_raw_parts_mut(self.base, self.total) };
-                bien &= crate::os::read_spans(f, &lista, todo).is_ok();
+                bien &= self.lee_a_la_vez(i, &lista);
                 self.leidos.fetch_add(lista.iter().map(|x| x.2 as u64).sum(), Ordering::Relaxed);
             }
         }
+        self.tarda(3, t);
         for k in van {
             if bien {
                 self.hay[k].store(true, Ordering::Release);
@@ -265,6 +355,33 @@ impl Almacen {
                 s.bytes -= self.cuanto(k);
             }
         }
+    }
+
+    /// 💨 Cada lectura en un hilo, y en Windows pasando por la caché del sistema.  Directas del disco serían lo suyo, pero este mismo programa tiene el archivo
+    /// proyectado en memoria, y entonces Windows las hace de una en una, se pidan como se pidan: 0,8 GB por segundo de un SSD que así da 3,5.
+    fn lee_a_la_vez(&self, i: usize, lista: &[(u64, usize, usize)]) -> bool {
+        if !cfg!(any(windows, test)) {
+            return crate::os::read_spans(&self.archivos[i], lista, unsafe { std::slice::from_raw_parts_mut(self.base, self.total) }).is_ok(); // (ya van así)
+        }
+        let (bien, base) = (AtomicBool::new(true), self.base as usize);
+        lectores().run(lista.len(), |j| {
+            let (de, a, n) = lista[j];
+            // (son trozos distintos de la reserva: ver «juntos»)
+            let b = unsafe { std::slice::from_raw_parts_mut((base + a) as *mut u8, n) };
+            // (un archivo abierto por hilo: por el mismo, irían también de uno en uno)
+            let mio = self.sueltos[i].lock().unwrap_or_else(|e| e.into_inner()).pop();
+            let f = mio.map(Ok).unwrap_or_else(|| File::open(&self.rutas[i]));
+            match f {
+                Ok(f) => {
+                    if !lee_entero(&f, de, b) {
+                        bien.store(false, Ordering::Relaxed);
+                    }
+                    self.sueltos[i].lock().unwrap_or_else(|e| e.into_inner()).push(f);
+                }
+                Err(_) => bien.store(false, Ordering::Relaxed),
+            }
+        });
+        bien.load(Ordering::Relaxed)
     }
 
     /// (expertos, GB) que hay ahora.

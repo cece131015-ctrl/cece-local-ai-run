@@ -5,7 +5,7 @@
 //! No usa nada más de lo suyo: ni sus herramientas, ni el control del ordenador, ni sus instrucciones, ni sus retoques del texto.
 
 use crate::json::{self, Json};
-use crate::runtime::{self, GenParams};
+use crate::runtime::{self, leido, GenParams};
 use crate::tokenizer::{ChatMessage, Effort, ToolCall};
 use crate::{gguf, hw, os, pool};
 use std::io::{BufRead, BufReader, Read, Write};
@@ -31,6 +31,7 @@ static TURNO: Mutex<()> = Mutex::new(());
 static CONTEXTO: OnceLock<usize> = OnceLock::new();
 
 pub fn principal() -> i32 {
+    van();
     let a: Vec<String> = std::env::args().skip(1).collect();
     let de = |k: &str| a.iter().position(|x| x == k).and_then(|i| a.get(i + 1)).cloned();
     let hay = |k: &str| a.iter().any(|x| x == k);
@@ -65,8 +66,52 @@ pub fn copiadas(propuestas: usize, aciertos: usize) {
     *COPIADAS.lock().unwrap_or_else(|e| e.into_inner()) = (propuestas, aciertos);
 }
 
+static INICIO: OnceLock<std::time::Instant> = OnceLock::new();
+/// Segundos desde que se abrió (para el registro).
+pub fn van() -> f64 {
+    INICIO.get_or_init(std::time::Instant::now).elapsed().as_secs_f64()
+}
+
+/// 🔥 Recién abierto, la tarjeta está casi vacía de expertos y se llena poco a poco, mientras contesta: leer así iba cuatro veces más despacio.  Se
+/// llena de golpe antes de empezar (uno o dos segundos), si se sabe cuáles se usan más.
+fn caliente(motor: &runtime::Engine, parar: &AtomicBool) {
+    let mut g = motor.gpu.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(st) = g.as_mut() else { return };
+    let (hay, caben) = st.model.cached_experts();
+    if hay * 10 >= caben * 9 || st.model.usage().2.iter().all(|x| *x <= 0.0) {
+        return;
+    }
+    let (t0, mut n) = (std::time::Instant::now(), 0);
+    while !parar.load(Ordering::Relaxed) && t0.elapsed().as_secs_f64() < 8.0 {
+        match st.model.warm_step(160) {
+            Ok(k) if k > 0 => n += k,
+            _ => break,
+        }
+    }
+    if n == 0 {
+        return;
+    }
+    eprintln!("[cece] {:.1}s {n} experts put on the card before reading, in {:.1}s", van(), t0.elapsed().as_secs_f64());
+}
+
+/// Cada respuesta tal como la escribió (con lo que razonó): al volver a mandar la charla, se reconoce y no hay que leerla otra vez.
+static DICHOS: Mutex<Vec<(u64, Vec<u32>)>> = Mutex::new(Vec::new());
+pub fn dicho(k: u64, ids: &[u32]) {
+    let mut d = DICHOS.lock().unwrap_or_else(|e| e.into_inner());
+    if d.len() < 64 {
+        d.push((k, ids.to_vec()));
+    }
+}
+
+/// (en qué se fue el tiempo de leer, para el registro: sin nada del texto)
+pub fn leyo(n: usize, ya: usize, ms: f64, como: String) {
+    if n > 64 {
+        eprintln!("[cece] {:.1}s read {n} words at {:.0} per second ({ya} were already read): {como}", van(), n as f64 * 1000.0 / ms.max(0.001));
+    }
+}
+
 fn servir(de: &dyn Fn(&str) -> Option<String>, hay: &dyn Fn(&str) -> bool) -> Result<(), String> {
-    let modelo = de("--model").ok_or("usage: cece-fast --model FILE.gguf --port N [--context N] [--draft FOLDER] [--usage FILE] [--exact] [--no-copy] [--any-card] [--check] [--cpu]")?;
+    let modelo = de("--model").ok_or("usage: cece-fast --model FILE.gguf --port N [--context N] [--draft FOLDER] [--usage FILE] [--keep FOLDER] [--exact] [--no-copy] [--any-card] [--check] [--cpu]")?;
     let puerto: u16 = de("--port").and_then(|p| p.parse().ok()).ok_or("--port is missing")?;
     let contexto = de("--context").and_then(|c| c.parse::<usize>().ok()).unwrap_or(32768).clamp(2048, 1 << 20);
     let g = gguf::Model::open(std::path::Path::new(&modelo))?;
@@ -135,8 +180,18 @@ fn servir(de: &dyn Fn(&str) -> Option<String>, hay: &dyn Fn(&str) -> bool) -> Re
         std::thread::spawn(move || runtime::warm(debil));
     }
     let _ = CONTEXTO.set(contexto);
+    if let (Some(raiz), false) = (de("--keep"), cpu) {
+        // (cada modelo, con cada ajuste que cambia lo que se guarda, en su carpeta)
+        use std::hash::{Hash, Hasher};
+        let m = std::path::Path::new(&modelo);
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        let datos = std::fs::metadata(m).map(|x| (x.len(), x.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| d.as_secs()))).ok();
+        (m.file_name(), datos, de("--draft").is_some(), hay("--exact"), include_bytes!("gmodel.rs"), include_bytes!("turbo.rs")).hash(&mut h); // (y lo que decide cómo es ese estado)
+        leido::abre(&motor, std::path::Path::new(&raiz), &format!("{:016x}", h.finish()));
+        leido::suelta(&motor, &TURNO);
+    }
     let _ = MOTOR.set(motor);
-    eprintln!("[cece] ready on 127.0.0.1:{puerto}");
+    eprintln!("[cece] ready on 127.0.0.1:{puerto} (in {:.1}s)", van());
     loop {
         std::thread::park();
     }
@@ -195,6 +250,13 @@ fn atender(s: TcpStream) -> std::io::Result<()> {
             None => contestar(&s, "503 Service Unavailable", &Json::obj().set("status", "loading model")),
         },
         ("GET", "/v1/models") => contestar(&s, "200 OK", &Json::obj().set("object", "list").set("data", vec![Json::obj().set("id", "local").set("object", "model")])),
+        // 🗑 Una charla borrada en Cece: aquí tampoco queda nada.
+        ("POST", "/forget") => {
+            if let Some(c) = std::str::from_utf8(&p.cuerpo).ok().and_then(|t| json::parse(t).ok()).and_then(|j| j.str_of("chat").map(str::to_string)) {
+                leido::olvida(&c);
+            }
+            contestar(&s, "200 OK", &Json::obj().set("ok", true))
+        }
         ("POST", "/v1/chat/completions") => match (MOTOR.get(), std::str::from_utf8(&p.cuerpo).ok().and_then(|t| json::parse(t).ok())) {
             (None, _) => contestar(&s, "503 Service Unavailable", &fallo("the model is still loading")),
             (_, None) => contestar(&s, "400 Bad Request", &fallo("the body isn't JSON")),
@@ -270,6 +332,49 @@ fn mensajes(j: &Json) -> Vec<ChatMessage> {
     v
 }
 
+/// Una respuesta de antes con sus llamadas escritas en el texto, como las guarda Cece («<tool_call>{…}</tool_call>»): si es una de las que escribió el
+/// modelo a su manera, como la escribió.  Si no se reconoce, se queda como está.
+fn a_su_manera(tok: &crate::tokenizer::Tokenizer, m: ChatMessage) -> ChatMessage {
+    if m.role != "assistant" || !m.tool_calls.is_empty() || !m.content.contains("<tool_call>") || tok.recall(&m).is_some() {
+        return m;
+    }
+    let (mut texto, mut resto, mut llamadas) = (String::new(), m.content.as_str(), Vec::new());
+    while let Some(i) = resto.find("<tool_call>") {
+        texto.push_str(&resto[..i]);
+        let d = &resto[i + 11..];
+        let f = d.find("</tool_call>").unwrap_or(d.len());
+        let Some(j) = json::parse(d[..f].trim()).ok() else { return m };
+        let Some(nombre) = j.str_of("name") else { return m };
+        let args = match j.get("arguments") {
+            Some(Json::Obj(o)) => o.iter().map(|(k, x)| (k.clone(), match x {
+                Json::Str(s) => s.clone(),
+                x => x.to_string(),
+            })).collect(),
+            _ => Vec::new(),
+        };
+        llamadas.push(ToolCall { name: nombre.to_string(), args });
+        resto = d.get(f + 12..).unwrap_or("");
+    }
+    texto.push_str(resto);
+    let mut otra = ChatMessage::new("assistant", texto.trim().to_string());
+    otra.reasoning = m.reasoning.clone();
+    otra.tool_calls = llamadas;
+    if tok.recall(&otra).is_some() { otra } else { m }
+}
+
+/// Cuántas palabras del principio son las instrucciones fijas (las que Cece dice que lo son, o las del sistema enteras).
+fn fijas(tok: &crate::tokenizer::Tokenizer, ms: &[ChatMessage], esfuerzo: Effort, lista: Option<&str>, letras: Option<usize>, ids: &[u32]) -> usize {
+    let Some(s) = ms.first().filter(|m| m.role == "system") else { return 0 };
+    let mut n = letras.unwrap_or(s.content.len()).min(s.content.len());
+    while !s.content.is_char_boundary(n) {
+        n -= 1;
+    }
+    let corto = [ChatMessage::new("system", s.content[..n].to_string())];
+    let Ok(v) = crate::tokenizer::chat_prompt_full(tok, &corto, esfuerzo, lista, false) else { return 0 };
+    let igual = v.iter().zip(ids).take_while(|(a, b)| a == b).count().min(ids.len().saturating_sub(1));
+    if igual < 64 { 0 } else { igual }
+}
+
 /// Lo que pide la herramienta para ese dato: el modelo lo escribe todo como texto, y un número tiene que volver como número.
 fn con_su_tipo(herramientas: &[Json], nombre: &str, clave: &str, v: &str) -> Json {
     let tipo = herramientas
@@ -307,10 +412,19 @@ fn charlar(motor: &Arc<runtime::Engine>, j: &Json, s: TcpStream) -> std::io::Res
         "xhigh" | "max" => Effort::XHigh,
         _ => Effort::High,
     };
-    let ids = match crate::tokenizer::chat_prompt_with(&motor.tok, &ms, esfuerzo, lista.as_deref()) {
+    let ms: Vec<ChatMessage> = ms.into_iter().map(|m| a_su_manera(&motor.tok, m)).collect();
+    let mut ids = match crate::tokenizer::chat_prompt_with(&motor.tok, &ms, esfuerzo, lista.as_deref()) {
         Ok(v) => v,
         Err(e) => return contestar(&s, "400 Bad Request", &fallo(&e)),
     };
+    // «cece_no_think»: que conteste sin pensar, pero con las instrucciones de siempre.  El nivel va escrito al principio de todo: si cambiara
+    // para un recado (el título, las notas), habría que leer la charla entera, y otra vez al volver.
+    let sin_pensar = j.bool_of("cece_no_think").unwrap_or(false);
+    if sin_pensar {
+        crate::tokenizer::close_think(&motor.tok, &mut ids);
+    }
+    let base = fijas(&motor.tok, &ms, esfuerzo, lista.as_deref(), j.num_of("cece_base").map(|n| n.max(0.0) as usize), &ids);
+    let esfuerzo = if sin_pensar { Effort::Off } else { esfuerzo };
     let mut g = GenParams::for_effort(esfuerzo, j.num_of("max_tokens").or_else(|| j.num_of("max_completion_tokens")).map(|n| n.max(1.0) as usize).unwrap_or(usize::MAX));
     g.temp = j.num_of("temperature").map(|x| x as f32).unwrap_or(g.temp);
     g.top_p = j.num_of("top_p").map(|x| x as f32).filter(|x| *x > 0.0).unwrap_or(g.top_p);
@@ -347,7 +461,17 @@ fn charlar(motor: &Arc<runtime::Engine>, j: &Json, s: TcpStream) -> std::io::Res
         motor.olvidar(); // (para medir: que lea el prompt entero)
     }
     copiadas(0, 0);
-    let r = runtime::run_turn(motor, "cece", &ids, &g, &parar, 0);
+    DICHOS.lock().unwrap_or_else(|e| e.into_inner()).clear();
+    let que = leido::Peticion { ids: &ids, base, charla: j.str_of("cece_chat").unwrap_or(""), recado: j.bool_of("cece_errand").unwrap_or(false) };
+    let medir = j.bool_of("cache_prompt") == Some(false); // (ni lo del disco)
+    if !medir {
+        leido::antes(motor, &que);
+    }
+    caliente(motor, &parar);
+    let r = runtime::run_turn(motor, "cece", &ids, &g, &parar, if medir { 0 } else { base });
+    if !medir {
+        leido::despues(motor, &que, std::mem::take(&mut *DICHOS.lock().unwrap_or_else(|e| e.into_inner())));
+    }
     *ESCUCHA.lock().unwrap_or_else(|e| e.into_inner()) = None;
     motor.save_usage(); // (qué expertos se usan más: con eso llena la gráfica la próxima vez.  A este programa lo cierran de golpe)
     let mut o = salida.lock().unwrap_or_else(|e| e.into_inner());
@@ -361,7 +485,7 @@ fn charlar(motor: &Arc<runtime::Engine>, j: &Json, s: TcpStream) -> std::io::Res
     };
     // (en qué se fue el tiempo, para el registro: sin nada del texto)
     if let (true, Some(st)) = (t.n > 16, motor.gpu.lock().unwrap_or_else(|e| e.into_inner()).as_mut()) {
-        eprintln!("[cece] {} words at {:.1} per second, {}: {}", t.n, (t.n - 1) as f64 / t.secs.max(1e-6), st.model.forma(), st.model.take_stats(t.n));
+        eprintln!("[cece] {:.1}s {} words at {:.1} per second, {}: {}", van(), t.n, (t.n - 1) as f64 / t.secs.max(1e-6), st.model.forma(), st.model.take_stats(t.n));
     }
     let llamadas: Vec<Json> = t
         .calls

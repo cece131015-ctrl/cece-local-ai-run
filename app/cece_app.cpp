@@ -254,7 +254,11 @@ struct Motor {
         char c[32];
         std::snprintf(c, sizeof c, "code 0x%08lX", codigo_salida());
         if (FILE * f = _wfopen(registro.c_str(), L"ab")) { const std::string n = Reabrir::nota(c, reabre); std::fwrite(n.data(), 1, n.size(), f); std::fclose(f); }
-        if (reabre) MoveFileExW(registro.c_str(), (registro.substr(0, registro.size() - 4) + L"-anterior.log").c_str(), MOVEFILE_REPLACE_EXISTING);
+        if (reabre) {
+            // (si algo que abrió el motor aún está cerrándose, tiene el registro cogido y no se deja mover: entonces, una copia)
+            const std::wstring anterior = registro.substr(0, registro.size() - 4) + L"-anterior.log";
+            if (!MoveFileExW(registro.c_str(), anterior.c_str(), MOVEFILE_REPLACE_EXISTING)) CopyFileW(registro.c_str(), anterior.c_str(), FALSE);
+        }
         if (pi.hProcess) CloseHandle(pi.hProcess);
         pi = {};
     }

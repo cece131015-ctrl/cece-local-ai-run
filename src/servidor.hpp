@@ -58,6 +58,7 @@ class MotorServidor {
     virtual const char * tipo() const = 0;                 // "cece", "llama", "externo", "api"
     virtual bool concurrente() const { return false; }     // 🚦 atiende varias peticiones a la vez (lote continuo)
     virtual bool ve_imagenes() const { return false; }     // 🖼 entiende capturas de pantalla (modo agente)
+    virtual void olvidar_charla(const std::string &) {}    // 📌 lo que guardara leído de ella
     virtual jsonv lote() const { return jsonv(); }
     virtual long limite_peticion() const { return 0; }     // ☁️ los tokens por petición que deja el plan de la empresa (0: no se sabe)
     bool local() const { return std::string(tipo()) != "api"; }
@@ -98,6 +99,10 @@ template <class M> class Adaptador : public MotorServidor {
     jsonv metricas() const override {
         if constexpr (std::is_same_v<M, MotorCece>) return m.metricas_json();
         return jsonv::object();
+    }
+    void olvidar_charla(const std::string & c) override {
+        if constexpr (std::is_same_v<M, MotorFast>) m.olvidar(c);
+        else (void) c;
     }
     uint32_t contexto() const override { return m.contexto(); }
     int tokens_de(const std::string & t) const override { return m.tokens_de(t); }
@@ -179,7 +184,9 @@ inline uint64_t huella_conversacion(const std::string & modelo, const PeticionIA
     };
     mezclar(modelo);
     mezclar(p.usuario);
+    mezclar(p.charla);
     mezclar(p.sistema.substr(0, 4096));
+    mezclar(p.cambia.substr(0, 4096));
     for (const auto & m : p.mensajes)
         if (m.rol == "user") { mezclar(m.texto.substr(0, 4096)); break; }
     return h;
@@ -421,6 +428,7 @@ class Servidor {
         if (movil_) movil_->parar();
         for (auto & d : descargas_) d->parar = true;
         for (auto & h : mudanzas_) h.join();
+        { std::lock_guard<std::mutex> l(mu_adelanta_); if (adelanta_.joinable()) adelanta_.join(); }
         {
             std::lock_guard<std::mutex> l(mu_pool_);
             cargados_.clear();  // (los motores se cierran en orden: lote, gráfica, memoria)
@@ -830,7 +838,10 @@ class Servidor {
         // Abrir uno grande puede tardar minutos: mientras, los demás esperan aquí, pero el panel y los modelos por API siguen.
         std::unique_lock<std::mutex> carga(mu_carga_, std::defer_lock);
         if (!remoto) {
-            carga.lock();
+            if (!carga.try_lock()) {
+                if (g_al_cargar) g_al_cargar("⏳ Getting the model ready…");
+                carga.lock();
+            }
             std::vector<std::shared_ptr<ModeloCargado>> fuera;  // (se cierran al salir de aquí, sin parar la lista)
             {
                 std::lock_guard<std::mutex> l(mu_pool_);
@@ -991,10 +1002,18 @@ class Servidor {
         // ☁️ A los modelos por API les llegan aparte, que es como saben usarlas (herramientas_nube.hpp).
         HerramientasNube aparte;
         struct SinAparte { ~SinAparte() { g_herramientas_nube = nullptr; } } sin_aparte;
+        // 📌 Primero lo que no cambia nunca (las instrucciones y las herramientas) y después lo de esta charla: un modelo de este equipo lo primero
+        // lo lee una vez y lo guarda (motor_remoto.hpp: YaLeido; cmake/fast/cece_leido.rs).
+        YaLeido ya;
+        struct SinYa { ~SinYa() { g_ya_leido = nullptr; } } sin_ya;
         const auto con_instrucciones = [&](long plan) {
             std::string s = p.sistema;
+            const auto y_lo_suyo = [&](std::string t) {
+                ya.fijas = t.size();
+                return p.cambia.empty() ? t : t.empty() ? p.cambia : t + "\n\n" + p.cambia;
+            };
             g_herramientas_nube = nullptr;
-            if (!con_herr) return s;
+            if (!con_herr) return y_lo_suyo(s);
             const long ctx = (long) mc.motor->contexto();
             long sitio = mc.motor->local() ? std::clamp(ctx / 12, 1000L, 1500L) : std::max(6000L, ctx / 6);  // (en tokens)
             if (plan > 0) sitio = std::max(400L, std::min(sitio, plan * 22 / 100));  // (cada paso las vuelve a mandar)
@@ -1006,9 +1025,9 @@ class Servidor {
                 aparte.letras = 0;
                 for (const auto & h : aparte.hs) aparte.letras += letras_de(h);
                 g_herramientas_nube = &aparte;
-                return s;
+                return y_lo_suyo(s);
             }
-            return s + (s.empty() ? "" : "\n\n") + b;
+            return y_lo_suyo(s + (s.empty() ? "" : "\n\n") + b);
         };
         long plan = mc.motor->limite_peticion();
         std::string sistema = con_instrucciones(plan);
@@ -1017,6 +1036,10 @@ class Servidor {
         if (!NivelPensar::es_numero(nivel.nombre) && std::string(" no bajo medio alto extra max xmax ").find(" " + nivel.nombre + " ") == std::string::npos)
             nivel.nombre = "medio";
         if (!mc.motor->local() && p.nivel.empty()) nivel = nivel_nube(cargar_config().value("opciones", jsonv::object()).value("pensar-nube", std::string("auto")));
+        ya.charla = p.charla;
+        ya.recado = p.recado;
+        ya.nivel = !p.nivel_charla.empty() ? p.nivel_charla : nivel.nombre;
+        if (mc.motor->local()) g_ya_leido = &ya;
         // 👋 «hola» desde el panel o el móvil: se contesta ya (los demás programas reciben el nivel que pidan)
         if (mc.motor->local() && p.api == "panel" && p.mensajes.size() == 1 && p.mensajes[0].imagenes.empty() && NivelPensar::es_saludo(p.mensajes[0].texto.substr(0, p.mensajes[0].texto.find("\n\n[Notice from the app")))) nivel.nombre = "no";
         FiltroSalida filtro(con_herr, p.paradas);
@@ -1381,6 +1404,27 @@ class Servidor {
         ++mc->por_empezar;
         p.sitio = std::shared_ptr<void>(nullptr, [w = std::weak_ptr<ModeloCargado>(mc)](void *) { if (const auto m = w.lock()) --m->por_empezar; });
         return true;
+    }
+    // ⚡ Empiezas a escribir: se abre ya el modelo (si es de este equipo y no lo está), y sus complementos.  Al darle a enviar, ya está o le falta poco.
+    std::mutex mu_adelanta_;
+    std::thread adelanta_;
+    std::atomic<bool> adelantando_{false};
+    void adelantar(const std::string & pedido, const std::string & modo) {
+        if (parando_ || minus(ajustes().str("--adelantar", "auto")) == "no" || adelantando_.exchange(true)) return;
+        std::lock_guard<std::mutex> l(mu_adelanta_);
+        if (adelanta_.joinable()) adelanta_.join();
+        adelanta_ = std::thread([this, pedido, modo] {
+            struct Fin { std::atomic<bool> & a; ~Fin() { a = false; } } fin{adelantando_};
+            PeticionIA p;
+            p.modelo = pedido;
+            if (empieza(pedido, "agente:")) agentes_.aplicar(pedido.substr(7), p, false);
+            const std::string m = resolver(p.modelo.empty() ? modelo_defecto() : p.modelo, nullptr);
+            Destino d;
+            if (m.empty() || destino_de_texto(m, d)) return;
+            if (!modo.empty() || empieza(pedido, "agente:")) (void) ClienteMCP::uno().herramientas();
+            std::string err;
+            (void) obtener(m, err);  // (si no se puede, ya lo dirá al enviar)
+        });
     }
     static inline thread_local bool ocupado_ = false;
     // Código y cabecera de un fallo al preparar: 503 + Retry-After si es por sobrecarga, 404 si no.
@@ -2352,7 +2396,20 @@ class Servidor {
     // tendría que volver a leer la conversación entera (lo nuevo ya lo tiene en ella).  Al borrar algo, se rehace.
     std::mutex mu_bloques_;
     std::map<std::string, std::vector<DatoMemoria>> bloques_;
-    void olvidar_bloques() { std::lock_guard<std::mutex> l(mu_bloques_); bloques_.clear(); }
+    void olvidar_bloques() {
+        { std::lock_guard<std::mutex> l(mu_bloques_); bloques_.clear(); }
+        olvidar_leido_todos("*");  // (lo que olvida, tampoco en lo ya leído)
+    }
+    // 📌 Lo que el motor rápido guarda de una charla (o de todas, «*»), fuera: del disco y del que esté abierto.
+    void olvidar_leido_todos(const std::string & charla) {
+        std::vector<std::shared_ptr<ModeloCargado>> v;
+        {
+            std::lock_guard<std::mutex> l(mu_pool_);
+            for (const auto & [k, mc] : cargados_) if (mc && mc->motor) v.push_back(mc);
+        }
+        for (const auto & mc : v) mc->motor->olvidar_charla(charla);
+        olvidar_leido(charla);
+    }
     std::string con_su_memoria(const std::string & sistema, const ConversacionAgente & conv, bool nube, uint32_t ctx) {
         if (conv.memoria.empty()) return sistema;
         std::string texto;
@@ -2393,7 +2450,8 @@ class Servidor {
         p.nivel = conv.nivel;
         p.con_razon = true;
         p.mensajes = mensajes;
-        p.sistema = conv.sistema;
+        p.charla = conv.chat;
+        p.cambia = recortar(conv.sistema);  // (lo fijo, en p.sistema: ver con_instrucciones)
         // 🎤 (con el mensaje y no en las instrucciones: así no hay que volver a leer la conversación al cambiar de voz a teclado)
         if (conv.por_voz && !p.mensajes.empty())
             p.mensajes.back().texto += "\n\n[Notice from the app: the user said this out loud (a transcription: it may have mistakes) and hears your answer. Answer the way people "
@@ -2434,7 +2492,7 @@ class Servidor {
         conv.local = aqui;
         if (!mensajes.empty()) mensajes.back().local = p.mensajes.back().local = aqui;
         for (const auto & m : p.mensajes) if (m.rol == "user") conv.pregunta = m.texto;
-        p.sistema = con_su_memoria(p.sistema, conv, !aqui, mc->motor->contexto());
+        p.cambia = con_su_memoria(p.cambia, conv, !aqui, mc->motor->contexto());
         // 🎥 En directo hacen falta ojos: si el modelo los tiene y se abrió sin ellos, se vuelve a abrir (se prueba una vez).
         if (conv.vivo && mc && mc->motor->local() && !mc->motor->ve_imagenes() && tiene_ojos(modelo)) {
             const auto apuntado = [&](bool nuevo) {
@@ -2476,7 +2534,8 @@ class Servidor {
             eq->permiso = [this, &conv](const std::string & n, const jsonv & a, bool admin) { return pedir_permiso(n, a, conv, admin); };
             eq->preguntar = [this, &em](const std::string & q) { return preguntar_usuario(q, &em); };
             for (const auto & h : herramientas_equipo()) p.herramientas.push_back(h);
-            p.sistema = eq->instrucciones() + "\n\n" + p.sistema;
+            p.sistema = eq->instrucciones() + (p.sistema.empty() ? "" : "\n\n" + p.sistema);
+            p.cambia = eq->donde() + " Today: " + ahora("%Y-%m-%d") + "." + (p.cambia.empty() ? "" : "\n\n" + p.cambia);
             conv.aprobar_auto = !eq->pregunta_antes();
         }
         // 🖐 Una sesión normal también tiene manos: el navegador y las aplicaciones de este equipo (y una charla, si se lo pides).
@@ -2513,6 +2572,7 @@ class Servidor {
             for (const auto & h : internet::herramientas())
                 if (std::none_of(p.herramientas.begin(), p.herramientas.end(), [&](const HerramientaAPI & x) { return x.nombre == h.nombre; })) p.herramientas.push_back(h);
             p.sistema = internet::instrucciones() + (p.sistema.empty() ? "" : "\n\n" + p.sistema);
+            if (!contiene(p.cambia, "Today: ")) p.cambia = "Today: " + ahora("%Y-%m-%d") + "." + (p.cambia.empty() ? "" : "\n\n" + p.cambia);
             p.solo_web = conv.agente.empty() && !mano;
         }
         // 🧹 Lo mismo dos veces solo confunde: con sus manos y con internet, sobran los plugins de serie que hacen eso.
@@ -2547,7 +2607,7 @@ class Servidor {
         for (long ronda = 0; eq || ronda < max_rondas; ++ronda) {
             if (!eq && ronda == max_rondas - 1 && ronda > 0) {  // la última: que no se quede a medias, que responda con lo que tiene
                 p.sin_herramientas = true;
-                p.sistema += "\n\n[Notice] There are no more tool calls: answer the user now with what you have.";
+                p.cambia += "\n\n[Notice] There are no more tool calls: answer the user now with what you have.";
             }
             if (!mc) {
                 contando([&] {
@@ -2723,6 +2783,11 @@ class Servidor {
         return modelo;
     }
 
+    // Un mensaje más detrás de la charla, que no se queda en ella: se contesta sin pensar, pero con lo demás igual (si no, a leerla otra vez).
+    static void recado_de(PeticionIA & p) {
+        p.recado = true;
+        if (p.nivel_charla.empty()) p.nivel_charla = !p.nivel.empty() ? p.nivel : cargar_config().value("opciones", jsonv::object()).value("pensar", std::string("medio"));
+    }
     // 🏷 El nombre de la conversación, ya contestada.  No hace esperar: si escribes otra cosa, se deja para la próxima.
     void titular(const Chat & chat, const ConversacionAgente & conv, const std::string & modelo, EmisorPanel & em) {
         if (chat.id.empty() || modelo.empty() || !conv.ultima || !falta_titulo(chat) || !em.corrida || em.corrida->parar) return;
@@ -2743,6 +2808,7 @@ class Servidor {
             m.rol = "user";
             m.texto = kPedirTitulo;
             p.mensajes.push_back(m);
+            recado_de(p);
         } else p.mensajes.assign(1, titulo_en_corto(chat));
         p.nivel = "no";
         p.max_tokens = 200;
@@ -2794,6 +2860,7 @@ class Servidor {
             p.sitio = sitio;
             m.texto = pide;
             p.mensajes.push_back(m);
+            recado_de(p);
         } else {
             m.texto = cuenta + "\n\n" + pide;
             p.mensajes.assign(1, m);
@@ -3206,10 +3273,18 @@ class Servidor {
             }
             responder_json(r, j);
         });
-        srv_.Delete(R"(/api/chats/([A-Za-z0-9._-]{1,120}))", [](const httplib::Request & q, httplib::Response & r) {
-            responder_json(r, {{"ok", borrar_chat(q.matches[1])}});
+        srv_.Delete(R"(/api/chats/([A-Za-z0-9._-]{1,120}))", [this](const httplib::Request & q, httplib::Response & r) {
+            const std::string id = q.matches[1];
+            olvidar_leido_todos(id);
+            responder_json(r, {{"ok", borrar_chat(id)}});
         });
         srv_.Post("/api/chat", [this](const httplib::Request & q, httplib::Response & r) { chat_panel(q, r); });
+        srv_.Post("/api/adelantar", [this](const httplib::Request & q, httplib::Response & r) {
+            jsonv j;
+            if (!leer_cuerpo(q, j)) return error_openai(r, 400, "the body isn't JSON");
+            adelantar(j.value("modelo", ""), j.value("modo", ""));
+            responder_json(r, {{"ok", true}});
+        });
         // 🎥 La pantalla en directo para el panel: el siguiente fotograma distinto de `tras` (espera a que lo haya).
         srv_.Get("/api/vivo", [](const httplib::Request & q, httplib::Response & r) {
             std::string pq;

@@ -55,6 +55,10 @@ struct PeticionIA {
     double temp = -1, top_p = -1;
     std::vector<std::string> paradas;
     bool stream = false, con_uso = false, con_razon = false;
+    std::string cambia;            // 📌 lo de las instrucciones que cambia de una charla a otra (la carpeta, la fecha, lo que recuerda): detrás de lo fijo
+    std::string charla;            // el chat del panel del que es (vacío: de otro programa)
+    std::string nivel_charla;      // un recado sin pensar lleva escrito el nivel de su charla (motor_remoto.hpp)
+    bool recado = false;           // 🏷 el título, las notas: al acabar, la charla sigue por donde iba
     std::string usuario;           // para separar conversaciones (opcional)
     std::shared_ptr<void> sitio;   // 🚥 (el servidor) su sitio en la cola del modelo, hasta que empieza
 };

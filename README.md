@@ -9,7 +9,7 @@
 Own C++ engine · OpenAI- and Anthropic-compatible API · web panel · agent that drives the computer · Windows, macOS, Linux, ARM64 and Android
 
 [![Tests](https://github.com/cece131015-ctrl/cece-local-ai-run/actions/workflows/pruebas.yml/badge.svg)](https://github.com/cece131015-ctrl/cece-local-ai-run/actions/workflows/pruebas.yml)
-![Version](https://img.shields.io/badge/version-6.10.0-blue)
+![Version](https://img.shields.io/badge/version-6.11.0-blue)
 ![Systems](https://img.shields.io/badge/Windows%20%7C%20macOS%20%7C%20Linux%20%7C%20ARM64%20%7C%20Android-informational)
 [![License](https://img.shields.io/badge/license-MIT-green)](LICENSE)
 
@@ -119,6 +119,7 @@ LFM2.5 MoE, and a dedicated graphics card. `auto` and `gigant` try it by themsel
 and from then on uses the fastest.
 
 - When two experts are almost tied, it picks the one already in the card, so the text can change a little. Exact: `--precision strict`.
+- It doesn't read the same thing twice: the instructions, and your last chats, stay on the disk already read (`cece settings recordar-leido no` turns it off).
 - Only this engine, with every model: `cece settings motor gigant-fast` (or Settings → Engine). If it can't open one, it says why instead of going on with another.
 - Never this engine: `cece settings fast-motor no`. Windows and Linux on x64.
 

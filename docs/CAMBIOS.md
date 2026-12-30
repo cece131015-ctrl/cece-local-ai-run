@@ -2,6 +2,36 @@
 
 Newest first. Back to the [README](../README.md). (Entries before 4.10 are kept in Spanish, as they were written.)
 
+## ⏱ 6.11.0: what's already read isn't read again
+
+A «hello» could take 44 seconds: 12 starting the add-ons one after another, 8 opening the model, 23 reading two thousand words of instructions that are always the same, and 1 writing. And every message, title and note read
+the whole conversation again, because the first line (how much to think) changed.
+
+- **📌 The instructions are read once.** What never changes (the instructions and the tools) now goes first, and Cece Gigant Model Fast Motor keeps it on the disk already read. A new chat only reads what's yours, also after closing Cece.
+- **💬 Each chat, where it was.** When you leave a chat for another, or it's quiet for a while, what the model has read of it is kept too: coming back doesn't read it again. Deleting the chat deletes it, and asking Cece to forget something
+  deletes them all. Up to about 5 GB; `cece settings recordar-leido no` turns it off.
+- **🏷 The title and the notes** no longer make the model read the whole chat again.
+- **📚 It reads more than twice as fast.** Reading, the graphics card did its sums one by one, and always for 64 words per expert even if only five went to it. Now it does the ones there are and, on cards that have them (every
+  RTX, many Radeon), with the units made for multiplying matrices: those steps take a third to a quarter of the time. When a model opens, the new programs are tried with its own weights and only stay if they give the same result
+  and take less. Choosing which experts read each word uses every core, too.
+- **💾 The disk, up to four times faster on Windows.** Cece's fast engine has the model's file mapped in memory, and with that Windows was serving its reads one at a time: 0.8 GB a second from an SSD that gives 4. Read another way, and from
+  several threads, it's 2 to 3.5. It's felt in the first answer and whenever the experts don't all fit in the RAM.
+- **🚪 A model opens in half the time.** Hundreds of small matrices were prepared on a single core; now they're shared out, and what comes next is fetched from the disk meanwhile.
+- **🔥 The graphics card fills up before reading,** in one go, instead of little by little while it answers.
+- **🔌 The add-ons of others** start behind and all at once. The first time only, a new one is waited for.
+- **⚡ The model opens as soon as you start typing,** not when you press Enter (`cece settings adelantar no` turns it off).
+- **🐛 Fixed:** in Cece Gigant Model Fast Motor, a tool the model asked for in JSON was lost. The speed shown under a long answer counted the time spent reading. And on Windows, if the engine closed by itself, its log could be lost.
+
+Measured on that computer (RTX 5060 Laptop, 16 GB of RAM with 5 to 6 free, Qwen4 35B `IQ2_XS`, 65,536 of context), with 2,100 words nobody had read before:
+
+| | 6.10.0 | 6.11.0 |
+|---|---|---|
+| Reading, once the model is running | 291 words a second | 640 |
+| Opening the model | 10 seconds | 5.4 |
+| The first thing it reads, just opened | 16 to 18 seconds | 7.5 to 9 |
+| A new chat (the instructions already read) | 7 to 17 seconds | 0.2 to 0.4 |
+| The first word after opening the model again | 28 seconds | 9 |
+
 ## 🏁 6.10.0: Cece Gigant Model Fast Motor, and Cece keeps itself up to date
 
 - **🏁 A mode of its own.** Settings → Engine → **Cece Gigant Model Fast Motor** (`--engine gigant-fast`): the fast engine and nothing else, with every model. If it can't open one, it says why instead of going on with another engine
