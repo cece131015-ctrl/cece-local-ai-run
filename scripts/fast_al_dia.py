@@ -98,5 +98,6 @@ def main():
 
 
 if __name__ == "__main__":
+    sys.stdout.reconfigure(encoding="utf-8")  # (con «-I» Python no mira PYTHONIOENCODING, y en Windows la consola no sabe escribir «→»)
     # (el motivo puede llevar un trozo de su código, y acaba en un aviso: sin nada que GitHub pueda tomar por otra cosa)
     print(re.sub(r"[`@<>\x00-\x1f]", " ", main()))
