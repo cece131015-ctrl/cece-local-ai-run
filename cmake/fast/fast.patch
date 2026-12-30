@@ -4307,6 +4307,22 @@ index 670fd4a..16f6f7a 100644
          y
      }
      fn wl(&self, l: usize, name: &str) -> &W {
+diff --git a/engine/src/posix.rs b/engine/src/posix.rs
+index 8b52051..b53cecc 100644
+--- a/engine/src/posix.rs
++++ b/engine/src/posix.rs
+@@ -562,6 +562,11 @@ pub fn read_at(f: &std::fs::File, off: u64, buf: &mut [u8]) -> std::io::Result<u
+     Ok(got)
+ }
+ 
++pub fn lee_en(f: &std::fs::File, off: u64, buf: &mut [u8]) -> std::io::Result<usize> {
++    use std::os::unix::fs::FileExt;
++    f.read_at(buf, off)
++}
++
+ pub fn read_many(f: &std::fs::File, at: &[u64], bufs: &mut [u8]) -> Result<(), String> {
+     if at.is_empty() {
+         return Ok(());
 diff --git a/engine/src/runtime.rs b/engine/src/runtime.rs
 index 653d9a3..764e5d7 100644
 --- a/engine/src/runtime.rs
@@ -4656,3 +4672,19 @@ index 889fde0..58a9d54 100644
          let said = self.said.lock().ok()?;
          said.get(&said_key(&m.reasoning, &m.content, &m.tool_calls)).or_else(|| said.get(&said_key("", &m.content, &m.tool_calls))).cloned()
      }
+diff --git a/engine/src/win32.rs b/engine/src/win32.rs
+index 3c67b05..4710725 100644
+--- a/engine/src/win32.rs
++++ b/engine/src/win32.rs
+@@ -478,6 +478,11 @@ pub fn read_at(f: &std::fs::File, off: u64, buf: &mut [u8]) -> std::io::Result<u
+     Ok(got)
+ }
+ 
++pub fn lee_en(f: &std::fs::File, off: u64, buf: &mut [u8]) -> std::io::Result<usize> {
++    use std::os::windows::fs::FileExt;
++    f.seek_read(buf, off)
++}
++
+ pub fn read_many(f: &std::fs::File, at: &[u64], bufs: &mut [u8]) -> Result<(), String> {
+     if at.is_empty() {
+         return Ok(());
