@@ -326,24 +326,40 @@ fn prueba_c4(g: &mut Gpu, tanto: f64) -> Result<bool, String> {
     Ok(bien)
 }
 
+struct Sale(*mut u8);
+unsafe impl Send for Sale {}
+unsafe impl Sync for Sale {}
+impl Sale {
+    /// (cada hilo pide el suyo, y no se tocan)
+    #[allow(clippy::mut_from_ref)]
+    unsafe fn trozo(&self, de: usize, n: usize) -> &mut [u8] {
+        std::slice::from_raw_parts_mut(self.0.add(de), n)
+    }
+}
+
 /// Una matriz IQ4_XS, con sus 4 bits: los códigos tal cual (cada 32 pesos, 16 bytes) y una escala cada 32.
 pub fn sube_c4(g: &mut Gpu, filas: usize, cols: usize, fila: usize, datos: &[u8]) -> Result<GpuWeight, String> {
     let nsb = cols / 256;
     let mut c = vec![0u8; filas * cols / 2];
     let mut sc = vec![0u8; filas * cols / 32 * 4];
-    for r in 0..filas {
-        for sb in 0..nsb {
-            let b = &datos[r * fila + sb * 136..r * fila + sb * 136 + 136];
-            let d = crate::quant::f16_to_f32(u16::from_le_bytes([b[0], b[1]]));
-            let altos = u16::from_le_bytes([b[2], b[3]]);
-            let i = r * nsb + sb;
-            c[i * 128..i * 128 + 128].copy_from_slice(&b[8..136]);
-            for k in 0..8 {
-                let e = (b[4 + k / 2] >> (4 * (k % 2)) & 15) as u16 | (altos >> (2 * k) & 3) << 4;
-                sc[(i * 8 + k) * 4..(i * 8 + k) * 4 + 4].copy_from_slice(&(d * (e as i32 - 32) as f32).to_le_bytes());
+    // (cada hilo, unas cuantas filas)
+    let (cp, sp) = (Sale(c.as_mut_ptr()), Sale(sc.as_mut_ptr()));
+    let por = 256usize;
+    crate::pool::get().run(filas.div_ceil(por), |t| {
+        for r in t * por..((t + 1) * por).min(filas) {
+            let (c, sc) = unsafe { (cp.trozo(r * nsb * 128, nsb * 128), sp.trozo(r * nsb * 32, nsb * 32)) };
+            for sb in 0..nsb {
+                let b = &datos[r * fila + sb * 136..r * fila + sb * 136 + 136];
+                let d = crate::quant::f16_to_f32(u16::from_le_bytes([b[0], b[1]]));
+                let altos = u16::from_le_bytes([b[2], b[3]]);
+                c[sb * 128..sb * 128 + 128].copy_from_slice(&b[8..136]);
+                for k in 0..8 {
+                    let e = (b[4 + k / 2] >> (4 * (k % 2)) & 15) as u16 | (altos >> (2 * k) & 3) << 4;
+                    sc[(sb * 8 + k) * 4..(sb * 8 + k) * 4 + 4].copy_from_slice(&(d * (e as i32 - 32) as f32).to_le_bytes());
+                }
             }
         }
-    }
+    });
     let (qa, qb, qo) = g.arena_alloc(c.len() as u64)?;
     g.upload(qb, qo, &c)?;
     let (sa, sb, so) = g.arena_alloc(sc.len() as u64)?;
