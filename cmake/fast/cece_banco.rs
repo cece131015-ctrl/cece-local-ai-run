@@ -108,6 +108,10 @@ pub fn principal(ruta: &str) -> Result<(), String> {
     let (ya, yb) = g.buffer(8 * 300_000 * 4)?;
     sitio.insert("@y", ya);
     println!("{} · {} casos", g.name, casos.len());
+    println!("{:?}", g.matrices);
+    if texto.contains("\nlote ") {
+        lotes(&mut g, &texto, &sitio)?;
+    }
     let mut bueno: HashMap<(usize, usize), Vec<f32>> = HashMap::new();
     for c in casos {
         let (que, como) = c.split_once(" : ").ok_or("caso: what : how")?;
@@ -152,6 +156,110 @@ pub fn principal(ruta: &str) -> Result<(), String> {
         let tam = b.iter().fold(0f32, |m, v| m.max(v.abs()));
         let mal = b.iter().zip(&y).fold(0f32, |m, (a, b)| m.max((a - b).abs())) / tam.max(1e-9);
         println!("{filas:>6}x{cols:<5} {:<28} {:>8.1} us  (normal {:.1})  {:>5.0} GB/s en q8  error {mal:.1e}", q.get(2).unwrap_or(&""), mejor * 1e6, todo[4] * 1e6, (filas * cols) as f64 * 1.125 / mejor / 1e9);
+    }
+    Ok(())
+}
+
+/// $LMX_SPV = un archivo con líneas «spv <nombre> <base64>»: esos programas en lugar de los del motor, para probarlos leyendo de verdad.
+pub fn cambia(g: &mut Gpu) -> Result<(), String> {
+    let Ok(ruta) = std::env::var("LMX_SPV") else { return Ok(()) };
+    let texto = std::fs::read_to_string(&ruta).map_err(|e| format!("{ruta}: {e}"))?;
+    for l in texto.lines().filter_map(|l| l.strip_prefix("spv ")) {
+        let (n, b) = l.split_once(' ').ok_or("spv: name and data")?;
+        g.add_pipeline(Box::leak(n.to_string().into_boxed_str()), &base64(b))?;
+        eprintln!("[cece] {n}: replaced");
+    }
+    Ok(())
+}
+
+/// lote <parte> <nombre> : <programa>…   Los programas de leer (cece_lote.glsl) con un trozo de lectura como los de verdad: 256 palabras repartidas entre 120
+/// expertos IQ2_XS (unos muchas, casi todos pocas), o por una matriz de 4096x2048.  El primero de cada parte es el que vale para comparar.
+fn lotes(g: &mut Gpu, texto: &str, sitio: &HashMap<&str, u64>) -> Result<(), String> {
+    let num = |k: &str, d: usize| std::env::var(k).ok().and_then(|v| v.parse::<usize>().ok()).unwrap_or(d);
+    let (n, ne, juegos) = (num("BANCO_N", 256), num("BANCO_NE", 120), 4usize);
+    let uno = 3 * 512 * 592;
+    let mut az = 777u32;
+    let mut azar = || {
+        az = az.wrapping_mul(1664525).wrapping_add(1013904223);
+        az >> 16
+    };
+    let mut d = vec![0u8; uno * ne * juegos];
+    d.chunks_exact_mut(2).for_each(|b| b.copy_from_slice(&(azar() as u16).to_le_bytes()));
+    d.chunks_exact_mut(74).for_each(|b| b[1] = 0x10 + (b[1] & 7));
+    let (a, b) = g.buffer(d.len() as u64 + 256)?;
+    g.upload(b, 0, &d)?;
+    drop(d);
+    // Cuántas palabras le tocan a cada uno: 1/(i+3), hasta 8 por palabra.
+    let suma: f64 = (0..ne).map(|i| 1.0 / (i + 3) as f64).sum();
+    let toca: Vec<usize> = (0..ne).map(|i| ((8 * n) as f64 / (i + 3) as f64 / suma).round().clamp(1.0, n as f64) as usize).collect();
+    let mut pares: Vec<u32> = Vec::new();
+    let mut tablas = vec![Vec::<u32>::new(); juegos];
+    for (e, t) in toca.iter().enumerate() {
+        let mut de: Vec<u32> = (0..n as u32).collect();
+        for i in 0..n {
+            de.swap(i, i + azar() as usize % (n - i));
+        }
+        for c in de[..*t].chunks(64) {
+            for (j, tabla) in tablas.iter_mut().enumerate() {
+                for k in 0..3 {
+                    let p = a + ((j * ne + e) * uno + k * uno / 3) as u64;
+                    tabla.extend_from_slice(&[p as u32, (p >> 32) as u32]);
+                }
+                tabla.extend_from_slice(&[pares.len() as u32, c.len() as u32 | (e as u32) << 16]);
+            }
+            pares.extend_from_slice(c);
+        }
+    }
+    let trozos = tablas[0].len() / 8;
+    let sube = |g: &mut Gpu, d: &[u32]| -> Result<u64, String> {
+        let (a, b) = g.buffer(d.len() as u64 * 4)?;
+        g.upload(b, 0, &d.iter().flat_map(|x| x.to_le_bytes()).collect::<Vec<u8>>())?;
+        Ok(a)
+    };
+    let tab: Vec<u64> = tablas.iter().map(|t| sube(g, t)).collect::<Result<_, _>>()?;
+    let np = pares.len();
+    let pa = sube(g, &pares)?;
+    let pw = sube(g, &(0..np).map(|i| (0.05 + (i % 7) as f32 * 0.03).to_bits()).collect::<Vec<_>>())?;
+    let x = sube(g, &(0..np.max(n) * 2048).map(|_| ((azar() % 2001) as f32 * 1e-3 - 1.0).to_bits()).collect::<Vec<_>>())?;
+    let mut rejilla = vec![0u32; 4356];
+    for (i, v) in crate::iqgrid::IQ2XS_GRID.iter().enumerate() {
+        (rejilla[512 + 2 * i], rejilla[513 + 2 * i]) = (*v as u32, (*v >> 32) as u32);
+    }
+    let rej = sube(g, &rejilla)?;
+    let (y, yb) = g.buffer((np.max(n) * 4096 * 4) as u64)?;
+    println!("{n} palabras, {np} pares en {ne} expertos ({trozos} trozos)");
+    let mut bueno: HashMap<u32, Vec<f32>> = HashMap::new();
+    for l in texto.lines().filter_map(|l| l.strip_prefix("lote ")) {
+        let (que, prog) = l.split_once(" : ").ok_or("lote: part name : program")?;
+        let (parte, nombre) = que.split_once(' ').ok_or("lote: part name")?;
+        let parte: u32 = parte.parse().map_err(|_| "part?")?;
+        let (filas, tot, gx, gy) = match parte {
+            0 => (512usize, np, 8u32, trozos as u32),
+            1 => (2048, np, 32, trozos as u32),
+            _ => (4096, n, 64, n.div_ceil(64) as u32),
+        };
+        let pon = |j: usize| match parte {
+            0 => Push::new().addr(tab[j]).addr(x).addr(pa).addr(y).u32(2048).u32(512).addr(rej).u32(5 | 5 << 8).addr(rej).u32(0).u32(0),
+            1 => Push::new().addr(tab[j]).addr(x).addr(y).addr(pw).u32(512).u32(2048).addr(rej).u32(5).addr(rej).u32(0).u32(0),
+            _ => Push::new().addr(sitio[if parte == 2 { "@q" } else { "@c" }]).addr(sitio["@s"]).addr(x).addr(y).u32(2048).u32(4096).u32(n as u32).u32(2048).u32(4096).u32(0).u32(0).f32(1.0),
+        };
+        g.fill_zero(yb, (tot * filas * 4) as u64);
+        g.submit_wait()?;
+        let mut mejor = f64::MAX;
+        for _ in 0..7 {
+            let t0 = Instant::now();
+            for j in 0..juegos {
+                g.dispatch2(Box::leak(prog.trim().to_string().into_boxed_str()), &pon(j), gx, gy);
+                g.barrier();
+            }
+            g.submit_wait()?;
+            mejor = mejor.min(t0.elapsed().as_secs_f64() / juegos as f64);
+        }
+        let sale = g.download_f32(yb, 0, tot * filas)?;
+        let b = bueno.entry(parte).or_insert_with(|| sale.clone());
+        let tam = b.iter().fold(0f32, |m, v| m.max(v.abs()));
+        let mal = b.iter().zip(&sale).fold(0f32, |m, (a, b)| m.max(if b.is_finite() { (a - b).abs() } else { f32::MAX })) / tam.max(1e-30);
+        println!("parte {parte} {nombre:<24} {:>8.0} us  error {mal:.1e}", mejor * 1e6);
     }
     Ok(())
 }

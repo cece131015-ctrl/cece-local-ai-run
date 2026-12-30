@@ -258,6 +258,314 @@ index 0000000..d5fef5f
 +    }
 +#endif
 +}
+diff --git a/engine/shaders/cece_lote.glsl b/engine/shaders/cece_lote.glsl
+new file mode 100644
+index 0000000..c2d963f
+--- /dev/null
++++ b/engine/shaders/cece_lote.glsl
+@@ -0,0 +1,302 @@
++// cece_lote.glsl - 📚 matrices por MUCHAS palabras a la vez: lo que se hace al leer (lo añade cece-local-ai-run).
++//
++// Hace las mismas cuentas, y con los mismos argumentos, que moe_gu, moe_down, mm y mm_c4: se ponen en su sitio al abrir la tarjeta si en ella dan lo mismo y
++// tardan menos (cece_lote.rs).
++//   PARTE   0 gate y up de los expertos · 1 su down · 2 una matriz corriente · 3 una de 4 bits (IQ4_XS)
++//   MATRIZ  0 con las cuentas de siempre, pero solo de las palabras que hay (el de antes hacía siempre 64 por experto, y lo normal son unas pocas)
++//           1 con las unidades de matrices de la tarjeta (VK_KHR_cooperative_matrix), en 16 bits y sumando en 32
++//   ANCHO   cuántas columnas se preparan de cada vez (32 o 64)
++#extension GL_EXT_buffer_reference : require
++#extension GL_EXT_buffer_reference_uvec2 : require
++#extension GL_EXT_control_flow_attributes : require
++#extension GL_KHR_shader_subgroup_basic : require
++#if MATRIZ
++#extension GL_KHR_cooperative_matrix : require
++#extension GL_KHR_memory_scope_semantics : require
++#extension GL_EXT_shader_explicit_arithmetic_types_float16 : require
++#endif
++
++layout(local_size_x = 256) in;
++layout(constant_id = 0) const uint FORMATO = 255u; // (sabiéndolo al compilar, la tarjeta no lleva los demás)
++
++#if PARTE == 3
++layout(buffer_reference, std430, buffer_reference_align = 16) readonly buffer U4 { uvec4 v[]; };
++layout(buffer_reference, std430, buffer_reference_align = 4) buffer F32 { float v[]; };
++#else
++#include "tile.glsl"
++#endif
++
++layout(push_constant) uniform P {
++#if PARTE == 0
++    U32 tab;
++    F32 x;
++    U32 pairs;
++    F32 hh;
++    uint cols;
++    uint rows;
++    U32 grid;
++    uint kind;
++    F32 eb;
++    uint oai;
++    uint lne;
++#elif PARTE == 1
++    U32 tab;
++    F32 hh;
++    F32 o;
++    F32 pw;
++    uint cols;
++    uint rows;
++    U32 grid;
++    uint kind;
++    F32 eb;
++    uint oai;
++    uint lne;
++#else
++#if PARTE == 3
++    U4 w;
++#else
++    U32 w;
++#endif
++    F32 sc;
++    F32 x;
++    F32 y;
++    uint cols;
++    uint rows;
++    uint n_tok;
++    uint x_stride;
++    uint y_stride;
++    uint kind;
++    uint accumulate;
++    float alpha;
++#endif
++} p;
++
++#if MATRIZ
++#define V4 f16vec4
++#define N16 float16_t
++#else
++#define V4 vec4
++#endif
++const uint T4 = ANCHO / 4u; // (grupos de cuatro números en cada trozo de una fila)
++shared V4 wa[64u * T4];
++#if PARTE == 0
++shared V4 wb[64u * T4];
++#endif
++shared V4 xs[64u * T4];
++
++#if PARTE == 3
++const float T[16] = float[16](-127., -104., -83., -65., -49., -35., -22., -10., 1., 13., 25., 38., 53., 69., 89., 113.);
++shared vec2 par[256];
++void saca(uint fila, uint k0, uint part, out float v[8]) {
++    uint at = fila * (p.cols >> 5) + (k0 >> 5);
++    uvec4 q = p.w.v[at];
++    float d = p.sc.v[at];
++    [[unroll]] for (uint e = 0u; e < 8u; e++) v[e] = d * par[(q[2u * (part & 1u) + (e >> 2)] >> (8u * (e & 3u))) & 255u][part >> 1];
++}
++#endif
++
++#if MATRIZ
++// (16 filas × 16 columnas por 16 columnas × 16 palabras)
++#define MA coopmat<float16_t, gl_ScopeSubgroup, 16, 16, gl_MatrixUseA>
++#define MB coopmat<float16_t, gl_ScopeSubgroup, 16, 16, gl_MatrixUseB>
++#define MC coopmat<SUMA, gl_ScopeSubgroup, 16, 16, gl_MatrixUseAccumulator>
++#if PARTE == 0
++// Las dos sumas (gate y up) caben en el sitio de los pesos, que al acabar ya no hacen falta.
++#define SALE_A wa
++#define SALE_B wb
++#else
++shared float sale[64u * 64u];
++#endif
++#endif
++
++#define PON(donde, v) donde[lr * T4 + (c >> 2) + 2u * part] = V4(v[0], v[1], v[2], v[3]); donde[lr * T4 + (c >> 2) + 2u * part + 1u] = V4(v[4], v[5], v[6], v[7])
++
++void main() {
++    uint tid = gl_LocalInvocationIndex;
++    uint lr = tid >> 2;
++    uint part = tid & 3u;
++    uint r0 = gl_WorkGroupID.x * 64u;
++    uint fila = r0 + lr;
++#if PARTE <= 1
++    uint tb = gl_WorkGroupID.y * 8u;
++    uint ps = p.tab.v[tb + 6u];
++    uint pc = p.tab.v[tb + 7u] & 0xFFFFu;
++    uint ex = p.tab.v[tb + 7u] >> 16;
++    uint bb = (p.lne + ex) * (2u * (PARTE == 0 ? p.rows : p.cols) + (PARTE == 0 ? p.cols : p.rows)) + (PARTE == 0 ? 0u : 2u * p.cols);
++#else
++    uint t0 = gl_WorkGroupID.y * 64u;
++    uint pc = min(64u, p.n_tok - t0);
++#endif
++#if PARTE == 0
++    U32 gw = U32(uvec2(p.tab.v[tb], p.tab.v[tb + 1u]));
++    U32 uw = U32(uvec2(p.tab.v[tb + 2u], p.tab.v[tb + 3u]));
++    uint kf = FORMATO != 255u ? FORMATO : p.kind;
++    uint ku = kf > 255u ? kf >> 8 : kf;
++    uint kg = kf & 255u;
++    uint xo = lr < pc ? p.pairs.v[ps + lr] * p.cols : 0u;
++#elif PARTE == 1
++    U32 dw = U32(uvec2(p.tab.v[tb + 4u], p.tab.v[tb + 5u]));
++    uint kf = FORMATO != 255u ? FORMATO : p.kind;
++    uint xo = (ps + lr) * p.cols;
++#else
++    uint kf = FORMATO != 255u ? FORMATO : p.kind;
++    uint xo = (t0 + lr) * p.x_stride;
++#endif
++    uint grupos = (pc + 15u) >> 4; // (de 16 en 16 palabras)
++#if PARTE == 3
++    par[tid] = vec2(T[tid & 15u], T[tid >> 4]);
++    barrier();
++#endif
++#if MATRIZ
++    // Cada subgrupo lleva unos cuantos cuadros de 16 filas por 16 palabras: primero los de las primeras palabras.
++    const uint VUELTAS = 2u;
++    MC sa[VUELTAS];
++    [[unroll]] for (uint i = 0u; i < VUELTAS; i++) sa[i] = MC(SUMA(0.0));
++#if PARTE == 0
++    MC sb[VUELTAS];
++    [[unroll]] for (uint i = 0u; i < VUELTAS; i++) sb[i] = MC(SUMA(0.0));
++#endif
++    uint f16 = (gl_SubgroupID & 3u) * 16u;
++#else
++    uint tr = tid & 15u;
++    uint tt = tid >> 4;
++    float ag[16];
++    [[unroll]] for (uint i = 0u; i < 16u; i++) ag[i] = 0.0;
++#if PARTE == 0
++    float au[16];
++    [[unroll]] for (uint i = 0u; i < 16u; i++) au[i] = 0.0;
++#endif
++#endif
++    float v[8];
++    for (uint k0 = 0u; k0 < p.cols; k0 += ANCHO) {
++        [[unroll]] for (uint c = 0u; c < ANCHO; c += 32u) {
++            if (fila < p.rows && k0 + c < p.cols) {
++#if PARTE == 0
++                dec8x(gw, p.grid, kg, p.cols, fila, k0 + c, part, v);
++                PON(wa, v);
++                dec8x(uw, p.grid, ku, p.cols, fila, k0 + c, part, v);
++                PON(wb, v);
++#elif PARTE == 1
++                dec8x(dw, p.grid, kf, p.cols, fila, k0 + c, part, v);
++                PON(wa, v);
++#elif PARTE == 2
++                dec8(p.w, p.sc, kf, p.cols, fila, k0 + c, part, v);
++                PON(wa, v);
++#else
++                saca(fila, k0 + c, part, v);
++                PON(wa, v);
++#endif
++            } else {
++                [[unroll]] for (uint e = 0u; e < 8u; e++) v[e] = 0.0;
++                PON(wa, v);
++#if PARTE == 0
++                PON(wb, v);
++#endif
++            }
++            if (lr < 16u * grupos) {
++                [[unroll]] for (uint e = 0u; e < 8u; e++) v[e] = 0.0;
++                if (lr < pc && k0 + c < p.cols) {
++                    uint xb = xo + k0 + c + part * 8u;
++#if PARTE == 1
++                    [[unroll]] for (uint e = 0u; e < 8u; e++) v[e] = p.hh.v[xb + e];
++#else
++                    [[unroll]] for (uint e = 0u; e < 8u; e++) v[e] = p.x.v[xb + e];
++#endif
++                }
++                PON(xs, v);
++            }
++        }
++        barrier();
++#if MATRIZ
++        [[unroll]] for (uint c = 0u; c < T4; c += 4u) {
++            MA a;
++            coopMatLoad(a, wa, f16 * T4 + c, T4, gl_CooperativeMatrixLayoutRowMajor);
++#if PARTE == 0
++            MA b;
++            coopMatLoad(b, wb, f16 * T4 + c, T4, gl_CooperativeMatrixLayoutRowMajor);
++#endif
++            [[unroll]] for (uint i = 0u; i < VUELTAS; i++) {
++                uint g = 2u * i + (gl_SubgroupID >> 2);
++                if (g < grupos) {
++                    MB x;
++                    coopMatLoad(x, xs, 16u * g * T4 + c, T4, gl_CooperativeMatrixLayoutColumnMajor);
++                    sa[i] = coopMatMulAdd(a, x, sa[i]);
++#if PARTE == 0
++                    sb[i] = coopMatMulAdd(b, x, sb[i]);
++#endif
++                }
++            }
++        }
++#else
++        // 16 filas por 16 palabras a la vez entre los 256 hilos, y cada uno cuatro de cada: de las palabras, solo las que hay.
++        uint f = tr * T4;
++        uint q = tt * T4;
++        for (uint k = 0u; k < T4; k++) {
++            vec4 x0 = xs[q + k];
++#if PARTE == 0
++            [[unroll]] for (uint i = 0u; i < 4u; i++) {
++                ag[i] += dot(wa[f + 16u * T4 * i + k], x0);
++                au[i] += dot(wb[f + 16u * T4 * i + k], x0);
++            }
++#else
++            [[unroll]] for (uint i = 0u; i < 4u; i++) ag[i] += dot(wa[f + 16u * T4 * i + k], x0);
++#endif
++            [[unroll]] for (uint j = 1u; j < 4u; j++) {
++                if (j < grupos) {
++                    vec4 xj = xs[q + 16u * T4 * j + k];
++                    [[unroll]] for (uint i = 0u; i < 4u; i++) {
++                        ag[4u * j + i] += dot(wa[f + 16u * T4 * i + k], xj);
++#if PARTE == 0
++                        au[4u * j + i] += dot(wb[f + 16u * T4 * i + k], xj);
++#endif
++                    }
++                }
++            }
++        }
++#endif
++        barrier();
++    }
++#if MATRIZ
++    // (fila a fila y palabra a palabra: [palabra][fila])
++    [[unroll]] for (uint i = 0u; i < VUELTAS; i++) {
++        uint g = 2u * i + (gl_SubgroupID >> 2);
++        if (g < grupos) {
++#if PARTE == 0
++            coopMatStore(coopmat<float16_t, gl_ScopeSubgroup, 16, 16, gl_MatrixUseAccumulator>(sa[i]), SALE_A, (16u * g * 64u + f16) >> 2, 16u, gl_CooperativeMatrixLayoutColumnMajor);
++            coopMatStore(coopmat<float16_t, gl_ScopeSubgroup, 16, 16, gl_MatrixUseAccumulator>(sb[i]), SALE_B, (16u * g * 64u + f16) >> 2, 16u, gl_CooperativeMatrixLayoutColumnMajor);
++#else
++            coopMatStore(coopmat<float, gl_ScopeSubgroup, 16, 16, gl_MatrixUseAccumulator>(sa[i]), sale, 16u * g * 64u + f16, 64u, gl_CooperativeMatrixLayoutColumnMajor);
++#endif
++        }
++    }
++    barrier();
++    for (uint i = tid; i < 64u * pc; i += 256u) {
++        uint lt = i >> 6;
++        uint row = r0 + (i & 63u);
++        if (row >= p.rows) continue;
++#if PARTE == 0
++        float a = float(SALE_A[i >> 2][i & 3u]);
++        float b = float(SALE_B[i >> 2][i & 3u]);
++#else
++        float a = sale[i];
++#endif
++#else
++    [[unroll]] for (uint i = 0u; i < 16u; i++) {
++        uint lt = tt + 16u * (i >> 2);
++        uint row = r0 + tr + 16u * (i & 3u);
++        if (lt >= pc || row >= p.rows) continue;
++        float a = ag[i];
++#if PARTE == 0
++        float b = au[i];
++#endif
++#endif
++#if PARTE == 0
++        p.hh.v[(ps + lt) * p.rows + row] = p.oai == 1u ? oai_act(a + p.eb.v[bb + row], b + p.eb.v[bb + p.rows + row]) : p.oai == 2u ? gelu_t(a) * b : a / (1.0 + exp(-a)) * b;
++#elif PARTE == 1
++        p.o.v[(ps + lt) * p.rows + row] = p.pw.v[ps + lt] * (a + (p.oai == 1u ? p.eb.v[bb + row] : 0.0));
++#else
++        uint idx = (t0 + lt) * p.y_stride + row;
++        p.y.v[idx] = (p.accumulate != 0u ? p.y.v[idx] : 0.0) + p.alpha * a;
++#endif
++    }
++}
 diff --git a/engine/shaders/cece_mt.glsl b/engine/shaders/cece_mt.glsl
 new file mode 100644
 index 0000000..e9b5b12
@@ -3132,10 +3440,10 @@ index a1e10bb..48694ec 100644
                              WARM_DONE.fetch_max(i + 1, std::sync::atomic::Ordering::Relaxed);
                          }
 diff --git a/engine/src/gpu.rs b/engine/src/gpu.rs
-index 21827ee..9b3d647 100644
+index 21827ee..fd2e4d1 100644
 --- a/engine/src/gpu.rs
 +++ b/engine/src/gpu.rs
-@@ -63,6 +63,13 @@ pub struct Gpu {
+@@ -63,6 +63,14 @@ pub struct Gpu {
      wave: u32,
      porter: Option<Porter>,
      relay: Option<Relay>,
@@ -3144,21 +3452,49 @@ index 21827ee..9b3d647 100644
 +    pub mejores: HashMap<(&'static str, usize, usize, usize), (&'static str, u32)>, // (cece_tarjeta.rs: por tipo, filas, columnas y palabras a la vez, qué programa y cuántas filas hace cada grupo)
 +    pub mejor_c4: HashMap<usize, (&'static str, u32)>,
 +    pub malos: Vec<&'static str>,
++    pub matrices: crate::cece_lote::Matrices,
 +    partes: Vec<vk::CommandBuffer>, // (las que ya están en marcha de este paso, y las que sobran de otros)
 +    en_marcha: usize,
      share: Vec<u32>,
      _vkc: Vk,
  }
-@@ -243,7 +250,7 @@ impl Gpu {
+@@ -186,6 +194,12 @@ impl Gpu {
+             0
+         };
+         f12 = f12.subgroup_broadcast_dynamic_id(wave > 0);
++        // 📚 (cece_lote.rs: las unidades de matrices de la tarjeta, para leer muchas palabras a la vez)
++        let matrices = if deep { crate::cece_lote::Matrices::default() } else { crate::cece_lote::Matrices::mira(&vkc, pd, has_ext(c"VK_KHR_cooperative_matrix")) };
++        let mut fmat = vk::PhysicalDeviceCooperativeMatrixFeaturesKHR::default().cooperative_matrix(true);
++        if matrices.hay {
++            f12 = f12.shader_float16(true).vulkan_memory_model(true);
++        }
+         let relays = cfg!(target_os = "macos") && !deep;
+         if relays {
+             f12 = f12.timeline_semaphore(true);
+@@ -198,7 +212,13 @@ impl Gpu {
+         if coherent_amd {
+             f2 = f2.push_next(&mut fcoh);
+         }
++        if matrices.hay {
++            f2 = f2.push_next(&mut fmat);
++        }
+         let mut ext_names = Vec::new();
++        if matrices.hay {
++            ext_names.push(c"VK_KHR_cooperative_matrix".as_ptr());
++        }
+         if coherent_amd {
+             ext_names.push(vk::AMD_DEVICE_COHERENT_MEMORY_NAME.as_ptr());
+         }
+@@ -243,7 +263,7 @@ impl Gpu {
          let share = std::iter::once(qfam).chain(tfam).collect();
          let range = [vk::PushConstantRange { stage_flags: vk::ShaderStageFlags::COMPUTE, offset: 0, size: 128 }];
          let layout = unsafe { dev.create_pipeline_layout(&vk::PipelineLayoutCreateInfo::default().push_constant_ranges(&range), None) }.map_err(|e| e.to_string())?;
 -        let mut g = Gpu { dev, queue, pool, cmd, fence, alt, slot: 0, mem, layout, pipes: HashMap::new(), forms: HashMap::new(), staging: None, owned: Vec::new(), arena: Vec::new(), name, vram_used: 0, chunk: ARENA_CHUNK, held: None, recording: false, pending: false, stage_used: 0, t_submit: 0.0, t_fence: 0.0, sync_all: std::env::var("LMX_SYNC").is_ok(), coherent_amd, dot8, prof: None, mm_part: 0, mvi_q: 0, mvi_d: 0, mvi_s: 0, mvi_next: 0, tag: None, wave, porter, relay, share, _vkc: vkc };
-+        let mut g = Gpu { dev, queue, pool, cmd, fence, alt, slot: 0, mem, layout, pipes: HashMap::new(), forms: HashMap::new(), staging: None, owned: Vec::new(), arena: Vec::new(), name, vram_used: 0, chunk: ARENA_CHUNK, held: None, recording: false, pending: false, stage_used: 0, t_submit: 0.0, t_fence: 0.0, sync_all: std::env::var("LMX_SYNC").is_ok(), coherent_amd, dot8, prof: None, mm_part: 0, mvi_q: 0, mvi_d: 0, mvi_s: 0, mvi_next: 0, tag: None, wave, porter, relay, buzon: None, atomica: 0, mejores: HashMap::new(), mejor_c4: HashMap::new(), malos: Vec::new(), partes: Vec::new(), en_marcha: 0, share, _vkc: vkc };
++        let mut g = Gpu { dev, queue, pool, cmd, fence, alt, slot: 0, mem, layout, pipes: HashMap::new(), forms: HashMap::new(), staging: None, owned: Vec::new(), arena: Vec::new(), name, vram_used: 0, chunk: ARENA_CHUNK, held: None, recording: false, pending: false, stage_used: 0, t_submit: 0.0, t_fence: 0.0, sync_all: std::env::var("LMX_SYNC").is_ok(), coherent_amd, dot8, prof: None, mm_part: 0, mvi_q: 0, mvi_d: 0, mvi_s: 0, mvi_next: 0, tag: None, wave, porter, relay, buzon: None, atomica: 0, mejores: HashMap::new(), mejor_c4: HashMap::new(), malos: Vec::new(), matrices, partes: Vec::new(), en_marcha: 0, share, _vkc: vkc };
          g.staging = Some(g.alloc_raw(STAGING, Mem::Upload)?);
          g.mm_part = g.buffer(MM_PART)?.0;
          if std::env::var("LMX_PROF").is_ok() && fams[qfam as usize].timestamp_valid_bits > 0 {
-@@ -289,6 +296,7 @@ impl Gpu {
+@@ -289,6 +309,7 @@ impl Gpu {
              ("attn_mla", ATTN_MLA),
              ("mvn", MVN),
              ("waitf", WAITF),
@@ -3166,7 +3502,16 @@ index 21827ee..9b3d647 100644
              ("mvr_q8", MVR_Q8),
              ("mvr_q8x", MVR_Q8X),
              ("mvr_q4k", MVR_Q4K),
-@@ -358,6 +366,10 @@ impl Gpu {
+@@ -349,6 +370,8 @@ impl Gpu {
+         if deep {
+             g.add_deepseek()?;
+         }
++        #[cfg(feature = "banco")]
++        crate::cece_banco::cambia(&mut g)?;
+         Ok(g)
+     }
+ 
+@@ -358,6 +381,10 @@ impl Gpu {
          Ok(())
      }
  
@@ -3177,7 +3522,7 @@ index 21827ee..9b3d647 100644
      fn pipeline(&self, name: &str, spv: &[u8], with: &[(u32, u32)], full: bool) -> Result<vk::Pipeline, String> {
          let at: Vec<vk::SpecializationMapEntry> = with.iter().enumerate().map(|(i, w)| vk::SpecializationMapEntry { constant_id: w.0, offset: i as u32 * 4, size: 4 }).collect();
          let data: Vec<u8> = with.iter().flat_map(|w| w.1.to_le_bytes()).collect();
-@@ -386,6 +398,7 @@ impl Gpu {
+@@ -386,6 +413,7 @@ impl Gpu {
              let req = self.dev.get_buffer_memory_requirements(buf);
              let coherent = vk::MemoryPropertyFlags::HOST_VISIBLE | vk::MemoryPropertyFlags::HOST_COHERENT;
              let ti = match kind {
@@ -3185,7 +3530,7 @@ index 21827ee..9b3d647 100644
                  Mem::Device => find_type(&self.mem, req.memory_type_bits, vk::MemoryPropertyFlags::DEVICE_LOCAL, vk::MemoryPropertyFlags::HOST_VISIBLE),
                  Mem::Upload => find_type(&self.mem, req.memory_type_bits, coherent, vk::MemoryPropertyFlags::DEVICE_LOCAL),
                  Mem::Post if !self.coherent_amd && self.has_type(req.memory_type_bits, coherent | vk::MemoryPropertyFlags::HOST_CACHED) => find_type(&self.mem, req.memory_type_bits, coherent | vk::MemoryPropertyFlags::HOST_CACHED, vk::MemoryPropertyFlags::DEVICE_LOCAL),
-@@ -534,6 +547,21 @@ impl Gpu {
+@@ -534,6 +562,21 @@ impl Gpu {
          Ok(out)
      }
  
@@ -3207,7 +3552,7 @@ index 21827ee..9b3d647 100644
      pub fn readback_buffer(&mut self, size: u64) -> Result<(u64, vk::Buffer, *mut u8), String> {
          let b = self.alloc_raw(size.max(256), Mem::Readback)?;
          let out = (b.addr, b.buf, b.ptr);
-@@ -898,6 +926,29 @@ impl Gpu {
+@@ -898,6 +941,29 @@ impl Gpu {
          Ok(())
      }
  
@@ -3237,7 +3582,7 @@ index 21827ee..9b3d647 100644
      pub fn relays(&self) -> bool {
          self.relay.is_some()
      }
-@@ -956,12 +1007,17 @@ impl Gpu {
+@@ -956,12 +1022,17 @@ impl Gpu {
              return Ok(());
          }
          let t0 = std::time::Instant::now();
@@ -3255,7 +3600,7 @@ index 21827ee..9b3d647 100644
          self.collect();
          Ok(())
      }
-@@ -1137,12 +1193,25 @@ impl RawOut {
+@@ -1137,12 +1208,25 @@ impl RawOut {
      }
  }
  
@@ -3281,7 +3626,7 @@ index 21827ee..9b3d647 100644
      if !q || *OLD.get_or_init(|| std::env::var("LMX_OLDMV").is_ok()) {
          g.dispatch(w.kind, &push, rows as u32);
      } else if w.cols <= 512 {
-@@ -1199,7 +1268,9 @@ fn kind_id(kind: &str) -> u32 {
+@@ -1199,7 +1283,9 @@ fn kind_id(kind: &str) -> u32 {
  }
  
  pub fn mm_int8(g: &mut Gpu, w: &GpuWeight, x: u64, y: u64, n: usize, x_stride: usize) -> bool {
@@ -3291,7 +3636,7 @@ index 21827ee..9b3d647 100644
          256 => "mvi_l8",
          512 => "mvi_l16",
          1024 => "mvi_l32",
-@@ -1208,7 +1279,7 @@ pub fn mm_int8(g: &mut Gpu, w: &GpuWeight, x: u64, y: u64, n: usize, x_stride: u
+@@ -1208,7 +1294,7 @@ pub fn mm_int8(g: &mut Gpu, w: &GpuWeight, x: u64, y: u64, n: usize, x_stride: u
          8192 => "mvi_l256",
          _ => return false,
      };
@@ -3300,7 +3645,7 @@ index 21827ee..9b3d647 100644
          return false;
      }
      let nb = w.cols / 32;
-@@ -1220,6 +1291,11 @@ pub fn mm_int8(g: &mut Gpu, w: &GpuWeight, x: u64, y: u64, n: usize, x_stride: u
+@@ -1220,6 +1306,11 @@ pub fn mm_int8(g: &mut Gpu, w: &GpuWeight, x: u64, y: u64, n: usize, x_stride: u
      g.dispatch("q8rows", &p, (n * nb).div_ceil(64) as u32);
      g.barrier();
      let p = Push::new().addr(w.qs).addr(w.sc).addr(q).addr(d).addr(y).u32(w.cols as u32).u32(w.rows as u32).u32(n as u32).u32(w.rows as u32);
@@ -3312,7 +3657,7 @@ index 21827ee..9b3d647 100644
      g.tag_shape(pipe, w.rows, w.cols);
      g.dispatch(pipe, &p, w.rows.div_ceil(rps).min(224) as u32);
      true
-@@ -1256,7 +1332,7 @@ pub fn mm_tiled(g: &mut Gpu, w: &GpuWeight, x: u64, y: u64, n: usize, x_stride:
+@@ -1256,7 +1347,7 @@ pub fn mm_tiled(g: &mut Gpu, w: &GpuWeight, x: u64, y: u64, n: usize, x_stride:
              .u32(kind_id(w.kind))
              .u32(accumulate as u32)
              .f32(1.0);
@@ -3321,7 +3666,7 @@ index 21827ee..9b3d647 100644
          y0 += cnt;
      }
  }
-@@ -1273,7 +1349,11 @@ pub fn mm(g: &mut Gpu, w: &GpuWeight, x: u64, y: u64, n: usize, x_stride: usize)
+@@ -1273,7 +1364,11 @@ pub fn mm(g: &mut Gpu, w: &GpuWeight, x: u64, y: u64, n: usize, x_stride: usize)
      static OLDN: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
      static OLDB: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
      let kid = kind_id(w.kind);
@@ -3334,6 +3679,19 @@ index 21827ee..9b3d647 100644
          return;
      }
      if n <= 8 && w.cols % 256 == 0 && !*OLDB.get_or_init(|| std::env::var("LMX_OLDMVB").is_ok()) {
+diff --git a/engine/src/hw/gpu.rs b/engine/src/hw/gpu.rs
+index 6bc9e58..f53712d 100644
+--- a/engine/src/hw/gpu.rs
++++ b/engine/src/hw/gpu.rs
+@@ -113,7 +113,7 @@ fn cstr(r: Result<&CStr, std::ffi::FromBytesUntilNulError>) -> String {
+ }
+ 
+ pub struct Vk {
+-    _entry: ash::Entry,
++    pub(crate) _entry: ash::Entry,
+     pub instance: ash::Instance,
+     pub api: u32,
+ }
 diff --git a/engine/src/hw/mod.rs b/engine/src/hw/mod.rs
 index 2f24f44..4144712 100644
 --- a/engine/src/hw/mod.rs
@@ -3489,10 +3847,10 @@ index f22a988..1355844 100644
      unsafe { dispatch_k!(ty, 1, row, [qx])[0] }
  }
 diff --git a/engine/src/main.rs b/engine/src/main.rs
-index 582a612..c4030d6 100644
+index 582a612..4945566 100644
 --- a/engine/src/main.rs
 +++ b/engine/src/main.rs
-@@ -1,4 +1,12 @@
+@@ -1,4 +1,13 @@
  mod catalog;
 +pub mod cece;
 +mod cece_copia;
@@ -3501,11 +3859,12 @@ index 582a612..c4030d6 100644
 +#[cfg(feature = "banco")]
 +mod cece_banco;
 +mod cece_ritmo;
++mod cece_lote;
 +mod cece_tarjeta;
  mod desktop;
  mod turbo;
  mod turbodata;
-@@ -887,7 +895,7 @@ fn generate_cli(path: &str, msg: &str, max_new: usize, effort: &str) -> Result<(
+@@ -887,7 +896,7 @@ fn generate_cli(path: &str, msg: &str, max_new: usize, effort: &str) -> Result<(
              None => None,
          };
          let spec = std::env::var("LMX_SPEC").is_ok() && gm.as_ref().map(|g| g.mtp).unwrap_or(false);
@@ -3514,7 +3873,7 @@ index 582a612..c4030d6 100644
          let tb_on = gm.as_ref().map(|g| g.drafter.is_some()).unwrap_or(false);
          let tb_sel = std::env::var("LMX_NOSEL").is_err();
          let tb_log = std::cell::RefCell::new((Vec::<u32>::new(), Vec::<Vec<u32>>::new(), 0f64));
-@@ -1207,7 +1215,7 @@ per verify pass: draft {:.1} ms · verify {:.1} ms · MTP fill {:.1} ms · rollb
+@@ -1207,7 +1216,7 @@ per verify pass: draft {:.1} ms · verify {:.1} ms · MTP fill {:.1} ms · rollb
      Ok((n, tries, acc))
  }
  
