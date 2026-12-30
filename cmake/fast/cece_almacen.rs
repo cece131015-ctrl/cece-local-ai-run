@@ -14,6 +14,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Mutex;
 
 const PAG: usize = 4096;
+const TROZO: usize = 512 << 10; // (de cuánto en cuánto se lee)
 const PIDE: usize = 1100 << 20; // (lo que se deja libre para los demás programas)
 const DEVUELVE: usize = 700 << 20; // (si queda menos, se devuelve)
 const MINIMO: usize = 384 << 20; // (aunque no sobre RAM: lo que se está usando ahora mismo)
@@ -21,14 +22,7 @@ const MINIMO: usize = 384 << 20; // (aunque no sobre RAM: lo que se está usando
 /// Los hilos que leen: duermen mientras no hay nada que leer.
 fn lectores() -> &'static crate::pool::Pool {
     static L: std::sync::OnceLock<crate::pool::Pool> = std::sync::OnceLock::new();
-    L.get_or_init(|| crate::pool::Pool::keen(std::env::var("LMX_LECTORES").ok().and_then(|v| v.parse().ok()).unwrap_or(12), std::time::Duration::from_micros(std::env::var("LMX_LEC_US").ok().and_then(|v| v.parse().ok()).unwrap_or(0))))
-}
-
-/// De cuánto en cuánto se lee: si falta poco, en trozos pequeños, que entre todos los hilos llegan antes.  (LMX_TROZO_KB: para probar)
-fn trozo(total: usize) -> usize {
-    static T: std::sync::OnceLock<Option<usize>> = std::sync::OnceLock::new();
-    let t = T.get_or_init(|| std::env::var("LMX_TROZO_KB").ok().and_then(|v| v.parse::<usize>().ok()).map(|k| (k.max(4) << 10).next_multiple_of(PAG)));
-    t.unwrap_or(if total < 4 << 20 { 128 << 10 } else { 512 << 10 })
+    L.get_or_init(|| crate::pool::Pool::keen(12, std::time::Duration::ZERO))
 }
 
 /// (hasta el final del archivo, si se acaba antes: la última página del modelo puede no estar entera)
@@ -344,9 +338,8 @@ impl Almacen {
         self.tarda(2, t);
         let t = std::time::Instant::now();
         let mut bien = true;
-        let trozo = trozo(juntos.iter().map(|t| t.3).sum());
         for i in 0..self.archivos.len() {
-            let lista: Vec<(u64, usize, usize)> = juntos.iter().filter(|t| t.0 == i).flat_map(|t| (0..t.3).step_by(trozo).map(|o| (t.1 + o as u64, t.2 + o, (t.3 - o).min(trozo)))).collect();
+            let lista: Vec<(u64, usize, usize)> = juntos.iter().filter(|t| t.0 == i).flat_map(|t| (0..t.3).step_by(TROZO).map(|o| (t.1 + o as u64, t.2 + o, (t.3 - o).min(TROZO)))).collect();
             if !lista.is_empty() {
                 bien &= self.lee_a_la_vez(i, &lista);
                 self.leidos.fetch_add(lista.iter().map(|x| x.2 as u64).sum(), Ordering::Relaxed);
