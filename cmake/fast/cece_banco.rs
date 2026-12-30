@@ -34,7 +34,7 @@ fn base64(s: &str) -> Vec<u8> {
 
 pub fn principal(ruta: &str) -> Result<(), String> {
     let texto = std::fs::read_to_string(ruta).map_err(|e| format!("{ruta}: {e}"))?;
-    let gpu = crate::hw::probe().primary_gpu().map(|g| g.index).ok_or("no card")?;
+    let gpu = match std::env::var("BANCO_GPU") { Ok(v) => v.parse().map_err(|_| "BANCO_GPU?")?, _ => crate::hw::probe().primary_gpu().map(|g| g.index).ok_or("no card")? };
     let mut g = Gpu::new(gpu)?;
     let vueltas = std::env::var("BANCO_VUELTAS").ok().and_then(|v| v.parse::<usize>().ok()).unwrap_or(24);
     let casos: Vec<&str> = texto.lines().filter_map(|l| l.strip_prefix("caso ")).collect();
