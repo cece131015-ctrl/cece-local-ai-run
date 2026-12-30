@@ -3608,7 +3608,7 @@ index a1e10bb..99b5b20 100644
                              WARM_DONE.fetch_max(i + 1, std::sync::atomic::Ordering::Relaxed);
                          }
 diff --git a/engine/src/gpu.rs b/engine/src/gpu.rs
-index 21827ee..3b9a389 100644
+index 21827ee..53e73af 100644
 --- a/engine/src/gpu.rs
 +++ b/engine/src/gpu.rs
 @@ -49,6 +49,7 @@ pub struct Gpu {
@@ -3746,7 +3746,7 @@ index 21827ee..3b9a389 100644
      }
  
      pub fn upload(&mut self, dst: vk::Buffer, dst_off: u64, data: &[u8]) -> Result<(), String> {
-+        let t_ = Instant::now();
++        let t_ = std::time::Instant::now();
 +        let r = self.upload_(dst, dst_off, data);
 +        self.t_up += t_.elapsed().as_secs_f64();
 +        r
