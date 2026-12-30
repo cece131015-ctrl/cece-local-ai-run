@@ -2,6 +2,21 @@
 
 Newest first. Back to the [README](../README.md). (Entries before 4.10 are kept in Spanish, as they were written.)
 
+## ⏱ 6.11.0: what's already read isn't read again
+
+A «hello» could take 44 seconds: 12 starting the add-ons one after another, 8 opening the model, 23 reading two thousand words of instructions that are always the same, and 1 writing. And every message, title and note read
+the whole conversation again, because the first line (how much to think) changed.
+
+- **📌 The instructions are read once.** What never changes (the instructions and the tools) now goes first, and Cece Gigant Model Fast Motor keeps it on the disk already read. A new chat only reads what's yours, also after closing Cece.
+- **💬 Each chat, where it was.** When you leave a chat for another, or it's quiet for a while, what the model has read of it is kept too: coming back doesn't read it again. Deleting the chat deletes it, and asking Cece to forget something
+  deletes them all. Up to about 5 GB; `cece settings recordar-leido no` turns it off.
+- **🏷 The title and the notes** no longer make the model read the whole chat again.
+- **📖 It reads faster.** Choosing which experts read each word used a single core and looked everything up thousands of times; now it uses all of them and gives the same result.
+- **🔥 The graphics card fills up before reading,** in one go, instead of little by little while it answers.
+- **🔌 The add-ons of others** start behind and all at once. The first time only, a new one is waited for.
+- **⚡ The model opens as soon as you start typing,** not when you press Enter (`cece settings adelantar no` turns it off).
+- **🐛 Fixed:** in Cece Gigant Model Fast Motor, a tool the model asked for in JSON was lost. And the speed shown under a long answer counted the time spent reading.
+
 ## 🏁 6.10.0: Cece Gigant Model Fast Motor, and Cece keeps itself up to date
 
 - **🏁 A mode of its own.** Settings → Engine → **Cece Gigant Model Fast Motor** (`--engine gigant-fast`): the fast engine and nothing else, with every model. If it can't open one, it says why instead of going on with another engine

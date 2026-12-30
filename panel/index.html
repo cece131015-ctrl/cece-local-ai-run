@@ -972,6 +972,13 @@ async function sugerir() {
 }
 function tomar(i) { const x = sugeridos[i]; sugeridos = []; pintarSugeridos(); x?.f(); }
 $("#c-texto").addEventListener("input", sugerir);
+// ⚡ As soon as you start typing, the model gets ready: by the time you press Enter, it's open (or nearly).
+$("#c-texto").addEventListener("input", () => {
+  const m = $("#c-modelo").value, k = m + "|" + $("#c-modo").value;
+  if (MOVIL || enMarcha || controlador || (sugerir.listo === k && Date.now() - sugerir.cuando < 120000)) return;
+  sugerir.listo = k; sugerir.cuando = Date.now();
+  api("/api/adelantar", {modelo: m, modo: m.startsWith("agente:") ? "" : $("#c-modo").value.replace("chat", "")}).catch(() => {});
+});
 $("#c-sugiere").onmousedown = e => { const b = e.target.closest("[data-i]"); if (b) { e.preventDefault(); tomar(+b.dataset.i); } };
 $("#c-texto").addEventListener("keydown", e => {
   if (sugeridos.length) {

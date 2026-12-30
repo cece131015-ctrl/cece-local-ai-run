@@ -287,7 +287,22 @@ inline std::vector<HalladoChat> buscar_en_chats(const std::string & q, size_t ma
     return r;
 }
 
+// 📌 Lo que el motor rápido guarda ya leído de una charla (o de todas, «*»): cmake/fast/cece_leido.rs.
+inline fs::path carpeta_leido() { return carpeta_datos() / "fast" / "leido"; }
+inline void olvidar_leido(const std::string & charla) {
+    std::error_code ec;
+    for (const auto & d : fs::directory_iterator(carpeta_leido(), ec)) {
+        std::error_code e2;
+        if (!d.is_directory(e2)) continue;
+        if (charla != "*") { fs::remove(d.path() / ruta("c-" + charla + ".bin"), e2); continue; }
+        std::vector<fs::path> fuera;
+        for (const auto & f : fs::directory_iterator(d.path(), e2)) if (empieza(ruta_txt(f.path().filename()), "c-")) fuera.push_back(f.path());
+        for (const auto & f : fuera) fs::remove(f, e2);
+    }
+}
+
 inline bool borrar_chat(const std::string & id) {
+    olvidar_leido(id);
     std::error_code ec;
     return fs::remove(carpeta_chats() / (id + ".json"), ec);
 }

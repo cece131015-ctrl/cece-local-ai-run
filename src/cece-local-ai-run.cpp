@@ -132,7 +132,7 @@ inline int cpu_take(const CpuBusRates& r, double blob, int n, const std::vector<
 }  // namespace cece::prefill
 // ==================================================================================================================================================
 
-static const char * kVersion = "6.10.0";
+static const char * kVersion = "6.11.0";
 static bool g_verbose = false;
 
 // ------------------------------------------------------------------ argumentos
@@ -389,6 +389,8 @@ struct Ajuste {
 };
 static const Ajuste kAjustes[] = {
     {"motor", "--motor", "auto|externo|cece|mixto|ik|magnitude|magnitude-solo|gigant-fast|llama", "engine (mixto or cece: ik_llama.cpp reads and the own engine writes; ik: ik_llama.cpp reads and writes everything; gigant: the three, Cece Gigant Model Motor for what doesn't fit in the graphics card and mixed for what fits; gigant-only: Cece Gigant Model Motor alone; gigant-fast: Cece Gigant Model Fast Motor and nothing else; llama: llama.cpp, the backup)"},
+    {"adelantar", "--adelantar", "auto|no", "⚡ in the panel, the model opens as soon as you start typing, not when you press Enter"},
+    {"recordar-leido", "--recordar-leido", "auto|no", "📌 Cece Gigant Model Fast Motor keeps on the disk what it has already read (the instructions, and your last chats): it answers at once instead of reading them again. Up to about 5 GB; deleting a chat deletes its part"},
     {"fast-motor", "--fast-motor", "auto|no", "🏁 the other engine modes use Cece Gigant Model Fast Motor by themselves for MoE models that don't fit whole in a dedicated graphics card, while it is the fastest here; no: never"},
     {"magnitude", "--magnitude", "auto|no", "🌋 Cece Gigant Model Motor by itself for what doesn't fit in GPU + RAM, Engram models and those the own engine can't run; no: never"},
     {"engram", "--sin-engram", "si/no", "📖 Engram dictionary: learns from your chats, code and documents and suggests text to any model"},
@@ -458,6 +460,8 @@ static const Ajuste * buscar_ajuste(const std::string & c_in) {
     if (c == "permisos" || c == "permission") c = "permissions";
     if (c == "optimize") c = "optimizar";
     if (c == "update" || c == "updates") c = "actualizar";
+    if (c == "get-ready") c = "adelantar";
+    if (c == "keep-read" || c == "remember-read") c = "recordar-leido";
     if (c == "hands") c = "manos";
     if (c == "notes") c = "notas";
     if (c == "connections" || c == "connection") c = "conexiones";
@@ -1811,6 +1815,8 @@ static bool cargar_fast(MotorFast & motor, const Args & a, const InfoModelo & m,
     OpcionesFast o;
     o.exacto = minus(a.str("--precision", "normal")) == "estricta";
     o.especulativa = !a.tiene("--sin-especulativa") && !a.tiene("--sin-dflash") && minus(a.str("--especulativa", "auto")) != "no";
+    o.recordar = minus(a.str("--recordar-leido", "auto")) != "no";
+    if (!o.recordar) { std::error_code ec; fs::remove_all(carpeta_leido(), ec); }
     std::string err;
     std::printf("\n%s🏁 %s:%s starting its server on this computer (the most used experts go in the graphics card, %s)…\n", NEGRITA, kNombreFast, RESET,
                 cabe_en_memoria_rapida(m) ? "the rest stay in RAM" : "then the RAM, and the ones hardly ever used stay on the SSD");
@@ -2683,11 +2689,19 @@ static int conversar(M & motor, const Args & a, const InfoModelo & m, const Equi
         std::printf("%s   → %s%s\n", TENUE, cortar(x.texto, 300).c_str(), RESET);
         return x;
     };
+    YaLeido ya;
+    struct SinYa { ~SinYa() { g_ya_leido = nullptr; } } sin_ya;
+    g_ya_leido = &ya;
     auto sistema_actual = [&]() {
         std::string s0 = sistema_con_memoria(chat.sistema, memoria_que_va(memoria, por_api, "", std::clamp<size_t>(motor.contexto() / 8, 600, 5000)));
         const std::string bloque = std::is_same_v<M, MotorRemoto> ? std::string() : "\n\n" + bloque_herramientas(herramientas);  // (☁️ por API van aparte)
-        if (con_web) s0 = internet::instrucciones() + (agente ? "" : bloque) + (s0.empty() ? "" : "\n\n" + s0);
-        if (agente) return ag.instrucciones() + bloque + (s0.empty() ? "" : "\n\n" + s0);
+        // 📌 Lo que no cambia, delante: el motor rápido lo lee una vez y lo guarda (motor_remoto.hpp: YaLeido).
+        const std::string fijo = (agente ? ag.instrucciones() : std::string()) + (con_web ? (agente ? "\n\n" : "") + internet::instrucciones() : std::string()) + (con_web || agente ? bloque : std::string());
+        if (con_web || agente) s0 = fijo + "\n\n" + (agente ? ag.donde() + " " : std::string()) + "Today: " + ahora("%Y-%m-%d") + "." + (s0.empty() ? "" : "\n\n" + s0);
+        ya.fijas = fijo.size();
+        ya.charla = chat.id;
+        ya.nivel = nivel.nombre;
+        if (agente) return s0;
         std::string b = plugins_bloque(plugins, max_plugins);
         if (plugins_buscar(plugins, "usar_skill")) {
             const auto primero = std::find_if(chat.mensajes.begin(), chat.mensajes.end(), [](const Mensaje & m) { return m.rol == "user"; });
@@ -2727,7 +2741,9 @@ static int conversar(M & motor, const Args & a, const InfoModelo & m, const Equi
         sin_pensar.nombre = "no";
         int olvidados = chat.olvidados;
         g_callado = true;
+        ya.recado = true;
         const Respuesta r = motor.responder(h, por_api ? std::string() : sistema_con_resumen(sistema_actual(), chat), sin_pensar, 200, olvidados);
+        ya.recado = false;
         g_callado = false;
         const std::string t = r.parada ? "" : limpiar_titulo(r.texto);
         if (t.empty()) return;
@@ -2753,7 +2769,9 @@ static int conversar(M & motor, const Args & a, const InfoModelo & m, const Equi
         no.nombre = "no";
         int olv = 0;
         g_callado = true;
+        g_ya_leido = nullptr;  // (otra conversación: ni sus instrucciones ni su sitio)
         const Respuesta r = motor.responder(std::vector<Mensaje>{q}, std::string(), no, 220, olv);
+        g_ya_leido = &ya;
         g_callado = false;
         if (r.parada || (r.texto.empty() && !r.error.empty())) return;
         for (const auto & t : aplicar_notas(r.texto, por_api)) std::printf("%s🧠 Noted: %s%s\n", TENUE, t.c_str(), RESET);

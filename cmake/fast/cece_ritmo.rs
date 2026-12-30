@@ -123,6 +123,30 @@ impl Ritmo {
     }
 }
 
+/// Los expertos que le tocan a una palabra: los `n` de más nota (a igual nota, el de número más bajo), en orden.  Los `fijos` primeros, por su nota; entre
+/// los demás, a los que ya están en la tarjeta se les suma `extra`.  Los mismos que ordenándolos todos, pero solo se ordenan los que se usan.
+pub fn elige(nota: &[f32], extra: f32, fijos: usize, n: usize, esta: impl Fn(usize) -> bool) -> Vec<usize> {
+    fn mejores(v: &mut [usize], n: usize, s: &[f32]) {
+        let orden = |a: &usize, b: &usize| s[*b].total_cmp(&s[*a]).then(a.cmp(b));
+        if n > 0 && n < v.len() {
+            v.select_nth_unstable_by(n - 1, orden);
+        }
+        let n = n.min(v.len());
+        v[..n].sort_unstable_by(orden);
+    }
+    let mut v: Vec<usize> = (0..nota.len()).collect();
+    let fijos = fijos.min(n);
+    if extra > 0.0 && fijos < n {
+        mejores(&mut v, fijos, nota);
+        let con: Vec<f32> = nota.iter().enumerate().map(|(e, x)| if esta(e) { x + extra } else { *x }).collect();
+        mejores(&mut v[fijos..], n - fijos, &con);
+    } else {
+        mejores(&mut v, n, nota);
+    }
+    v.truncate(n);
+    v
+}
+
 #[cfg(test)]
 mod pruebas {
     use super::*;
@@ -169,5 +193,29 @@ mod pruebas {
         let mut r = Ritmo::nuevo(Some(1));
         corre(&mut r, 500, [1.0, 90.0]);
         assert_eq!(r.forma(), 1);
+    }
+
+    #[test]
+    fn cece_elige_los_mismos_expertos() {
+        let mut x = 7u32;
+        let mut azar = || {
+            x = x.wrapping_mul(1664525).wrapping_add(1013904223);
+            x >> 8
+        };
+        for vez in 0..400 {
+            // (con empates: pocas notas distintas la mitad de las veces)
+            let nota: Vec<f32> = (0..256).map(|_| if vez % 2 == 0 { (azar() % 9) as f32 } else { azar() as f32 / 1e6 - 8.0 }).collect();
+            let esta: Vec<bool> = (0..256).map(|_| azar() % 3 == 0).collect();
+            for (extra, fijos, n) in [(0.0, 5, 8), (1.5, 5, 8), (1.5, 0, 8), (1.5, 8, 8), (0.4, 1, 6)] {
+                let mut v: Vec<usize> = (0..256).collect();
+                v.sort_by(|a, b| nota[*b].total_cmp(&nota[*a]).then(a.cmp(b)));
+                if extra > 0.0 && fijos < n {
+                    let s = |e: usize| if esta[e] { nota[e] + extra } else { nota[e] };
+                    v[fijos..].sort_by(|a, b| s(*b).total_cmp(&s(*a)).then(a.cmp(b)));
+                }
+                v.truncate(n);
+                assert_eq!(super::elige(&nota, extra, fijos, n, |e| esta[e]), v);
+            }
+        }
     }
 }

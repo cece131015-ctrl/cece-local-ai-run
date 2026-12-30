@@ -1818,20 +1818,28 @@ index 01db517..fa83aa8 100644
      uint blk = row * ((cols >> 8) * bsz) + (j >> 3) * bsz;
      return iq_dot32_r(kind, w, grid, blk, j & 7u, xr);
 diff --git a/engine/src/gmodel.rs b/engine/src/gmodel.rs
-index a1e10bb..cfd8178 100644
+index a1e10bb..48694ec 100644
 --- a/engine/src/gmodel.rs
 +++ b/engine/src/gmodel.rs
-@@ -5,6 +5,9 @@ use std::collections::HashMap;
+@@ -5,7 +5,16 @@ use std::collections::HashMap;
  use std::sync::{Arc, Mutex};
  use std::time::Instant;
  
+-pub const NB: usize = 256;
 +#[path = "cece_prueba.rs"]
 +mod cece_prueba;
++#[path = "cece_estado.rs"]
++mod cece_estado;
 +
- pub const NB: usize = 256;
++/// Cuántas palabras lee de una vez cada una de las dos mitades (LMX_NB: para probar con otras).
++pub fn palabras() -> usize {
++    static N: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
++    *N.get_or_init(|| std::env::var("LMX_NB").ok().and_then(|v| v.parse::<usize>().ok()).unwrap_or(256).clamp(64, 1024).next_multiple_of(64))
++}
  const DF_CK: u64 = 7;
  const NBI: usize = 64;
-@@ -41,6 +44,16 @@ struct Later {
+ const PIPE_MIN: usize = 32;
+@@ -41,6 +50,16 @@ struct Later {
      mask: u32,
  }
  
@@ -1848,7 +1856,7 @@ index a1e10bb..cfd8178 100644
  #[derive(Clone, Copy)]
  struct B {
      a: u64,
-@@ -118,6 +131,8 @@ pub struct GpuModel {
+@@ -118,6 +137,8 @@ pub struct GpuModel {
      ho: Host,
      pub max_t: usize,
      pub t_gpu: f64,
@@ -1857,7 +1865,15 @@ index a1e10bb..cfd8178 100644
      pub t_experts: f64,
      pub t_host: f64,
      t_fwd: f64,
-@@ -153,18 +168,20 @@ pub struct GpuModel {
+@@ -139,6 +160,7 @@ pub struct GpuModel {
+     lscale: Vec<f32>,
+     stream: Option<(u64, vk::Buffer, *mut u8)>,
+     stream_cap: usize,
++    stream_min: usize,
+     streamed: u64,
+     kv_pt: usize,
+     kv_row: usize,
+@@ -153,18 +175,20 @@ pub struct GpuModel {
      exp_sizes: Vec<[usize; 3]>,
      exp_kind: Vec<[u32; 2]>,
      moe_x: Vec<bool>,
@@ -1879,7 +1895,7 @@ index a1e10bb..cfd8178 100644
      ck_n: u32,
      want_argmax: bool,
      want_all: bool,
-@@ -180,6 +197,7 @@ pub struct GpuModel {
+@@ -180,6 +204,7 @@ pub struct GpuModel {
      pub head_all: bool,
      pub writing: bool,
      pub careful: bool,
@@ -1887,7 +1903,7 @@ index a1e10bb..cfd8178 100644
      pub prots: u32,
      pub easy: usize,
      late_run: bool,
-@@ -193,6 +211,9 @@ pub struct GpuModel {
+@@ -193,6 +218,9 @@ pub struct GpuModel {
      uq: f32,
      split: bool,
      dsplit: bool,
@@ -1897,7 +1913,7 @@ index a1e10bb..cfd8178 100644
      part_n: usize,
      view: bool,
      life: Vec<f32>,
-@@ -230,7 +251,7 @@ struct Zs {
+@@ -230,7 +258,7 @@ struct Zs {
      total: u32,
      cool: usize,
      redo: u64,
@@ -1906,7 +1922,7 @@ index a1e10bb..cfd8178 100644
      late: (u64, vk::Buffer, *mut u8),
      keep: B,
      both: B,
-@@ -259,6 +280,8 @@ impl GpuModel {
+@@ -259,6 +287,8 @@ impl GpuModel {
          }
          let mut g = Gpu::new(gpu_index)?;
          let mut w = HashMap::new();
@@ -1915,7 +1931,7 @@ index a1e10bb..cfd8178 100644
          let mut names: Vec<&String> = cpu.weights().map(|(n, _)| n).collect();
          names.sort();
          let side8: u32 = std::env::var("LMX_SIDE8").ok().and_then(|v| v.parse().ok()).unwrap_or(2);
-@@ -276,6 +299,8 @@ impl GpuModel {
+@@ -276,6 +306,8 @@ impl GpuModel {
                  GpuWeight { kind: "mv_f32", qs: addr, sc: 0, rows: wt.rows, cols: wt.cols }
              } else if name.ends_with("attn_k_b.weight") || name.ends_with("attn_v_b.weight") {
                  gpu::upload_weight_q8(&mut g, wt.ty, wt.rows, wt.cols, wt.row_bytes(), wt.bytes())?
@@ -1924,7 +1940,97 @@ index a1e10bb..cfd8178 100644
              } else if wt.cols % 32 == 0 && ((wt.ty == 30 && side8 >= 1) || (wt.ty == 0 && side8 >= 2)) {
                  gpu::upload_weight_q8(&mut g, wt.ty, wt.rows, wt.cols, wt.row_bytes(), wt.bytes())?
              } else {
-@@ -573,6 +598,7 @@ impl GpuModel {
+@@ -404,7 +436,7 @@ impl GpuModel {
+             ("routed", dm.h),
+             ("bh", dm.nu * dm.ff),
+             ("yexp", dm.nu * dm.h),
+-            ("amax", NB),
++            ("amax", palabras()),
+             ("mq", dm.h / 4),
+             ("md", dm.h / 32),
+             ("ms", dm.h / 32),
+@@ -426,13 +458,13 @@ impl GpuModel {
+         ];
+         let mut sc = HashMap::new();
+         for &(name, n) in &sizes {
+-            let (a, b) = g.buffer((NB * n.max(1) * 4) as u64)?;
++            let (a, b) = g.buffer((palabras() * n.max(1) * 4) as u64)?;
+             sc.insert(name, B { a, b });
+         }
+         let mut bank_sc: HashMap<&'static str, B> = HashMap::new();
+         if std::env::var("LMX_NOPIPE").is_err() {
+             for &(name, n) in &sizes {
+-                let (a, b) = g.buffer((NB * n.max(1) * 4) as u64)?;
++                let (a, b) = g.buffer((palabras() * n.max(1) * 4) as u64)?;
+                 bank_sc.insert(name, B { a, b });
+             }
+         }
+@@ -451,12 +483,12 @@ impl GpuModel {
+             ("hh", dm.nu * dm.ff),
+             ("yh", dm.h),
+             ("part", part_n),
+-            ("iq", NB * ih * ihd),
+-            ("ik", NB * ihd),
+-            ("pooled", (NB / 4 + 2) * ihd),
++            ("iq", palabras() * ih * ihd),
++            ("ik", palabras() * ihd),
++            ("pooled", (palabras() / 4 + 2) * ihd),
+             ("isc", NBI * nblk),
+-            ("sel", NB * NSEL),
+-            ("brope_dev", (NB / 4 + 2) * dm.rd),
++            ("sel", palabras() * NSEL),
++            ("brope_dev", (palabras() / 4 + 2) * dm.rd),
+             ("eraw", 8 * dm.h),
+             ("en", 8 * dm.h),
+             ("hn", 8 * dm.r),
+@@ -466,7 +498,7 @@ impl GpuModel {
+             let (a, b) = g.buffer((n.max(1) * 4) as u64)?;
+             sc.insert(name, B { a, b });
+         }
+-        let np = NB * dm.nu;
++        let np = palabras() * dm.nu;
+         let (pairs, pw, tp) = (np * 8, np * 9, np * 10);
+         let meta_len = np * 11;
+         let (a, b) = g.buffer((meta_len * 4) as u64)?;
+@@ -477,11 +509,11 @@ impl GpuModel {
+             for name in ["iq", "ik", "sel", "pooled", "brope_dev"] {
+                 if let Some(&B { b: _, .. }) = sc.get(name) {
+                     let per = match name {
+-                        "iq" => NB * ih * ihd,
+-                        "ik" => NB * ihd,
+-                        "sel" => NB * NSEL,
+-                        "pooled" => (NB / 4 + 2) * ihd,
+-                        _ => (NB / 4 + 2) * dm.rd,
++                        "iq" => palabras() * ih * ihd,
++                        "ik" => palabras() * ihd,
++                        "sel" => palabras() * NSEL,
++                        "pooled" => (palabras() / 4 + 2) * ihd,
++                        _ => (palabras() / 4 + 2) * dm.rd,
+                     };
+                     let (a, b) = g.buffer((per * 4) as u64)?;
+                     bank_sc.insert(name, B { a, b });
+@@ -490,15 +522,15 @@ impl GpuModel {
+         }
+         let ho = Host {
+             emb: 0,
+-            rope: NB * dm.r,
+-            e: NB * (dm.r + dm.rd),
+-            routed: NB * (dm.r + dm.rd + dm.pe),
+-            meta: NB * (dm.r + dm.rd + dm.pe + dm.h),
++            rope: palabras() * dm.r,
++            e: palabras() * (dm.r + dm.rd),
++            routed: palabras() * (dm.r + dm.rd + dm.pe),
++            meta: palabras() * (dm.r + dm.rd + dm.pe + dm.h),
+             meta_len,
+             pairs,
+             pw,
+             tp,
+-            brope: NB * (dm.r + dm.rd + dm.pe + dm.h) + meta_len,
++            brope: palabras() * (dm.r + dm.rd + dm.pe + dm.h) + meta_len,
+         };
+         let kv_q8 = dm.hd % 64 == 0 && std::env::var("LMX_KVF16").is_err();
+         let kv_row = (0..c.n_layer).map(|l| { let (hd, nkv) = if c.gemma { (c.head_dims[l], c.kv_heads[l]) } else { (dm.hd, dm.nkv) }; if kv_q8 { nkv * (hd + hd / 16) } else { nkv * hd * 2 } }).max().unwrap_or(0);
+@@ -573,6 +605,7 @@ impl GpuModel {
              state_bytes.push((pb, ps));
              ikpart.push(Some(B { a: pa, b: pb }));
          }
@@ -1932,7 +2038,7 @@ index a1e10bb..cfd8178 100644
          let hl = (3 * c.conv_k.saturating_sub(1).max(1) * dm.r * 4) as u64;
          let (pa, pb) = g.buffer(hl)?;
          state_bytes.push((pb, hl));
-@@ -582,7 +608,7 @@ impl GpuModel {
+@@ -582,13 +615,13 @@ impl GpuModel {
          for &(_, n) in &state_bytes {
              snap_bufs.push(g.buffer(n)?.1);
              base_bufs.push(g.buffer(n)?.1);
@@ -1941,7 +2047,16 @@ index a1e10bb..cfd8178 100644
                  trail_bufs.push(g.buffer(n)?.1);
              }
          }
-@@ -602,6 +628,8 @@ impl GpuModel {
+-        let hin = g.host_buffer(((ho.brope + (NB / 4 + 2) * dm.rd) * 4) as u64)?;
+-        let bank_host = if bank_sc.is_empty() { None } else { Some((g.host_buffer(((ho.brope + (NB / 4 + 2) * dm.rd) * 4) as u64)?, g.readback_buffer(((NB * (dm.h + dm.ne) + c.vocab) * 4) as u64)?)) };
+-        let hout = g.readback_buffer(((NB * (dm.h + dm.ne) + c.vocab) * 4) as u64)?;
++        let hin = g.host_buffer(((ho.brope + (palabras() / 4 + 2) * dm.rd) * 4) as u64)?;
++        let bank_host = if bank_sc.is_empty() { None } else { Some((g.host_buffer(((ho.brope + (palabras() / 4 + 2) * dm.rd) * 4) as u64)?, g.readback_buffer(((palabras() * (dm.h + dm.ne) + c.vocab) * 4) as u64)?)) };
++        let hout = g.readback_buffer(((palabras() * (dm.h + dm.ne) + c.vocab) * 4) as u64)?;
+         let gpu_kind = |ty: u32| match ty {
+             12 => Some(3u32),
+             16 => Some(4),
+@@ -602,6 +635,8 @@ impl GpuModel {
              8 => Some(12),
              39 => Some(13),
              2 => Some(14),
@@ -1950,7 +2065,7 @@ index a1e10bb..cfd8178 100644
              _ => None,
          };
          let mut exp_sizes = Vec::with_capacity(c.n_layer);
-@@ -612,7 +640,7 @@ impl GpuModel {
+@@ -612,7 +647,7 @@ impl GpuModel {
              exp_sizes.push([ex[0].len(), ex[1].len(), ex[2].len()]);
              let ty = cpu.expert_types(moe_l(l));
              match (gpu_kind(ty[0]), gpu_kind(ty[1]), gpu_kind(ty[2])) {
@@ -1959,7 +2074,7 @@ index a1e10bb..cfd8178 100644
                  _ => {
                      gpu_exp = false;
                      exp_kind.push([0, 0]);
-@@ -647,7 +675,7 @@ impl GpuModel {
+@@ -647,7 +682,7 @@ impl GpuModel {
          let layer_class: Vec<usize> = layer_size.iter().map(|s| class_size.iter().position(|x| x == s).unwrap_or(0)).collect();
          let margin = std::env::var("LMX_MARGIN_MB").ok().and_then(|v| v.parse::<u64>().ok()).unwrap_or(if cfg!(target_os = "macos") { (vram_budget / 5 >> 20).clamp(1200, 2500) } else if cfg!(target_os = "linux") { 800 } else { 400 }) << 20;
          let dfl_plan = draft;
@@ -1968,7 +2083,7 @@ index a1e10bb..cfd8178 100644
          let free = vram_budget.saturating_sub(g.vram_used + margin + mtp_extra);
          let cap = std::env::var("LMX_SLOTS").ok().and_then(|v| v.parse::<usize>().ok()).unwrap_or(usize::MAX);
          let n_attn = kc.iter().filter(|k| k.is_some()).count();
-@@ -704,6 +732,8 @@ impl GpuModel {
+@@ -704,6 +739,8 @@ impl GpuModel {
              ho,
              max_t,
              t_gpu: 0.0,
@@ -1977,7 +2092,7 @@ index a1e10bb..cfd8178 100644
              t_experts: 0.0,
              t_host: 0.0,
              t_fwd: 0.0,
-@@ -730,18 +760,20 @@ impl GpuModel {
+@@ -730,18 +767,20 @@ impl GpuModel {
              exp_sizes,
              exp_kind,
              moe_x: Vec::new(),
@@ -1999,7 +2114,7 @@ index a1e10bb..cfd8178 100644
              ck_n: 1,
              want_argmax: false,
              want_all: false,
-@@ -757,6 +789,7 @@ impl GpuModel {
+@@ -757,6 +796,7 @@ impl GpuModel {
              head_all: false,
              writing: false,
              careful: false,
@@ -2007,7 +2122,7 @@ index a1e10bb..cfd8178 100644
              prots: 0,
              easy: 2,
              late_run: false,
-@@ -770,6 +803,9 @@ impl GpuModel {
+@@ -770,6 +810,9 @@ impl GpuModel {
              uq: 1.0,
              split: false,
              dsplit: false,
@@ -2017,8 +2132,11 @@ index a1e10bb..cfd8178 100644
              part_n,
              view: false,
              life: vec![0.0; c.n_layer * c.n_expert],
-@@ -786,15 +822,20 @@ impl GpuModel {
+@@ -784,17 +827,23 @@ impl GpuModel {
+             lscale,
+             stream,
              stream_cap,
++            stream_min: std::env::var("LMX_STREAM_MIN").ok().and_then(|v| v.parse().ok()).unwrap_or(3),
              streamed: 0,
          };
 +        if gpu_exp && n > 0 && !cfg!(target_os = "macos") && std::env::var("LMX_NOALMACEN").is_err() && !gm.dense.iter().any(|d| *d) {
@@ -2041,7 +2159,7 @@ index a1e10bb..cfd8178 100644
              let (sa, sb) = gm.g.buffer((c.n_layer * dm.ne * 4) as u64)?;
              let (aa, ab) = gm.g.buffer((n * 8) as u64)?;
              let (ta, tb) = gm.g.buffer((ZT * (8 + 8 * dm.nu) * 4) as u64)?;
-@@ -803,26 +844,32 @@ impl GpuModel {
+@@ -803,26 +852,32 @@ impl GpuModel {
              gm.g.fill_u32(sb, (c.n_layer * dm.ne * 4) as u64, u32::MAX);
              gm.g.submit_wait()?;
              gm.sc.insert("slot_addr", B { a: aa, b: ab });
@@ -2086,7 +2204,7 @@ index a1e10bb..cfd8178 100644
                  }
                  crate::ipc::log("info", format!("gpu wait budget {iters} polls per wait, {total} per step ({:.2} us each)", per * 1e6));
              }
-@@ -836,7 +883,7 @@ impl GpuModel {
+@@ -836,7 +891,7 @@ impl GpuModel {
          }
          let dfl = draft;
          let ck_slots = if dfl { DF_CK } else { 1 };
@@ -2095,7 +2213,34 @@ index a1e10bb..cfd8178 100644
              let ksz = (4 * ihd * 4) as u64;
              let mut states: Vec<(B, u64)> = Vec::new();
              for l in 0..gm.conv.len() {
-@@ -1248,7 +1295,11 @@ impl GpuModel {
+@@ -857,7 +912,7 @@ impl GpuModel {
+             }
+             let (oa, ob) = gm.g.buffer((8 * c.vocab * 4) as u64)?;
+             gm.sc.insert("out", B { a: oa, b: ob });
+-            gm.hout = gm.g.readback_buffer(((NB * (dm.h + dm.ne) + 8 * c.vocab) * 4) as u64)?;
++            gm.hout = gm.g.readback_buffer(((palabras() * (dm.h + dm.ne) + 8 * c.vocab) * 4) as u64)?;
+         }
+         if let Some((bh, bo)) = bank_host {
+             let mut full = gm.sc.clone();
+@@ -902,7 +957,7 @@ impl GpuModel {
+         if self.cpu.cfg.mla.is_some() {
+             return Err("this model keeps no saved start".into());
+         }
+-        let cap = (NB * (self.dm.h + self.dm.ne) * 4) as u64;
++        let cap = (palabras() * (self.dm.h + self.dm.ne) * 4) as u64;
+         let mut out: Vec<u8> = [sess.pos as u32, sess.h1, sess.h2].iter().flat_map(|v| v.to_le_bytes()).collect();
+         for (b, off, n) in self.pieces(sess.pos) {
+             let mut at = 0;
+@@ -944,7 +999,7 @@ impl GpuModel {
+     }
+ 
+     pub fn prefill_chunk(&self) -> usize {
+-        if self.bank.is_some() { 2 * NB } else { NB }
++        if self.bank.is_some() { 2 * palabras() } else { palabras() }
+     }
+ 
+     pub fn session(&mut self) -> Result<GSession, String> {
+@@ -1248,7 +1303,11 @@ impl GpuModel {
              .addr(self.ck_of(ss.a))
              .u32(self.ck_t)
              .u32(self.ck_n)
@@ -2108,7 +2253,7 @@ index a1e10bb..cfd8178 100644
          self.g.dispatch("gdn_step", &p, (dm.vh * dm.d / 32) as u32);
          self.g.barrier();
          let nw = self.w[&format!("blk.{l}.ssm_norm.weight")].qs;
-@@ -1556,19 +1607,126 @@ impl GpuModel {
+@@ -1556,19 +1615,126 @@ impl GpuModel {
          self.put_host_u32(ho.meta, &tab);
          self.g.copy(self.hin.1, (ho.meta * 4) as u64, meta.b, 0, (tab.len() * 4) as u64);
          self.g.barrier();
@@ -2242,7 +2387,34 @@ index a1e10bb..cfd8178 100644
      pub fn mtp_fill(&mut self, src_tok: Option<usize>, tok: u32, pos: usize) -> Result<(), String> {
          self.mtp_step(src_tok, tok, pos, false).map(|_| ())
      }
-@@ -1709,7 +1867,7 @@ impl GpuModel {
+@@ -1649,11 +1815,11 @@ impl GpuModel {
+         self.mm(&format!("blk.{ml}.ffn_down_shexp.weight"), hm.a, sh.a, 1, 0, true);
+         let hout_b = self.hout.1;
+         self.g.copy(m.b, 0, hout_b, 0, (dm.h * 4) as u64);
+-        self.g.copy(lg.b, 0, hout_b, (NB * dm.h * 4) as u64, (dm.ne * 4) as u64);
++        self.g.copy(lg.b, 0, hout_b, (palabras() * dm.h * 4) as u64, (dm.ne * 4) as u64);
+         self.g.submit_wait()?;
+         let (mv, lv) = unsafe {
+             let p = self.hout.2 as *const f32;
+-            (std::slice::from_raw_parts(p, dm.h).to_vec(), std::slice::from_raw_parts(p.add(NB * dm.h), dm.ne).to_vec())
++            (std::slice::from_raw_parts(p, dm.h).to_vec(), std::slice::from_raw_parts(p.add(palabras() * dm.h), dm.ne).to_vec())
+         };
+         let (idx, wts) = cpu.route(ml, &lv);
+         let routed = cpu.experts_weighted(ml, &mv, &idx, &wts);
+@@ -1676,10 +1842,10 @@ impl GpuModel {
+         let head = &self.w["output.weight"];
+         gpu::mv(&mut self.g, head, m.a, out.a, 0, dv, false, 1.0);
+         self.g.barrier();
+-        let off = (NB * (dm.h + dm.ne) * 4) as u64;
++        let off = (palabras() * (dm.h + dm.ne) * 4) as u64;
+         self.g.copy(out.b, 0, hout_b, off, (dv * 4) as u64);
+         self.g.submit_wait()?;
+-        Ok(unsafe { std::slice::from_raw_parts((self.hout.2 as *const f32).add(NB * (dm.h + dm.ne)), dv).to_vec() })
++        Ok(unsafe { std::slice::from_raw_parts((self.hout.2 as *const f32).add(palabras() * (dm.h + dm.ne)), dv).to_vec() })
+     }
+ 
+ 
+@@ -1709,7 +1875,7 @@ impl GpuModel {
              return Err("too many tokens to verify".into());
          }
          self.ck_t = 0;
@@ -2251,7 +2423,16 @@ index a1e10bb..cfd8178 100644
          self.want_all = true;
          self.want_argmax = argmax;
          let r = self.forward_batch(sess, toks, true);
-@@ -1745,6 +1903,18 @@ impl GpuModel {
+@@ -1724,7 +1890,7 @@ impl GpuModel {
+         self.view = self.cpu.cfg.softcap <= 0.0;
+         let r = self.forward_verify(sess, toks, false);
+         self.view = false;
+-        Ok(Rows { own: r?, vocab: self.cpu.cfg.vocab, at: unsafe { (self.hout.2 as *const f32).add(NB * (self.dm.h + self.dm.ne)) } })
++        Ok(Rows { own: r?, vocab: self.cpu.cfg.vocab, at: unsafe { (self.hout.2 as *const f32).add(palabras() * (self.dm.h + self.dm.ne)) } })
+     }
+ 
+     pub fn rollback_to(&mut self, sess: &mut GSession, before: &GSession, toks: &[u32], k: usize) -> Result<(), String> {
+@@ -1745,6 +1911,18 @@ impl GpuModel {
          Ok(())
      }
  
@@ -2270,7 +2451,7 @@ index a1e10bb..cfd8178 100644
      fn ck_of(&self, state: u64) -> u64 {
          self.ck.get(&state).map(|c| c.0.a).unwrap_or(state)
      }
-@@ -1754,7 +1924,7 @@ impl GpuModel {
+@@ -1754,7 +1932,7 @@ impl GpuModel {
          let (m, bh, yx) = (self.s("m"), self.s("bh"), self.s("yexp"));
          let [kg, kd] = self.exp_kind[l];
          let grid = self.grid;
@@ -2279,7 +2460,7 @@ index a1e10bb..cfd8178 100644
          let ts = 8 + 8 * dm.nu;
          let tab = self.zs.as_ref().unwrap().tab;
          if let Some(o) = both {
-@@ -1771,11 +1941,7 @@ impl GpuModel {
+@@ -1771,11 +1949,7 @@ impl GpuModel {
          for t in 0..alone {
              let tb = tab.a + (t * ts * 4) as u64;
              let p = Push::new().addr(tb + 32).addr(m.at(t * dm.h)).addr(bh.at(t * dm.nu * dm.ff)).addr(tb).u32(dm.h as u32).u32(dm.ff as u32).u32(1).addr(grid).u32(kg).addr(self.ebias).u32(self.act_mode()).u32((l * dm.ne) as u32);
@@ -2292,7 +2473,7 @@ index a1e10bb..cfd8178 100644
          }
          if alone > 0 {
              self.g.barrier();
-@@ -1783,7 +1949,7 @@ impl GpuModel {
+@@ -1783,7 +1957,7 @@ impl GpuModel {
          for t in 0..alone {
              let tb = tab.a + (t * ts * 4) as u64;
              let p = Push::new().addr(tb + 32).addr(bh.at(t * dm.nu * dm.ff)).addr(yx.at(t * dm.h)).addr(tb).u32(dm.ff as u32).u32(dm.h as u32).u32(0).u32(1).addr(grid).u32(kd).addr(self.ebias).u32(self.act_mode()).u32((l * dm.ne) as u32);
@@ -2301,7 +2482,7 @@ index a1e10bb..cfd8178 100644
          }
      }
  
-@@ -1932,7 +2098,7 @@ impl GpuModel {
+@@ -1932,7 +2106,7 @@ impl GpuModel {
          }
          let from = l.checked_sub(self.lag).filter(|&f| self.late_ok(f));
          let late = self.zs.as_ref().unwrap().late.0 + (from.unwrap_or(0) * (LATE_HEAD + ZT * dm.h) * 4) as u64;
@@ -2310,7 +2491,7 @@ index a1e10bb..cfd8178 100644
          self.g.dispatch("wait2", &p, 1);
          self.g.barrier();
          let routed = mail_l + ((128 + dm.h) * 4) as u64;
-@@ -1983,10 +2149,7 @@ impl GpuModel {
+@@ -1983,10 +2157,7 @@ impl GpuModel {
      fn work_out(&mut self, l: usize, ms: &[f32], n: usize, groups: &[(usize, Vec<(usize, f32)>)]) -> Vec<f32> {
          let cpu = Arc::clone(&self.cpu);
          let t = Instant::now();
@@ -2322,7 +2503,7 @@ index a1e10bb..cfd8178 100644
          let y = if n == 1 {
              let idx: Vec<usize> = groups.iter().map(|g| g.0).collect();
              let wts: Vec<f32> = groups.iter().map(|g| g.1[0].1).collect();
-@@ -2000,24 +2163,31 @@ impl GpuModel {
+@@ -2000,24 +2171,31 @@ impl GpuModel {
          y
      }
  
@@ -2360,7 +2541,7 @@ index a1e10bb..cfd8178 100644
              self.t_host += th.elapsed().as_secs_f64();
          }
          let post = |l: usize, mask: u32, y: &[f32]| {
-@@ -2026,26 +2196,34 @@ impl GpuModel {
+@@ -2026,26 +2204,34 @@ impl GpuModel {
                  unsafe { std::ptr::copy_nonoverlapping(y[t * h..].as_ptr() as *const u32, p.add(LATE_HEAD + t * h), h) };
              }
              unsafe { std::ptr::write_volatile(p.add(1), mask) };
@@ -2401,7 +2582,7 @@ index a1e10bb..cfd8178 100644
                          return Err("the GPU stopped responding".into());
                      }
                      std::hint::spin_loop();
-@@ -2066,12 +2244,18 @@ impl GpuModel {
+@@ -2066,12 +2252,18 @@ impl GpuModel {
                      later.push_front(job);
                  }
                  idle = Instant::now();
@@ -2421,7 +2602,7 @@ index a1e10bb..cfd8178 100644
              let mut kinds: [Vec<(usize, Vec<(usize, f32)>)>; 2] = [Vec::new(), Vec::new()];
              let mut mask = 0u32;
              let mut picked: Vec<usize> = Vec::with_capacity(n * nu);
-@@ -2117,9 +2301,8 @@ impl GpuModel {
+@@ -2117,9 +2309,8 @@ impl GpuModel {
              if !now.is_empty() || !slow.is_empty() {
                  ms = vec![0f32; n * h];
                  for t in 0..n {
@@ -2433,7 +2614,7 @@ index a1e10bb..cfd8178 100644
                  }
              }
              if slow.is_empty() {
-@@ -2128,9 +2311,8 @@ impl GpuModel {
+@@ -2128,9 +2319,8 @@ impl GpuModel {
                  }
              } else {
                  slow.sort_by_key(|g| g.0);
@@ -2445,7 +2626,7 @@ index a1e10bb..cfd8178 100644
                  }
              }
              if !now.is_empty() {
-@@ -2139,8 +2321,9 @@ impl GpuModel {
+@@ -2139,8 +2329,9 @@ impl GpuModel {
                  for t in 0..n {
                      unsafe { std::ptr::copy_nonoverlapping(y[t * h..].as_ptr() as *const u32, lp.add(t * stride + 128 + h), h) };
                  }
@@ -2456,7 +2637,7 @@ index a1e10bb..cfd8178 100644
              }
              if let Some(m) = self.marks.get(l) {
                  self.g.reply(*m);
-@@ -2149,9 +2332,10 @@ impl GpuModel {
+@@ -2149,9 +2340,10 @@ impl GpuModel {
                  later.push_back(Later { l, ms, groups: slow, at: 0, y: Vec::new(), mask });
              }
              l += 1;
@@ -2468,7 +2649,7 @@ index a1e10bb..cfd8178 100644
          Ok(())
      }
  
-@@ -2292,8 +2476,13 @@ impl GpuModel {
+@@ -2292,8 +2484,13 @@ impl GpuModel {
              }
              ahead.push(key);
          }
@@ -2484,7 +2665,7 @@ index a1e10bb..cfd8178 100644
          if cfg!(target_os = "macos") {
              let moves: Vec<(vk::Buffer, u64, Vec<&[u8]>)> = picks.iter().map(|&(key, slot)| (self.slots[slot].1, self.slots[slot].2, cpu.expert_bytes(key / ne, key % ne).to_vec())).collect();
              self.g.stage_all(&moves)?;
-@@ -2317,7 +2506,7 @@ impl GpuModel {
+@@ -2317,7 +2514,7 @@ impl GpuModel {
      pub fn take_stats(&mut self, tokens: usize) -> String {
          let n = tokens.max(1) as f64;
          let s = format!(
@@ -2493,7 +2674,7 @@ index a1e10bb..cfd8178 100644
              self.t_fwd * 1000.0 / n,
              self.g.t_submit * 1000.0 / n,
              self.g.t_fence * 1000.0 / n,
-@@ -2325,9 +2514,11 @@ impl GpuModel {
+@@ -2325,9 +2522,11 @@ impl GpuModel {
              self.t_experts * 1000.0 / n,
              self.slow_calls,
              self.t_slow * 1000.0,
@@ -2506,7 +2687,7 @@ index a1e10bb..cfd8178 100644
              self.slot_of.len(),
              self.slots.len(),
              100.0 * self.hits as f64 / (self.hits + self.misses).max(1) as f64,
-@@ -2343,6 +2534,7 @@ impl GpuModel {
+@@ -2343,6 +2542,7 @@ impl GpuModel {
          self.n_pick = 0;
          self.n_uniq = 0;
          self.t_gpu = 0.0;
@@ -2514,7 +2695,7 @@ index a1e10bb..cfd8178 100644
          self.t_experts = 0.0;
          self.t_host = 0.0;
          self.t_fwd = 0.0;
-@@ -2394,6 +2586,16 @@ impl GpuModel {
+@@ -2394,6 +2594,16 @@ impl GpuModel {
          cand.truncate(most);
          let ne = self.dm.ne;
          let cpu = Arc::clone(&self.cpu);
@@ -2531,7 +2712,22 @@ index a1e10bb..cfd8178 100644
          let mut moves: Vec<(vk::Buffer, u64, Vec<&[u8]>)> = Vec::new();
          for (i, (cnt, key)) in cand.into_iter().enumerate() {
              let kc = self.layer_class[key / ne];
-@@ -2479,10 +2681,7 @@ impl GpuModel {
+@@ -2451,7 +2661,7 @@ impl GpuModel {
+         let ho = self.ho;
+         let cpu = Arc::clone(&self.cpu);
+         let mut by_e: Vec<Vec<(usize, f32)>> = vec![Vec::new(); dm.ne];
+-        let mut ways = if cfg!(target_os = "macos") { self.route_all(l, n, lv) } else { Vec::new() };
++        let mut ways = if n >= 16 { self.route_all(l, n, lv) } else { Vec::new() }; // (de una en una se iba aquí casi todo el tiempo de leer)
+         for t in 0..n {
+             let (idx, wts) = match ways.get_mut(t) {
+                 Some(w) => std::mem::take(w),
+@@ -2474,15 +2684,12 @@ impl GpuModel {
+         if let Some((saddr, _, sptr)) = self.stream {
+             let slot_bytes = self.exp_sizes[l].iter().sum::<usize>().next_multiple_of(256);
+             let room = if slot_bytes > 0 { self.stream_cap / slot_bytes } else { 0 };
+-            let mut heavy: Vec<(usize, usize)> = by_e.iter().enumerate().filter(|(e, list)| list.len() >= 3 && !self.slot_of.contains_key(&(l * dm.ne + *e))).map(|(e, list)| (list.len(), e)).collect();
++            let mut heavy: Vec<(usize, usize)> = by_e.iter().enumerate().filter(|(e, list)| list.len() >= self.stream_min && !self.slot_of.contains_key(&(l * dm.ne + *e))).map(|(e, list)| (list.len(), e)).collect();
+             heavy.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
              heavy.truncate(room);
              if !heavy.is_empty() {
                  let t0 = Instant::now();
@@ -2543,7 +2739,7 @@ index a1e10bb..cfd8178 100644
                  let dst = RawPtr(sptr);
                  let cpu2 = Arc::clone(&cpu);
                  crate::pool::get().run(heavy.len(), |k| {
-@@ -2538,10 +2737,7 @@ impl GpuModel {
+@@ -2538,10 +2745,7 @@ impl GpuModel {
                  }
              }
          }
@@ -2555,7 +2751,7 @@ index a1e10bb..cfd8178 100644
          let items = tab.len() / 8;
          let (m, meta, bh, yexp) = (self.s("m"), self.s("meta"), self.s("bh"), self.s("yexp"));
          let hb = self.hin.1;
-@@ -2609,6 +2805,36 @@ impl GpuModel {
+@@ -2609,6 +2813,36 @@ impl GpuModel {
          Ok(())
      }
  
@@ -2592,7 +2788,7 @@ index a1e10bb..cfd8178 100644
      fn mark_cold(&mut self, dt: f64, experts: usize) {
          if experts == 0 {
              return;
-@@ -2645,10 +2871,7 @@ impl GpuModel {
+@@ -2645,10 +2879,7 @@ impl GpuModel {
          }
          self.hits += hit_list.len() as u64;
          self.misses += miss_idx.len() as u64;
@@ -2604,7 +2800,7 @@ index a1e10bb..cfd8178 100644
          let (m, yh) = (self.s("m"), self.s("yh"));
          if !hit_list.is_empty() {
              self.experts_gpu(l, &hit_list, m.a, yh);
-@@ -2678,6 +2901,11 @@ impl GpuModel {
+@@ -2678,12 +2909,17 @@ impl GpuModel {
          let t0 = Instant::now();
          let r = self.forward_inner(sess, toks, want_logits);
          self.t_fwd += t0.elapsed().as_secs_f64();
@@ -2616,12 +2812,20 @@ index a1e10bb..cfd8178 100644
          r
      }
  
-@@ -2692,13 +2920,14 @@ impl GpuModel {
+     fn forward_inner(&mut self, sess: &mut GSession, toks: &[u32], want_logits: bool) -> Result<Option<Vec<f32>>, String> {
+         let n = toks.len();
+-        let cap = if self.bank.is_some() { 2 * NB } else { NB };
++        let cap = if self.bank.is_some() { 2 * palabras() } else { palabras() };
+         if n == 0 || n > cap {
+             return Err(format!("batch of {n} tokens is out of range"));
+         }
+@@ -2692,13 +2928,14 @@ impl GpuModel {
              return Err(format!("context limit of {} tokens reached", self.max_t));
          }
          self.ensure_kv(pos0 + n)?;
+-        if n > NB || (n >= PIPE_MIN && self.bank.is_some() && std::env::var("LMX_NOPIPE").is_err()) {
 +        self.gira = false;
-         if n > NB || (n >= PIPE_MIN && self.bank.is_some() && std::env::var("LMX_NOPIPE").is_err()) {
++        if n > palabras() || (n >= PIPE_MIN && self.bank.is_some() && std::env::var("LMX_NOPIPE").is_err()) {
              return self.forward_pipe(sess, toks, want_logits);
          }
 -        let defer = n == 1 && self.zs_live() && self.cpu.cfg.ple_layer.is_some() && self.may_defer() && std::env::var("LMX_NODEFER").is_err();
@@ -2633,7 +2837,7 @@ index a1e10bb..cfd8178 100644
          let x = self.s("x");
          self.forward_layers(sess, toks, want_logits, x)
      }
-@@ -2779,7 +3008,7 @@ impl GpuModel {
+@@ -2779,7 +3016,7 @@ impl GpuModel {
                  let z = self.zs.as_ref().unwrap();
                  let off = (c.n_layer * ZT * z.stride * 4) as u64;
                  let (mail_a, mail_b, seq) = (z.mail.0 + off, z.mail.1, z.seq);
@@ -2642,7 +2846,24 @@ index a1e10bb..cfd8178 100644
                  self.g.dispatch("waitf", &p, 1);
                  self.g.barrier();
                  let eb = self.s("e");
-@@ -2974,7 +3203,7 @@ impl GpuModel {
+@@ -2847,14 +3084,14 @@ impl GpuModel {
+         let (m, lg) = (self.s("m"), self.s("logits"));
+         let hout_b = self.hout.1;
+         self.g.copy(m.b, 0, hout_b, 0, (n * dm.h * 4) as u64);
+-        self.g.copy(lg.b, 0, hout_b, (NB * dm.h * 4) as u64, (n * dm.ne * 4) as u64);
++        self.g.copy(lg.b, 0, hout_b, (palabras() * dm.h * 4) as u64, (n * dm.ne * 4) as u64);
+     }
+ 
+     fn read_hout(&self, n: usize) -> (Vec<f32>, Vec<f32>) {
+         let dm = self.dm;
+         unsafe {
+             let p = self.hout.2 as *const f32;
+-            (std::slice::from_raw_parts(p, n * dm.h).to_vec(), std::slice::from_raw_parts(p.add(NB * dm.h), n * dm.ne).to_vec())
++            (std::slice::from_raw_parts(p, n * dm.h).to_vec(), std::slice::from_raw_parts(p.add(palabras() * dm.h), n * dm.ne).to_vec())
+         }
+     }
+ 
+@@ -2974,7 +3211,7 @@ impl GpuModel {
          let n = toks.len();
          let pos0 = sess.pos;
          let before = (sess.pos, sess.h1, sess.h2);
@@ -2651,7 +2872,7 @@ index a1e10bb..cfd8178 100644
          let mut guarded = false;
          let relayed = zs && self.relayed();
          self.marks = if relayed { vec![0; c.n_layer] } else { Vec::new() };
-@@ -2995,14 +3224,30 @@ impl GpuModel {
+@@ -2995,14 +3232,30 @@ impl GpuModel {
              }
          }
          if guarded {
@@ -2683,7 +2904,7 @@ index a1e10bb..cfd8178 100644
              let al = self.layer_pre(l, pos0, n);
              if zs && self.dense[l] {
                  self.dense_out(n);
-@@ -3030,6 +3275,8 @@ impl GpuModel {
+@@ -3030,6 +3283,8 @@ impl GpuModel {
              }
              self.ffn_back(l, al, n);
          }
@@ -2692,7 +2913,7 @@ index a1e10bb..cfd8178 100644
          let _ = (dm, x);
          if self.drafter.is_some() {
              self.tap_row = 0;
-@@ -3043,7 +3290,7 @@ impl GpuModel {
+@@ -3043,7 +3298,7 @@ impl GpuModel {
          if !want_logits {
              if zs {
                  self.g.submit()?;
@@ -2701,7 +2922,7 @@ index a1e10bb..cfd8178 100644
                  self.g.reply_all();
                  served?;
              }
-@@ -3059,7 +3306,7 @@ impl GpuModel {
+@@ -3059,7 +3314,7 @@ impl GpuModel {
          let k = self.record_head(n);
          if zs {
              self.g.submit()?;
@@ -2710,7 +2931,7 @@ index a1e10bb..cfd8178 100644
              self.g.reply_all();
              served?;
          }
-@@ -3074,7 +3321,94 @@ impl GpuModel {
+@@ -3074,7 +3329,94 @@ impl GpuModel {
      }
  
      fn zs_live(&self) -> bool {
@@ -2806,7 +3027,7 @@ index a1e10bb..cfd8178 100644
      }
  
      fn zs_doomed(&self) -> bool {
-@@ -3097,7 +3431,12 @@ impl GpuModel {
+@@ -3097,7 +3439,12 @@ impl GpuModel {
          self.g.barrier();
          for i in 0..self.state_bytes.len().min(guard.len()) {
              let (dst, size) = self.state_bytes[i];
@@ -2820,7 +3041,31 @@ index a1e10bb..cfd8178 100644
          }
          self.g.submit_wait()?;
          sess.pos = before.0;
-@@ -3188,6 +3527,7 @@ impl GpuModel {
+@@ -3125,7 +3472,7 @@ impl GpuModel {
+             self.g.dispatch("hc_combine", &p, groups(k * dm.h, 256));
+             self.g.barrier();
+         }
+-        let off = (NB * (dm.h + dm.ne) * 4) as u64;
++        let off = (palabras() * (dm.h + dm.ne) * 4) as u64;
+         let hout_b = self.hout.1;
+         if self.head_all {
+             let am = self.s("amax");
+@@ -3160,12 +3507,12 @@ impl GpuModel {
+         let dm = self.dm;
+         let vocab = self.cpu.cfg.vocab;
+         if self.want_argmax {
+-            return unsafe { std::slice::from_raw_parts((self.hout.2 as *const u32).add(NB * (dm.h + dm.ne)), k) }.iter().map(|v| *v as f32).collect();
++            return unsafe { std::slice::from_raw_parts((self.hout.2 as *const u32).add(palabras() * (dm.h + dm.ne)), k) }.iter().map(|v| *v as f32).collect();
+         }
+         if self.view {
+             return Vec::new();
+         }
+-        let mut v = unsafe { std::slice::from_raw_parts((self.hout.2 as *const f32).add(NB * (dm.h + dm.ne)), k * vocab).to_vec() };
++        let mut v = unsafe { std::slice::from_raw_parts((self.hout.2 as *const f32).add(palabras() * (dm.h + dm.ne)), k * vocab).to_vec() };
+         self.cpu.softcap(&mut v);
+         v
+     }
+@@ -3188,6 +3535,7 @@ impl GpuModel {
          self.tap_buf = Some(B { a: d.s["taps"].a, b: d.s["taps"].b });
          let (nb, dims) = (d.cfg.block, [d.cfg.nh, d.cfg.nkv, d.cfg.hd, d.cfg.window]);
          let a = [d.s["qn"].a, d.ring_k[0], d.ring_v[0], d.s["att"].a];
@@ -2828,7 +3073,16 @@ index a1e10bb..cfd8178 100644
          self.drafter = Some(d);
          let need = nb * dims[0] * dims[3].div_ceil(ATTN_SPLIT) * (dims[2] + 2);
          if dims[2] == 128 && dims[0] / dims[1] <= 8 && need <= self.part_n && a.iter().all(|v| v % 16 == 0) {
-@@ -3482,7 +3822,7 @@ impl GpuModel {
+@@ -3203,7 +3551,7 @@ impl GpuModel {
+     }
+ 
+     pub fn enable_taps(&mut self, layers: &[usize]) -> Result<(), String> {
+-        let bytes = (2 * NB * layers.len() * self.dm.h * 4) as u64;
++        let bytes = (2 * palabras() * layers.len() * self.dm.h * 4) as u64;
+         let (a, b) = self.g.buffer(bytes)?;
+         self.tap_buf = Some(B { a, b });
+         self.tap_rb = Some(self.g.readback_buffer(bytes)?);
+@@ -3482,7 +3830,7 @@ impl GpuModel {
          }
          self.warm_stop.store(false, std::sync::atomic::Ordering::Relaxed);
          let total = crate::os::memory_status().map(|m| m.total).unwrap_or(0);
@@ -2837,7 +3091,25 @@ index a1e10bb..cfd8178 100644
          let next = Arc::new(std::sync::atomic::AtomicUsize::new(0));
          let workers = std::env::var("LMX_WARMT").ok().and_then(|v| v.parse::<usize>().ok()).unwrap_or(1);
          let t0 = Instant::now();
-@@ -3503,12 +3843,19 @@ impl GpuModel {
+@@ -3490,7 +3838,9 @@ impl GpuModel {
+             .map(|w| {
+                 let (cpu, order, next, stop) = (Arc::clone(&cpu), Arc::clone(&order), Arc::clone(&next), Arc::clone(&self.warm_stop));
+                 std::thread::spawn(move || {
+-                    crate::os::background_priority();
++                    if cpu.almacen.get().is_none() {
++                        crate::os::background_priority();
++                    }
+                     let t0 = Instant::now();
+                     while t0.elapsed().as_secs() < delay_secs {
+                         if stop.load(std::sync::atomic::Ordering::Relaxed) {
+@@ -3499,16 +3849,25 @@ impl GpuModel {
+                         std::thread::sleep(std::time::Duration::from_millis(250));
+                     }
+                     loop {
+-                        let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
++                        // (de ocho en ocho: el SSD va a su velocidad si se le piden varias cosas a la vez)
++                        let de = if cpu.almacen.get().is_some() { 8 } else { 1 };
++                        let i = next.fetch_add(de, std::sync::atomic::Ordering::Relaxed);
                          if i >= order.len() || stop.load(std::sync::atomic::Ordering::Relaxed) {
                              break;
                          }
@@ -2849,7 +3121,7 @@ index a1e10bb..cfd8178 100644
                          let k = order[i];
 -                        std::hint::black_box(crate::os::warm(&cpu.expert_bytes(k / ne, k % ne)));
 +                        match cpu.almacen.get() {
-+                            Some(a) if !a.precarga(&[k]) => {
++                            Some(a) if !a.precarga(&order[i..(i + de).min(order.len())]) => {
 +                                stop.store(true, std::sync::atomic::Ordering::Relaxed);
 +                                break;
 +                            }
@@ -3083,7 +3355,7 @@ index 2f24f44..4144712 100644
  
      pub fn to_json(&self) -> Json {
 diff --git a/engine/src/ipc.rs b/engine/src/ipc.rs
-index da1b2b4..e94856d 100644
+index da1b2b4..543beef 100644
 --- a/engine/src/ipc.rs
 +++ b/engine/src/ipc.rs
 @@ -7,6 +7,11 @@ pub const MAX_FRAME: usize = 16 * 1024 * 1024;
@@ -3098,6 +3370,13 @@ index da1b2b4..e94856d 100644
      let body = msg.to_string();
      let len = (body.len() as u32).to_le_bytes();
      let _guard = OUT.lock().unwrap_or_else(|e| e.into_inner());
+@@ -37,5 +42,5 @@ pub fn read_frame(r: &mut impl Read) -> io::Result<Option<Json>> {
+ }
+ 
+ pub fn log(level: &str, msg: impl AsRef<str>) {
+-    eprintln!("[{level}] {}", msg.as_ref());
++    eprintln!("[{level}] {:.1}s {}", crate::cece::van(), msg.as_ref());
+ }
 diff --git a/engine/src/kernels.rs b/engine/src/kernels.rs
 index f22a988..1355844 100644
 --- a/engine/src/kernels.rs
@@ -3210,7 +3489,7 @@ index f22a988..1355844 100644
      unsafe { dispatch_k!(ty, 1, row, [qx])[0] }
  }
 diff --git a/engine/src/main.rs b/engine/src/main.rs
-index 582a612..3d89e6a 100644
+index 582a612..c4030d6 100644
 --- a/engine/src/main.rs
 +++ b/engine/src/main.rs
 @@ -1,4 +1,12 @@
@@ -3226,6 +3505,15 @@ index 582a612..3d89e6a 100644
  mod desktop;
  mod turbo;
  mod turbodata;
+@@ -887,7 +895,7 @@ fn generate_cli(path: &str, msg: &str, max_new: usize, effort: &str) -> Result<(
+             None => None,
+         };
+         let spec = std::env::var("LMX_SPEC").is_ok() && gm.as_ref().map(|g| g.mtp).unwrap_or(false);
+-        let max_chunk = gm.as_ref().map(|g| g.prefill_chunk()).unwrap_or(gmodel::NB);
++        let max_chunk = gm.as_ref().map(|g| g.prefill_chunk()).unwrap_or(gmodel::palabras());
+         let tb_on = gm.as_ref().map(|g| g.drafter.is_some()).unwrap_or(false);
+         let tb_sel = std::env::var("LMX_NOSEL").is_err();
+         let tb_log = std::cell::RefCell::new((Vec::<u32>::new(), Vec::<Vec<u32>>::new(), 0f64));
 @@ -1207,7 +1215,7 @@ per verify pass: draft {:.1} ms · verify {:.1} ms · MTP fill {:.1} ms · rollb
      Ok((n, tries, acc))
  }
@@ -3236,10 +3524,31 @@ index 582a612..3d89e6a 100644
      let arg_f = |i: usize| args.get(i).and_then(|s| s.parse::<f64>().ok());
      match args.first().map(String::as_str) {
 diff --git a/engine/src/model.rs b/engine/src/model.rs
-index 670fd4a..cb750b1 100644
+index 670fd4a..16f6f7a 100644
 --- a/engine/src/model.rs
 +++ b/engine/src/model.rs
-@@ -125,6 +125,9 @@ pub struct Model {
+@@ -4,6 +4,20 @@ use crate::pool;
+ use crate::quant;
+ use std::sync::Mutex;
+ 
++/// Como (0..n).map(f).collect(), entre todos los hilos si son bastantes.
++fn entre_todos<T: Send>(n: usize, f: impl Fn(usize) -> T + Sync) -> Vec<T> {
++    if n < 32 {
++        return (0..n).map(f).collect();
++    }
++    let v: Vec<std::sync::Mutex<Option<T>>> = (0..n).map(|_| std::sync::Mutex::new(None)).collect();
++    pool::get().run(n.div_ceil(8), |k| {
++        for i in k * 8..(k * 8 + 8).min(n) {
++            *v[i].lock().unwrap() = Some(f(i));
++        }
++    });
++    v.into_iter().map(|x| x.into_inner().unwrap().unwrap()).collect()
++}
++
+ struct OutPtr(*mut f32);
+ unsafe impl Send for OutPtr {}
+ unsafe impl Sync for OutPtr {}
+@@ -125,6 +139,9 @@ pub struct Model {
      router_bias: Vec<Option<Vec<f32>>>,
      router_scale: Vec<Option<Vec<f32>>>,
      exp_scale: Vec<Option<Vec<f32>>>,
@@ -3249,7 +3558,7 @@ index 670fd4a..cb750b1 100644
  }
  
  fn meta_u(g: &gguf::Gguf, arch: &str, key: &str) -> Result<usize, String> {
-@@ -149,6 +152,7 @@ impl Model {
+@@ -149,6 +166,7 @@ impl Model {
          let plain = arch != "qwen4exp";
          let mut maps = Vec::new();
          let mut t = HashMap::new();
@@ -3257,7 +3566,7 @@ index 670fd4a..cb750b1 100644
          for s in &gm.shards {
              let map = MappedFile::open(&s.path)?;
              for ti in &s.tensors {
-@@ -161,6 +165,9 @@ impl Model {
+@@ -161,6 +179,9 @@ impl Model {
                  let row_bytes = (ti.dims[0] / blk * bsz) as usize;
                  let start = (s.data_offset + ti.offset) as usize;
                  let ptr = unsafe { map.bytes().as_ptr().add(start) };
@@ -3267,7 +3576,7 @@ index 670fd4a..cb750b1 100644
                  t.insert(ti.name.clone(), W { ptr, ty: ti.ggml_type, cols, rows, row_bytes, grp: 0, gstride: 0 });
              }
              maps.push(map);
-@@ -226,6 +233,7 @@ impl Model {
+@@ -226,6 +247,7 @@ impl Model {
          let exp_scale: Vec<Option<Vec<f32>>> = (0..n_blocks).map(|l| t.get(&format!("blk.{l}.ffn_down_exps.scale")).map(|w| w.to_vec())).collect();
          let swa_base = meta.get(&format!("{a}.rope.freq_base_swa")).and_then(|v| v.as_f64()).unwrap_or(10000.0);
          let swa_rd = meta_u(meta, a, "rope.dimension_count_swa").unwrap_or(0);
@@ -3275,7 +3584,7 @@ index 670fd4a..cb750b1 100644
          let rope_freqs_swa: Vec<f64> = (0..swa_rd / 2).map(|i| swa_base.powf(-2.0 * i as f64 / swa_rd as f64)).collect();
          let rope_base = meta.get(&format!("{a}.rope.freq_base")).and_then(|v| v.as_f64()).unwrap_or(1e7);
          let rd = meta_u(meta, a, "rope.dimension_count").unwrap_or(head_dim);
-@@ -321,7 +329,8 @@ impl Model {
+@@ -321,7 +343,8 @@ impl Model {
              softcap: meta.get(&format!("{a}.final_logit_softcapping")).and_then(|v| v.as_f64()).unwrap_or(0.0) as f32,
              embed_scale: if a == "gemma4" { bf16_round((hidden as f32).sqrt()) } else { 1.0 },
          };
@@ -3285,7 +3594,24 @@ index 670fd4a..cb750b1 100644
      }
  
      pub fn attach(&mut self, path: &Path) -> Result<usize, String> {
-@@ -495,7 +504,30 @@ impl Model {
+@@ -474,15 +497,7 @@ impl Model {
+         };
+         let mx = score.iter().cloned().fold(f32::NEG_INFINITY, f32::max);
+         let mn = score.iter().cloned().fold(f32::INFINITY, f32::min);
+-        let mut idx: Vec<usize> = (0..p.len()).collect();
+-        idx.sort_by(|a, b| score[*b].total_cmp(&score[*a]).then(a.cmp(b)));
+-        let b = lam * (mx - mn);
+-        let keep = prot.min(c.n_used);
+-        if b > 0.0 && keep < c.n_used {
+-            let s = |e: usize| if resident(e) { score[e] + b } else { score[e] };
+-            idx[keep..].sort_by(|x, y| s(*y).total_cmp(&s(*x)).then(x.cmp(y)));
+-        }
+-        idx.truncate(c.n_used);
++        let idx = crate::cece_ritmo::elige(&score, lam * (mx - mn), prot, c.n_used, resident);
+         let sel: f32 = idx.iter().map(|&i| p[i]).sum();
+         let norm = if c.norm_topk || !c.sigmoid_gate { sel.max(1e-20) } else { 1.0 };
+         let es = self.exp_scale.get(l).and_then(|v| v.as_ref());
+@@ -495,7 +510,30 @@ impl Model {
          [self.wl(l, "ffn_gate_exps.weight").ty, self.wl(l, "ffn_up_exps.weight").ty, self.wl(l, "ffn_down_exps.weight").ty]
      }
  
@@ -3316,7 +3642,7 @@ index 670fd4a..cb750b1 100644
          let ff = self.cfg.expert_ff;
          let hid = self.cfg.hidden;
          let g = self.wl(l, "ffn_gate_exps.weight");
-@@ -515,6 +547,9 @@ impl Model {
+@@ -515,6 +553,9 @@ impl Model {
          if ne == 0 {
              return vec![0f32; hid];
          }
@@ -3326,7 +3652,7 @@ index 670fd4a..cb750b1 100644
          let pool = pool::get();
          let qm = if kernels::needs_q8(gate_w.ty) && !kernels::k_path(gate_w.ty, hid) { Some(kernels::quantize(m)) } else { None };
          let qk = if kernels::k_path(gate_w.ty, hid) && kernels::k_path(up_w.ty, hid) { Some(kernels::quantize_k(m)) } else { None };
-@@ -525,14 +560,13 @@ impl Model {
+@@ -525,14 +566,13 @@ impl Model {
          let mid_ptr = OutPtr(mid.as_mut_ptr());
          pool.run(ne * per1, |t| {
              let k = t / per1;
@@ -3343,7 +3669,7 @@ index 670fd4a..cb750b1 100644
                  };
                  let (g, u) = match &eb[k] {
                      Some(b) => (g + b[0][r], u + b[1][r]),
-@@ -550,15 +584,14 @@ impl Model {
+@@ -550,15 +590,14 @@ impl Model {
          let out_ptr = OutPtr(outs.as_mut_ptr());
          pool.run(ne * per2, |t| {
              let k = t / per2;
@@ -3361,7 +3687,7 @@ index 670fd4a..cb750b1 100644
                  };
                  let v = v + eb[k].as_ref().map(|b| b[2][r]).unwrap_or(0.0);
                  unsafe { out_ptr.write(k * hid + r, v) };
-@@ -584,6 +617,9 @@ impl Model {
+@@ -584,6 +623,9 @@ impl Model {
          let gate_w = self.wl(l, "ffn_gate_exps.weight");
          let up_w = self.wl(l, "ffn_up_exps.weight");
          let down_w = self.wl(l, "ffn_down_exps.weight");
@@ -3371,7 +3697,18 @@ index 670fd4a..cb750b1 100644
          let pool = pool::get();
          let mut used = vec![false; n_tok];
          for (_, list) in groups {
-@@ -607,7 +643,7 @@ impl Model {
+@@ -592,8 +634,8 @@ impl Model {
+             }
+         }
+         let kp = kernels::k_path(gate_w.ty, hid) && kernels::k_path(up_w.ty, hid);
+-        let qx: Vec<Option<kernels::Q8Act>> = (0..n_tok).map(|t| if used[t] && !kp && kernels::needs_q8(gate_w.ty) { Some(kernels::quantize(&ms[t * hid..(t + 1) * hid])) } else { None }).collect();
+-        let qxk: Vec<Option<kernels::Q8K>> = (0..n_tok).map(|t| if used[t] && kp { Some(kernels::quantize_k(&ms[t * hid..(t + 1) * hid])) } else { None }).collect();
++        let qx: Vec<Option<kernels::Q8Act>> = entre_todos(n_tok, |t| if used[t] && !kp && kernels::needs_q8(gate_w.ty) { Some(kernels::quantize(&ms[t * hid..(t + 1) * hid])) } else { None });
++        let qxk: Vec<Option<kernels::Q8K>> = entre_todos(n_tok, |t| if used[t] && kp { Some(kernels::quantize_k(&ms[t * hid..(t + 1) * hid])) } else { None });
+         let mut offs = Vec::with_capacity(groups.len());
+         let mut np = 0usize;
+         for (_, list) in groups {
+@@ -607,7 +649,7 @@ impl Model {
          let mid_ptr = OutPtr(mid.as_mut_ptr());
          pool.run(groups.len() * per1, |task| {
              let gi = task / per1;
@@ -3380,7 +3717,7 @@ index 670fd4a..cb750b1 100644
              let start = (task % per1) * chunk1;
              let end = (start + chunk1).min(ff);
              let mut scratch = Vec::new();
-@@ -618,11 +654,11 @@ impl Model {
+@@ -618,11 +660,11 @@ impl Model {
              let mut uv = vec![0f32; list.len()];
              for r in start..end {
                  if kp {
@@ -3396,7 +3733,17 @@ index 670fd4a..cb750b1 100644
                  }
                  let (bg, bu) = eb[gi].as_ref().map(|b| (b[0][r], b[1][r])).unwrap_or((0.0, 0.0));
                  for pi in 0..list.len() {
-@@ -639,7 +675,7 @@ impl Model {
+@@ -631,15 +673,15 @@ impl Model {
+             }
+         });
+         let dkp = kernels::k_path(down_w.ty, ff);
+-        let qmid: Vec<Option<kernels::Q8Act>> = (0..np).map(|p| if !dkp && kernels::needs_q8(down_w.ty) { Some(kernels::quantize(&mid[p * ff..(p + 1) * ff])) } else { None }).collect();
+-        let qmidk: Vec<Option<kernels::Q8K>> = (0..np).map(|p| if dkp { Some(kernels::quantize_k(&mid[p * ff..(p + 1) * ff])) } else { None }).collect();
++        let qmid: Vec<Option<kernels::Q8Act>> = entre_todos(np, |p| if !dkp && kernels::needs_q8(down_w.ty) { Some(kernels::quantize(&mid[p * ff..(p + 1) * ff])) } else { None });
++        let qmidk: Vec<Option<kernels::Q8K>> = entre_todos(np, |p| if dkp { Some(kernels::quantize_k(&mid[p * ff..(p + 1) * ff])) } else { None });
+         let chunk2 = 128usize;
+         let per2 = hid.div_ceil(chunk2);
+         let mut outs = vec![0f32; np * hid];
          let out_ptr = OutPtr(outs.as_mut_ptr());
          pool.run(groups.len() * per2, |task| {
              let gi = task / per2;
@@ -3405,7 +3752,7 @@ index 670fd4a..cb750b1 100644
              let start = (task % per2) * chunk2;
              let end = (start + chunk2).min(hid);
              let mut scratch = Vec::new();
-@@ -649,9 +685,9 @@ impl Model {
+@@ -649,9 +691,9 @@ impl Model {
              let mut dv = vec![0f32; list.len()];
              for r in start..end {
                  if dkp {
@@ -3417,11 +3764,51 @@ index 670fd4a..cb750b1 100644
                  }
                  let bd = eb[gi].as_ref().map(|b| b[2][r]).unwrap_or(0.0);
                  for pi in 0..list.len() {
+@@ -659,14 +701,25 @@ impl Model {
+                 }
+             }
+         });
++        // (cada palabra, lo suyo: en el mismo orden que de una en una)
++        let mut de: Vec<Vec<(usize, f32)>> = vec![Vec::new(); n_tok];
+         for (gi, (_, list)) in groups.iter().enumerate() {
+             for (pi, &(t, w)) in list.iter().enumerate() {
+-                let src = &outs[(offs[gi] + pi) * hid..(offs[gi] + pi + 1) * hid];
+-                for (d, s) in y[t * hid..(t + 1) * hid].iter_mut().zip(src) {
+-                    *d += w * s;
+-                }
++                de[t].push((offs[gi] + pi, w));
+             }
+         }
++        let y_ptr = OutPtr(y.as_mut_ptr());
++        pool.run(n_tok.div_ceil(16), |k| {
++            let y_ptr = &y_ptr;
++            for t in k * 16..(k * 16 + 16).min(n_tok) {
++                let d = unsafe { std::slice::from_raw_parts_mut(y_ptr.0.add(t * hid), hid) };
++                for &(p, w) in &de[t] {
++                    for (d, s) in d.iter_mut().zip(&outs[p * hid..(p + 1) * hid]) {
++                        *d += w * s;
++                    }
++                }
++            }
++        });
+         y
+     }
+     fn wl(&self, l: usize, name: &str) -> &W {
 diff --git a/engine/src/runtime.rs b/engine/src/runtime.rs
-index 653d9a3..64a596c 100644
+index 653d9a3..764e5d7 100644
 --- a/engine/src/runtime.rs
 +++ b/engine/src/runtime.rs
-@@ -44,6 +44,12 @@ fn write_usage(path: &Path, n_layer: usize, n_expert: usize, v: &[f32]) {
+@@ -11,6 +11,9 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+ use std::sync::{Arc, Mutex};
+ use std::time::Instant;
+ 
++#[path = "cece_leido.rs"]
++pub mod leido;
++
+ pub struct Engine {
+     pub model: Option<Arc<model::Model>>,
+     pub gpu: std::sync::Mutex<Option<GpuState>>,
+@@ -44,6 +47,12 @@ fn write_usage(path: &Path, n_layer: usize, n_expert: usize, v: &[f32]) {
  }
  
  impl Engine {
@@ -3434,7 +3821,7 @@ index 653d9a3..64a596c 100644
      pub fn save_usage(&self) {
          let snapshot = match &self.deep {
              Some(d) => Some(d.lock().unwrap_or_else(|e| e.into_inner()).usage()),
-@@ -85,7 +91,7 @@ pub fn await_warm(cancel: &AtomicBool) {
+@@ -85,7 +94,7 @@ pub fn await_warm(cancel: &AtomicBool) {
  
  pub fn start_ram_warm(e: &Engine) {
      let mut gpu = e.gpu.lock().unwrap_or_else(|p| p.into_inner());
@@ -3443,7 +3830,7 @@ index 653d9a3..64a596c 100644
          st.model.start_warm_reported();
      }
  }
-@@ -167,7 +173,7 @@ pub fn warm(engine: std::sync::Weak<Engine>) {
+@@ -167,7 +176,7 @@ pub fn warm(engine: std::sync::Weak<Engine>) {
              let (held, all) = st.model.cached_experts();
              crate::gmodel::warm_report_begin(all.saturating_sub(held));
          }
@@ -3452,7 +3839,7 @@ index 653d9a3..64a596c 100644
          total += filled;
          if mac {
              crate::gmodel::warm_report_at(total);
-@@ -175,7 +181,9 @@ pub fn warm(engine: std::sync::Weak<Engine>) {
+@@ -175,7 +184,9 @@ pub fn warm(engine: std::sync::Weak<Engine>) {
          if filled == 0 {
              if mac {
                  drop(bar);
@@ -3463,7 +3850,7 @@ index 653d9a3..64a596c 100644
              }
              ipc::log("info", format!("gpu cache filled with {total} experts in {:.1}s", t0.elapsed().as_secs_f64()));
              return;
-@@ -497,7 +505,32 @@ impl GpuState {
+@@ -497,7 +508,32 @@ impl GpuState {
          Ok((d[..acc].to_vec(), next))
      }
  
@@ -3497,7 +3884,7 @@ index 653d9a3..64a596c 100644
          let (s, c) = self.live.as_mut().ok_or("no active session")?;
          let mut toks = Vec::with_capacity(guess.len() + 1);
          toks.push(anchor);
-@@ -506,25 +539,33 @@ impl GpuState {
+@@ -506,25 +542,33 @@ impl GpuState {
          let lg = match self.model.forward_verify(s, &toks, false) {
              Ok(v) => v,
              Err(e) => {
@@ -3534,7 +3921,7 @@ index 653d9a3..64a596c 100644
      }
  
      fn mark(&mut self) -> Result<(), String> {
-@@ -563,6 +604,9 @@ pub fn find_model_file(id: &str) -> Option<PathBuf> {
+@@ -563,6 +607,9 @@ pub fn find_model_file(id: &str) -> Option<PathBuf> {
  }
  
  pub fn find_variant(id: &str, prefer: Option<&str>) -> Option<PathBuf> {
@@ -3544,7 +3931,7 @@ index 653d9a3..64a596c 100644
      let root = models_dir().join(id);
      let mut dirs = Vec::new();
      if let Some(p) = prefer.filter(|p| !p.is_empty() && !p.contains(['/', '\\', ':']) && p != &"..") {
-@@ -602,6 +646,9 @@ pub fn drafter_dir(id: &str) -> Option<PathBuf> {
+@@ -602,6 +649,9 @@ pub fn drafter_dir(id: &str) -> Option<PathBuf> {
      if std::env::var("LMX_NOTURBO").is_ok() {
          return None;
      }
@@ -3554,7 +3941,7 @@ index 653d9a3..64a596c 100644
      let rd = std::fs::read_dir(models_dir().join(id)).ok()?;
      rd.flatten().map(|e| e.path()).find(|p| p.is_dir() && p.file_name().and_then(|n| n.to_str()).map(|n| n == "turbo").unwrap_or(false) && p.join("model.safetensors").is_file() && p.join("config.json").is_file())
  }
-@@ -621,7 +668,7 @@ pub fn load(id: &str, threads: usize, context: usize, prefer: Option<&str>, turb
+@@ -621,7 +671,7 @@ pub fn load(id: &str, threads: usize, context: usize, prefer: Option<&str>, turb
      let path = find_variant(id, prefer).ok_or(format!("{id} is not downloaded yet"))?;
      let used = variant_at(id, &path);
      ipc::log("info", format!("loading {}", path.display()));
@@ -3563,7 +3950,7 @@ index 653d9a3..64a596c 100644
      let head = gguf::Gguf::open(&path)?;
      let tok = tokenizer::Tokenizer::from_gguf(&head)?;
      if head.get("general.architecture").and_then(|v| v.as_str()) == Some(deepseek::ARCH) {
-@@ -758,17 +805,17 @@ impl AgentMsg {
+@@ -758,17 +808,17 @@ impl AgentMsg {
      }
  }
  
@@ -3592,7 +3979,7 @@ index 653d9a3..64a596c 100644
  }
  
  fn seen_before(all: &[u32], most: usize) -> Vec<u32> {
-@@ -1835,7 +1882,7 @@ fn redo(id: &str) {
+@@ -1835,7 +1885,7 @@ fn redo(id: &str) {
      ipc::send(&Json::obj().set("type", "tokens").set("id", id).set("text", "").set("count", 0usize).set("think", false).set("redo", true));
  }
  
@@ -3601,18 +3988,27 @@ index 653d9a3..64a596c 100644
      if let Some(d) = &engine.deep {
          return deep_turn(engine, d, id, ids, params, cancel, base_len);
      }
-@@ -1935,8 +1982,10 @@ fn turn_once(engine: &Engine, id: &str, ids: &[u32], params: &GenParams, cancel:
+@@ -1913,6 +1963,8 @@ fn turn_once(engine: &Engine, id: &str, ids: &[u32], params: &GenParams, cancel:
+             if let Some(st) = gpu_guard.as_mut() {
+                 if let Err(e) = st.mark_base() {
+                     ipc::log("error", format!("GPU base snapshot failed: {e}"));
++                } else {
++                    leido::tras_base(st);
+                 }
+             }
+         }
+@@ -1935,8 +1987,10 @@ fn turn_once(engine: &Engine, id: &str, ids: &[u32], params: &GenParams, cancel:
      let (mut ema, mut cool) = (3.0f32, if has_df { 3usize } else { 0 });
      let mut rest = 8usize;
      let (mut rate_s, mut rate_p, mut tries) = (0f64, 0f64, 0usize);
 +    let mut seguidas = 0usize; // (cuántas veces seguidas se ha propuesto: de vez en cuando se mira otra vez cuánto se tarda sin proponer)
      if let Some(st) = gpu_guard.as_mut() {
          st.model.writing = true;
-+        let _ = st.model.take_stats(1); // (lo que se apunte desde aquí es de escribir)
++        crate::cece::leyo(ids.len() - reused, reused, ttft_ms, st.model.take_stats(ids.len() - reused)); // (lo que se apunte desde aquí es de escribir)
          st.trail = None;
          st.stop = Some(Arc::clone(cancel));
      }
-@@ -1992,6 +2041,7 @@ fn turn_once(engine: &Engine, id: &str, ids: &[u32], params: &GenParams, cancel:
+@@ -1992,6 +2046,7 @@ fn turn_once(engine: &Engine, id: &str, ids: &[u32], params: &GenParams, cancel:
              written.pop();
          }
      }
@@ -3620,7 +4016,7 @@ index 653d9a3..64a596c 100644
      'gen: while !cancelled && out.n < max_tokens {
          if watch && out.strays(params.plain) {
              break;
-@@ -2021,8 +2071,8 @@ fn turn_once(engine: &Engine, id: &str, ids: &[u32], params: &GenParams, cancel:
+@@ -2021,8 +2076,8 @@ fn turn_once(engine: &Engine, id: &str, ids: &[u32], params: &GenParams, cancel:
              written.push(t);
              let guess = if out.call.is_some() { seen_before(&written, left.min(7)) } else { Vec::new() };
              if guess.len() >= 2 {
@@ -3631,7 +4027,7 @@ index 653d9a3..64a596c 100644
                          for &a in &acc {
                              if stops.contains(&a) {
                                  break 'gen;
-@@ -2040,6 +2090,35 @@ fn turn_once(engine: &Engine, id: &str, ids: &[u32], params: &GenParams, cancel:
+@@ -2040,6 +2095,35 @@ fn turn_once(engine: &Engine, id: &str, ids: &[u32], params: &GenParams, cancel:
                  continue;
              }
          }
@@ -3667,7 +4063,7 @@ index 653d9a3..64a596c 100644
          if has_df && cool == 0 {
              let st = gpu_guard.as_mut().unwrap();
              let k = left.min(7);
-@@ -2057,6 +2136,10 @@ fn turn_once(engine: &Engine, id: &str, ids: &[u32], params: &GenParams, cancel:
+@@ -2057,6 +2141,10 @@ fn turn_once(engine: &Engine, id: &str, ids: &[u32], params: &GenParams, cancel:
                          tries = 0;
                      } else if tries >= 6 {
                          rest = 8;
@@ -3678,7 +4074,7 @@ index 653d9a3..64a596c 100644
                      }
                      for &a in &acc {
                          if stops.contains(&a) {
-@@ -2083,6 +2166,9 @@ fn turn_once(engine: &Engine, id: &str, ids: &[u32], params: &GenParams, cancel:
+@@ -2083,6 +2171,9 @@ fn turn_once(engine: &Engine, id: &str, ids: &[u32], params: &GenParams, cancel:
              lg = lg.map(|l| weary(&l, &heard));
          }
          let dt = ts.elapsed().as_secs_f64();
@@ -3688,7 +4084,7 @@ index 653d9a3..64a596c 100644
          rate_p = if rate_p == 0.0 { 1.0 / dt.max(1e-6) } else { 0.8 * rate_p + 0.2 / dt.max(1e-6) };
          next = lg.as_ref().map(|lg| pick(lg, &mut rng, out.raw.trim().is_empty()));
          if cool > 0 {
-@@ -2092,6 +2178,9 @@ fn turn_once(engine: &Engine, id: &str, ids: &[u32], params: &GenParams, cancel:
+@@ -2092,6 +2183,9 @@ fn turn_once(engine: &Engine, id: &str, ids: &[u32], params: &GenParams, cancel:
              }
          }
      }
@@ -3698,3 +4094,52 @@ index 653d9a3..64a596c 100644
      cancelled |= cancel.load(Ordering::Relaxed);
      if watch && !cancelled && out.strays(params.plain) {
          strayed = out.lead();
+@@ -2118,6 +2212,10 @@ fn turn_once(engine: &Engine, id: &str, ids: &[u32], params: &GenParams, cancel:
+             out.calls.extend(parse_lfm_calls(&buf));
+         } else if let Some(c) = parse_call(&buf) {
+             out.calls.push(c);
++        } else if !buf.trim().is_empty() && !cancelled {
++            let t = format!("<tool_call>{buf}"); // (sin cerrar, y escrita de otra forma: tal cual)
++            out.raw.push_str(&t);
++            ipc::send(&Json::obj().set("type", "tokens").set("id", id).set("text", t).set("count", 0usize).set("think", false));
+         }
+     }
+     let n = out.n;
+@@ -3364,6 +3462,11 @@ impl<'a> Out<'a> {
+                     self.calls.extend(parse_lfm_calls(&s));
+                 } else if let Some(c) = parse_call(&s) {
+                     self.calls.push(c);
++                } else {
++                    // (escrita de otra forma, como en JSON: tal cual, que la entienda quien la pidió)
++                    let t = format!("<tool_call>{s}</tool_call>");
++                    self.raw.push_str(&t);
++                    ipc::send(&Json::obj().set("type", "tokens").set("id", self.id).set("text", t).set("count", 0usize).set("think", false));
+                 }
+                 ipc::send(&Json::obj().set("type", "tool_prep").set("id", self.id).set("state", "end").set("count", self.n - self.told));
+                 return;
+diff --git a/engine/src/tokenizer.rs b/engine/src/tokenizer.rs
+index 889fde0..58a9d54 100644
+--- a/engine/src/tokenizer.rs
++++ b/engine/src/tokenizer.rs
+@@ -219,11 +219,19 @@ impl Tokenizer {
+             if self.style == ChatStyle::DeepSeek {
+                 m.insert(said_key("", content, calls), ids.to_vec());
+             }
+-            m.insert(said_key(reasoning, content, calls), ids.to_vec());
++            let k = said_key(reasoning, content, calls);
++            crate::cece::dicho(k, ids);
++            m.insert(k, ids.to_vec());
+         }
+     }
+ 
+-    fn recall(&self, m: &ChatMessage) -> Option<Vec<u32>> {
++    pub fn recuerda_dicho(&self, k: u64, ids: &[u32]) {
++        if let Ok(mut m) = self.said.lock() {
++            m.insert(k, ids.to_vec());
++        }
++    }
++
++    pub fn recall(&self, m: &ChatMessage) -> Option<Vec<u32>> {
+         let said = self.said.lock().ok()?;
+         said.get(&said_key(&m.reasoning, &m.content, &m.tool_calls)).or_else(|| said.get(&said_key("", &m.content, &m.tool_calls))).cloned()
+     }

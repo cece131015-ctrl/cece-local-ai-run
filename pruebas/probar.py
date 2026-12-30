@@ -7,7 +7,7 @@ Solo usa la biblioteca estándar de Python.  Usa una carpeta de datos nueva con 
 probar también las rutas.  --modelos: carpeta con los GGUF de prueba (rama datos-pruebas); --nucleo: carpeta donde se
 compilaron las herramientas del núcleo (cmake -S nucleo -DCECE_NUCLEO_HERRAMIENTAS=ON).
 """
-import argparse, functools, http.server, json, os, pathlib, platform, re, shlex, shutil, signal, socket, struct, subprocess, sys, tempfile, threading, time, urllib.parse
+import argparse, functools, http.server, json, os, pathlib, platform, re, shlex, shutil, signal, socket, struct, subprocess, sys, tempfile, threading, time, urllib.parse, urllib.request
 
 for _f in (sys.stdout, sys.stderr):  # en Windows la consola de Python va en cp1252 y no sabe escribir ✓, ñ...
     try:
@@ -3430,6 +3430,139 @@ def probar_fast(modelo):
         shutil.rmtree(casa, ignore_errors=True)
 
 
+# 🏁 Un motor rápido de mentira: apunta lo que le piden y contesta una frase.
+RAPIDO_DE_MENTIRA = r'''#!/usr/bin/env python3
+import json, os, socketserver, sys
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+a = sys.argv[1:]
+if "--version" in a: print("cece-fast 0"); sys.exit(0)
+if "fast" not in a: sys.exit(1)
+apunta = lambda j: open(os.environ["FALSO_LOG"], "a", encoding="utf-8").write(json.dumps(j, ensure_ascii=False) + "\n")
+apunta({"abre": a})
+class S(BaseHTTPRequestHandler):
+    def log_message(self, *x): pass
+    def manda(self, b):
+        self.send_response(200); self.send_header("Content-Length", str(len(b))); self.end_headers(); self.wfile.write(b)
+    def do_GET(self): self.manda(b"{}")
+    def do_POST(self):
+        j = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        apunta(dict(j, ruta=self.path))
+        if self.path != "/v1/chat/completions": return self.manda(b"{}")
+        self.send_response(200); self.send_header("Content-Type", "text/event-stream"); self.end_headers()
+        dice = "Un saludo" if "Name this conversation" in str(j["messages"][-1]["content"]) else "Hola, aquí estoy."
+        fin = {"choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}], "usage": {"prompt_tokens": 100, "completion_tokens": 5, "prompt_tokens_details": {"cached_tokens": 40}},
+               "timings": {"prompt_per_second": 300.0, "predicted_per_second": 50.0}}
+        for x in ({"choices": [{"index": 0, "delta": {"content": dice}}]}, fin): self.wfile.write(("data: " + json.dumps(x) + "\n\n").encode())
+        self.wfile.write(b"data: [DONE]\n\n")
+class Srv(ThreadingHTTPServer):
+    def server_bind(self):  # (sin preguntar cómo se llama este equipo: en un Mac de GitHub tarda medio minuto)
+        socketserver.TCPServer.server_bind(self)
+        self.server_name, self.server_port = "aqui", self.server_address[1]
+s = Srv(("127.0.0.1", int(a[a.index("--port") + 1])), S)
+print("[cece] turbo false\n[cece] ready", file=sys.stderr, flush=True)
+s.serve_forever()
+'''
+
+
+def probar_ya_leido(modelo):
+    """📌 El motor rápido no lee dos veces lo mismo: lo fijo va delante y con su medida, los recados no cambian el principio, y lo de una charla borrada se borra.
+    🔌 Los complementos de otros arrancan por detrás; ⚡ y al empezar a escribir se abre el modelo."""
+    if os.name == "nt" or not modelo:
+        return
+    casa = pathlib.Path(tempfile.mkdtemp(prefix="cece-leido-"))
+    datos, falso, reg = casa / "datos", casa / "gigant", casa / "pedidos.jsonl"
+    falso.write_text(RAPIDO_DE_MENTIRA, encoding="utf-8")
+    falso.chmod(0o755)
+    reg.write_text("")
+    lento = casa / "lento.py"
+    lento.write_text('''import json, sys, time
+time.sleep(4)
+for l in sys.stdin:
+    j = json.loads(l)
+    if "id" not in j: continue
+    r = {"tools": [{"name": "del_reves", "description": "Reverses a text.", "inputSchema": {"type": "object", "properties": {"t": {"type": "string"}}}}]} if j["method"] == "tools/list" else {"protocolVersion": "2025-06-18", "capabilities": {}}
+    print(json.dumps({"jsonrpc": "2.0", "id": j["id"], "result": r}), flush=True)
+''', encoding="utf-8")
+    env = dict(ENV, CECE_HOME=str(datos), CECE_GIGANT=str(falso), CECE_PRUEBA_FAST="1", FALSO_LOG=str(reg), NO_PROXY="127.0.0.1", no_proxy="127.0.0.1")
+    pedidos = lambda: [json.loads(l) for l in reg.read_text(encoding="utf-8").splitlines()]
+    plano = lambda j: "\n".join(f"[{m['role']}]{m['content']}" for m in j["messages"])
+    srv = None
+    try:
+        prog(["settings", "motor", "gigant-fast"], env=env)
+        prog(["settings", "pensar", "alto"], env=env)
+        c, s = prog(["plugins", "add", "lento", sys.executable, str(lento), "--yes"], env=env)
+        with socket.socket() as x: x.bind(("127.0.0.1", 0)); puerto = x.getsockname()[1]
+        srv = subprocess.Popen([PROGRAMA, "serve", str(modelo), "--port", str(puerto), "--sin-movil", "--sin-revisar", "--sin-color"], env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        tok = {}
+
+        def pide(ruta, cuerpo=None, metodo=None):
+            for _ in range(120):
+                try:
+                    q = urllib.request.Request(f"http://127.0.0.1:{puerto}{ruta}", data=json.dumps(cuerpo).encode() if cuerpo is not None else None, method=metodo, headers={"Content-Type": "application/json", **tok})
+                    return urllib.request.build_opener(urllib.request.ProxyHandler({})).open(q, timeout=120).read().decode("utf-8", "replace")
+                except urllib.error.URLError as e:
+                    if isinstance(e, urllib.error.HTTPError): return e.read().decode("utf-8", "replace")
+                    time.sleep(0.25)
+            return ""
+
+        tok["X-Cece-Token"] = re.search(r'TOKEN\s*=\s*"([^"]+)"', pide("/")).group(1)
+        # ⚡ Al empezar a escribir (y nada más): el modelo ya se abre.
+        pide("/api/adelantar", {"modelo": "", "modo": ""})
+        for _ in range(60):
+            if pedidos(): break
+            time.sleep(0.25)
+        comprobar("⚡ al empezar a escribir se abre el modelo, sin preguntarle nada", 0, json.dumps(pedidos()), 0, ['"abre": ["fast"', '"--keep"'], ['"messages"'])
+
+        def di(texto, chat=""):
+            t0 = time.time()
+            evs = [json.loads(l[6:]) for l in pide("/api/chat", {"mensaje": texto, "chat": chat, "nivel": "", "memoria": True, "web": True, "modo": "estandar"}).splitlines() if l.startswith("data: {")]
+            return next((e["chat"] for e in evs if e.get("tipo") == "inicio"), ""), time.time() - t0
+
+        a, primera = di("hola")
+        a, _ = di("explica que es una matriz", a)
+        b, _ = di("cuenta un chiste sobre gatos")
+        v = [j for j in pedidos() if j.get("ruta") == "/v1/chat/completions"]
+        fijo = [plano(j).encode()[:len("[system]") + j.get("cece_base", 0)] for j in v]
+        todas = f"peticiones {len(v)} · fijo igual: {len(set(fijo)) == 1 and len(fijo[0]) > 3000} · con las herramientas: {b'leer_archivo(' in fijo[0] and b'</tool_response>' in fijo[0]} · sin la carpeta ni la fecha: {b'Work folder' not in fijo[0] and b'Today' not in fijo[0]}"
+        todas += f" · y detrás van: {all('Work folder' in plano(j) and 'Today: ' in plano(j) for j in v)} · el nivel, siempre el mismo: {[j.get('reasoning_effort') for j in v] == ['high'] * len(v)}"
+        rec = [j for j in v if j.get("cece_errand")]
+        todas += f" · recados: {len(rec) >= 2 and all('[Notice from the app' in j['messages'][-1]['content'] and j.get('cece_no_think') for j in rec)} · la pregunta piensa: {[bool(j.get('cece_no_think')) for j in v if not j.get('cece_errand')]}"
+        todas += f" · cada uno de su charla: {sorted({j.get('cece_chat') for j in v}) == sorted([a, b])}"
+        comprobar("📌 lo fijo de las instrucciones va delante, medido y siempre igual; el título y las notas no cambian el principio", 0, todas, 0,
+                  ["fijo igual: True", "con las herramientas: True", "sin la carpeta ni la fecha: True", "y detrás van: True", "el nivel, siempre el mismo: True", "recados: True", "la pregunta piensa: [True, False, False]", "cada uno de su charla: True"])
+        # 🔌 La primera vez se espera a un complemento nuevo; después ya se sabe qué trae, y arranca por detrás.
+        memo = (datos / "mcp-herramientas.json").read_text(encoding="utf-8")
+        srv.kill(); srv.wait()
+        srv = subprocess.Popen([PROGRAMA, "serve", str(modelo), "--port", str(puerto), "--sin-movil", "--sin-revisar", "--sin-color"], env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        tok["X-Cece-Token"] = re.search(r'TOKEN\s*=\s*"([^"]+)"', pide("/")).group(1)
+        _, segunda = di("hola otra vez")
+        ult = [j for j in pedidos() if j.get("ruta") == "/v1/chat/completions" and not j.get("cece_errand")]
+        # (en 2.048 palabras de contexto no siempre caben todas: lo que importa es que lo fijo sea igual que cuando estaba arrancado)
+        igual = len(ult) == 4 and plano(ult[-1]).encode()[:len("[system]") + ult[-1].get("cece_base", 0)] == fijo[0]
+        comprobar("🔌 los complementos de otros no hacen esperar (menos la primera vez), y el modelo los conoce igual", c, f"primera {primera:.1f} s, segunda {segunda:.1f} s · la primera espera: {primera > 4} · la segunda no: {segunda < 3.5} · "
+                  f"lo conoce igual: {igual} · apuntado sin sus claves: {'del_reves' in memo and 'lento.py' not in memo}", 0, ["la primera espera: True", "la segunda no: True", "lo conoce igual: True", "apuntado sin sus claves: True"])
+        # 🗑 Lo que se guarda leído de una charla se va con ella, y lo de todas al olvidar un recuerdo.
+        d = datos / "fast" / "leido" / "0123456789abcdef"
+        d.mkdir(parents=True)
+        for n in (f"c-{a}.bin", f"c-{b}.bin", "c-otra.bin", "i-00.bin"): (d / n).write_text("x")
+        pide(f"/api/chats/{a}", metodo="DELETE")
+        uno = sorted(x.name for x in d.iterdir())
+        prog(["chats", "borrar", b], env=env)
+        dos = sorted(x.name for x in d.iterdir())
+        avisado = [j.get("chat") for j in pedidos() if j.get("ruta") == "/forget"]
+        di("olvida que me gustan los gatos")
+        tres = sorted(x.name for x in d.iterdir())
+        comprobar("🗑 al borrar una charla, tampoco queda lo que había leído de ella", 0, f"{uno == sorted([f'c-{b}.bin', 'c-otra.bin', 'i-00.bin'])} {dos == ['c-otra.bin', 'i-00.bin']} {tres == ['i-00.bin']} avisado {avisado == [a]}", 0, ["True True True avisado True"])
+        srv.kill(); srv.wait(); srv = None
+        prog(["settings", "keep-read", "no"], env=env)
+        n = len(pedidos())
+        c, s = prog(["chat", str(modelo), "--sin-revisar", "--max", "8"], env=env, entrada="hola\n", timeout=120)
+        comprobar("📌 apagado, no guarda nada y borra lo que había", c, s + f"\nabre con --keep: {any('--keep' in j['abre'] for j in pedidos()[n:] if 'abre' in j)} · queda: {(datos / 'fast' / 'leido').exists()}", 0, ["Hola, aquí estoy.", "abre con --keep: False · queda: False"])
+    finally:
+        if srv: srv.kill(); srv.wait()
+        shutil.rmtree(casa, ignore_errors=True)
+
+
 def probar_al_dia(repo):
     """🔄 Cece se pone al día sola (aquí, sin instalar nada: no está en su carpeta) y el robot que trae las versiones del motor rápido."""
     import http.client
@@ -4201,6 +4334,7 @@ def main():
         if (m / "prueba-moe-F16.gguf").is_file():
             probar_dflash(m / "prueba-moe-F16.gguf")
             probar_fast(m / "lmx-qwen35moe-Q4_K_M.gguf")
+            probar_ya_leido(m / "lmx-qwen35moe-Q4_K_M.gguf")
             probar_enlaces(m / "prueba-moe-F16.gguf")
             probar_tuneles(m / "prueba-moe-F16.gguf")
         probar_voz()

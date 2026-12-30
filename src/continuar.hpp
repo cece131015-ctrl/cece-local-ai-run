@@ -130,6 +130,8 @@ Respuesta responder_entero(R && responder, uint32_t ctx, const std::function<int
         const Respuesta x = responder(v, sistema, sin_pensar, 0, olv);
         if (!unido) unir();
         g_destino = fuera;
+        // (la velocidad, la de escribir: lo que se tarda en volver a leer no cuenta)
+        if (r.tok_s > 0 && x.tok_s > 0 && r.tokens + x.tokens > 0) r.tok_s = (r.tokens + x.tokens) / (r.tokens / r.tok_s + x.tokens / x.tok_s);
         r.tokens += x.tokens;
         r.segundos += x.segundos;
         r.parada = x.parada;
@@ -142,7 +144,7 @@ Respuesta responder_entero(R && responder, uint32_t ctx, const std::function<int
     if (vueltas > 0) {
         r.texto = recortar(escrito);
         if (r.bucle && VigiaBucle::quitar_repeticion(r.texto)) r.texto = recortar(r.texto);
-        if (r.segundos > 0) r.tok_s = r.tokens / r.segundos;
+        if (r.tok_s <= 0 && r.segundos > 0) r.tok_s = r.tokens / r.segundos;
     }
     return r;
 }

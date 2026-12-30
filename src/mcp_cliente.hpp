@@ -11,12 +11,15 @@
 
 #include <nlohmann/json.hpp>
 
+#include <atomic>
 #include <condition_variable>
 #include <deque>
 #include <map>
 #include <memory>
 #include <mutex>
+#include <set>
 #include <thread>
+#include <vector>
 
 #if !defined(_WIN32)
 #  include <csignal>
@@ -332,15 +335,43 @@ class ClienteMCP {
         return guardar(c);
     }
 
-    // The tools of the ones that are on (it starts them: the first time, npx downloads them).
+    // The tools of the ones that are on.  The ones it already knows (from last time) are given at once, and their servers start behind, all at the
+    // same time: with five of them, one after another, «hello» had to wait for twelve seconds.  A new one is waited for (npx downloads it).
     std::vector<HerramientaMCP> herramientas() {
-        std::vector<HerramientaMCP> v;
         const json c = configuracion();
-        for (const auto & [n, x] : c["mcpServers"].items()) {
-            if (x.value("disabled", false)) continue;
-            std::string err;
-            if (const auto s = conseguir(n, x, err)) for (const auto & h : s->herramientas) v.push_back(h);
+        std::vector<std::pair<std::string, json>> van;
+        for (const auto & [n, x] : c["mcpServers"].items()) if (!x.value("disabled", false)) van.push_back({n, x});
+        std::vector<std::vector<HerramientaMCP>> de(van.size());
+        std::vector<std::thread> esperan;
+        const json sabidas = memo();
+        for (size_t i = 0; i < van.size(); ++i) {
+            const auto & [n, x] = van[i];
+            const std::string firma = firma_de(x);
+            {
+                std::lock_guard<std::mutex> l(mu_);
+                if (const auto it = vivos_.find(n); it != vivos_.end() && it->second->firma == firma && !it->second->proceso.acabo()) { de[i] = it->second->herramientas; continue; }
+                if (const auto it = fallos_.find(n); it != fallos_.end() && it->second.firma == firma && std::chrono::steady_clock::now() - it->second.cuando < std::chrono::seconds(60)) continue;
+            }
+            if (sabidas.contains(n) && sabidas[n].is_object() && sabidas[n].value("firma", "") == huella(firma)) {
+                for (const auto & t : sabidas[n].value("herramientas", json::array())) {
+                    HerramientaMCP h;
+                    h.servidor = n;
+                    h.nombre = t.value("nombre", "");
+                    h.interno = t.value("interno", "");
+                    h.descripcion = t.value("descripcion", "");
+                    h.esquema = t.contains("esquema") ? t["esquema"] : json::object();
+                    if (!h.nombre.empty() && !h.interno.empty()) de[i].push_back(h);
+                }
+                if (!de[i].empty()) { por_detras(n, x); continue; }
+            }
+            esperan.emplace_back([this, &de, i, n = n, x = x] {
+                std::string err;
+                if (const auto s = conseguir(n, x, err)) de[i] = s->herramientas;
+            });
         }
+        for (auto & h : esperan) h.join();
+        std::vector<HerramientaMCP> v;
+        for (const auto & d : de) v.insert(v.end(), d.begin(), d.end());
         return v;
     }
     std::string ejecutar(const std::string & interno, const json & args) {
@@ -388,6 +419,11 @@ class ClienteMCP {
         return a;
     }
     void parar() {
+        cerrando_ = true;
+        std::vector<std::thread> t;
+        { std::lock_guard<std::mutex> l(mu_detras_); t.swap(detras_); }
+        for (auto & h : t) h.join();
+        cerrando_ = false;
         std::lock_guard<std::mutex> l(mu_);
         vivos_.clear();
     }
@@ -399,13 +435,14 @@ class ClienteMCP {
         std::string firma;
         std::mutex mu;
         int id = 0;
+        const std::atomic<bool> * cerrando = nullptr;
         bool pedir(const std::string & metodo, const json & params, int segundos, json & r, std::string & err) {
             std::lock_guard<std::mutex> l(mu);
             const int yo = ++id;
             if (!proceso.escribir(json({{"jsonrpc", "2.0"}, {"id", yo}, {"method", metodo}, {"params", params}}).dump(-1, ' ', false, json::error_handler_t::replace))) { err = "it closed"; return false; }
             const auto fin = std::chrono::steady_clock::now() + std::chrono::seconds(segundos);
             std::string t;
-            while (std::chrono::steady_clock::now() < fin && !hay_que_parar()) {
+            while (std::chrono::steady_clock::now() < fin && !hay_que_parar() && !(cerrando && cerrando->load())) {
                 if (!proceso.linea(t, 200)) {
                     if (proceso.acabo()) { err = "it closed"; return false; }
                     continue;
@@ -439,8 +476,45 @@ class ClienteMCP {
         return true;
     }
 
+    static std::string firma_de(const json & x) { return x.value("command", "") + x.value("args", json::array()).dump() + x.value("env", json::object()).dump(); }
+    static std::string huella(const std::string & firma) {  // (what's kept is this: the signature may have tokens)
+        uint64_t h = 1469598103934665603ull;
+        for (unsigned char c : firma) h = (h ^ c) * 1099511628211ull;
+        char t[24];
+        std::snprintf(t, sizeof t, "%016llx", (unsigned long long) h);
+        return t;
+    }
+    // 🔌 The tools of each server, as they were last time.
+    static fs::path archivo_memo() { return carpeta_datos() / "mcp-herramientas.json"; }
+    static json memo() {
+        std::string t;
+        const json j = leer_archivo(archivo_memo(), t) ? json::parse(t, nullptr, false) : json::object();
+        return j.is_object() ? j : json::object();
+    }
+    void apuntar(const std::string & n, const std::string & firma, const std::vector<HerramientaMCP> & hs) {
+        json a = json::array();
+        for (const auto & h : hs) a.push_back({{"nombre", h.nombre}, {"interno", h.interno}, {"descripcion", h.descripcion}, {"esquema", h.esquema}});
+        const json suyo = {{"firma", huella(firma)}, {"herramientas", a}};
+        static std::mutex mu;
+        std::lock_guard<std::mutex> l(mu);
+        json j = memo();
+        if (j.contains(n) && j[n] == suyo) return;
+        j[n] = suyo;
+        (void) escribir_archivo(archivo_memo(), j.dump(-1, ' ', false, json::error_handler_t::replace));
+    }
+    void por_detras(const std::string & n, const json & x) {
+        std::lock_guard<std::mutex> l(mu_detras_);
+        if (cerrando_ || !arrancando_.insert(n).second) return;
+        detras_.emplace_back([this, n, x] {
+            std::string err;
+            (void) conseguir(n, x, err);
+            std::lock_guard<std::mutex> l2(mu_detras_);
+            arrancando_.erase(n);
+        });
+    }
+
     std::shared_ptr<Servidor> conseguir(const std::string & n, const json & x, std::string & err) {
-        const std::string firma = x.value("command", "") + x.value("args", json::array()).dump() + x.value("env", json::object()).dump();
+        const std::string firma = firma_de(x);
         std::shared_ptr<std::mutex> turno;
         {
             std::lock_guard<std::mutex> l(mu_);
@@ -457,6 +531,7 @@ class ClienteMCP {
         }
         auto s = std::make_shared<Servidor>();
         s->firma = firma;
+        s->cerrando = &cerrando_;
         std::vector<std::string> args = {x.value("command", "")};
         for (const auto & a : x.value("args", json::array())) if (a.is_string()) args.push_back(a.get<std::string>());
         std::map<std::string, std::string> env;
@@ -496,6 +571,7 @@ class ClienteMCP {
         std::lock_guard<std::mutex> l(mu_);
         if (!ok) { fallos_[n] = {firma, err, std::chrono::steady_clock::now()}; return nullptr; }
         fallos_.erase(n);
+        apuntar(n, firma, s->herramientas);
         vivos_[n] = s;
         return s;
     }
@@ -504,6 +580,10 @@ class ClienteMCP {
     std::map<std::string, std::shared_ptr<Servidor>> vivos_;
     std::map<std::string, std::shared_ptr<std::mutex>> turnos_;
     std::map<std::string, Fallo> fallos_;
+    std::atomic<bool> cerrando_{false};
+    std::mutex mu_detras_;
+    std::vector<std::thread> detras_;
+    std::set<std::string> arrancando_;
 };
 
 }  // namespace cece

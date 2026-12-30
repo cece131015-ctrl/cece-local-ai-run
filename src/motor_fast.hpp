@@ -17,6 +17,8 @@
 #include "motor_magnitude.hpp"
 #include "velocidades.hpp"
 
+#include <cpp-httplib/httplib.h>
+
 #include <set>
 #include <string>
 #include <vector>
@@ -42,7 +44,8 @@ inline fs::path carpeta_fast() {
     return c;
 }
 
-// ¿Este cece-gigant lo lleva dentro?  (Se le pregunta una vez.  Los de antes de la 6.8, y los de Mac y ARM, no.)
+// ¿Este cece-gigant lo lleva dentro?  (Se le pregunta una vez y se apunta: es un programa grande, y abrirlo solo para eso era un segundo más de
+// espera cada vez que se abría Cece.  Los de antes de la 6.8, y los de Mac y ARM, no.)
 inline bool fast_disponible(std::string * por_que = nullptr) {
     if (!magnitude_disponible(por_que)) return false;
     static std::mutex mu;
@@ -52,6 +55,8 @@ inline bool fast_disponible(std::string * por_que = nullptr) {
     const std::string clave = ruta_txt(exe) + "|" + std::to_string((unsigned long long) fs::file_size(exe, ec)) + "|" + std::to_string((long long) fs::last_write_time(exe, ec).time_since_epoch().count());
     std::lock_guard<std::mutex> l(mu);
     auto it = sabido.find(clave);
+    const fs::path nota = carpeta_datos() / "tmp" / "cece-gigant.txt";
+    if (std::string t; it == sabido.end() && leer_archivo(nota, t) && t == clave + "|si") it = sabido.emplace(clave, true).first;
     if (it == sabido.end()) {
         const fs::path f = carpeta_datos() / "registros" / "gigant-fast.log";
         std::string err, t;
@@ -64,6 +69,7 @@ inline bool fast_disponible(std::string * por_que = nullptr) {
         if (hay_que_parar()) return false;
         (void) leer_archivo(f, t);
         it = sabido.emplace(clave, contiene(t, "cece-fast")).first;
+        if (it->second) { fs::create_directories(nota.parent_path(), ec); (void) escribir_archivo(nota, clave + "|si"); }
     }
     if (!it->second && por_que) *por_que = "this copy of cece-gigant doesn't have it (only on Windows and Linux with x64): run the installer again";
     return it->second;
@@ -80,7 +86,7 @@ inline const Proveedor & proveedor_fast() {
     return p;
 }
 
-inline constexpr const char * kFastVersion = "9e79fe7-7";  // (el commit de CMakeLists.txt y cuántas veces ha cambiado lo que puede)
+inline constexpr const char * kFastVersion = "9e79fe7-8";  // (el commit de CMakeLists.txt y cuántas veces ha cambiado lo que puede)
 
 // ⚡ Su borrador («Turbo», un DFlash2 en safetensors): solo existe para Qwen4 35B A3B.  Se baja con «cece dflash MODELO».
 namespace turbo {
@@ -97,6 +103,7 @@ inline bool puesto() {
 struct OpcionesFast {
     bool exacto = false;       // --precision strict: los expertos que tocan, estén donde estén
     bool especulativa = true;  // con su borrador, si está
+    bool recordar = true;      // guarda en el disco lo que ya ha leído (ajuste «recordar-leido»)
     int espera_s = 1800;
 };
 
@@ -161,6 +168,7 @@ class MotorFast : public MotorLocal {
         else if (g && !g->descripcion.empty()) args.insert(args.end(), {"--device", g->descripcion});
         if (g && g->integrada && !de_prueba()) args.push_back("--any-card");
         if (o.exacto) args.push_back("--exact");
+        if (o.recordar) args.insert(args.end(), {"--keep", ruta_txt(carpeta_fast() / "leido")});  // 📌 lo ya leído, en el disco: no se lee dos veces
         if (!o.especulativa) args.push_back("--no-copy");  // (✍ sin borrador escribe varias de golpe copiando de la conversación: cece_copia.rs)
         const bool con_turbo = o.especulativa && turbo::vale(m) && turbo::puesto();
         if (con_turbo) args.insert(args.end(), {"--draft", ruta_txt(turbo::carpeta())});
@@ -190,6 +198,15 @@ class MotorFast : public MotorLocal {
                 (de_prueba() ? " · CPU" : " · GPU + RAM" + (g ? " · 🎮 " + nombre_gpu(*g) : std::string())) + (espec_.empty() ? "" : " · speculative " + espec_) +
                 (o.exacto ? " · 🎯 exact experts" : "");
         return true;
+    }
+
+    // 🗑 Una charla borrada («*»: todas): que tampoco quede lo que guarda leído.
+    void olvidar(const std::string & charla) {
+        if (puerto_ <= 0) return;
+        httplib::Client c("127.0.0.1", puerto_);
+        c.set_connection_timeout(2);
+        c.set_read_timeout(5);
+        (void) c.Post("/forget", nlohmann::json({{"chat", charla}}).dump(), "application/json");
     }
 };
 
