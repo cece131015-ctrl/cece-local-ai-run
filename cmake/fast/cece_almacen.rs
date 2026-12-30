@@ -18,6 +18,54 @@ const PIDE: usize = 1100 << 20; // (lo que se deja libre para los demás program
 const DEVUELVE: usize = 700 << 20; // (si queda menos, se devuelve)
 const MINIMO: usize = 384 << 20; // (aunque no sobre RAM: lo que se está usando ahora mismo)
 
+/// Los hilos que leen: duermen mientras no hay nada que leer.
+fn lectores() -> &'static crate::pool::Pool {
+    static L: std::sync::OnceLock<crate::pool::Pool> = std::sync::OnceLock::new();
+    L.get_or_init(|| crate::pool::Pool::keen(12, std::time::Duration::ZERO))
+}
+
+/// 💨 Los pesos que van a la tarjeta al abrir, traídos del disco por delante de quien los sube (si no, se leen a trozos según se tocan).
+pub struct Delante {
+    van: std::sync::Arc<AtomicU64>,
+}
+
+impl Delante {
+    /// `trozos`: los bytes del modelo, en el orden en que se van a usar.  `de_quien` los mantiene vivos.
+    pub fn empieza<T: Send + 'static>(trozos: Vec<(usize, usize)>, de_quien: T) -> Delante {
+        const LLEVA: u64 = 384 << 20; // (cuánto se adelanta: que no se tire lo que aún no se ha usado)
+        let van = std::sync::Arc::new(AtomicU64::new(0));
+        let v = std::sync::Arc::clone(&van);
+        std::thread::spawn(move || {
+            let _vivo = de_quien;
+            let mut puestos = 0u64;
+            for (p, n) in trozos {
+                for o in (0..n).step_by(32 << 20) {
+                    while puestos > v.load(Ordering::Acquire).saturating_add(LLEVA) {
+                        std::thread::sleep(std::time::Duration::from_micros(500));
+                    }
+                    if v.load(Ordering::Acquire) == u64::MAX {
+                        return;
+                    }
+                    let c = (n - o).min(32 << 20);
+                    crate::os::prefetch(&[unsafe { std::slice::from_raw_parts((p + o) as *const u8, c) }]);
+                    puestos += c as u64;
+                }
+            }
+        });
+        Delante { van }
+    }
+
+    pub fn hecho(&self, n: usize) {
+        self.van.fetch_add(n as u64, Ordering::AcqRel);
+    }
+}
+
+impl Drop for Delante {
+    fn drop(&mut self) {
+        self.van.store(u64::MAX, Ordering::Release);
+    }
+}
+
 /// Un tensor de expertos: en qué archivo, dónde empieza, y cuánto ocupa cada experto.
 pub struct Sitio {
     pub archivo: usize,
@@ -251,8 +299,7 @@ impl Almacen {
         for (i, f) in self.archivos.iter().enumerate() {
             let lista: Vec<(u64, usize, usize)> = juntos.iter().filter(|t| t.0 == i).flat_map(|t| (0..t.3).step_by(512 << 10).map(|o| (t.1 + o as u64, t.2 + o, (t.3 - o).min(512 << 10)))).collect();
             if !lista.is_empty() {
-                let todo = unsafe { std::slice::from_raw_parts_mut(self.base, self.total) };
-                bien &= crate::os::read_spans(f, &lista, todo).is_ok();
+                bien &= self.lee_a_la_vez(f, &lista);
                 self.leidos.fetch_add(lista.iter().map(|x| x.2 as u64).sum(), Ordering::Relaxed);
             }
         }
@@ -265,6 +312,24 @@ impl Almacen {
                 s.bytes -= self.cuanto(k);
             }
         }
+    }
+
+    /// 💨 Cada lectura, en un hilo.  En Windows se pedían todas desde uno, y pedir una es también preparar su memoria, página a página: salían 0,75 GB por
+    /// segundo de un SSD que da 4.
+    fn lee_a_la_vez(&self, f: &File, lista: &[(u64, usize, usize)]) -> bool {
+        if !cfg!(windows) || lista.len() == 1 {
+            return crate::os::read_spans(f, lista, unsafe { std::slice::from_raw_parts_mut(self.base, self.total) }).is_ok(); // (en los demás ya van así)
+        }
+        let (bien, base) = (AtomicBool::new(true), self.base as usize);
+        lectores().run(lista.len(), |i| {
+            let (de, a, n) = lista[i];
+            // (son trozos distintos de la reserva: ver «juntos»)
+            let b = unsafe { std::slice::from_raw_parts_mut((base + a) as *mut u8, n) };
+            if crate::os::read_spans(f, &[(de, 0, n)], b).is_err() {
+                bien.store(false, Ordering::Relaxed);
+            }
+        });
+        bien.load(Ordering::Relaxed)
     }
 
     /// (expertos, GB) que hay ahora.
